@@ -132,59 +132,7 @@ struct RightRailPanels: View {
                 queueSelector(p, active: visible[0])
                 Divider()
             }
-            GeometryReader { geometry in
-                let frames = panelFrames(visible, height: geometry.size.height)
-                ZStack(alignment: .topLeading) {
-                    ForEach(RightRailPanel.allCases.filter { $0 != .worktree }) { panel in
-                        if visible.contains(panel) || mounted.contains(panel) {
-                            VStack(spacing: 0) {
-                                if stacked { stackHeader(panel) }
-                                destination(panel)
-                                    .modifier(RailPanelNavigation(panel: panel))
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            }
-                            .frame(width: geometry.size.width,
-                                   height: frames[panel]?.height ?? geometry.size.height,
-                                   alignment: .top)
-                            .clipped()
-                            .overlay {
-                                if stacked {
-                                    Rectangle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .offset(y: frames[panel]?.minY ?? 0)
-                            .modifier(RailDestinationVisibility(active: visible.contains(panel)))
-                        }
-                    }
-                    if stacked {
-                        ForEach(Array(visible.dropLast())) { panel in
-                            if let index = visible.firstIndex(of: panel),
-                               let frame = frames[panel], let next = frames[visible[index + 1]] {
-                                DragResizeHandle(axis: .horizontal,
-                                    value: sizeBinding(panel, next: visible[index + 1],
-                                                       firstHeight: frame.height, secondHeight: next.height),
-                                    min: min(60, (frame.height + next.height) / 3),
-                                    max: frame.height + next.height - min(60, (frame.height + next.height) / 3),
-                                    invert: false)
-                                    .overlay {
-                                        Capsule().fill(Color.secondary.opacity(0.65))
-                                            .frame(width: 28, height: 3)
-                                            .allowsHitTesting(false)
-                                    }
-                                    .offset(y: frame.maxY + Self.stackGap / 2 - 7)
-                                    .zIndex(2)
-                                    .help("Drag to resize \(panel.title) and \(visible[index + 1].title)")
-                            }
-                        }
-                        if visible.isEmpty {
-                            Text("Choose panels above to show them here.")
-                                .font(.callout).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                }
-            }
+            panelLayout(visible)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.appSurface)
@@ -206,6 +154,69 @@ struct RightRailPanels: View {
     // MARK: Stacked layout
 
     private static let stackGap: CGFloat = 10
+
+    private func panelLayout(_ visible: [RightRailPanel]) -> some View {
+        GeometryReader { geometry in
+            let frames = panelFrames(visible, height: geometry.size.height)
+            ZStack(alignment: .topLeading) {
+                ForEach(RightRailPanel.allCases.filter { $0 != .worktree }) { panel in
+                    if visible.contains(panel) || mounted.contains(panel) {
+                        VStack(spacing: 0) {
+                            if stacked { stackHeader(panel) }
+                            destination(panel)
+                                .modifier(RailPanelNavigation(panel: panel))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        }
+                        .frame(width: geometry.size.width,
+                               height: frames[panel]?.height ?? geometry.size.height,
+                               alignment: .top)
+                        .clipped()
+                        .overlay {
+                            if stacked {
+                                Rectangle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .offset(y: frames[panel]?.minY ?? 0)
+                        .modifier(RailDestinationVisibility(active: visible.contains(panel)))
+                    }
+                }
+                if stacked {
+                    ForEach(Array(visible.dropLast())) { panel in
+                        if let index = visible.firstIndex(of: panel),
+                           let frame = frames[panel], let next = frames[visible[index + 1]] {
+                            resizeHandle(panel, nextPanel: visible[index + 1], frame: frame, next: next)
+                        }
+                    }
+                    if visible.isEmpty {
+                        Text("Choose panels above to show them here.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resizeHandle(_ panel: RightRailPanel, nextPanel: RightRailPanel,
+                              frame: CGRect, next: CGRect) -> some View {
+        let combinedHeight = frame.height + next.height
+        let minimumHeight = min(60, combinedHeight / 3)
+        return DragResizeHandle(axis: .horizontal,
+            value: sizeBinding(panel, next: nextPanel,
+                               firstHeight: frame.height, secondHeight: next.height),
+            min: minimumHeight,
+            max: combinedHeight - minimumHeight,
+            invert: false)
+            .overlay {
+                Capsule().fill(Color.secondary.opacity(0.65))
+                    .frame(width: 28, height: 3)
+                    .allowsHitTesting(false)
+            }
+            .offset(y: frame.maxY + Self.stackGap / 2 - 7)
+            .zIndex(2)
+            .help("Drag to resize \(panel.title) and \(nextPanel.title)")
+    }
 
     private var sizes: [String: Double] {
         guard let data = sizesRaw.data(using: .utf8),
