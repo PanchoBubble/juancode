@@ -253,7 +253,7 @@ private struct TerminalPane: UIViewRepresentable {
         let id = sessionId
         core.onTerminalBytes = { [weak view] sid, bytes in
             guard sid == id else { return }
-            view?.feed(byteArray: bytes[...])
+            view?.feedOutput(bytes)
         }
         core.onGrid = { [weak coordinator = context.coordinator] sid, grid in
             guard sid == id else { return }
@@ -340,11 +340,22 @@ private struct TerminalPane: UIViewRepresentable {
     }
 }
 
-/// SwiftTerm sends replies from its emulator separately from keyboard and mouse input.
 private final class SessionTerminalView: TerminalView {
     var onReply: ((String) -> Void)?
+    private var feedingOutput = false
+
+    func feedOutput(_ bytes: [UInt8]) {
+        feedingOutput = true
+        defer { feedingOutput = false }
+        feed(byteArray: bytes[...])
+    }
 
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        // SwiftTerm parses feed calls synchronously and uses this callback for mouse events too.
+        guard Thread.isMainThread, MainActor.assumeIsolated({ feedingOutput }) else {
+            super.send(source: source, data: data)
+            return
+        }
         let reply = String(decoding: data, as: UTF8.self)
         DispatchQueue.main.async { [weak self] in self?.onReply?(reply) }
     }
