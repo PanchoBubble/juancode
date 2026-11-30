@@ -340,7 +340,10 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         // viewer owns the grid while we're off-screen.
         if focusToken != context.coordinator.lastFocusToken {
             context.coordinator.lastFocusToken = focusToken
-            if !hidden && !passive { nsView.focusTerminal() }
+            if !hidden && !passive {
+                session.reclaimGrid()
+                nsView.focusTerminal()
+            }
         }
         if resyncToken != context.coordinator.lastResyncToken {
             context.coordinator.lastResyncToken = resyncToken
@@ -466,7 +469,11 @@ private struct GhosttyRepresentable: NSViewRepresentable {
                          NSApplication.didChangeScreenParametersNotification] {
                 activeObservers.append(NotificationCenter.default.addObserver(
                     forName: name, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.repairWakeDrift() }
+                    MainActor.assumeIsolated {
+                        guard let self, !self.sizingFrozen else { return }
+                        if name == NSApplication.didBecomeActiveNotification { self.session.reclaimGrid() }
+                        self.repairWakeDrift()
+                    }
                 })
             }
             // While this pane is pool-hidden a remote viewer may take the grid
@@ -659,6 +666,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             // redraws the regions it owns and leaves every row it believes is already
             // correct exactly as the mis-placed seed left it: fragments of older rows
             // spliced through the input box.
+            if view?.window?.isKeyWindow == true { session.reclaimGrid() }
             lastSent = nil
             let gridChanged = flushSurfaceGrid()
             resumeStreaming()
@@ -924,6 +932,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         /// that same stale size and appeared to do nothing.
         func forceResync() {
             guard let tv = view else { return }
+            session.reclaimGrid()
             tv.fitToSize()
             guard let grid = lastSurfaceGrid ?? lastSent, grid.cols > 0, grid.rows > 0 else { return }
             nudge(cols: grid.cols, rows: grid.rows)

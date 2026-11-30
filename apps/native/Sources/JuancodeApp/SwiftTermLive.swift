@@ -932,6 +932,7 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
         // routine size-driven updates don't keep stealing focus.
         if focusToken != context.coordinator.lastFocusToken {
             context.coordinator.lastFocusToken = focusToken
+            session.reclaimGrid()
             nsView.focusTerminal()
         }
         if resyncToken != context.coordinator.lastResyncToken {
@@ -1089,7 +1090,13 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
                          NSApplication.didChangeScreenParametersNotification] {
                 activeObservers.append(NotificationCenter.default.addObserver(
                     forName: name, object: nil, queue: .main) { [tvRef] _ in
-                    MainActor.assumeIsolated { Self.resyncIfDrifted(tvRef.view, session) }
+                    MainActor.assumeIsolated {
+                        if name == NSApplication.didBecomeActiveNotification, let view = tvRef.view,
+                           view.window?.isKeyWindow == true, !view.isHiddenOrHasHiddenAncestor {
+                            session.reclaimGrid()
+                        }
+                        Self.resyncIfDrifted(tvRef.view, session)
+                    }
                 })
             }
             // The boot-time resync (slow CLI missing early SIGWINCHs) is now owned by
@@ -1198,6 +1205,7 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
         /// left mis-sized by a resize the automatic resync missed. `updateNSView` has
         /// already applied the current bounds by the time this runs.
         @MainActor func forceResync() {
+            session.reclaimGrid()
             lastSent = nil
             Self.nudgeResize(view, session)
         }

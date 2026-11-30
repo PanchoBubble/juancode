@@ -1363,16 +1363,14 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         connection.send(["type": "input", "sessionId": sessionId, "data": text])
     }
 
-    func sendResize(sessionId: String, cols: Int, rows: Int) -> Int {
+    func sendResize(sessionId: String, cols: Int, rows: Int, take: Bool) -> Int {
         let seq = lock.withLock { () -> Int in
             let s = nextSeq
             nextSeq += 1
             return s
         }
-        // `take`: a Mac resize is the user at the Mac (layout, reveal, return to the app),
-        // so it takes the grid back from a phone that drove it meanwhile (juancode-3aq8.26).
         connection.send(["type": "resize", "sessionId": sessionId,
-                         "cols": cols, "rows": rows, "seq": seq, "take": true])
+                         "cols": cols, "rows": rows, "seq": seq, "take": take])
         return seq
     }
 

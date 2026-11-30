@@ -10,7 +10,7 @@ protocol RemoteSessionTransport: AnyObject, Sendable {
     func supports(_ capability: CoreCapability) -> Bool
     func sendInput(sessionId: String, text: String)
     /// Send a `resize`, returning the seq the matching `resizeAck` will carry.
-    func sendResize(sessionId: String, cols: Int, rows: Int) -> Int
+    func sendResize(sessionId: String, cols: Int, rows: Int, take: Bool) -> Int
     /// Send an `attach`, which is what joins this connection to a session's byte
     /// stream. Answered with `attached`; no ack of its own.
     func sendAttach(sessionId: String, cols: Int, rows: Int)
@@ -124,7 +124,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             // Renderers also write cursor reports during a redraw. macOS F3 can use the same
             // sequence as a report from row 1, columns 2–8, so keep forwarding that key range.
             if text.wholeMatch(of: /\x1b\[(?:\?[0-9]+;[0-9]+(?:;[0-9]+)?|(?:[2-9]|[0-9]{2,});[0-9]+|1;(?:[019]|[0-9]{2,}))R/) != nil { return }
-            if let grid { _ = transport.sendResize(sessionId: id, cols: grid.cols, rows: grid.rows) }
+            if let grid { _ = transport.sendResize(sessionId: id, cols: grid.cols, rows: grid.rows, take: true) }
         }
         transport.sendInput(sessionId: id, text: text)
     }
@@ -211,8 +211,14 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         // resize still goes, so the `resizeAck` path that owns `acked` and grid
         // arbitration is untouched.
         if needsAttach { transport.sendAttach(sessionId: id, cols: cols, rows: rows) }
-        _ = transport.sendResize(sessionId: id, cols: cols, rows: rows)
+        // Layout and repaint work can fire while someone is using the phone.
+        _ = transport.sendResize(sessionId: id, cols: cols, rows: rows, take: false)
         return !denied
+    }
+
+    func reclaimGrid() {
+        let grid = lock.withLock { deniedGrid ? requested : nil }
+        if let grid { _ = transport.sendResize(sessionId: id, cols: grid.cols, rows: grid.rows, take: true) }
     }
 
     func appliedGrid() -> (cols: Int, rows: Int)? { lock.withLock { held ?? acked } }
@@ -475,7 +481,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             return (Array(gridListeners.values), reclaim)
         }
         for l in listeners { l(owner, cols, rows) }
-        if let g = reclaim { _ = transport.sendResize(sessionId: id, cols: g.cols, rows: g.rows) }
+        if let g = reclaim { _ = transport.sendResize(sessionId: id, cols: g.cols, rows: g.rows, take: false) }
     }
 
     /// The grid to (re)attach at: what the core confirmed, else what we asked for.

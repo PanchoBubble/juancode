@@ -79,6 +79,9 @@ public protocol LiveSession: AnyObject, Sendable {
     @discardableResult
     func resizeLocal(cols: Int, rows: Int) -> Bool
 
+    /// Take the grid back when the user returns to this pane.
+    func reclaimGrid()
+
     /// The grid the pty actually runs at, or nil when it isn't live.
     func appliedGrid() -> (cols: Int, rows: Int)?
 
@@ -157,6 +160,8 @@ public protocol LiveSession: AnyObject, Sendable {
 }
 
 public extension LiveSession {
+    func reclaimGrid() {}
+
     /// Protocol requirements cannot carry default arguments, so the fire-and-forget
     /// forms `Session` gets for free are spelled out here.
     func submit(_ text: String) { submit(text, onResult: nil) }

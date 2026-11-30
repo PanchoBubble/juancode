@@ -183,9 +183,13 @@ final class RemoteLiveSessionTests: XCTestCase {
         session.apply(gridOwner: "c2", cols: 90, rows: 20)
         XCTAssertEqual(session.gridOwner(), "c2")
         XCTAssertFalse(session.resizeLocal(cols: 1, rows: 1), "another client owns it")
+        XCTAssertEqual(transport.resizes.map(\.take), [false])
+        session.reclaimGrid()
+        XCTAssertEqual(transport.resizes.map(\.take), [false, true])
 
         session.apply(gridOwner: nil, cols: 90, rows: 20)
         XCTAssertNil(session.gridOwner())
+        XCTAssertEqual(transport.resizes.map(\.take), [false, true, false])
         XCTAssertTrue(session.resizeLocal(cols: 1, rows: 1), "an unclaimed grid is claimable again")
         XCTAssertEqual(seen.all, ["c2", "nil"])
     }
@@ -459,7 +463,7 @@ final class FakeTransport: RemoteSessionTransport, @unchecked Sendable {
     private let lock = NSLock()
 
     private var recordedInputs: [String] = []
-    private var recordedResizes: [(cols: Int, rows: Int)] = []
+    private var recordedResizes: [(cols: Int, rows: Int, take: Bool)] = []
     private var recordedAttaches: [(cols: Int, rows: Int)] = []
     private var recordedKills: [String] = []
     private var recordedSleeps: [String] = []
@@ -471,7 +475,7 @@ final class FakeTransport: RemoteSessionTransport, @unchecked Sendable {
     }
 
     var inputs: [String] { lock.withLock { recordedInputs } }
-    var resizes: [(cols: Int, rows: Int)] { lock.withLock { recordedResizes } }
+    var resizes: [(cols: Int, rows: Int, take: Bool)] { lock.withLock { recordedResizes } }
     var attaches: [(cols: Int, rows: Int)] { lock.withLock { recordedAttaches } }
     var kills: [String] { lock.withLock { recordedKills } }
     var sleeps: [String] { lock.withLock { recordedSleeps } }
@@ -484,8 +488,8 @@ final class FakeTransport: RemoteSessionTransport, @unchecked Sendable {
         lock.withLock { recordedInputs.append(text) }
     }
 
-    func sendResize(sessionId: String, cols: Int, rows: Int) -> Int {
-        lock.withLock { recordedResizes.append((cols, rows)); return recordedResizes.count }
+    func sendResize(sessionId: String, cols: Int, rows: Int, take: Bool) -> Int {
+        lock.withLock { recordedResizes.append((cols, rows, take)); return recordedResizes.count }
     }
 
     func sendAttach(sessionId: String, cols: Int, rows: Int) {
