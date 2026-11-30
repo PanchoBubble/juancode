@@ -314,7 +314,10 @@ final class GitHubModel {
             actionError = "PR #\(pr.number) isn't tracked — track it explicitly or use Review Diff to choose an agent. Your notes are still staged."
             return
         }
-        let prompt = diffReviewPrompt(number: pr.number, url: pr.url, feedback: feedback)
+        let prompt = diffReviewPrompt(number: pr.number, url: pr.url, feedback: feedback,
+                                      intent: .resolve(author: pr.author,
+                                                       viewer: appModel.prsByCwd[cwd]?.viewer
+                                                           ?? appModel.viewerPrs.viewer))
         // The basket is discarded only after the hand-off is confirmed. Discarding it
         // first is how staged review notes used to disappear into a queue write that
         // never happened (juancode-rzl7).
@@ -1676,6 +1679,7 @@ private struct ReviewEventRow: View {
 /// back-and-forth reads as one conversation. Reply targets the thread's top-level
 /// comment (GitHub's replies API only accepts those).
 private struct ReviewThreadRow: View {
+    @Environment(AppModel.self) private var model
     let pr: PullRequest
     let cwd: String
     let group: PrThreadGroup
@@ -1738,7 +1742,9 @@ private struct ReviewThreadRow: View {
                     prompt: commentTaskPrompt(
                         number: pr.number, path: root.path, line: root.line,
                         author: root.author, body: root.body, url: root.url,
-                        diffHunk: root.diffHunk))
+                        diffHunk: root.diffHunk,
+                        intent: .resolve(author: pr.author, viewer: model.prsByCwd[cwd]?.viewer
+                                             ?? model.viewerPrs.viewer)))
             }
         }
     }
@@ -1775,6 +1781,7 @@ private struct ReviewThreadRow: View {
 /// Reply / Send-to-agent actions (reply posts a top-level PR comment — issue
 /// comments aren't threaded on GitHub).
 private struct IssueCommentRow: View {
+    @Environment(AppModel.self) private var model
     let pr: PullRequest
     let cwd: String
     let comment: PrConversationComment
@@ -1798,7 +1805,9 @@ private struct IssueCommentRow: View {
                     pr: pr, cwd: cwd, itemId: comment.id,
                     prompt: commentTaskPrompt(
                         number: pr.number, path: nil, line: nil,
-                        author: comment.author, body: comment.body, url: comment.url))
+                        author: comment.author, body: comment.body, url: comment.url,
+                        intent: .resolve(author: pr.author, viewer: model.prsByCwd[cwd]?.viewer
+                                             ?? model.viewerPrs.viewer)))
             }
             CommentMarkdown(text: comment.body)
             ReactionsRow(reactions: comment.reactions)
@@ -1825,6 +1834,17 @@ private struct SendToAgentControl: View {
             Label("Queued", systemImage: "checkmark")
                 .font(.system(size: 10))
                 .foregroundStyle(.green)
+        } else if PrReviewIntent.resolve(author: pr.author,
+                                         viewer: model.prsByCwd[cwd]?.viewer ?? model.viewerPrs.viewer) == .review {
+            Button("Start with comments") {
+                Task {
+                    _ = await model.create(provider: .claude, cwd: cwd, skipPermissions: true,
+                                           isolateWorktree: false, initialInput: prompt)
+                }
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 10))
+            .clickCursor()
         } else if model.trackedPr(cwd: cwd, number: pr.number) != nil {
             Button("Send to agent") {
                 model.github.sendToAgent(appModel: model, cwd: cwd, pr: pr,

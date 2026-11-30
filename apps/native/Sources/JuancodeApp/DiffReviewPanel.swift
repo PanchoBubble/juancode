@@ -372,7 +372,7 @@ struct DiffReviewPanel: View {
 
     private var agentMenu: some View {
         Menu {
-            Button("Use PR tracking session") {
+            Button("Use automatic recipient") {
                 review.chooseAgent(nil, for: sessionId)
                 keyToken &+= 1
             }

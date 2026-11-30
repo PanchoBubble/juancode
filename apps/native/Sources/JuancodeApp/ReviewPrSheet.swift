@@ -14,7 +14,7 @@ extension AppModel {
             let pr = try await reads.pr(at: address)
             // The URL gh reports is the canonical one (owner and repo spelled as
             // GitHub spells them), which keeps the review's caches keyed one way.
-            openPrDiffReview(pr, cwd: (PrAddress(parsing: pr.url) ?? address).cwd)
+            openPrDiffReview(pr, cwd: (PrAddress(parsing: pr.url) ?? address).cwd, intent: .review)
             return nil
         } catch let e as GitHubError {
             return e.message

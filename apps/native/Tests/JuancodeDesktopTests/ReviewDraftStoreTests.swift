@@ -15,7 +15,7 @@ import JuancodeCore
                              url: "https://github.com/acme/widgets/pull/42", branch: "fix",
                              draft: false, checks: .passing, author: "author")
         let draft = SavedReviewDraft(comments: [comment], base: .main,
-                                     cwd: "github-pr:\(pr.url)", pr: pr, agentSessionId: "chosen")
+                                     cwd: "github-pr:\(pr.url)", pr: pr, agentSessionId: "chosen", intent: .review)
         let store = ReviewDraftStore(defaults: defaults)
         #expect(try store.load().isEmpty)
         try store.save(["pr:42": draft])
@@ -24,6 +24,12 @@ import JuancodeCore
         // Successful delivery/removing the last note must not resurrect it on restart.
         try reopened.save([:])
         #expect(try store.load().isEmpty)
+    }
+
+    @Test func olderDraftWithoutIntentRemainsReadable() throws {
+        let data = Data(#"{"comments":[],"base":"head","cwd":"/repo"}"#.utf8)
+        let draft = try JSONDecoder().decode(SavedReviewDraft.self, from: data)
+        #expect(draft.intent == nil)
     }
 
     @Test func unreadableSavedWorkIsReportedAndNotChangedByLoading() throws {

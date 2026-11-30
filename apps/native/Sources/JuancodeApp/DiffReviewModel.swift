@@ -35,6 +35,7 @@ final class DiffReviewModel {
     struct PrTarget: Equatable {
         var cwd: String
         var pr: PullRequest
+        var intent: PrReviewIntent?
     }
 
     private(set) var snapshots: [String: Snapshot] = [:]
@@ -61,7 +62,7 @@ final class DiffReviewModel {
             agentSessionIds = saved.compactMapValues(\.agentSessionId)
             prTargets = saved.compactMapValues { draft in
                 guard let cwd = draft.cwd, let pr = draft.pr else { return nil }
-                return PrTarget(cwd: cwd, pr: pr)
+                return PrTarget(cwd: cwd, pr: pr, intent: draft.intent)
             }
         } catch {
             canPersistDrafts = false // Preserve unreadable saved work for recovery.
@@ -76,7 +77,7 @@ final class DiffReviewModel {
         let saved = Dictionary(uniqueKeysWithValues: wipIds.map { id in
             (id, SavedReviewDraft(comments: comments(id), base: base(id),
                                   cwd: prTargets[id]?.cwd, pr: prTargets[id]?.pr,
-                                  agentSessionId: agentSessionIds[id]))
+                                  agentSessionId: agentSessionIds[id], intent: prTargets[id]?.intent))
         })
         do {
             try draftStore.save(saved)
@@ -168,11 +169,12 @@ extension AppModel {
 
     /// Open the review over a pull request: the PR's diff against its base branch,
     /// with the same keys and comments as a session's, sent to the agent tracking it.
-    func openPrDiffReview(_ pr: PullRequest, cwd: String) {
+    func openPrDiffReview(_ pr: PullRequest, cwd: String, intent: PrReviewIntent? = nil) {
         beginNavigationChange()
         defer { endNavigationChange() }
         let id = DiffReviewModel.prReviewId(cwd: cwd, number: pr.number)
-        diffReview.setPrTarget(.init(cwd: cwd, pr: pr), for: id)
+        diffReview.setPrTarget(.init(cwd: cwd, pr: pr,
+                                     intent: intent ?? diffReview.prTarget(id)?.intent), for: id)
         diffReviewPrId = id
         showingDiffReview = true
         loadDiffReview(id)
@@ -223,13 +225,20 @@ extension AppModel {
 
     func reopenDiffReview(_ id: String) {
         if let target = diffReview.prTarget(id) {
-            openPrDiffReview(target.pr, cwd: target.cwd)
+            openPrDiffReview(target.pr, cwd: target.cwd, intent: target.intent)
         } else if sessions.contains(where: { $0.id == id }) {
             selectSidebarSession(id)
             openDiffReview()
         } else {
             errorMessage = "This review's session is no longer available. Its notes are still saved."
         }
+    }
+
+    private func prReviewIntent(_ target: DiffReviewModel.PrTarget) -> PrReviewIntent {
+        if let intent = target.intent { return intent }
+        if PrAddress.isRemote(cwd: target.cwd) { return .review }
+        return .resolve(author: target.pr.author,
+                        viewer: prsByCwd[target.cwd]?.viewer ?? viewerPrs.viewer)
     }
 
     func prReviewDelivery(_ id: String) -> PrReviewDelivery {
@@ -239,7 +248,7 @@ extension AppModel {
             ? trackedPr(url: target.pr.url)
             : trackedPr(cwd: target.cwd, number: target.pr.number)
         return .resolve(chosenSessionId: diffReview.agentSessionIds[id],
-                        trackedSessionId: tracked?.sessionId)
+                        trackedSessionId: tracked?.sessionId, intent: prReviewIntent(target))
     }
 
     // MARK: - Loading
@@ -427,9 +436,9 @@ extension AppModel {
         }
     }
 
-    /// A PR review is queued on the explicitly chosen agent or the PR's existing
-    /// tracker. An untracked PR needs an explicit recipient; sending comments does
-    /// not start tracking. Comments are cleared only once the queue write is confirmed.
+    /// A PR review goes to the chosen agent, an author's existing tracker, or a
+    /// fresh session. Sending comments does not start tracking. Comments are cleared
+    /// only once delivery is confirmed.
     ///
     /// Comments staged with `r` go to GitHub instead, first, as one COMMENT review; the
     /// rest then go to the agent. A GitHub failure stops there with everything kept.
@@ -479,7 +488,8 @@ extension AppModel {
         let pr = target.pr
         let label = review.snapshot(id)?.label ?? "PR #\(pr.number)"
         let prompt = diffReviewPrompt(number: pr.number, url: pr.url,
-                                      feedback: formatReview(staged, baseLabel: label))
+                                      feedback: formatReview(staged, baseLabel: label),
+                                      intent: prReviewIntent(target))
         let sent = Set(staged.map(\.id))
         let delivery = prReviewDelivery(id)
         if delivery == .chooseSession {

@@ -1,14 +1,16 @@
 import Foundation
+import JuancodeCore
 
-/// Agent delivery for a PR review. Without a chosen agent or an existing tracker,
-/// the user must choose a recipient; sending review comments never starts tracking.
+/// An explicit recipient wins. Only author feedback falls back to the PR tracker;
+/// reviewer work starts separately so it does not inherit an agent's author task.
 public enum PrReviewDelivery: Equatable, Sendable {
     case session(String)
     case chooseSession
 
-    public static func resolve(chosenSessionId: String?, trackedSessionId: String?) -> Self {
+    public static func resolve(chosenSessionId: String?, trackedSessionId: String?,
+                               intent: PrReviewIntent = .addressComments) -> Self {
         if let id = chosenSessionId, !id.isEmpty { return .session(id) }
-        if let id = trackedSessionId, !id.isEmpty { return .session(id) }
+        if intent == .addressComments, let id = trackedSessionId, !id.isEmpty { return .session(id) }
         return .chooseSession
     }
 }

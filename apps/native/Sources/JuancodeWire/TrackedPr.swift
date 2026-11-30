@@ -189,7 +189,7 @@ public func autoFixPrompt(number: Int, branch: String, reasons: [String]) -> Str
 /// addressed, so the reviewer sees it was handled.
 public func commentTaskPrompt(number: Int, path: String?, line: Int?,
                               author: String, body: String, url: String,
-                              diffHunk: String? = nil) -> String {
+                              diffHunk: String? = nil, intent: PrReviewIntent = .addressComments) -> String {
     let who = author.isEmpty ? "a reviewer" : "@\(author)"
     let location: String
     if let path {
@@ -210,6 +210,11 @@ public func commentTaskPrompt(number: Int, path: String?, line: Int?,
         ```
         """
     }
+    if intent == .review {
+        return diffReviewPrompt(number: number, url: url,
+                                feedback: "Comment from \(who)\(location):\n\n\(body)\(code)",
+                                intent: intent)
+    }
     return """
     [juancode GitHub view] Please address this review comment from \(who)\(location) \
     on PR #\(number):
@@ -224,18 +229,43 @@ public func commentTaskPrompt(number: Int, path: String?, line: Int?,
     """
 }
 
-/// The prompt queued into a session when the user hands the staged diff-review
-/// basket to the agent from the GitHub view's Diff tab. `feedback` is the composed
-/// `composeReviewFeedback` block (numbered `file:line — note` entries with the
-/// quoted diff lines); this wraps it with the PR pointer so the agent knows which
-/// PR the notes are against.
-public func diffReviewPrompt(number: Int, url: String, feedback: String) -> String {
+/// Reviewer sessions assess evidence; author sessions may act on staged feedback.
+public enum PrReviewIntent: String, Codable, Equatable, Sendable {
+    case review
+    case addressComments
+
+    public static func resolve(author: String, viewer: String) -> Self {
+        guard !author.isEmpty, !viewer.isEmpty,
+              author.caseInsensitiveCompare(viewer) == .orderedSame else { return .review }
+        return .addressComments
+    }
+}
+
+/// Wrap staged feedback with the PR identity and the user's role in the review.
+public func diffReviewPrompt(number: Int, url: String, feedback: String,
+                             intent: PrReviewIntent) -> String {
+    let instruction: String
+    switch intent {
+    case .review:
+        instruction = """
+        Help me review this pull request as a reviewer. Assess the PR diff and comments, \
+        verify each concern against the code, and identify supporting evidence and any uncertainty. \
+        Suggest feedback I can give the author. Use the PR URL to fetch the diff and comments \
+        even if there is no local checkout.
+        Do not implement fixes, commit, push, publish feedback, reply to comments, or resolve threads. \
+        Present your assessment and suggested feedback to me for review.
+        """
+    case .addressComments:
+        instruction = """
+        If a point is an obvious fix, make the change, commit, and push to the PR branch. \
+        If any needs a real decision, STOP and tell me what you need.
+        """
+    }
     return """
     [juancode GitHub view] Diff review on PR #\(number) (\(url)):
 
     \(feedback)
 
-    If a point is an obvious fix, make the change, commit, and push to the PR branch. \
-    If any needs a real decision, STOP and tell me what you need.
+    \(instruction)
     """
 }
