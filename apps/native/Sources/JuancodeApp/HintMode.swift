@@ -313,6 +313,7 @@ extension View {
 /// Owns the one hint session, and the overlay that draws it. Fed by the window key
 /// monitor; see `installPaneNavigation`.
 @MainActor
+@Observable
 final class HintController {
     static let shared = HintController()
 
@@ -325,7 +326,7 @@ final class HintController {
     /// either: a terminal speaking the kitty protocol reports releases.
     private var consumedKeyUps: Set<UInt16> = []
 
-    var isActive: Bool { engine != nil }
+    private(set) var isActive = false
 
     /// Opens hint mode over `window`, or closes it when it is already up.
     func toggle(in window: NSWindow?) {
@@ -337,7 +338,11 @@ final class HintController {
     func begin(in window: NSWindow, registry: HintRegistry = .shared) {
         guard !isActive, window.attachedSheet == nil,
               let frameView = window.contentView?.superview else { return }
+        isActive = true
+        // SwiftUI must mount the revealed buttons before the registry measures them.
+        frameView.layoutSubtreeIfNeeded()
         guard let engine = HintEngine(targets: registry.targets(in: window)) else {
+            isActive = false
             NSSound.beep()
             return
         }
@@ -394,6 +399,7 @@ final class HintController {
     func end(restoreFocus: Bool) {
         let window = self.window
         let prior = priorResponder
+        isActive = false
         engine = nil
         self.window = nil
         priorResponder = nil
@@ -451,7 +457,9 @@ final class HintOverlayView: NSView {
             text.addAttribute(.foregroundColor, value: NSColor.black.withAlphaComponent(0.35),
                               range: NSRange(location: 0, length: min(typedCount, label.count)))
             let size = text.size()
-            let chip = NSRect(x: rect.minX + 2, y: rect.maxY - size.height - 4,
+            // Keep the icon visible on compact buttons by placing the label above it.
+            let y = rect.height <= 24 ? rect.maxY - 4 : rect.maxY - size.height - 4
+            let chip = NSRect(x: rect.minX + 2, y: y,
                               width: size.width + 8, height: size.height + 2)
                 .clamped(to: bounds)
             let path = NSBezierPath(roundedRect: chip, xRadius: 3, yRadius: 3)

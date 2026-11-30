@@ -652,6 +652,7 @@ private struct OracleRailRow: View {
     /// Ask to delete this Oracle — the caller owns the confirmation alert.
     let onDeleteRequested: () -> Void
     @State private var hovering = false
+    @State private var showingActionsMenu = false
 
     var body: some View {
         let placeholder = meta.title.hasPrefix(Providers.spec(for: meta.provider).label + " ·")
@@ -738,9 +739,11 @@ private struct OracleRailRow: View {
     }
 
     @ViewBuilder private var hoverActions: some View {
-        if hovering || model.panelNavigation.isFocused(.oracles, row: meta.id) {
+        if HintController.shared.isActive || hovering || showingActionsMenu
+            || model.panelNavigation.isFocused(.oracles, row: meta.id) {
             RowHoverActions(menuContent: { AnyView(menuItems) },
                             menuHelp: "Oracle actions",
+                            showingMenu: $showingActionsMenu,
                             onTogglePin: onTogglePin,
                             pinned: pinned,
                             onKill: onKill,

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import JuancodeApp
 
@@ -281,5 +282,55 @@ import Testing
         #expect(HintRegistry.shared.targets(in: window).count == 1)
         gone.removeFromSuperview()
         #expect(HintRegistry.shared.targets(in: window).isEmpty)
+    }
+}
+
+@Suite @MainActor struct HintControllerTests {
+    private final class KeyWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    private struct HoverActions: View {
+        let controller: HintController
+        let activate: () -> Void
+
+        var body: some View {
+            HStack {
+                Button("Always visible") {}.hintTarget {}
+                if controller.isActive {
+                    Button("Hover action", action: activate).hintTarget(activate)
+                }
+            }
+        }
+    }
+
+    @Test func revealedActionIsIncludedInTheFirstHintSession() throws {
+        let controller = HintController()
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                               styleMask: [.titled], backing: .buffered, defer: false)
+        var didActivate = false
+        window.contentView = NSHostingView(rootView: HoverActions(controller: controller) {
+            didActivate = true
+        })
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        defer {
+            controller.end(restoreFocus: false)
+            window.contentView = nil
+        }
+        #expect(HintRegistry.shared.targets(in: window).count == 1)
+
+        controller.begin(in: window)
+        #expect(HintRegistry.shared.targets(in: window).count == 2)
+        let label = HintLabels.alphabet[1]
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: String(label),
+            charactersIgnoringModifiers: String(label), isARepeat: false, keyCode: 0
+        ))
+        #expect(controller.handleKeyDown(event, isToggleChord: false))
+        #expect(didActivate)
+        #expect(!controller.isActive)
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        #expect(HintRegistry.shared.targets(in: window).count == 1)
     }
 }

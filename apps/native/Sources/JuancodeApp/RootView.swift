@@ -2247,7 +2247,8 @@ private struct FolderHeader: View {
 
     /// Header buttons are drawn only while wanted; see the line-1 overlay.
     private var showsActions: Bool {
-        headerHovering || showingAgentPicker || showingProjectMenu || showingRunEditor
+        HintController.shared.isActive || headerHovering || showingAgentPicker || showingProjectMenu
+            || showingRunEditor
             || model.panelNavigation.isFocused(.sessions, row: "folder:" + group.cwd)
     }
 
@@ -2896,6 +2897,7 @@ struct SessionRow: View {
     var activating: Bool = false
 
     @State private var hovering = false
+    @State private var showingActionsMenu = false
 
     /// The title renders at 13pt. A firstTextBaseline HStack pins non-text ornaments
     /// to the title's baseline, which sits below the text's optical center — so a bare
@@ -3121,11 +3123,14 @@ struct SessionRow: View {
     /// row's trailing edge.
     @ViewBuilder
     private var hoverActions: some View {
-        if !external, hovering || model.panelNavigation.isFocused(.sessions, row: meta.id),
+        if !external,
+           HintController.shared.isActive || hovering || showingActionsMenu
+               || model.panelNavigation.isFocused(.sessions, row: meta.id),
            menuContent != nil || onTogglePin != nil
                || onRun != nil || onKill != nil {
             RowHoverActions(menuContent: menuContent,
                             menuHelp: "Session actions",
+                            showingMenu: $showingActionsMenu,
                             onRun: onRun,
                             runHelp: runHelp,
                             onTogglePin: onTogglePin,

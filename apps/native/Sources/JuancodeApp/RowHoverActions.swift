@@ -20,6 +20,7 @@ struct RowHoverActions: View {
     /// Items for the ellipsis menu; nil hides the menu.
     let menuContent: (() -> AnyView)?
     let menuHelp: String
+    @Binding var showingMenu: Bool
     /// Run the project's run command in this row's checkout; nil hides the ▶.
     var onRun: (() -> Void)? = nil
     var runHelp: String = ""
@@ -41,6 +42,7 @@ struct RowHoverActions: View {
                     tile("play.fill", size: glyphSize - 3, accent: true)
                 }
                 .buttonStyle(.plain)
+                .hintTarget(onRun)
                 .help(runHelp)
                 .clickCursor()
             }
@@ -53,6 +55,7 @@ struct RowHoverActions: View {
                     tile(pinned ? "pin.slash.fill" : "pin", size: glyphSize - 3, accent: pinned)
                 }
                 .buttonStyle(.plain)
+                .hintTarget(onTogglePin)
                 .help(pinned ? "Unpin this session" : "Pin this session")
                 .clickCursor()
             }
@@ -64,21 +67,28 @@ struct RowHoverActions: View {
                     tile("xmark.octagon.fill", size: glyphSize - 3, tint: .red)
                 }
                 .buttonStyle(.plain)
+                .hintTarget(onKill)
                 .help("Kill agent — stops it, keeps the session")
                 .clickCursor()
             }
             if let menuContent {
                 // Last, so the destructive Delete lives one click deeper than the
                 // everyday actions instead of as a ✕ a pixel from ▶ and the pin.
-                Menu { menuContent() } label: {
+                Button { showingMenu = true } label: {
                     tile("ellipsis", size: glyphSize - 2)
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
+                .hintTarget { showingMenu = true }
+                .accessibilityLabel(menuHelp)
                 .help(menuHelp)
                 .clickCursor()
+                .popover(isPresented: $showingMenu, arrowEdge: .trailing) {
+                    VStack(alignment: .leading, spacing: 2) { menuContent() }
+                        .buttonStyle(RowActionMenuItemStyle { showingMenu = false })
+                        .frame(minWidth: 180)
+                        .padding(4)
+                        .fixesPopoverFirstClick()
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -113,5 +123,25 @@ struct RowHoverActions: View {
             .overlay(shape.fill(Color.appHairline(0.10)))
             .overlay(shape.strokeBorder(Color.appHairline(0.22), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.45), radius: 5, y: 1)
+    }
+}
+
+private struct RowActionMenuItemStyle: PrimitiveButtonStyle {
+    let dismiss: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            dismiss()
+            configuration.trigger()
+        } label: {
+            configuration.label
+                .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickCursor()
     }
 }
