@@ -38,6 +38,28 @@ final class DiffReviewModel {
         var intent: PrReviewIntent?
     }
 
+    private(set) var prCommits: [String: [PrCommit]] = [:]
+    private(set) var prCommitErrors: [String: String] = [:]
+    private(set) var prCommitsLoading: Set<String> = []
+
+    func loadPrCommits(_ id: String, reads: GitHubReads?) {
+        guard let target = prTarget(id), !prCommitsLoading.contains(id) else { return }
+        guard let reads else {
+            prCommitErrors[id] = "This core cannot read PR commits."
+            return
+        }
+        prCommitsLoading.insert(id)
+        Task {
+            defer { prCommitsLoading.remove(id) }
+            do {
+                prCommits[id] = try await reads.prCommits(url: target.pr.url)
+                prCommitErrors[id] = nil
+            } catch {
+                prCommitErrors[id] = (error as? GitHubError)?.message ?? error.localizedDescription
+            }
+        }
+    }
+
     private(set) var snapshots: [String: Snapshot] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var loading: Set<String> = []
@@ -274,6 +296,7 @@ extension AppModel {
         review.inFlight.insert(id)
         review.setLoading(true, id)
         if let target = review.prTarget(id) {
+            review.loadPrCommits(id, reads: core.github)
             // The PR's inline threads, drawn under their lines, are the GitHub view's
             // conversation — the same cache, refreshed with the diff.
             github.loadDetail(cwd: target.cwd, pr: target.pr)

@@ -31,7 +31,9 @@ import Testing
             Self.seen.append((url.path,
                               Dictionary(items.map { ($0.name, $0.value ?? "") }) { a, _ in a },
                               body))
-            let reply = url.path == "/api/pr/diff"
+            let reply = url.path == "/api/pr/commits"
+                ? #"[{"oid":"1234567890abcdef","messageHeadline":"First change","author":"Ada"}]"#
+                : url.path == "/api/pr/diff"
                 ? #"{"git":true,"files":[]}"# : #"{"ok":true}"#
             client?.urlProtocol(self, didReceive: HTTPURLResponse(
                 url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
@@ -69,6 +71,20 @@ import Testing
         }
         #expect(calls[1].body["body"] as? String == "hi")
         #expect(calls[2].body["replyTo"] as? Int == 9)
+    }
+
+    @Test func commitsNeedOnlyThePrUrl() async throws {
+        let url = "https://ghe.example.com/acme/widgets/pull/42"
+        let calls = try await recording { reads in
+            let commits = try await reads.prCommits(url: url)
+            #expect(commits.count == 1)
+            #expect(commits.first?.abbreviatedOid == "1234567")
+            #expect(commits.first?.messageHeadline == "First change")
+            #expect(commits.first?.author == "Ada")
+        }
+        #expect(calls.count == 1)
+        #expect(calls.first?.path == "/api/pr/commits")
+        #expect(calls.first?.query == ["url": url])
     }
 
     @Test func aListedPrStillNamesItsCheckoutAndNumber() async throws {

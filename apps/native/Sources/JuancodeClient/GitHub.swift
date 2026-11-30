@@ -261,6 +261,10 @@ public struct GitHubReads: Sendable {
                       "Could not read the diff for PR #\(number)")
     }
 
+    public func prCommits(url: String) async throws -> [PrCommit] {
+        try await ask("/api/pr/commits", [("url", url)], "Could not load PR commits")
+    }
+
     /// Full source at the PR head, fetched from GitHub rather than the checkout.
     public func prFile(cwd: String, number: Int, file: DiffFile) async throws -> String {
         struct Body: Decodable { let text: String; let diff: String }

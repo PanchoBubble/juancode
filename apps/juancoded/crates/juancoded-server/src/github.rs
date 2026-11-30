@@ -44,6 +44,7 @@ pub fn routes() -> Router<CoreHandles> {
         .route("/api/pr/for-branch", get(pr_for_branch))
         .route("/api/pr", get(pr_by_url))
         .route("/api/pr/diff", get(pr_diff))
+        .route("/api/pr/commits", get(pr_commits))
         .route("/api/pr/file", get(pr_file))
         .route("/api/pr/create", post(create_pr))
         .route("/api/pr/comment", post(comment))
@@ -423,6 +424,16 @@ async fn pr_by_url(Query(params): Query<PrParams>, State(_): State<CoreHandles>)
     };
     match gh::pr_by_url(&reference).await {
         Ok(pr) => Json(pr).into_response(),
+        Err(e) => gh_write_failed(e),
+    }
+}
+
+async fn pr_commits(Query(params): Query<PrParams>, State(_): State<CoreHandles>) -> Response {
+    let Some(reference) = params.url.as_deref().and_then(gh::PrUrl::parse) else {
+        return bad_request("url must be a GitHub pull request url");
+    };
+    match gh::pr_commits_url(&reference).await {
+        Ok(commits) => Json(commits).into_response(),
         Err(e) => gh_write_failed(e),
     }
 }

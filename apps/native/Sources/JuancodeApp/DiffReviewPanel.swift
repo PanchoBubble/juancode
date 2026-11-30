@@ -25,6 +25,7 @@ struct DiffReviewPanel: View {
     let sessionId: String
 
     private enum Focus { case diff, tree }
+    private let prCommitsPath = "\u{0}pr-commits"
 
     /// A cursor stop in the diff: a row (code line, hunk header or note) or a comment
     /// — plus the open comment editor, which is in the list (not drawn beside it) so
@@ -180,11 +181,11 @@ struct DiffReviewPanel: View {
     private func thread(_ id: String) -> PrReviewThread? { prThreads.first { $0.id == id } }
     private var treeRows: [ReviewTreeRow] { reviewTreeRows(files, collapsed: collapsedDirs) }
     private var treeRowIDs: [String] {
-        (prTarget == nil ? [] : [prGlobalCommentsPath]) + treeRows.map(\.id)
+        (prTarget == nil ? [] : [prGlobalCommentsPath, prCommitsPath]) + treeRows.map(\.id)
     }
     private var realFileOrder: [String] { reviewFileOrder(files) }
     private var fileOrder: [String] {
-        reviewSelectionOrder(realFileOrder, includePrComments: prTarget != nil)
+        prTarget == nil ? realFileOrder : [prGlobalCommentsPath, prCommitsPath] + realFileOrder
     }
     private var isVisual: Bool { anchor != nil }
     private var isMarkdown: Bool {
@@ -262,6 +263,14 @@ struct DiffReviewPanel: View {
         .onAppear {
             if snapshot == nil { model.loadDiffReview(sessionId) }
             syncSelection()
+        }
+        .task(id: sessionId) {
+            guard prTarget != nil else { return }
+            // URL-only reviews have no checkout watcher; refresh while the review is visible.
+            while !Task.isCancelled {
+                review.loadPrCommits(sessionId, reads: model.core.github)
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
         }
         .onDisappear { saveDraft(); saveGeneralDraft() }
         .onChange(of: snapshot) { _, _ in syncSelection() }
@@ -524,6 +533,7 @@ struct DiffReviewPanel: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if prTarget != nil {
                         globalCommentsTreeRow.id(prGlobalCommentsPath)
+                        commitsTreeRow.id(prCommitsPath)
                     }
                     ForEach(treeRows) { row in
                         treeRow(row).id(row.id)
@@ -539,6 +549,32 @@ struct DiffReviewPanel: View {
         .overlay(alignment: .top) {
             if focus == .tree { Rectangle().fill(Color.accentColor).frame(height: 2) }
         }
+    }
+
+    private var commitsTreeRow: some View {
+        let isCursor = focus == .tree && treeCursor == prCommitsPath
+        return HStack(spacing: 5) {
+            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                .font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 10)
+            Text("Commits").font(.system(size: 11.5))
+            Spacer(minLength: 4)
+            if review.prCommitsLoading.contains(sessionId) {
+                ProgressView().controlSize(.mini)
+            } else if let commits = review.prCommits[sessionId] {
+                Text("\(commits.count)").font(.system(size: 9.5)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(selectedPath == prCommitsPath ? Color.appSelection : Color.clear)
+        .overlay(alignment: .leading) {
+            if isCursor { Rectangle().fill(Color.accentColor).frame(width: 2) }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            openFile(prCommitsPath)
+            keyToken &+= 1
+        }
+        .clickCursor()
     }
 
     private var globalCommentsTreeRow: some View {
@@ -692,7 +728,13 @@ struct DiffReviewPanel: View {
 
     @ViewBuilder
     private var filePane: some View {
-        if isShowingGlobalComments {
+        if prTarget != nil, selectedPath == prCommitsPath {
+            PrReviewCommitsView(commits: review.prCommits[sessionId],
+                                loading: review.prCommitsLoading.contains(sessionId),
+                                error: review.prCommitErrors[sessionId]) {
+                review.loadPrCommits(sessionId, reads: model.core.github)
+            }
+        } else if isShowingGlobalComments {
             globalCommentsPane
         } else {
             VStack(spacing: 0) {
@@ -1217,6 +1259,11 @@ struct DiffReviewPanel: View {
     }
 
     private func openFile(_ path: String) {
+        if path == prCommitsPath {
+            rendered = nil
+            pendingJump = nil
+            reply = nil
+        }
         if path != selectedPath {
             selectedPath = path
             cursorColumn = 0
@@ -1342,6 +1389,15 @@ struct DiffReviewPanel: View {
     }
 
     private func diffCommand(_ command: ReviewKeyCommand) {
+        if selectedPath == prCommitsPath {
+            switch command {
+            case .nextFile(let n): stepFile(n)
+            case .prevFile(let n): stepFile(-n)
+            case .close: model.closeDiffReview()
+            default: break
+            }
+            return
+        }
         if isShowingGlobalComments {
             switch command {
             case .nextFile(let n): stepFile(n)
@@ -1445,13 +1501,17 @@ struct DiffReviewPanel: View {
         case .top: treeCursor = ids[0]
         case .bottom: treeCursor = ids[ids.count - 1]
         case .activate, .comment:
-            if id == prGlobalCommentsPath {
+            if id == prCommitsPath {
+                openFile(prCommitsPath)
+            } else if id == prGlobalCommentsPath {
                 openGlobalComments()
             } else if let row {
                 if row.isDirectory { toggleDir(row.id) } else if let p = row.file?.path { openFile(p) }
             }
         case .right:
-            if id == prGlobalCommentsPath {
+            if id == prCommitsPath {
+                openFile(prCommitsPath)
+            } else if id == prGlobalCommentsPath {
                 selectedPath = prGlobalCommentsPath
             } else if let row {
                 if row.isDirectory {

@@ -1737,6 +1737,83 @@ pub async fn pr_by_url(reference: &PrUrl) -> Result<PullRequest, GhError> {
     Ok(pr)
 }
 
+/// The PR's actual commits, oldest first in GitHub's history order.
+pub async fn pr_commits_url(reference: &PrUrl) -> Result<Vec<crate::gh_convo::PrCommit>, GhError> {
+    // REST's PR commits endpoint stops at 250, even when paginated.
+    let query = "query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(first: 100, after: $endCursor) { nodes { commit { oid messageHeadline author { name } } } pageInfo { hasNextPage endCursor } } } } }";
+    let out = capture_full(
+        &PrUrl::scratch_cwd(),
+        &[
+            "api",
+            "graphql",
+            "--hostname",
+            &reference.host,
+            "--paginate",
+            "--slurp",
+            "-f",
+            &format!("query={query}"),
+            "-f",
+            &format!("owner={}", reference.owner),
+            "-f",
+            &format!("name={}", reference.repo),
+            "-F",
+            &format!("number={}", reference.number),
+        ],
+    )
+    .await;
+    if !out.ok {
+        return Err(GhError(gh_error_reason(&out)));
+    }
+    #[derive(Deserialize)]
+    struct Author {
+        name: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Commit {
+        oid: String,
+        #[serde(rename = "messageHeadline")]
+        subject: String,
+        author: Option<Author>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        commit: Commit,
+    }
+    let invalid = || GhError("Could not parse PR commits".into());
+    let pages: Vec<serde_json::Value> = serde_json::from_str(&out.stdout).map_err(|_| invalid())?;
+    if pages.is_empty() {
+        return Err(invalid());
+    }
+    let mut commits = Vec::new();
+    for page in pages {
+        if page
+            .get("errors")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            return Err(invalid());
+        }
+        let nodes = page
+            .pointer("/data/repository/pullRequest/commits/nodes")
+            .ok_or_else(invalid)?;
+        let entries: Vec<Entry> = serde_json::from_value(nodes.clone()).map_err(|_| invalid())?;
+        commits.extend(entries.into_iter().map(|entry| {
+            crate::gh_convo::PrCommit {
+                abbreviated_oid: entry.commit.oid.chars().take(7).collect(),
+                oid: entry.commit.oid,
+                message_headline: entry.commit.subject,
+                committed_date: None,
+                author: entry
+                    .commit
+                    .author
+                    .and_then(|author| author.name)
+                    .unwrap_or_else(|| "Unknown author".into()),
+            }
+        }));
+    }
+    Ok(commits)
+}
+
 /// Per-PR-diff cap, the same 300 the working tree uses.
 const MAX_PR_FILES: usize = 300;
 

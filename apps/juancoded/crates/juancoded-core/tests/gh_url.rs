@@ -21,11 +21,19 @@ printf '%s ' "$@" | tr '\n' ' ' >> '{log}'
 printf '\n' >> '{log}'
 case "$1 $2" in
   "pr view") printf '{{"number":42,"title":"t","url":"https://ghe.example.com/acme/widgets/pull/42","headRefName":"b"}}' ;;
+  "api graphql")
+    case "$*" in
+      *--paginate*)
+        if [ -f '{fixture}.fail' ]; then printf 'commits denied' >&2; exit 1; fi
+        cat '{fixture}'
+        exit 0 ;;
+    esac ;;
   "pr diff") printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+y\n' ;;
 esac
 exit 0
 "#,
-        log = log.display()
+        log = log.display(),
+        fixture = dir.join("commits.json").display()
     );
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -88,6 +96,53 @@ async fn url_addressed_pr_runs_gh_with_an_explicit_repo_outside_any_checkout() {
     assert!(argv(6).starts_with("api graphql --hostname ghe.example.com "));
     assert!(argv(6).contains("name=widgets"));
     assert!(argv(7).starts_with("pr checks 42 --repo ghe.example.com/acme/widgets"));
+
+    // Four pages exercise history beyond REST's 250-commit cap. Commit author
+    // names must survive even when there is no linked GitHub user.
+    let entries: Vec<_> = (0..302).map(|i| serde_json::json!({
+        "commit": {"oid": format!("{i:040x}"), "messageHeadline": format!("subject {i}"), "author": {"name": "Ada"}}
+    })).collect();
+    let page = |nodes: &[serde_json::Value]| {
+        serde_json::json!({
+            "data": {"repository": {"pullRequest": {"commits": {"nodes": nodes}}}}
+        })
+    };
+    let fixture = dir.join("commits.json");
+    std::fs::write(
+        &fixture,
+        serde_json::to_vec(&vec![
+            page(&entries[..100]),
+            page(&entries[100..200]),
+            page(&entries[200..300]),
+            page(&entries[300..]),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let commits = gh::pr_commits_url(&reference).await.unwrap();
+    assert_eq!(commits.len(), 302);
+    for (i, commit) in commits.iter().enumerate() {
+        assert_eq!(commit.oid, format!("{i:040x}"));
+        assert_eq!(commit.message_headline, format!("subject {i}"));
+        assert_eq!(commit.author, "Ada");
+    }
+    let log = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+    let (cwd, args) = log.lines().last().unwrap().split_once('|').unwrap();
+    assert_eq!(Path::new(cwd), scratch);
+    assert!(args.starts_with("api graphql --hostname ghe.example.com --paginate --slurp "));
+    assert!(args.contains("$endCursor: String"));
+    assert!(args.contains("commits(first: 100, after: $endCursor)"));
+    assert!(args.contains("pageInfo { hasNextPage endCursor }"));
+    assert!(args.contains("-f owner=acme -f name=widgets -F number=42"));
+
+    std::fs::write(&fixture, serde_json::to_vec(&vec![page(&[])]).unwrap()).unwrap();
+    assert!(gh::pr_commits_url(&reference).await.unwrap().is_empty());
+    std::fs::write(&fixture, "not JSON").unwrap();
+    assert!(gh::pr_commits_url(&reference).await.is_err());
+    std::fs::write(dir.join("commits.json.fail"), "").unwrap();
+    let error = gh::pr_commits_url(&reference).await.unwrap_err();
+    assert!(error.to_string().contains("commits denied"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
