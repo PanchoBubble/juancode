@@ -708,14 +708,14 @@ struct DiffReviewPanel: View {
             ReviewDraftEditor(
                 text: Binding(get: { generalDraft?.text ?? "" }, set: { generalDraft?.text = $0 }),
                 focusToken: generalDraft?.serial ?? 0,
-                onSubmit: saveGeneralDraft,
+                onSubmit: { saveGeneralDraft(explicitlySubmitted: true) },
                 onSend: sendReview,
                 onCancel: { generalDraft = nil })
                 .frame(height: 64)
                 .background(Color.appSurface)
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.accentColor.opacity(0.6)))
             HStack(spacing: 8) {
-                Button("Comment") { saveGeneralDraft() }
+                Button("Comment") { saveGeneralDraft(explicitlySubmitted: true) }
                     .controlSize(.small)
                     .disabled((generalDraft?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .clickCursor()
@@ -1110,7 +1110,7 @@ struct DiffReviewPanel: View {
             ReviewDraftEditor(
                 text: Binding(get: { draft?.text ?? "" }, set: { draft?.text = $0 }),
                 focusToken: d.serial,
-                onSubmit: saveDraft,
+                onSubmit: { saveDraft(explicitlySubmitted: true) },
                 onSend: sendReview,
                 onCancel: cancelDraft)
                 .frame(height: 64)
@@ -1118,7 +1118,7 @@ struct DiffReviewPanel: View {
                 .overlay(RoundedRectangle(cornerRadius: 4)
                     .stroke((d.toGitHub ? Color.purple : Color.accentColor).opacity(0.6)))
             HStack(spacing: 8) {
-                Button("Comment") { saveDraft() }
+                Button("Comment") { saveDraft(explicitlySubmitted: true) }
                     .controlSize(.small)
                     .disabled((draft?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .clickCursor()
@@ -1903,15 +1903,15 @@ struct DiffReviewPanel: View {
         parser.reset()
     }
 
-    private func saveGeneralDraft() {
+    private func saveGeneralDraft(explicitlySubmitted: Bool = false) {
         guard let d = generalDraft else { return }
         generalDraft = nil
         let text = d.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
         if let id = d.editId {
-            review.edit(id, text: text, in: sessionId)
+            review.edit(id, text: text, in: sessionId, explicitlySubmitted: explicitlySubmitted)
             return
         }
+        guard !text.isEmpty else { return }
         review.add(.general(text), to: sessionId)
         let n = allComments.count
         review.say("\(n) comment\(n == 1 ? "" : "s") staged — s sends", in: sessionId)
@@ -1927,15 +1927,16 @@ struct DiffReviewPanel: View {
         parser.reset()
     }
 
-    private func saveDraft() {
+    private func saveDraft(explicitlySubmitted: Bool = false) {
         guard let d = draft else { return }
         let text = d.text.trimmingCharacters(in: .whitespacesAndNewlines)
         defer { draft = nil; anchor = nil }
-        guard !text.isEmpty else { return }
         if let id = d.editId {
-            review.edit(id, text: text, in: sessionId)
+            review.edit(id, text: text, in: sessionId, explicitlySubmitted: explicitlySubmitted)
+            if explicitlySubmitted && text.isEmpty { cursor = .row(d.to) }
             return
         }
+        guard !text.isEmpty else { return }
         guard let rf = rendered, let path = selectedPath,
               var c = makeReviewComment(path: path, rows: rf.rows, from: d.from, to: d.to, text: text)
         else { return }
@@ -1953,8 +1954,8 @@ struct DiffReviewPanel: View {
     /// s, ␣w or the Send button: a comment still being typed is saved first, so ⌘⏎
     /// from the editor sends it along with the rest.
     private func sendReview() {
-        if draft != nil { saveDraft() }
-        if generalDraft != nil { saveGeneralDraft() }
+        if draft != nil { saveDraft(explicitlySubmitted: true) }
+        if generalDraft != nil { saveGeneralDraft(explicitlySubmitted: true) }
         model.sendDiffReview(sessionId)
         keyToken &+= 1
     }

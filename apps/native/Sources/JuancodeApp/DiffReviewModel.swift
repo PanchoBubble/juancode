@@ -72,11 +72,12 @@ final class DiffReviewModel {
     private var prTargets: [String: PrTarget] = [:] { didSet { persistDrafts() } }
     /// Explicit recipients are per PR and survive closing the panel with its notes.
     private(set) var agentSessionIds: [String: String] = [:] { didSet { persistDrafts() } }
-    private let draftStore = ReviewDraftStore()
+    private let draftStore: ReviewDraftStore
     private var canPersistDrafts = true
     private(set) var persistenceError: String?
 
-    init() {
+    init(draftStore: ReviewDraftStore = ReviewDraftStore()) {
+        self.draftStore = draftStore
         do {
             let saved = try draftStore.load()
             comments = saved.mapValues(\.comments)
@@ -136,7 +137,13 @@ final class DiffReviewModel {
         comments[id, default: []].append(comment)
     }
 
-    func edit(_ commentId: String, text: String, in id: String) {
+    func edit(_ commentId: String, text: String, in id: String, explicitlySubmitted: Bool = false) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            // Only an explicit submission may delete saved work; autosave preserves it.
+            if explicitlySubmitted { delete(commentId, in: id) }
+            return
+        }
         guard let i = comments[id]?.firstIndex(where: { $0.id == commentId }) else { return }
         comments[id]?[i].text = text
     }
