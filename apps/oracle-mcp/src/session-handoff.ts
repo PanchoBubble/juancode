@@ -229,29 +229,32 @@ export async function handoffReady(
     signal();
     return "signalled";
   }
-  const running = inFlight.get(source.id);
-  if (running) return running;
+  if (inFlight.has(source.id)) return "signalled";
   if (source.status !== "running") {
     throw new HandoffRefused(`"${source.title}" is not running; it was already handed off.`);
   }
-  const attempt = (async () => {
-    const messages = await deps.messages(source.id);
+  const read = deps.messages(source.id).then((messages) => {
     // Only a note written after the request counts; an older one is a past handoff.
-    let i = messages.length;
-    while (--i >= 0) {
-      const m = messages[i]!;
-      if (m.role === "user" && m.text.includes(HANDOFF_BEGIN)) break;
-    }
-    const note = i >= 0 ? latestNote(messages.slice(i + 1)) : null;
-    if (!note) {
+    const request = messages.findLast((m) => m.role === "user" && m.text.includes(HANDOFF_BEGIN));
+    if (!request) {
       throw new HandoffRefused(
         `No handoff note between ${HANDOFF_BEGIN} and ${HANDOFF_END} after the request; nothing was handed off.`,
       );
     }
-    return completeHandoff(source, note, deps);
-  })().finally(() => inFlight.delete(source.id));
+    const note = latestNote(messages.filter((m) => m.seq > request.seq));
+    return { baseline: request.seq, note };
+  });
+  const attempt = read
+    .then(async ({ baseline, note }) =>
+      completeHandoff(source, note ?? (await waitForNote(source, deps, {}, baseline)), deps),
+    )
+    .finally(() => inFlight.delete(source.id));
   inFlight.set(source.id, attempt);
-  return attempt;
+  // The callback can be a tool call that must return before the agent can publish the note.
+  void attempt.catch((error: unknown) => {
+    console.warn(`Late context handoff stopped for ${source.id}: ${errorText(error)}`);
+  });
+  return (await read).note ? attempt : "signalled";
 }
 
 /** Spawn the successor, record the handoff, sleep the old session. */
@@ -321,10 +324,6 @@ async function requestNote(
   opts: HandoffOptions,
 ): Promise<string> {
   const name = `"${source.title}"`;
-  const now = deps.now ?? Date.now;
-  const recheckMs = deps.recheckMs ?? 2_000;
-  const deadline = now() + (opts.timeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS);
-
   // Everything the transcript already holds is from before the request; only what
   // comes after it can be the reply.
   const before = await deps.messages(source.id).catch((e: unknown) => {
@@ -333,6 +332,21 @@ async function requestNote(
     );
   });
   const baseline = before.reduce((max, m) => Math.max(max, m.seq), -1);
+  return waitForNote(source, deps, opts, baseline, handoffRequestPrompt(source.id));
+}
+
+/** Without a prompt to queue, the agent has already signalled for a previous request. */
+async function waitForNote(
+  source: HandoffSource,
+  deps: HandoffDeps,
+  opts: HandoffOptions,
+  baseline: number,
+  prompt?: string,
+): Promise<string> {
+  const name = `"${source.title}"`;
+  const now = deps.now ?? Date.now;
+  const recheckMs = deps.recheckMs ?? 2_000;
+  const deadline = now() + (opts.timeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS);
 
   let wake: (() => void) | null = null;
   const unsubscribe = deps.subscribe((ev) => {
@@ -340,14 +354,14 @@ async function requestNote(
   });
   const onAbort = () => wake?.();
   opts.signal?.addEventListener("abort", onAbort);
-  let ready = false;
+  let ready = prompt === undefined;
   readySignals.set(source.id, () => {
     ready = true;
     wake?.();
   });
 
   try {
-    await deps.queue(source.id, handoffRequestPrompt(source.id));
+    if (prompt !== undefined) await deps.queue(source.id, prompt);
     let missing = 0;
     for (;;) {
       const state = deps.activity(source.id);
@@ -363,10 +377,10 @@ async function requestNote(
         );
         const note = latestNote(after);
         if (note) return note;
-        // Refuse only once the agent said its note is written: an idle reading alone
-        // misfired on sessions whose note was still coming. Without the signal (an agent
-        // that cannot reach localhost) the wait runs to the timeout instead.
-        if (ready && ++missing >= MISSING_NOTE_READINGS) {
+        // Codex can send the callback as a tool call before publishing its final reply.
+        // Count only consecutive settled reads after the signal, since the transcript can lag.
+        missing = state === "idle" && ready ? missing + 1 : 0;
+        if (missing >= MISSING_NOTE_READINGS) {
           throw new HandoffRefused(
             `${name} answered without a handoff note between ${HANDOFF_BEGIN} and ${HANDOFF_END}; nothing was handed off.`,
           );

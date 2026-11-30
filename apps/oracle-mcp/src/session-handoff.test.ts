@@ -44,6 +44,8 @@ function world(opts: {
   transcriptModel?: string | null;
   /** The agent runs the ready curl after replying, as the request asks. */
   signalsReady?: boolean;
+  /** Codex runs the callback as a tool call before emitting its final reply. */
+  signalsBeforeReply?: boolean;
   /** The reply only lands after this many ms (a turn that outlasts the wait). */
   replyAfterMs?: number;
 }) {
@@ -84,6 +86,7 @@ function world(opts: {
       setTimeout(() => {
         messages.push({ seq: messages.length + 1, role: "user", text });
         settle("busy");
+        if (opts.signalsBeforeReply) void handoffReady(SOURCE.id, deps).catch(() => {});
         setTimeout(() => {
           if (opts.reply !== null) {
             messages.push({
@@ -259,6 +262,32 @@ describe("handOffSession", () => {
     expect(w.slept).toEqual(["old-session"]);
   });
 
+  it("waits for Codex to publish its final note after an early ready signal", async () => {
+    const w = world({
+      source: { ...SOURCE, provider: "codex" },
+      transcriptModel: "gpt-6.2-sol",
+      signalsBeforeReply: true,
+      replyAfterMs: 40,
+    });
+    const outcome = await handOffSession("old", w.deps, { timeoutMs: 1_000 });
+    expect(outcome.successorId).toBe("new-session");
+    expect(w.creates).toHaveLength(1);
+    expect(w.creates[0]).toMatchObject({ provider: "codex", model: "gpt-6.2-sol" });
+    expect(w.creates[0]!.initialInput).toContain(NOTE);
+    expect(w.slept).toEqual(["old-session"]);
+  });
+
+  it("waits for the note when ready arrives after the original request times out", async () => {
+    const w = world({ replyAfterMs: 80 });
+    await expect(handOffSession("old", w.deps, { timeoutMs: 20 })).rejects.toThrow(/Timed out/);
+    expect(w.creates).toEqual([]);
+    expect(await handoffReady("old", w.deps)).toBe("signalled");
+    const outcome = await handOffSession("old", w.deps);
+    expect(outcome).toMatchObject({ successorId: "new-session", note: NOTE });
+    expect(w.queued).toHaveLength(1);
+    expect(w.creates).toHaveLength(1);
+  });
+
   it("a late ready signal completes a handoff whose wait already gave up", async () => {
     const w = world({ replyAfterMs: 40 });
     await expect(handOffSession("old", w.deps, { timeoutMs: 20 })).rejects.toThrow(/Timed out/);
@@ -275,7 +304,8 @@ describe("handOffSession", () => {
     const w = world({ reply: "no note here", replyAfterMs: 40 });
     await expect(handOffSession("old", w.deps, { timeoutMs: 20 })).rejects.toThrow(/Timed out/);
     await new Promise((r) => setTimeout(r, 60));
-    await expect(handoffReady("old", w.deps)).rejects.toThrow(/No handoff note/);
+    expect(await handoffReady("old", w.deps)).toBe("signalled");
+    await expect(handOffSession("old", w.deps)).rejects.toThrow(/without a handoff note/);
     expect(w.creates).toEqual([]);
   });
 
