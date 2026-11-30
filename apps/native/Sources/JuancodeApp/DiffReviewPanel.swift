@@ -535,6 +535,9 @@ struct DiffReviewPanel: View {
                         globalCommentsTreeRow.id(prGlobalCommentsPath)
                         commitsTreeRow.id(prCommitsPath)
                     }
+                    if let prTarget {
+                        ReviewRiskSection(prURL: prTarget.pr.url, files: files, openFile: openFile)
+                    }
                     ForEach(treeRows) { row in
                         treeRow(row).id(row.id)
                     }
