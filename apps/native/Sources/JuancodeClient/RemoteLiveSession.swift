@@ -119,8 +119,13 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         guard !text.isEmpty else { return }
         // Typing at the Mac while the phone drives the grid: take it back first, so the
         // keystroke lands in a TUI laid out for this pane (juancode-3aq8.26).
-        let reclaim: (cols: Int, rows: Int)? = lock.withLock { deniedGrid ? requested : nil }
-        if let g = reclaim { _ = transport.sendResize(sessionId: id, cols: g.cols, rows: g.rows) }
+        let (foreign, grid) = lock.withLock { (deniedGrid, requested) }
+        if foreign {
+            // Renderers also write cursor reports during a redraw. macOS F3 can use the same
+            // sequence as a report from row 1, columns 2–8, so keep forwarding that key range.
+            if text.wholeMatch(of: /\x1b\[(?:\?[0-9]+;[0-9]+(?:;[0-9]+)?|(?:[2-9]|[0-9]{2,});[0-9]+|1;(?:[019]|[0-9]{2,}))R/) != nil { return }
+            if let grid { _ = transport.sendResize(sessionId: id, cols: grid.cols, rows: grid.rows) }
+        }
         transport.sendInput(sessionId: id, text: text)
     }
 

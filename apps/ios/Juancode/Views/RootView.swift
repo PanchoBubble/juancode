@@ -172,6 +172,7 @@ struct RootView: View {
     private func open(_ id: String) {
         withAnimation(.spring(duration: 0.3)) { popover = nil }
         panel = nil
+        if selected == id { core.take(id) }
         selected = id
     }
 

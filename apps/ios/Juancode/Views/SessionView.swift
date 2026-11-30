@@ -235,7 +235,8 @@ private struct TerminalPane: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(core: core, sessionId: sessionId) }
 
     func makeUIView(context: Context) -> TerminalHost {
-        let view = TerminalView(frame: .zero)
+        let view = SessionTerminalView(frame: .zero)
+        view.onReply = { [weak core, sessionId] data in core?.terminalReply(sessionId, data) }
         view.terminalDelegate = context.coordinator
         view.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         view.keyboardDismissMode = .onDrag
@@ -293,9 +294,11 @@ private struct TerminalPane: UIViewRepresentable {
         /// the phone's size; SwiftTerm only reports a size that changed, so send it explicitly).
         func follow(_ grid: (cols: Int, rows: Int)?) {
             guard let host else { return }
+            guard host.follow?.cols != grid?.cols || host.follow?.rows != grid?.rows else { return }
             let wasFollowing = host.follow != nil
             host.follow = grid
             host.layoutIfNeeded()
+            host.term.layoutIfNeeded()
             if grid == nil, wasFollowing, attached {
                 let t = host.term.terminalDimensions
                 core.resize(sessionId, cols: t.cols, rows: t.rows)
@@ -304,11 +307,16 @@ private struct TerminalPane: UIViewRepresentable {
 
         /// The first real size attaches; later ones resize, unless they are the owner's grid we follow.
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            guard newCols > 0, newRows > 0 else { return }
+            guard let host else { return }
+            let current = source.terminalDimensions
+            guard TerminalSizing.accepts(cols: newCols, rows: newRows,
+                                         currentCols: current.cols, currentRows: current.rows,
+                                         hasLayout: host.bounds.width > 0 && host.bounds.height > 0,
+                                         following: host.follow != nil) else { return }
             if !attached {
                 attached = true
                 core.attach(sessionId, cols: newCols, rows: newRows)
-            } else if host?.follow == nil {
+            } else {
                 core.resize(sessionId, cols: newCols, rows: newRows)
             }
         }
@@ -329,6 +337,16 @@ private struct TerminalPane: UIViewRepresentable {
         }
         func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
         func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+    }
+}
+
+/// SwiftTerm sends replies from its emulator separately from keyboard and mouse input.
+private final class SessionTerminalView: TerminalView {
+    var onReply: ((String) -> Void)?
+
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        let reply = String(decoding: data, as: UTF8.self)
+        DispatchQueue.main.async { [weak self] in self?.onReply?(reply) }
     }
 }
 
@@ -353,7 +371,7 @@ final class TerminalHost: UIScrollView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? { follow == nil ? nil : term }
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { term }
 
     override func layoutSubviews() {
         super.layoutSubviews()

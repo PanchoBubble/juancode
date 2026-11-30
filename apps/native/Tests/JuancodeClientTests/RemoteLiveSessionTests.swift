@@ -190,6 +190,25 @@ final class RemoteLiveSessionTests: XCTestCase {
         XCTAssertEqual(seen.all, ["c2", "nil"])
     }
 
+    func testCursorReportDoesNotClaimAnotherClientsGrid() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        _ = session.resizeLocal(cols: 100, rows: 30)
+        let report = "\u{1b}[32;6R"
+        session.write(report)
+        XCTAssertEqual(transport.inputs, [report])
+
+        session.apply(gridOwner: "phone", cols: 60, rows: 43)
+        session.write(report)
+        XCTAssertEqual(transport.inputs, [report])
+        XCTAssertEqual(transport.resizes.count, 1)
+
+        let shiftF3 = "\u{1b}[1;2R"
+        session.write(shiftF3)
+        XCTAssertEqual(transport.inputs, [report, shiftF3])
+        XCTAssertEqual(transport.resizes.count, 2)
+    }
+
     // MARK: - Degraded members
 
     /// `submit` is the shape of the core's paste engine without its substance: a

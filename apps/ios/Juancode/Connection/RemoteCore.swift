@@ -112,7 +112,10 @@ final class RemoteCore {
     }
     /// Take the grid at the phone's own size. A core without `take` denies it silently and keeps
     /// broadcasting the Mac's grid, so after a beat fall back to following (zoom to fit) that.
-    private func take(_ id: String) {
+    func take(_ id: String) {
+        guard attachedTo?.id == id else { return }
+        // Stop following the Mac before measuring the phone's grid for the takeover.
+        onGrid?(id, nil)
         guard let a = attachedTo, a.id == id else { return }
         send(["type": "resize", "sessionId": id, "cols": a.cols, "rows": a.rows, "take": true])
         Task { @MainActor in
@@ -130,6 +133,11 @@ final class RemoteCore {
     }
     func input(_ id: String, _ text: String) {
         drive(id)
+        send(["type": "input", "sessionId": id, "data": text])
+    }
+    /// The grid owner answers terminal queries at its own geometry.
+    func terminalReply(_ id: String, _ text: String) {
+        guard attachedTo?.id == id, foreignGrid[id] == nil else { return }
         send(["type": "input", "sessionId": id, "data": text])
     }
     /// Named keys (Escape, Up, C-c, …), resolved by the core — see `named_key.rs`.
@@ -179,7 +187,7 @@ final class RemoteCore {
         send(["type": "subscribeHandoffs"])
         // A new connection is a new client id; the core re-sends `gridChange` for every owned grid.
         foreignGrid = [:]
-        if let a = attachedTo { onGrid?(a.id, nil); attach(a.id, cols: a.cols, rows: a.rows) }
+        if let a = attachedTo { attach(a.id, cols: a.cols, rows: a.rows) }
     }
 
     private func handle(type: String, data: Data) {
@@ -218,7 +226,7 @@ final class RemoteCore {
             guard let id = f.sessionId, let cols = f.cols, let rows = f.rows else { break }
             let foreign = f.owner != nil && f.owner != wire?.clientId
             foreignGrid[id] = foreign ? (cols, rows) : nil
-            onGrid?(id, foreignGrid[id])
+            if attachedTo?.id == id { onGrid?(id, foreignGrid[id]) }
         case "exit":
             if let id = f.sessionId, let i = sessions.firstIndex(where: { $0.id == id }) {
                 sessions[i].status = .exited

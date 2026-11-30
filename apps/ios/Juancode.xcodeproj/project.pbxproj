@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0D144AB8E769797AD542A51C /* TerminalSizing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6F0F50B2E418F60956ACC8 /* TerminalSizing.swift */; };
 		0F24BB5868DC780FCAC47BFC /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32FA03DECE35E3D7BBD33BFA /* Pairing.swift */; };
 		26833A71D5EC5F60FB9563E7 /* AlertsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7452AB1B81535AA5140E78C /* AlertsClient.swift */; };
 		30D13F1287AC392E77DB6C58 /* Projects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DC91491B0031E2A97D759E2 /* Projects.swift */; };
@@ -32,6 +33,7 @@
 		32FA03DECE35E3D7BBD33BFA /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
 		4125BC3339EDF426B3F83D27 /* JuancodeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JuancodeApp.swift; sourceTree = "<group>"; };
 		5C250597C60ECD2B6EBFDF03 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		5D6F0F50B2E418F60956ACC8 /* TerminalSizing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSizing.swift; sourceTree = "<group>"; };
 		5DC91491B0031E2A97D759E2 /* Projects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Projects.swift; sourceTree = "<group>"; };
 		6CBDC4681FB85249DC2F9D9A /* RemoteCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteCore.swift; sourceTree = "<group>"; };
 		6E4DF04A2793D0710AA46497 /* SidecarClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidecarClient.swift; sourceTree = "<group>"; };
@@ -123,6 +125,7 @@
 				32FA03DECE35E3D7BBD33BFA /* Pairing.swift */,
 				6CBDC4681FB85249DC2F9D9A /* RemoteCore.swift */,
 				6E4DF04A2793D0710AA46497 /* SidecarClient.swift */,
+				5D6F0F50B2E418F60956ACC8 /* TerminalSizing.swift */,
 			);
 			path = Connection;
 			sourceTree = "<group>";
@@ -228,6 +231,7 @@
 				AC585999725BA38C3AAF1FF2 /* SessionRow.swift in Sources */,
 				7C80144A7AC6FDA659F6AB68 /* SessionView.swift in Sources */,
 				7F7F795BAB2EA5724501C99D /* SidecarClient.swift in Sources */,
+				0D144AB8E769797AD542A51C /* TerminalSizing.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

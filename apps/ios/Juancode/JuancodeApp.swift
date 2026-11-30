@@ -23,6 +23,7 @@ struct JuancodeApp: App {
         if let pairing = Pairing(url: url) {
             pair(pairing)
         } else if url.scheme == "juancode", url.host() == "session", let id = url.pathComponents.dropFirst().first {
+            if selected == id { core?.take(id) }
             selected = id
         }
     }
