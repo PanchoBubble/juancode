@@ -49,6 +49,7 @@ struct ReviewRiskSection: View {
     }
     private var result: ReviewRiskResult? { key.flatMap { state.results[$0] } }
     private var running: Bool { key.map { state.running.contains($0) } ?? false }
+    private var hasScorablePatches: Bool { files.contains { ReviewRisk.unavailable($0) == nil } }
     private var rankedPaths: [String] {
         let assessed = result?.scores.map(\.path) ?? []
         let seen = Set(assessed)
@@ -61,7 +62,6 @@ struct ReviewRiskSection: View {
                 HStack {
                     Label("Files by risk", systemImage: "exclamationmark.shield")
                     Spacer()
-                    if running { ProgressView().controlSize(.mini) }
                     Image(systemName: configuring ? "chevron.up" : "chevron.down")
                 }
             }
@@ -78,22 +78,30 @@ struct ReviewRiskSection: View {
                     set: { modelName = $0 ?? "" }))
                 Text("Suggested: Haiku. Fastest in a two-PR comparison with useful impact rankings.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Choose an explicit model to cache its ranking. Scores estimate impact if wrong, not a review verdict.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button(running ? "Scoring…" : "Score patches") {
+            }
+            HStack {
+                Button(result == nil ? "Score patches" : "Rescore patches") {
                     guard let key else { return }
                     state.score(key: key, files: files, provider: provider, model: modelName)
                 }
-                .disabled(key == nil || running || files.isEmpty || files.allSatisfy { ReviewRisk.unavailable($0) != nil })
+                .buttonStyle(.bordered)
+                .disabled(key == nil || running || !hasScorablePatches)
+                if running { ProgressView().controlSize(.mini) }
             }
             if let key, let error = state.errors[key] {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             }
-            if let result {
+            if !hasScorablePatches {
+                Text("No patches available to score").foregroundStyle(.secondary)
+            } else if key == nil {
+                Text("Choose a model to score patches").foregroundStyle(.secondary)
+            } else if running {
+                Text("Scoring with \(modelName)…").foregroundStyle(.secondary)
+            } else if let result {
                 Text("\(modelName) · \(result.elapsed, specifier: "%.1f")s")
                     .foregroundStyle(.secondary)
-            } else if !running {
-                Text("Not assessed for this diff and model").foregroundStyle(.secondary)
+            } else {
+                Text("Ready to score with \(modelName)").foregroundStyle(.secondary)
             }
             ForEach(rankedPaths, id: \.self) { path in
                 let score = result?.scores.first { $0.path == path }
