@@ -227,6 +227,92 @@ it("checks every label/time boundary before persistence and never requests full 
   ]);
 });
 
+it.each([
+  ["2026-12-01T00:00Z", "2026-12-03T00:00Z"],
+  ["2026-12-01T00:00:00Z", "2026-12-03T00:00:00Z"],
+  ["2026-12-01T00:00:00.0Z", "2026-12-03T00:00:00.00Z"],
+  ["2026-12-01T00:00:00.000Z", "2026-12-03T00:00:00Z"],
+  ["2026-12-01T00:00:00.1Z", "2026-12-01T00:00:00.125Z"],
+  ["2026-12-01T00:00:00.125Z", "2026-12-01T00:00:00.13Z"],
+])(
+  "enforces exact [from,to) edges and outward provider rounding for %s to %s",
+  async (from, to) => {
+    const lower = Date.parse(from);
+    const upper = Date.parse(to);
+    for (const date of [lower - 1, lower, upper - 1, upper]) {
+      const h = harness(undefined, { from, to });
+      h.setHandler((url) => {
+        if (url.pathname.endsWith("/profile"))
+          return { emailAddress: config.accountId, historyId: "10" };
+        if (url.pathname.endsWith("/messages")) {
+          // Strict second-resolution provider bounds must retain every valid edge.
+          const query = url.searchParams.get("q")!;
+          expect(query).toBe(
+            `after:${Math.floor(lower / 1000) - 1} before:${Math.ceil(upper / 1000)}`,
+          );
+          const [after, before] = query.split(" ").map((part) => Number(part.split(":")[1]) * 1000);
+          if (date >= lower && date < upper) {
+            expect(date).toBeGreaterThan(after!);
+            expect(date).toBeLessThan(before!);
+          }
+          // Return coarse-query false positives too, to exercise metadata filtering.
+          return { messages: [{ id: "a" }] };
+        }
+        return message("a", "11", { internalDate: String(date) });
+      });
+      const expected = date >= lower && date < upper ? 1 : 0;
+      expect((await h.poll()).records).toHaveLength(expected);
+      expect(h.store.sources()).toHaveLength(expected);
+      expect(
+        h.transport.mock.calls.filter(
+          ([url]) => new URL(String(url)).searchParams.get("format") === "full",
+        ),
+      ).toHaveLength(expected);
+    }
+  },
+);
+
+it("rechecks exact time edges after metadata before persisting an excerpt", async () => {
+  const from = "2026-12-01T00:00:00Z";
+  const to = "2026-12-03T00:00:00Z";
+  for (const date of [Date.parse(from) - 1, Date.parse(from), Date.parse(to) - 1, Date.parse(to)]) {
+    const h = harness(undefined, { from, to });
+    h.setHandler((url) =>
+      url.pathname.endsWith("/profile")
+        ? { emailAddress: config.accountId, historyId: "10" }
+        : url.pathname.endsWith("/messages")
+          ? { messages: [{ id: "a" }] }
+          : message("a", "11", {
+              internalDate: String(
+                url.searchParams.get("format") === "metadata" ? Date.parse(instant) : date,
+              ),
+            }),
+    );
+    const expected = date >= Date.parse(from) && date < Date.parse(to) ? 1 : 0;
+    expect((await h.poll()).records).toHaveLength(expected);
+    expect(h.store.sources()).toHaveLength(expected);
+  }
+});
+
+it.each([
+  ["2026-12-01T00:00:00Z", "2026-12-01T00:00:00.000Z"],
+  ["2026-12-01T00:00:00.00Z", "2026-12-01T00:00:00.0Z"],
+  ["2026-12-01T00:00:00Z", "2026-12-01T00:00:00.999Z"],
+  ["2026-12-01T00:00:00.999Z", "2026-12-01T00:00:00Z"],
+])("validates mixed-precision window ordering by instant: %s to %s", (from, to) => {
+  const create = () => harness(undefined, { from, to });
+  if (Date.parse(from) < Date.parse(to)) expect(create).not.toThrow();
+  else expect(create).toThrow("Invalid Gmail time window");
+});
+
+it.each(["2026-12-01T00:00:00.0001Z", "2026-12-01T00:00:00.123456789Z"])(
+  "rejects unsupported sub-millisecond consent bounds without rounding: %s",
+  (value) => {
+    expect(() => harness(undefined, { from: value })).toThrow();
+    expect(() => harness(undefined, { to: value })).toThrow();
+  },
+);
+
 it("detects revisions, owner attribution, label removal and deletion without losing a failed history page", async () => {
   const h = harness();
   await caughtUp(h);

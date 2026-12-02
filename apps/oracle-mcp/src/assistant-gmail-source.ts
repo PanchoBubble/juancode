@@ -12,18 +12,25 @@ import type { AssistantStore } from "./assistant-store.ts";
 export const GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 const identifier = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const historyId = z.string().regex(/^\d{1,32}$/);
+// Consent bounds must be exact at Gmail internalDate / JavaScript millisecond precision.
+const timestamp = z
+  .string()
+  .datetime()
+  .refine((value) => !/\.\d{4,}Z$/.test(value), {
+    message: "Gmail time bounds support at most millisecond precision",
+  });
 const configSchema = z
   .object({
     accountId: z.string().email().max(254),
     labelIds: z.array(identifier).min(1).max(20),
     excludedLabelIds: z.array(identifier).max(20).default([]),
-    from: z.string().datetime(),
-    to: z.string().datetime(),
+    from: timestamp,
+    to: timestamp,
     readAndAnalyze: z.literal(true),
     synthetic: z.boolean(),
   })
   .strict()
-  .refine((c) => c.from < c.to, "Invalid Gmail time window");
+  .refine((c) => Date.parse(c.from) < Date.parse(c.to), "Invalid Gmail time window");
 export type GmailSourceConfig = z.input<typeof configSchema>;
 
 /** Supplied by an approved credential owner; this module never discovers or refreshes credentials. */
@@ -122,6 +129,8 @@ export function createGmailSource(
   access: GmailSourceAccess,
 ): GmailSource {
   const config = configSchema.parse(input);
+  const fromMs = Date.parse(config.from);
+  const toMs = Date.parse(config.to);
   const now = access.now ?? (() => new Date().toISOString());
   const scope = `gmail:${createHash("sha256")
     .update(
@@ -353,12 +362,12 @@ export function createGmailSource(
             const inScope = (message: z.infer<typeof messageSchema>) => {
               if (message.id !== id)
                 throw new ReadFailure("partial", "Gmail message identity mismatch");
-              const date = new Date(Number(message.internalDate)).toISOString();
+              const date = Number(message.internalDate);
               return (
                 config.labelIds.every((label) => message.labelIds.includes(label)) &&
                 !config.excludedLabelIds.some((label) => message.labelIds.includes(label)) &&
-                date >= config.from &&
-                date < config.to
+                date >= fromMs &&
+                date < toMs
               );
             };
             // History is mailbox-wide: inspect only IDs/labels/date before requesting any excerpt.
@@ -419,7 +428,8 @@ export function createGmailSource(
               await get("messages", {
                 maxResults: "1",
                 labelIds: config.labelIds,
-                q: `after:${Math.floor(Date.parse(config.from) / 1000) - 1} before:${Math.ceil(Date.parse(config.to) / 1000)}`,
+                // Provider seconds are a coarse superset; inScope enforces exact edges before excerpt/persist.
+                q: `after:${Math.floor(fromMs / 1000) - 1} before:${Math.ceil(toMs / 1000)}`,
                 ...(cursor.p ? { pageToken: cursor.p } : {}),
               }),
             );
