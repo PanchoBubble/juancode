@@ -250,3 +250,16 @@ export const generationStateSchema = z
   })
   .strict();
 export type GenerationState = z.infer<typeof generationStateSchema>;
+
+// Operational continuity survives semantic checkpoint revocation; null text requires reconciliation.
+export const pendingQuestionSchema = z
+  .object({
+    id,
+    text: z.string().max(256).nullable(),
+    textHash: z.string(),
+    unscoped: z.boolean().optional(),
+    sourceRefs: z.array(sourceRefSchema),
+    memories: z.array(z.object({ id, valueHash: z.string() }).strict()),
+  })
+  .strict();
+export type PendingQuestion = z.infer<typeof pendingQuestionSchema>;

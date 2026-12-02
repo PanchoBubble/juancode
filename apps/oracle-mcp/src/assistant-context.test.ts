@@ -2,6 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { AssistantStore } from "./assistant-store.ts";
 import {
   AssistantContext,
@@ -43,7 +44,12 @@ const checkpoint = {
   memoryIds: [] as string[],
   evidenceIds: [],
 };
-const output = { version: 1, reply: "Which day?", checkpoint };
+const output = {
+  version: 1,
+  reply: "Which day?",
+  checkpoint,
+  questionEvidence: [{ question: "Which day?", memoryIds: [], evidenceIds: [] }],
+};
 const stores = new Set<AssistantStore>();
 const dirs: string[] = [];
 afterEach(() => {
@@ -404,7 +410,13 @@ it("a deletion revision is effective before memory reconciliation and even on th
     expect((r as AssistantGenerationRequest).task).not.toContain("private-stale-claim");
     expect(seed(r).memories).toEqual([]);
     expect(seed(r).evidence).toEqual([]);
-    return createFakeAssistantGenerator(output)(r, schema);
+    expect(seed(r).pendingQuestions).toEqual([{ id: expect.any(String), text: null }]);
+    return createFakeAssistantGenerator({
+      ...output,
+      checkpoint: { ...checkpoint, openQuestions: [] },
+      questionEvidence: [],
+      retainedQuestionIds: seed(r).pendingQuestions.map((q: { id: string }) => q.id),
+    })(r, schema);
   };
   expect((await context(s, generate).turn(conversation, "continue")).diagnostics.contextReset).toBe(
     true,
@@ -414,7 +426,11 @@ it("a deletion revision is effective before memory reconciliation and even on th
 it("unanswered checkpoint questions cannot be silently dropped to fit a successor", async () => {
   const { s, conversation } = setup();
   await context(s).turn(conversation, "hi");
-  const answered = { ...output, checkpoint: { ...checkpoint, openQuestions: [] } };
+  const answered = {
+    ...output,
+    questionEvidence: [],
+    checkpoint: { ...checkpoint, openQuestions: [] },
+  };
   await expect(
     context(s, createFakeAssistantGenerator(answered)).turn(conversation, "continue"),
   ).rejects.toThrow("invalid-checkpoint");
@@ -509,4 +525,250 @@ it("new unrelated evidence preserves the pending question while revoked evidence
   expect(
     (await context(s, generate).turn(conversation, "continue", true)).diagnostics.contextReset,
   ).toBe(false);
+});
+
+it.each(["correction", "forget", "permission", "delete"])(
+  "%s preserves unrelated question identity across forced rotation and redacts dependent private text",
+  async (change) => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-question-"));
+    dirs.push(dir);
+    const file = join(dir, "assistant.sqlite");
+    const { s, conversation } = setup(open(file));
+    memory(s);
+    const privateQuestion = "Which private synthetic short preference?";
+    await context(
+      s,
+      createFakeAssistantGenerator({
+        ...output,
+        checkpoint: { ...checkpoint, openQuestions: ["Which day?", privateQuestion] },
+        questionEvidence: [
+          ...output.questionEvidence,
+          { question: privateQuestion, memoryIds: [], evidenceIds: [ref] },
+        ],
+      }),
+    ).turn(conversation, "synthetic question fixture");
+    const before = s.pendingQuestions(conversation);
+    const safeId = before[0]!.id,
+      privateId = before[1]!.id;
+    if (change === "correction") s.correctMemory("memory", "corrected synthetic authority", now);
+    if (change === "forget") s.forgetMemory("memory");
+    if (change === "permission")
+      s.putCoverage({
+        version: 1,
+        sourceKind: "chat",
+        accountId: "fixture",
+        scope: "all",
+        status: "unauthorized",
+        lastSuccessAt: null,
+        coveredFrom: null,
+        coveredTo: null,
+        reason: "synthetic",
+      });
+    if (change === "delete")
+      s.putSource({
+        ...source,
+        revision: "r2",
+        fetchedAt: "2026-12-02T09:00:00.000Z",
+        deleted: true,
+        text: "",
+      });
+    // Redaction is durable at mutation time, before the next context controller runs.
+    expect(s.pendingQuestions(conversation).map((q) => ({ id: q.id, text: q.text }))).toEqual([
+      { id: safeId, text: "Which day?" },
+      { id: privateId, text: null },
+    ]);
+    s.close();
+    stores.delete(s);
+    const recovered = open(file);
+    const generate: typeof generateAssistant = async (r, schema) => {
+      const input = seed(r);
+      expect(input.checkpoint).toBeNull();
+      expect(input.recent).toEqual([]);
+      expect(input.pendingQuestions).toEqual([
+        { id: safeId, text: "Which day?" },
+        { id: privateId, text: null },
+      ]);
+      expect(JSON.stringify(input)).not.toContain(privateQuestion);
+      expect(JSON.stringify(input)).not.toContain(source.text);
+      if (change === "correction")
+        expect(input.memories[0].value).toBe("corrected synthetic authority");
+      else {
+        expect(input.memories).toEqual([]);
+        expect(input.evidence).toEqual([]);
+      }
+      expect(
+        estimateContextTokens((r as AssistantGenerationRequest).task) + CONTEXT_LIMITS.outputTokens,
+      ).toBeLessThanOrEqual(8000);
+      return createFakeAssistantGenerator({
+        ...output,
+        questionEvidence: [],
+        checkpoint: { ...checkpoint, openQuestions: [] },
+        retainedQuestionIds: [privateId],
+      })(r, schema);
+    };
+    const service = context(recovered, generate);
+    await expect(service.turn(conversation, "continue", true)).rejects.toThrow(
+      "invalid-checkpoint",
+    );
+    service.reconcileTurn(conversation, recovered.generationState(conversation).turnId!);
+    const retained = { ...output, retainedQuestionIds: [privateId] };
+    await context(recovered, createFakeAssistantGenerator(retained)).turn(
+      conversation,
+      "continue",
+      true,
+    );
+    expect(recovered.pendingQuestions(conversation).map((q) => q.id)).toEqual([safeId, privateId]);
+    // Redacted questions require their stable ID; they cannot be reconstructed or resolved by old text.
+    await expect(
+      context(
+        recovered,
+        createFakeAssistantGenerator({
+          ...retained,
+          checkpoint: { ...checkpoint, openQuestions: ["Which day?", privateQuestion] },
+        }),
+      ).turn(conversation, "continue", true),
+    ).rejects.toThrow("invalid-checkpoint");
+    context(recovered).reconcileTurn(conversation, recovered.generationState(conversation).turnId!);
+    await context(
+      recovered,
+      createFakeAssistantGenerator({
+        ...output,
+        questionEvidence: [],
+        checkpoint: { ...checkpoint, openQuestions: [] },
+        resolvedQuestions: ["Which day?", privateId],
+      }),
+    ).turn(conversation, "Monday; acknowledge redacted question", true);
+    expect(recovered.pendingQuestions(conversation)).toEqual([]);
+  },
+);
+
+it("questions without provenance are conservatively redacted on forget, never silently lost", async () => {
+  const { s, conversation } = setup();
+  memory(s);
+  await context(
+    s,
+    createFakeAssistantGenerator({ version: 1, reply: "synthetic", checkpoint }),
+  ).turn(conversation, "synthetic");
+  const id = s.pendingQuestions(conversation)[0]!.id;
+  s.forgetMemory("memory");
+  expect(s.pendingQuestions(conversation)[0]!.text).toBeNull();
+  await expect(
+    context(
+      s,
+      createFakeAssistantGenerator({
+        ...output,
+        questionEvidence: [],
+        checkpoint: { ...checkpoint, openQuestions: [] },
+        resolvedQuestions: ["Which day?"],
+      }),
+    ).turn(conversation, "continue", true),
+  ).rejects.toThrow("invalid-checkpoint");
+  context(s).reconcileTurn(conversation, s.generationState(conversation).turnId!);
+  await context(
+    s,
+    createFakeAssistantGenerator({
+      ...output,
+      questionEvidence: [],
+      checkpoint: { ...checkpoint, openQuestions: [] },
+      retainedQuestionIds: [id],
+    }),
+  ).turn(conversation, "continue", true);
+  expect(s.pendingQuestions(conversation)).toMatchObject([{ id, text: null }]);
+});
+
+it("mandatory pending questions cannot be dropped to fit the seed budget", async () => {
+  const { s, conversation } = setup();
+  await context(s).turn(conversation, "question");
+  const questions = s.pendingQuestions(conversation);
+  let called = false;
+  await expect(
+    context(
+      s,
+      async () => {
+        called = true;
+        throw Error("must not generate");
+      },
+      { instructions: "x".repeat(4096) },
+    ).turn(conversation, "continue", true),
+  ).rejects.toThrow("budget");
+  expect(called).toBe(false);
+  expect(s.pendingQuestions(conversation)).toEqual(questions);
+});
+
+it.each(["correction", "forget"])(
+  "upgrades legacy pending questions before %s can delete checkpoints",
+  async (change) => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-legacy-question-"));
+    dirs.push(dir);
+    const file = join(dir, "assistant.sqlite");
+    const { s, conversation } = setup(open(file));
+    memory(s);
+    await context(s).turn(conversation, "synthetic legacy fixture");
+    s.close();
+    stores.delete(s);
+    const legacy = new DatabaseSync(file);
+    legacy.exec("DROP TABLE assistant_questions");
+    legacy.close();
+    const recovered = open(file);
+    const id = recovered.pendingQuestions(conversation)[0]!.id;
+    if (change === "correction") recovered.correctMemory("memory", "new synthetic value", now);
+    else recovered.forgetMemory("memory");
+    expect(recovered.getCheckpoint(conversation)).toBeUndefined();
+    expect(recovered.pendingQuestions(conversation)).toMatchObject([{ id, text: null }]);
+    const generate: typeof generateAssistant = async (r, schema) => {
+      expect(seed(r).pendingQuestions).toEqual([{ id, text: null }]);
+      return createFakeAssistantGenerator({
+        ...output,
+        questionEvidence: [],
+        checkpoint: { ...checkpoint, openQuestions: [] },
+      })(r, schema);
+    };
+    await expect(context(recovered, generate).turn(conversation, "continue", true)).rejects.toThrow(
+      "invalid-checkpoint",
+    );
+  },
+);
+
+it("restoring permission cannot revive redacted questions, history or an in-flight completion", async () => {
+  const { s, conversation } = setup();
+  memory(s);
+  await context(
+    s,
+    createFakeAssistantGenerator({ version: 1, reply: "private synthetic answer", checkpoint }),
+  ).turn(conversation, "private synthetic turn");
+  const id = s.pendingQuestions(conversation)[0]!.id;
+  const coverage = {
+    version: 1 as const,
+    sourceKind: "chat" as const,
+    accountId: "fixture",
+    scope: "all",
+    status: "unauthorized" as const,
+    lastSuccessAt: null,
+    coveredFrom: null,
+    coveredTo: null,
+    reason: "synthetic",
+  };
+  const generate: typeof generateAssistant = async (r, schema) => {
+    s.putCoverage(coverage);
+    s.putCoverage({ ...coverage, status: "ok" });
+    return createFakeAssistantGenerator(output)(r, schema);
+  };
+  await expect(context(s, generate).turn(conversation, "continue", true)).rejects.toThrow(
+    "source-change",
+  );
+  expect(s.getCheckpoint(conversation)).toBeUndefined();
+  expect(s.contextMessages(conversation)).toEqual([]);
+  expect(s.pendingQuestions(conversation)).toMatchObject([{ id, text: null }]);
+  context(s).reconcileTurn(conversation, s.generationState(conversation).turnId!);
+  await context(s, async (r, schema) => {
+    expect(seed(r).checkpoint).toBeNull();
+    expect(seed(r).recent).toEqual([]);
+    expect(seed(r).pendingQuestions).toEqual([{ id, text: null }]);
+    return createFakeAssistantGenerator({
+      ...output,
+      questionEvidence: [],
+      checkpoint: { ...checkpoint, openQuestions: [] },
+      retainedQuestionIds: [id],
+    })(r, schema);
+  }).turn(conversation, "continue", true);
 });

@@ -11,6 +11,8 @@ import {
   assistantInstantSchema,
   briefSchema,
   checkpointSchema,
+  pendingQuestionSchema,
+  type PendingQuestion,
   generationStateSchema,
   type GenerationState,
   coverageSchema,
@@ -129,9 +131,16 @@ export class AssistantStore {
           PRAGMA user_version=1;
         `);
         });
+      this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_questions (
+        id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
+      );`);
       this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_generations (
         id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
       );`);
+      this.transaction(() => {
+        for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
+          this.adoptCheckpointQuestions(this.getCheckpoint(String(row.id))!);
+      });
     } catch (error) {
       this.db.close();
       throw error;
@@ -250,6 +259,7 @@ export class AssistantStore {
         .prepare("INSERT INTO sources(id,body) VALUES (?,?) ON CONFLICT DO NOTHING")
         .run(key, JSON.stringify(source));
       if (!this.isSuppressed(source)) this.enqueue("extraction", key);
+      this.refreshPendingQuestions();
       return this.getSource(source)!;
     });
   }
@@ -261,12 +271,19 @@ export class AssistantStore {
   }
   putCoverage(input: Coverage): void {
     const value = coverageSchema.parse(input);
-    this.db
-      .prepare(
-        "INSERT INTO coverage(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-      )
-      .run(JSON.stringify([value.sourceKind, value.accountId, value.scope]), JSON.stringify(value));
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO coverage(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        )
+        .run(
+          JSON.stringify([value.sourceKind, value.accountId, value.scope]),
+          JSON.stringify(value),
+        );
+      this.refreshPendingQuestions();
+    });
   }
+
   coverage(): Coverage[] {
     return this.list("SELECT body FROM coverage ORDER BY id", coverageSchema);
   }
@@ -368,6 +385,20 @@ export class AssistantStore {
           "INSERT INTO overrides(memory_id,body) VALUES (?,?) ON CONFLICT(memory_id) DO UPDATE SET body=excluded.body",
         )
         .run(id, JSON.stringify({ version: 1, value, observedAt }));
+      // Correction revokes source-derived questions even when they omitted the memory ID.
+      const refs = new Set(old.sourceRefs.map(sourceKey));
+      for (const conversation of this.conversations(old.assistantId))
+        this.putPendingQuestions(
+          conversation,
+          this.pendingQuestions(conversation).map((q) => ({
+            ...q,
+            text:
+              q.memories.some((m) => m.id === old.id) ||
+              q.sourceRefs.some((ref) => refs.has(sourceKey(ref)))
+                ? null
+                : q.text,
+          })),
+        );
       this.invalidateDerived(old.assistantId);
       return corrected;
     });
@@ -390,6 +421,7 @@ export class AssistantStore {
           )
           .run(item.id);
       }
+      this.refreshPendingQuestions();
       // Checkpoints have no evidence links, so a semantic summary must be rebuilt.
       this.db
         .prepare(
@@ -399,18 +431,24 @@ export class AssistantStore {
     });
   }
   invalidateContextHistory(assistantId: string): void {
+    this.refreshPendingQuestions();
     for (const conversation of this.conversations(assistantId)) {
-      for (const message of this.messages(conversation))
-        this.db
-          .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
-          .run(this.messageSuppressionKey(message.id));
+      this.putPendingQuestions(
+        conversation,
+        this.pendingQuestions(conversation).map((q) => ({
+          ...q,
+          text: q.unscoped ? null : q.text,
+        })),
+      );
+      this.invalidateConversationHistory(conversation);
     }
-    // A summary/plan may paraphrase evidence without a direct citation; rebuild it after owner edits.
-    this.db
-      .prepare(
-        "DELETE FROM checkpoints WHERE id IN (SELECT id FROM conversations WHERE assistant_id=?)",
-      )
-      .run(assistantId);
+  }
+  private invalidateConversationHistory(conversationId: string): void {
+    for (const message of this.messages(conversationId))
+      this.db
+        .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+        .run(this.messageSuppressionKey(message.id));
+    this.db.prepare("DELETE FROM checkpoints WHERE id=?").run(conversationId);
   }
   private invalidateDerived(assistantId: string): void {
     this.invalidateContextHistory(assistantId);
@@ -701,9 +739,133 @@ export class AssistantStore {
         "INSERT INTO checkpoints(id,message_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET message_id=excluded.message_id,body=excluded.body",
       )
       .run(checkpoint.conversationId, checkpoint.throughMessageId, JSON.stringify(checkpoint));
+    this.adoptCheckpointQuestions(checkpoint);
   }
   getCheckpoint(conversationId: string): Checkpoint | undefined {
     return this.read("SELECT body FROM checkpoints WHERE id=?", checkpointSchema, conversationId);
+  }
+  private adoptCheckpointQuestions(checkpoint: Checkpoint): void {
+    if (
+      this.db
+        .prepare("SELECT id FROM assistant_questions WHERE id=?")
+        .get(checkpoint.conversationId)
+    )
+      return;
+    let summary: { openQuestions?: unknown };
+    try {
+      summary = JSON.parse(checkpoint.summary);
+    } catch {
+      return;
+    }
+    if (
+      !summary ||
+      !Array.isArray(summary.openQuestions) ||
+      summary.openQuestions.length > 4 ||
+      summary.openQuestions.some((q) => typeof q !== "string" || q.length > 256)
+    )
+      return;
+    // Legacy summaries cannot establish safe per-question provenance.
+    this.putPendingQuestions(
+      checkpoint.conversationId,
+      summary.openQuestions.map((text) => ({
+        id: randomUUID(),
+        text,
+        textHash: createHash("sha256").update(JSON.stringify(text)).digest("hex"),
+        unscoped: true,
+        sourceRefs: this.sources().map(({ sourceKind, accountId, externalId, revision }) => ({
+          sourceKind,
+          accountId,
+          externalId,
+          revision,
+        })),
+        memories: [],
+      })),
+    );
+  }
+  /** Revoke private question text, retaining only its operational ID and digest. */
+  refreshPendingQuestions(): void {
+    const records = this.sources();
+    const access = this.coverage();
+    const available = (ref: SourceRef): boolean => {
+      if (
+        this.isSuppressed(ref) ||
+        access.some(
+          (c) =>
+            c.sourceKind === ref.sourceKind &&
+            c.accountId === ref.accountId &&
+            ["disabled", "unauthorized", "unavailable"].includes(c.status),
+        )
+      )
+        return false;
+      const same = records.filter(
+        (s) =>
+          s.sourceKind === ref.sourceKind &&
+          s.accountId === ref.accountId &&
+          s.externalId === ref.externalId,
+      );
+      const newer = (a: SourceRecord, b: SourceRecord) =>
+        Date.parse(a.fetchedAt) - Date.parse(b.fetchedAt) ||
+        Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
+      const latest = same.reduce<SourceRecord | undefined>(
+        (a, b) => (!a || newer(b, a) > 0 ? b : a),
+        undefined,
+      );
+      return (
+        !!latest &&
+        !same.some((s) => newer(s, latest) === 0 && s.deleted) &&
+        same.some(
+          (s) => s.revision === ref.revision && newer(s, latest) === 0 && !!s.text && !s.deleted,
+        )
+      );
+    };
+    for (const row of this.db.prepare("SELECT id FROM assistant_questions").all()) {
+      const id = String(row.id);
+      const questions = this.pendingQuestions(id);
+      let changed = false;
+      for (const q of questions) {
+        if (q.text === null) continue;
+        if (
+          q.sourceRefs.some((ref) => !available(ref)) ||
+          q.memories.some((dep) => {
+            const m = this.getMemory(dep.id);
+            return (
+              !m ||
+              !["active", "uncertain"].includes(m.state) ||
+              this.memorySuppressed(m) ||
+              createHash("sha256").update(JSON.stringify(m.value)).digest("hex") !==
+                dep.valueHash ||
+              m.sourceRefs.some((ref) => !available(ref))
+            );
+          })
+        ) {
+          q.text = null;
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.putPendingQuestions(id, questions);
+        // Restoring access later must not restore an already-revoked paraphrase.
+        this.invalidateConversationHistory(id);
+      }
+    }
+  }
+  pendingQuestions(conversationId: string): PendingQuestion[] {
+    const row = this.db
+      .prepare("SELECT body FROM assistant_questions WHERE id=?")
+      .get(conversationId);
+    return row
+      ? (JSON.parse(String(row.body)) as unknown[]).map((q) => pendingQuestionSchema.parse(q))
+      : [];
+  }
+  putPendingQuestions(conversationId: string, questions: PendingQuestion[]): void {
+    const body = questions.map((q) => pendingQuestionSchema.parse(q));
+    if (body.length > 4) throw new Error("Pending question capacity exceeded");
+    this.db
+      .prepare(
+        `INSERT INTO assistant_questions(id,body) VALUES (?,?)
+      ON CONFLICT(id) DO UPDATE SET body=excluded.body`,
+      )
+      .run(conversationId, JSON.stringify(body));
   }
   generationState(conversationId: string): GenerationState {
     return (
