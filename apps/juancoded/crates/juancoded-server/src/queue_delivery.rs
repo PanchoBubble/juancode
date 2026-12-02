@@ -8,10 +8,9 @@
 //! but the two things around it.
 //!
 //! **The precondition.** A seed goes into a session that is booting; a queued message
-//! goes into one that has been up for a while and is between turns. So a busy session
-//! means opposite things in the two cases, and the engine is told which case it is in
-//! rather than guessing. Read the wrong way it fails silently: a busy live session read
-//! as "already seeded" reports a delivery that typed nothing.
+//! goes into one that has been up for a while and is between turns. Their readiness
+//! waits differ, but neither may treat an already-busy session as evidence of delivery:
+//! no bytes have been written by this attempt.
 //!
 //! **The claim.** Before a byte is written the occurrence is claimed, which is what
 //! makes `editQueued` and `dequeueMessage` answer `queue-item-not-found` for text that

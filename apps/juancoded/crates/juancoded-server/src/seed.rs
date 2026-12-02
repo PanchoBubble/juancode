@@ -111,12 +111,12 @@ impl SeedOutcome {
 
 /// What the engine may assume about the session before it pastes.
 ///
-/// The difference is entirely about how to read a session that is already busy, and
-/// getting it backwards is silent: it reports a delivery that never typed anything.
+/// Booting waits for the first painted screen; a live idle session may be blank.
+/// Neither precondition treats a busy session as proof that this text was submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Precondition {
-    /// A session that was just spawned. Wait out the CLI's boot window, and read an
-    /// already-busy session as one something else has already seeded.
+    /// A session that was just spawned. Wait out the CLI's boot window; refuse an
+    /// already-busy session without assuming this prompt reached it.
     Booting,
     /// A session that has been up for a while and is between turns. It settled long
     /// ago, so a busy session here is not evidence of a delivery that already
@@ -225,12 +225,12 @@ pub async fn deliver_text(
     // treating that as submitted is what used to skip the Enter.
     if sessions.activity(id) == Some(SessionActivity::Busy) {
         match precondition {
-            // A session that is already working was seeded by something else (or
-            // started itself).
+            // Busy is not evidence that this prompt was delivered; we wrote nothing.
             Precondition::Booting => {
-                return SeedOutcome::Submitted {
-                    verified_land: false,
-                }
+                return SeedOutcome::stopped(
+                    wrote,
+                    "the session was already busy before the initial prompt was typed",
+                )
             }
             // A session that has been up and is now busy is mid-turn. Refusing hands
             // the text back to whoever queued it, which is the only answer that does
@@ -621,6 +621,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_silent_child_that_ignores_enter_fails_without_repasting() {
+        let child = FakeChild::new(false);
+        child.swallows_enter.store(true, Ordering::Relaxed);
+        let prompt = "run the suite";
+        let outcome = deliver_seed(child.api(), "fake", prompt, fast()).await;
+        assert!(matches!(outcome, SeedOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(outcome.delivery().state, PromptDeliveryState::Failed);
+        let mut expected = vec![paste_bytes(prompt, true)];
+        expected.extend((0..fast().max_enter_attempts).map(|_| b"\r".to_vec()));
+        assert_eq!(
+            child.written(),
+            expected,
+            "uncertain input must not be pasted again"
+        );
+    }
+
+    #[tokio::test]
     async fn a_session_that_died_before_the_paste_is_refused_rather_than_failed() {
         let child = FakeChild::new(true);
         child.running.store(false, Ordering::Relaxed);
@@ -638,12 +655,8 @@ mod tests {
         );
     }
 
-    /// The precondition is the whole difference between the two callers, and reading it
-    /// the wrong way is silent: a busy live session read as "already seeded" would
-    /// report a delivery that never typed a byte, and a queued message settled on that
-    /// report would retire unsent.
     #[tokio::test]
-    async fn a_busy_session_is_a_finished_seed_but_a_refused_queued_message() {
+    async fn a_busy_session_refuses_the_seed_and_the_queued_message_without_writing() {
         let child = FakeChild::new(true);
         child.busy.store(true, Ordering::Relaxed);
 
@@ -655,14 +668,15 @@ mod tests {
             Precondition::Booting,
         )
         .await;
-        assert_eq!(
-            seeded,
-            SeedOutcome::Submitted {
-                verified_land: false
-            },
-            "a session already working when its create's prompt arrives was seeded by \
-             something else"
+        assert!(matches!(seeded, SeedOutcome::Refused { .. }), "{seeded:?}");
+        assert_eq!(seeded.delivery().state, PromptDeliveryState::Refused);
+        assert_eq!(seeded.delivery().verified, None);
+        assert!(seeded.reason().unwrap().contains("busy"));
+        assert!(
+            !seeded.is_mid_turn(),
+            "a seed refusal must not become a queued retry"
         );
+        assert!(child.written().is_empty());
 
         let queued = deliver_text(
             child.api(),
@@ -672,10 +686,7 @@ mod tests {
             Precondition::LiveIdle,
         )
         .await;
-        match &queued {
-            SeedOutcome::Refused { reason } => assert!(reason.contains("turn"), "{reason}"),
-            other => panic!("a mid-turn session must not consume a queued message: {other:?}"),
-        }
+        assert!(queued.is_mid_turn(), "{queued:?}");
         assert!(
             child.written().is_empty(),
             "neither call may write to a busy session"
@@ -755,7 +766,10 @@ mod tests {
         let child = FakeChild::new(true);
         child.busy.store(true, Ordering::Relaxed);
         let outcome = deliver_seed(child.api(), "fake", "would be a second turn", fast()).await;
-        assert!(outcome.is_submitted(), "{outcome:?}");
+        assert!(
+            matches!(outcome, SeedOutcome::Refused { .. }),
+            "{outcome:?}"
+        );
         assert!(
             child.written().is_empty(),
             "a busy session is not pasted into"
