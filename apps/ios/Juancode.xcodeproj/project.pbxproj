@@ -12,6 +12,7 @@
 		26833A71D5EC5F60FB9563E7 /* AlertsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7452AB1B81535AA5140E78C /* AlertsClient.swift */; };
 		30D13F1287AC392E77DB6C58 /* Projects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DC91491B0031E2A97D759E2 /* Projects.swift */; };
 		3BDE6C9EA1E5336B394D4B61 /* Panels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0F705320D62EDC92549A406 /* Panels.swift */; };
+		4268B95ED6D45D78C9B21AA3 /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B673E3179195E848CCB3745 /* AssistantView.swift */; };
 		49F2F0C7FC05E23AA6EF2B0E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F90C2C0D23DE409883206B50 /* Assets.xcassets */; };
 		4AD77E9445F3F6C07C02C7EE /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C250597C60ECD2B6EBFDF03 /* RootView.swift */; };
 		552BF8DFC741870A061C1082 /* RemoteCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CBDC4681FB85249DC2F9D9A /* RemoteCore.swift */; };
@@ -24,12 +25,14 @@
 		84C758F57633B24DF3A3E0D2 /* OracleAndPrs.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2A8917B319F46139EAD7D7D /* OracleAndPrs.swift */; };
 		AC585999725BA38C3AAF1FF2 /* SessionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 718FFDA3C85E0BF6A6143FBF /* SessionRow.swift */; };
 		B0FE16AE027BBACA642ADEC4 /* JuancodeWire in Frameworks */ = {isa = PBXBuildFile; productRef = 72C1E44699346B52934B8944 /* JuancodeWire */; };
+		BB88161A34771A7AE6119125 /* Assistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8815472C53C63A224AE5622 /* Assistant.swift */; };
 		CE8B043EB36FAB720177D1D4 /* NewSessionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ED3810C80663851DC27EDCB /* NewSessionCard.swift */; };
 		E0040F059E977901F92934E0 /* Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 201F753D6B549072EF5023EE /* Attachments.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		201F753D6B549072EF5023EE /* Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attachments.swift; sourceTree = "<group>"; };
+		2B673E3179195E848CCB3745 /* AssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantView.swift; sourceTree = "<group>"; };
 		32FA03DECE35E3D7BBD33BFA /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
 		4125BC3339EDF426B3F83D27 /* JuancodeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JuancodeApp.swift; sourceTree = "<group>"; };
 		5C250597C60ECD2B6EBFDF03 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -44,6 +47,7 @@
 		9BD0D53211A3407023A4D69E /* Juancode.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Juancode.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0F705320D62EDC92549A406 /* Panels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels.swift; sourceTree = "<group>"; };
 		B7452AB1B81535AA5140E78C /* AlertsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertsClient.swift; sourceTree = "<group>"; };
+		B8815472C53C63A224AE5622 /* Assistant.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Assistant.swift; sourceTree = "<group>"; };
 		CA6975CC1A6B01D5701B1C82 /* ChainsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChainsView.swift; sourceTree = "<group>"; };
 		D2A8917B319F46139EAD7D7D /* OracleAndPrs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OracleAndPrs.swift; sourceTree = "<group>"; };
 		EA0DED9560EA80F9B4A82373 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
@@ -67,6 +71,7 @@
 		1F36592344ACFCDD3B3C00D4 /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				B8815472C53C63A224AE5622 /* Assistant.swift */,
 				5DC91491B0031E2A97D759E2 /* Projects.swift */,
 			);
 			path = Models;
@@ -88,6 +93,7 @@
 		5955EB48A321E1A1152EFA57 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				2B673E3179195E848CCB3745 /* AssistantView.swift */,
 				201F753D6B549072EF5023EE /* Attachments.swift */,
 				CA6975CC1A6B01D5701B1C82 /* ChainsView.swift */,
 				6ED3810C80663851DC27EDCB /* NewSessionCard.swift */,
@@ -217,6 +223,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				26833A71D5EC5F60FB9563E7 /* AlertsClient.swift in Sources */,
+				BB88161A34771A7AE6119125 /* Assistant.swift in Sources */,
+				4268B95ED6D45D78C9B21AA3 /* AssistantView.swift in Sources */,
 				E0040F059E977901F92934E0 /* Attachments.swift in Sources */,
 				66449FC3732BF3C67BCDE430 /* ChainsView.swift in Sources */,
 				82DECEBBE5DB8DC058B75A31 /* JuancodeApp.swift in Sources */,

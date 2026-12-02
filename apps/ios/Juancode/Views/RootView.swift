@@ -23,6 +23,9 @@ struct RootView: View {
     enum Panel: String, Identifiable { case projects, search, chains; var id: String { rawValue } }
     enum Popover { case new, active, keys }
 
+    @State private var assistant = false
+    @State private var assistantModel = AssistantModel()
+
     private var current: SessionMeta? { core.sessions.first { $0.id == selected } }
     // On the left half the popover opens to the dock's right, so it stays on screen.
     private var flipped: Bool { dockX < -Double(UIScreen.main.bounds.width) / 2 }
@@ -44,8 +47,13 @@ struct RootView: View {
                     SessionView(core: core, sessionId: id, terminalInset: terminalInset, unpair: unpair,
                                 openChains: { popover = nil; panel = .chains }, compact: keyboardUp).id(id)
                 } else {
-                    ContentUnavailableView("No session", systemImage: "terminal",
-                                           description: Text(core.lastError ?? "Tap ⌃ for actions, then ☰ or ⚡︎."))
+                    ContentUnavailableView {
+                        Label("No session", systemImage: "terminal")
+                    } description: {
+                        Text(core.lastError ?? "Tap ⌃ for actions, then ☰ or ⚡︎.")
+                    } actions: {
+                        Button("Assistant", systemImage: "sun.max") { assistant = true }
+                    }
                 }
             }
             .toolbar {
@@ -82,6 +90,13 @@ struct RootView: View {
                 .simultaneousGesture(moveDock)
                 .sensoryFeedback(.impact, trigger: lifted) { _, up in up }
                 .transition(.opacity)
+            }
+        }
+        .accessibilityHidden(assistant)
+        .overlay {
+            if assistant {
+                AssistantView(model: assistantModel, close: { assistant = false })
+                    .preferredColorScheme(.dark)
             }
         }
         .sheet(item: $panel) { p in
@@ -159,6 +174,7 @@ struct RootView: View {
     private func tap(_ item: ActionDock.Item) {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             switch item {
+            case .assistant: assistant = true
             case .new: popover = popover == .new ? nil : .new
             case .active: popover = popover == .active ? nil : .active
             case .keys: popover = popover == .keys ? nil : .keys
@@ -205,12 +221,18 @@ struct ActionDock: View {
     let expanded: Bool
     let tap: (Item) -> Void
 
-    enum Item { case chains, search, active, projects, keys, new }
+    enum Item { case assistant, chains, search, active, projects, keys, new }
 
     var body: some View {
         let waiting = core.sessions.filter(core.isWaiting).count
         let n = hasSession ? 5 : 4 // pill items; stagger order counts up from the + button
         VStack(spacing: 10) {
+            Button { tap(.assistant) } label: {
+                Label("Assistant", systemImage: "sun.max")
+                    .font(.body).padding(.horizontal, 12).frame(minHeight: 44)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+            .emerge(expanded, order: n + 1, travel: 44)
             VStack(spacing: 4) {
                 button(.chains, "link", "Chains").emerge(expanded, order: n, travel: 44)
                 button(.search, "magnifyingglass", "Search").emerge(expanded, order: n - 1, travel: 44)
