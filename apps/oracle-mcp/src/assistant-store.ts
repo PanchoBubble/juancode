@@ -367,6 +367,32 @@ export class AssistantStore {
       return corrected;
     });
   }
+  /** Revoke pending plans citing changed memory evidence; real dispatch outcomes are immutable. */
+  invalidateMemoryEvidence(memory: Memory): void {
+    this.transaction(() => {
+      const refs = new Set(memory.sourceRefs.map(sourceKey));
+      for (const item of this.items(memory.assistantId)) {
+        if (
+          item.dispatchId ||
+          !["proposed", "accepted", "snoozed"].includes(item.state) ||
+          !item.sourceRefs.some((ref) => refs.has(sourceKey(ref)))
+        )
+          continue;
+        this.putItem({ ...item, state: "dismissed", whyNow: "" });
+        this.db
+          .prepare(
+            "DELETE FROM briefs WHERE id IN (SELECT brief_id FROM brief_items WHERE item_id=?)",
+          )
+          .run(item.id);
+      }
+      // Checkpoints have no evidence links, so a semantic summary must be rebuilt.
+      this.db
+        .prepare(
+          "DELETE FROM checkpoints WHERE id IN (SELECT id FROM conversations WHERE assistant_id=?)",
+        )
+        .run(memory.assistantId);
+    });
+  }
   private invalidateDerived(assistantId: string): void {
     for (const conversation of this.conversations(assistantId)) {
       for (const message of this.messages(conversation))

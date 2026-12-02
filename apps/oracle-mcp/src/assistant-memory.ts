@@ -54,6 +54,10 @@ const refFor = (source: SourceRecord): SourceRef =>
   });
 const sameRecord = (a: SourceRef, b: SourceRef) =>
   a.sourceKind === b.sourceKind && a.accountId === b.accountId && a.externalId === b.externalId;
+// Revisions are opaque; fetch time orders edits, with event time breaking equal-fetch ties.
+const revisionOrder = (a: SourceRecord, b: SourceRecord) =>
+  Date.parse(a.fetchedAt) - Date.parse(b.fetchedAt) ||
+  Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
 const tuple = (m: Pick<Memory, "subject" | "predicate" | "scope">) =>
   JSON.stringify([m.subject, m.predicate, m.scope]);
 const instruction =
@@ -158,6 +162,8 @@ export class AssistantMemory {
         const current = this.store.getSource(ref);
         if (!current || current.text !== source.text || this.store.isSuppressed(ref))
           throw new Error("Evidence changed during extraction");
+        if (this.store.sources().some((s) => sameRecord(s, source) && revisionOrder(s, source) > 0))
+          return;
         if (source.deleted) this.retract(source);
         for (const claim of output.claims) {
           if (!this.reconcile(source, claim)) break;
@@ -231,15 +237,23 @@ export class AssistantMemory {
       if (existing.state === "active") candidate.state = "active";
     }
     for (const other of related.filter((m) => m.id !== candidate.id && m.state !== "superseded")) {
-      const newer = Date.parse(candidate.observedAt) > Date.parse(other.observedAt);
+      const revisions = other.sourceRefs
+        .filter((r) => sameRecord(r, ref))
+        .map((r) => this.store.getSource(r)!);
+      const revision = revisions.length > 0;
+      const order = revision
+        ? Math.min(...revisions.map((r) => revisionOrder(source, r)))
+        : Date.parse(candidate.observedAt) - Date.parse(other.observedAt);
+      const newer = order > 0;
       const ownerEvidence = other.provenance?.some((p) => p.ownerAuthored) ?? false;
-      const revision = other.sourceRefs.some((r) => sameRecord(r, ref));
       if (newer && (source.ownerAuthored || (revision && !ownerEvidence))) {
         this.store.putMemory({ ...other, state: "superseded" });
-      } else if (!newer && (ownerEvidence || revision)) {
+        this.store.invalidateMemoryEvidence(other);
+      } else if (!newer && (ownerEvidence || revision) && !(revision && order === 0)) {
         candidate.state = "superseded";
       } else {
         this.store.putMemory({ ...other, state: "uncertain" });
+        this.store.invalidateMemoryEvidence(other);
         candidate.state = "uncertain";
       }
     }
@@ -251,11 +265,14 @@ export class AssistantMemory {
     for (const memory of this.store.memories(this.options.assistantId)) {
       if (
         !memory.ownerOverride &&
-        Date.parse(source.occurredAt) > Date.parse(memory.observedAt) &&
-        memory.sourceRefs.some((r) => sameRecord(r, source)) &&
+        memory.sourceRefs.some(
+          (r) => sameRecord(r, source) && revisionOrder(source, this.store.getSource(r)!) >= 0,
+        ) &&
         !memory.sourceRefs.some((r) => sourceKey(r) === sourceKey(source))
-      )
+      ) {
         this.store.putMemory({ ...memory, state: "uncertain", confidence: 0 });
+        this.store.invalidateMemoryEvidence(memory);
+      }
     }
   }
 

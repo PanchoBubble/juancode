@@ -533,3 +533,187 @@ it("qualifies support removed by an edit without silently preserving an active o
   await worker(store, []).runPending();
   expect(store.getMemory(original.id)).toMatchObject({ state: "uncertain", confidence: 0 });
 });
+
+it.each([
+  { removed: false, occurredAt: source.occurredAt },
+  { removed: false, occurredAt: later },
+  { removed: true, occurredAt: source.occurredAt },
+])(
+  "revokes old plans on revision changes ($removed, $occurredAt), preserving unrelated items and dispatch outcomes",
+  async ({ removed, occurredAt }) => {
+    const store = open();
+    store.putSource(source);
+    const unrelated = { ...source, externalId: "unrelated" };
+    await worker(store).runPending();
+    const old = store.memories("owner")[0]!;
+    store.putSource(unrelated);
+    await worker(store, [{ ...claim, predicate: "unrelated" }]).runPending();
+    for (const [id, refs, state, dispatchId] of [
+      ["stale", [old.sourceRefs[0]!], "proposed", undefined],
+      ["valid", [{ ...unrelated }], "proposed", undefined],
+      ["sent", [old.sourceRefs[0]!], "dispatched", "real-dispatch"],
+      ["linked", [old.sourceRefs[0]!], "accepted", "existing-dispatch"],
+      ["completed", [old.sourceRefs[0]!], "completed", undefined],
+    ] as const) {
+      store.putItem({
+        version: 1,
+        id,
+        assistantId: "owner",
+        kind: "suggestion",
+        state,
+        sourceRefs: refs.map(({ sourceKind, accountId, externalId, revision }) => ({
+          sourceKind,
+          accountId,
+          externalId,
+          revision,
+        })),
+        whyNow: "Use short plans",
+        dueAt: null,
+        ...(dispatchId ? { dispatchId } : {}),
+      });
+    }
+    const conversationId = store.createConversation("owner");
+    store.appendMessage({
+      version: 1,
+      id: "summary-source",
+      conversationId,
+      role: "assistant",
+      text: "Use short plans",
+      createdAt: time,
+    });
+    store.putCheckpoint({
+      version: 1,
+      conversationId,
+      throughMessageId: "summary-source",
+      summary: "Use short plans",
+      updatedAt: time,
+    });
+    for (const id of ["stale", "valid"])
+      store.putBrief({
+        version: 1,
+        id,
+        assistantId: "owner",
+        localDate: "2026-12-02",
+        timezone: "Europe/London",
+        generatedAt: time,
+        coverage: [],
+        itemIds: [id],
+      });
+    const valid = store.getItem("valid");
+    const outcomes = ["sent", "linked", "completed"].map((id) => store.getItem(id));
+    const revision = {
+      ...source,
+      revision: "r2",
+      fetchedAt: later,
+      occurredAt,
+      text: removed ? "The preference was removed." : "I prefer long plans.",
+    };
+    store.putSource(revision);
+    await worker(
+      store,
+      removed ? [] : [{ ...claim, value: "long", quote: revision.text }],
+    ).runPending();
+    expect(store.getMemory(old.id)).toMatchObject(
+      removed ? { state: "uncertain", confidence: 0 } : { state: "superseded" },
+    );
+    if (!removed)
+      expect(store.memories("owner").filter((m) => m.predicate === claim.predicate)).toMatchObject([
+        {
+          value: "long",
+          state: "active",
+          sourceRefs: [expect.objectContaining({ revision: "r2" })],
+        },
+      ]);
+    expect(store.getItem("stale")).toMatchObject({ state: "dismissed", whyNow: "" });
+    expect(store.getItem("valid")).toEqual(valid);
+    expect(store.getBrief("stale")).toBeUndefined();
+    expect(store.getBrief("valid")?.itemIds).toEqual(["valid"]);
+    expect(store.getCheckpoint(conversationId)).toBeUndefined();
+    expect(["sent", "linked", "completed"].map((id) => store.getItem(id))).toEqual(outcomes);
+    expect(await worker(store).runPending()).toBe(0);
+  },
+);
+
+it.each([false, true])(
+  "ignores out-of-order older revisions including empty newer extraction (%s) and immutable replay",
+  async (removed) => {
+    const store = open();
+    const revision = { ...source, revision: "r2", fetchedAt: later, text: "I prefer long plans." };
+    store.putSource(revision);
+    await worker(
+      store,
+      removed ? [] : [{ ...claim, value: "long", quote: revision.text }],
+    ).runPending();
+    const before = store.memories("owner", true);
+    store.putSource(source);
+    await worker(store).runPending();
+    expect(store.memories("owner", true)).toEqual(before);
+    store.putSource({ ...source, fetchedAt: "2026-12-02T10:00:00Z" });
+    expect(await worker(store).runPending()).toBe(0);
+    expect(store.memories("owner", true)).toEqual(before);
+  },
+);
+
+it("keeps equal-time ambiguous revisions visible rather than inventing revision order", async () => {
+  const store = open();
+  store.putSource(source);
+  await worker(store).runPending();
+  const revision = { ...source, revision: "opaque-second", text: "I prefer long plans." };
+  store.putSource(revision);
+  await worker(store, [{ ...claim, value: "long", quote: revision.text }]).runPending();
+  expect(store.memories("owner").map((m) => [m.value, m.state])).toEqual([
+    ["short", "uncertain"],
+    ["long", "uncertain"],
+  ]);
+});
+
+it("fences an older extraction when a new revision arrives during generation", async () => {
+  const store = open();
+  store.putSource(source);
+  let calls = 0;
+  const service = new AssistantMemory(store, {
+    assistantId: "owner",
+    now: () => clock,
+    generate: async (request, schema) => {
+      calls++;
+      const revision = {
+        ...source,
+        revision: "r2",
+        fetchedAt: later,
+        text: "I prefer long plans.",
+      };
+      if (calls === 1) store.putSource(revision);
+      return createFakeAssistantGenerator({
+        version: 1,
+        claims: [calls === 1 ? claim : { ...claim, value: "long", quote: revision.text }],
+      })(request, schema);
+    },
+  });
+  expect(await service.runPending()).toBe(2);
+  expect(store.memories("owner", true)).toMatchObject([{ value: "long", state: "active" }]);
+  expect(await service.runPending()).toBe(0);
+  expect(calls).toBe(2);
+});
+
+it("atomically rolls back revision supersession if derived plan invalidation fails", async () => {
+  const store = open();
+  store.putSource(source);
+  await worker(store).runPending();
+  const old = store.memories("owner")[0]!;
+  const revision = { ...source, revision: "r2", fetchedAt: later, text: "I prefer long plans." };
+  store.putSource(revision);
+  const invalidate = store.invalidateMemoryEvidence.bind(store);
+  store.invalidateMemoryEvidence = () => {
+    throw new Error("synthetic invalidation failure");
+  };
+  await expect(
+    worker(store, [{ ...claim, value: "long", quote: revision.text }]).runPending(),
+  ).rejects.toThrow("synthetic invalidation failure");
+  expect(store.memories("owner", true)).toEqual([old]);
+  store.invalidateMemoryEvidence = invalidate;
+  clock = "2026-12-02T09:00:00Z";
+  expect(
+    await worker(store, [{ ...claim, value: "long", quote: revision.text }]).runPending(),
+  ).toBe(1);
+  expect(store.memories("owner")).toMatchObject([{ value: "long", state: "active" }]);
+});
