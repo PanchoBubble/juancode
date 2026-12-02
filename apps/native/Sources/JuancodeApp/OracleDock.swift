@@ -87,6 +87,16 @@ struct OracleDock: View {
         // so the dock auto-presents on the chat tab at first launch. A one-shot inside
         // `presentChatAtLaunch`, so it won't re-open after the user closes it.
         .onAppear { oracle.presentChatAtLaunch() }
+        .task {
+            oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
+            while !Task.isCancelled {
+                await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
+                    oracle.expanded = true
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                do { try await Task.sleep(for: .seconds(15)) } catch { break }
+            }
+        }
         // An open dock is always focused on its terminal, whatever surfaced it —
         // a keyboard toggle, a rail tap, a remote ask from the sidecar, or the agent
         // session finally coming up after an async spawn. `focusChat` no-ops when the

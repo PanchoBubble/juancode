@@ -125,6 +125,8 @@ struct AssistantViews: View {
             if !assistant.fixtureMode {
                 Button("Import authorized call notes…") { Task { await assistant.importCall() } }.disabled(assistant.busy)
                 Text("After restart, reselect the document to renew import consent. File evidence opens only a matching owner-selected bookmark.").font(.caption)
+                Button("Enable assistant notifications…") { assistant.enableNotifications?() }
+                Text("Notification previews are generic. macOS permission, Focus and display settings can suppress banners; every update stays in Inbox. Delivery never switches focus. With the native app closed, updates wait until it reopens; asleep Macs catch up after wake. Notification actions survive restart. Review dispatch only opens confirmation; it never starts an agent.").font(.caption)
                 Text("Morning plan · local time").font(.headline)
                 Stepper("Hour: \(scheduleHour)", value: $scheduleHour, in: 0...23)
                 Stepper("Minute: \(scheduleMinute)", value: $scheduleMinute, in: 0...59)

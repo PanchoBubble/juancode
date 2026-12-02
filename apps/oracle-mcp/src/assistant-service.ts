@@ -4,6 +4,7 @@ import type { AssistantStore } from "./assistant-store.ts";
 import { AssistantMemory } from "./assistant-memory.ts";
 import { AssistantContext } from "./assistant-context.ts";
 import { AssistantPlan } from "./assistant-plan.ts";
+import { AssistantNotifications, notificationActionSchema } from "./assistant-notifications.ts";
 import { AssistantScheduler } from "./assistant-scheduler.ts";
 import { generateAssistant } from "./assistant-runner.ts";
 import { createAuthorizedCallSource } from "./assistant-call-source.ts";
@@ -29,6 +30,15 @@ export const assistantMutationSchema = z.discriminatedUnion("type", [
       type: z.literal("message"),
       conversationId: id,
       text: z.string().trim().min(1).max(1600),
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
+      type: z.literal("notification"),
+      notificationId: id,
+      action: notificationActionSchema,
+      until: z.string().datetime().optional(),
     })
     .strict(),
   z.object({ ...base, type: z.literal("refresh"), timezone: timezoneSchema }).strict(),
@@ -100,6 +110,7 @@ export class AssistantService {
   readonly conversationId = "owner-assistant-chat";
   readonly memory: AssistantMemory;
   readonly scheduler: AssistantScheduler;
+  readonly notifications: AssistantNotifications;
   private context: AssistantContext;
   private plan: AssistantPlan;
   private adapters = new Map<string, AssistantAdapter>();
@@ -193,6 +204,7 @@ export class AssistantService {
       },
       () => new Date(this.now()),
     );
+    this.notifications = new AssistantNotifications(store, this.scheduler);
     for (const adapter of options.sources?.(store) ?? []) this.register(adapter);
     for (const kind of ["chat", "gmail", "slack", "call"] as const) {
       if (!store.coverage().some((c) => c.sourceKind === kind))
@@ -298,6 +310,7 @@ export class AssistantService {
         ),
       messages: this.store.messages(this.conversationId),
       schedules: this.scheduler.inspect(),
+      notifications: this.notifications.pending(),
       recovery: this.store.generationState(this.conversationId).turnId,
       settings: coverage.map((c) => ({
         sourceKind: c.sourceKind,
@@ -488,7 +501,15 @@ export class AssistantService {
       const previous = this.store.serviceState(key, receiptSchema);
       if (previous) {
         if (previous.digest !== hash) throw new Error("Idempotency key conflict");
-        return { ...this.snapshot(), requestState: previous.state };
+        if (previous.state === "done" || action.type !== "notification")
+          return { ...this.snapshot(), requestState: previous.state };
+      }
+      if (action.type === "notification") {
+        return this.store.transaction(() => {
+          this.apply(action);
+          this.store.putServiceState(key, { digest: hash, state: "done" });
+          return { ...this.snapshot(), requestState: "done" };
+        });
       }
       this.operation = new AbortController();
       const cancel = () => this.operation.abort();
@@ -668,6 +689,26 @@ export class AssistantService {
   }
   private apply(action: AssistantMutation) {
     switch (action.type) {
+      case "notification":
+        this.notifications.act(action.notificationId, action.action, (itemId) => {
+          if (action.action === "submitted" || action.action === "inbox") return;
+          // An offline snooze keeps its original instant; an expired click is a no-op.
+          if (
+            action.action === "snooze" &&
+            action.until &&
+            Date.parse(action.until) <= Date.parse(this.now())
+          )
+            return;
+          const itemAction: AssistantMutation = {
+            ...action,
+            type: "item",
+            itemId,
+            action: action.action,
+          };
+          this.validate(itemAction);
+          this.apply(itemAction);
+        });
+        break;
       case "correct":
         this.memory.correct(action.memoryId, action.value);
         break;
@@ -682,6 +723,7 @@ export class AssistantService {
         break;
       case "item": {
         const item = this.store.getItem(action.itemId)!;
+        if (["completed", "dismissed", "failed"].includes(item.state)) break;
         const schedule = this.store
           .schedules(this.assistantId)
           .find((s) => s.itemId === item.id && s.kind === "reminder");

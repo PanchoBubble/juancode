@@ -252,7 +252,7 @@ describe("owner-local assistant composition", () => {
     for (const [key, action, state] of [
       ["snooze", "snooze", "snoozed"],
       ["done", "done", "completed"],
-      ["dismiss", "dismiss", "dismissed"],
+      ["dismiss", "dismiss", "completed"],
     ]) {
       await s.mutate({
         version: 1,

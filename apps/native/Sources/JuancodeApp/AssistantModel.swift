@@ -13,6 +13,42 @@ import Observation
     var reviewingItemId: String?
     @ObservationIgnored private var service: any AssistantService
 
+    @ObservationIgnored var enableNotifications: (() -> Void)?
+
+    /// Called on launch/reconnect and periodically while the native surface is mounted.
+    /// Reads and receipt actions only: never refreshes a plan or invokes a model.
+    func reconcileNotifications(using notifier: AgentNotifier, reveal: () -> Void) async {
+        guard !fixtureMode, !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            snapshot = try await service.load()
+            for response in notifier.assistantResponses {
+                let receipt = snapshot?.notifications?.first { $0.id == response.id }
+                snapshot = try await service.perform(.notification(id: response.id, action: response.action, until: response.until))
+                notifier.acknowledgeAssistant(response)
+                notifier.clearAssistant(id: response.id)
+                if response.action == "open" || response.action == "review" {
+                    surface = .inbox
+                    openedItemId = nil
+                    reviewingItemId = nil
+                    if snapshot?.notifications?.contains(where: { $0.id == response.id }) == true,
+                       let id = receipt?.itemId, activeItems.contains(where: { $0.id == id }) {
+                        openedItemId = id
+                        if response.action == "review", activeItems.contains(where: { $0.id == id && $0.kind == "dispatch" }) { reviewingItemId = id }
+                    }
+                    reveal()
+                }
+            }
+            notifier.reconcileAssistant(validIds: Set(snapshot?.notifications?.map(\.id) ?? []))
+            for receipt in snapshot?.notifications ?? [] where receipt.state == "pending" && receipt.deliverable != false {
+                let outcome = try await notifier.postAssistant(receipt)
+                snapshot = try await service.perform(.notification(id: receipt.id, action: outcome, until: nil))
+            }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
     init(service: any AssistantService = NativeAssistantClient()) { self.service = service }
     var fixtureMode = false
     func selectFixture(_ fixture: Bool) async {

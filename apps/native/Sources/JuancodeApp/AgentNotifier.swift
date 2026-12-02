@@ -8,6 +8,10 @@ import UserNotifications
 final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     var onSelect: (@MainActor @Sendable (String) -> Void)?
 
+    private let assistantAllowed: @MainActor () async -> Bool
+    private let assistantSubmit: @MainActor (UNNotificationRequest) async throws -> Void
+    private let defaults: UserDefaults
+    private let responseKey = "assistant.notification.responses.v1"
     private let authorize: @MainActor () async throws -> Bool
     private let submit: @MainActor (UNNotificationRequest) -> Void
     private let remove: @MainActor (String) -> Void
@@ -49,14 +53,89 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Injectable delivery boundary for authorization and stale-alert regressions.
     init(authorize: @escaping @MainActor () async throws -> Bool,
          submit: @escaping @MainActor (UNNotificationRequest) -> Void,
-         remove: @escaping @MainActor (String) -> Void) {
+         remove: @escaping @MainActor (String) -> Void,
+         defaults: UserDefaults = .standard,
+         assistantAllowed: @escaping @MainActor () async -> Bool = {
+             guard Bundle.main.bundleIdentifier != nil else { return false }
+             let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+             return status == .authorized || status == .provisional
+         },
+         assistantSubmit: @escaping @MainActor (UNNotificationRequest) async throws -> Void = { request in
+             guard Bundle.main.bundleIdentifier != nil else { throw AssistantFailure.invalidAction }
+             try await UNUserNotificationCenter.current().add(request)
+         }) {
+        self.defaults = defaults
+        self.assistantAllowed = assistantAllowed
+        self.assistantSubmit = assistantSubmit
         self.authorize = authorize
         self.submit = submit
         self.remove = remove
         super.init()
     }
 
-    func start() { center?.delegate = self }
+    func start() {
+        center?.delegate = self
+        // Clicking the banner opens the item; buttons perform the other actions.
+        let actions = [
+            UNNotificationAction(identifier: "snooze", title: "Snooze 1 hour", options: []),
+            UNNotificationAction(identifier: "done", title: "Done", options: []),
+            UNNotificationAction(identifier: "dismiss", title: "Dismiss", options: []),
+            UNNotificationAction(identifier: "review", title: "Review dispatch", options: [.foreground]),
+        ]
+        center?.setNotificationCategories([
+            UNNotificationCategory(identifier: "juancode.assistant", actions: actions, intentIdentifiers: []),
+            UNNotificationCategory(identifier: "juancode.assistant.brief", actions: [], intentIdentifiers: []),
+        ])
+    }
+
+    /// Never asks permission or activates the app during background delivery.
+    func postAssistant(_ receipt: AssistantNotificationReceipt) async throws -> String {
+        let key = "assistant.notification.submitted.\(receipt.id)"
+        if defaults.bool(forKey: key) { return "submitted" }
+        guard await assistantAllowed() else { return "inbox" }
+        let content = UNMutableNotificationContent()
+        content.title = "Juancode assistant"
+        content.body = "You have an update in your assistant inbox."
+        content.categoryIdentifier = receipt.itemId == nil ? "juancode.assistant.brief" : "juancode.assistant"
+        content.interruptionLevel = .active
+        content.userInfo = ["assistantReceiptId": receipt.id]
+        try await assistantSubmit(UNNotificationRequest(identifier: "juancode.assistant.\(receipt.id)", content: content, trigger: nil))
+        defaults.set(true, forKey: key)
+        return "submitted"
+    }
+
+    struct AssistantResponse: Codable, Equatable {
+        var id: String
+        var action: String
+        var until: String?
+    }
+    var assistantResponses: [AssistantResponse] {
+        guard let data = defaults.data(forKey: responseKey) else { return [] }
+        return (try? JSONDecoder().decode([AssistantResponse].self, from: data)) ?? []
+    }
+    func receiveAssistant(id: String, action: String) {
+        let verb = action == UNNotificationDefaultActionIdentifier ? "open" : action
+        guard ["open", "review", "snooze", "done", "dismiss"].contains(verb) else { return }
+        var responses = assistantResponses
+        guard !responses.contains(where: { $0.id == id && $0.action == verb }) else { return }
+        responses.append(.init(id: id, action: verb, until: verb == "snooze" ? FixtureAssistantClient.instant(Date().addingTimeInterval(3600)) : nil))
+        defaults.set(try? JSONEncoder().encode(responses), forKey: responseKey)
+        defaults.synchronize() // Flush the click queue before returning the OS response callback.
+    }
+    func acknowledgeAssistant(_ response: AssistantResponse) {
+        defaults.set(try? JSONEncoder().encode(assistantResponses.filter { $0 != response }), forKey: responseKey)
+    }
+    func reconcileAssistant(validIds: Set<String>) {
+        let prefix = "assistant.notification.submitted."
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            let id = String(key.dropFirst(prefix.count))
+            if !validIds.contains(id) {
+                clearAssistant(id: id)
+                defaults.removeObject(forKey: key)
+            }
+        }
+    }
+    func clearAssistant(id: String) { remove("juancode.assistant.\(id)") }
 
     private func authorizationGranted() async throws -> Bool {
         if let authorizationTask { return try await authorizationTask.value }
@@ -118,13 +197,14 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     private func identifier(_ sessionId: String) -> String { "juancode.agent.\(sessionId)" }
 
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        if let id = response.notification.request.content.userInfo["sessionId"] as? String {
-            Task { @MainActor in onSelect?(id) }
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        if let id = response.notification.request.content.userInfo["assistantReceiptId"] as? String {
+            let action = response.actionIdentifier
+            await MainActor.run { receiveAssistant(id: id, action: action) }
+        } else if let id = response.notification.request.content.userInfo["sessionId"] as? String {
+            await MainActor.run { onSelect?(id) }
         }
-        completionHandler()
     }
 
     nonisolated func userNotificationCenter(

@@ -585,7 +585,7 @@ final class AppModel {
     /// OS-notification plumbing for background sessions (juancode-bao). The
     /// should-notify decision is the pure `agentNotificationEffect`; this only
     /// delivers, coalesces per session, and routes a click back to the session.
-    private let agentNotifier = AgentNotifier()
+    let agentNotifier = AgentNotifier()
 
     /// sessionId → active "restored from disk" banner phase (juancode-mya), or absent
     /// when hidden. Keyed by id so switching sessions never leaks one pane's banner

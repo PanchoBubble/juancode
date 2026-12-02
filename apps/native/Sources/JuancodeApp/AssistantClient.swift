@@ -99,6 +99,14 @@ struct AssistantScheduleStatus: Codable {
     var nextRun: String?
 }
 
+struct AssistantNotificationReceipt: Codable, Identifiable {
+    var id: String
+    var itemId: String?
+    var revision: String
+    var state: String
+    var deliverable: Bool?
+}
+
 struct AssistantSnapshot: Codable {
     var version = 1
     var assistantId: String
@@ -114,9 +122,11 @@ struct AssistantSnapshot: Codable {
     var recovery: String?
     var requestState: String?
     var schedules: [AssistantScheduleStatus]?
+    var notifications: [AssistantNotificationReceipt]?
 }
 
 enum AssistantAction: Equatable {
+    case notification(id: String, action: String, until: String?)
     case refresh(timezone: String)
     case source(kind: String, accountId: String, enabled: Bool, purge: Bool)
     case schedule(timezone: String, enabled: Bool, hour: Int, minute: Int)
@@ -152,7 +162,7 @@ enum AssistantAction: Equatable {
         var snapshot = try await load()
         switch action {
         case .refresh: return snapshot
-        case .source, .schedule, .importCall, .reconcile: throw AssistantFailure.invalidAction
+        case .notification, .source, .schedule, .importCall, .reconcile: throw AssistantFailure.invalidAction
         case let .message(conversationId, text):
             guard conversationId == snapshot.conversationId, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AssistantFailure.invalidAction
@@ -249,6 +259,8 @@ enum AssistantFailure: LocalizedError {
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
         var payload: [String: Any] = ["version": 1]
         switch action {
+        case let .notification(id, action, until):
+            payload.merge(["type": "notification", "notificationId": id, "action": action]) { _, new in new }; payload["until"] = until
         case let .message(id, text): payload.merge(["type": "message", "conversationId": id, "text": text]) { _, new in new }
         case let .refresh(zone): payload.merge(["type": "refresh", "timezone": zone]) { _, new in new }
         case let .correct(id, value): payload.merge(["type": "correct", "memoryId": id, "value": value]) { _, new in new }

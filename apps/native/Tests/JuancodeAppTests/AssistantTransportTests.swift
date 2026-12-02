@@ -52,7 +52,8 @@ import Testing
                        .source(kind: "chat", accountId: "owner", enabled: true, purge: false),
                        .schedule(timezone: "Europe/London", enabled: true, hour: 8, minute: 15),
                        .importCall(path: "/synthetic/selected.md", documentId: "synthetic-selected", format: "notes"),
-                       .reviewDispatch(itemId: "synthetic-proposal")] {
+                       .reviewDispatch(itemId: "synthetic-proposal"),
+                       .notification(id: "synthetic-receipt", action: "snooze", until: "2026-12-03T12:00:00Z")] {
             _ = try await transport.perform(action)
         }
         let bodies = try log.requests().map(decodeBody)
@@ -63,6 +64,9 @@ import Testing
         #expect(bodies[4]["selectedPath"] as? String == "/synthetic/selected.md")
         #expect(bodies[5]["type"] as? String == "item")
         #expect(bodies[5]["action"] as? String == "review")
+        #expect(bodies[6]["type"] as? String == "notification")
+        #expect(bodies[6]["notificationId"] as? String == "synthetic-receipt")
+        #expect(bodies[6]["until"] as? String == "2026-12-03T12:00:00Z")
         #expect(bodies.allSatisfy { $0["send"] == nil && $0["dispatch"] == nil })
     }
 

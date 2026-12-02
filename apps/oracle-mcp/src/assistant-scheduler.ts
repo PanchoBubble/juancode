@@ -380,7 +380,7 @@ export class AssistantScheduler {
     });
   }
   /** .11 must recheck this at delivery time, including after leasing queued outbox work. */
-  deliverableOutbox() {
+  deliverableOutbox(includeQuiet = false) {
     const now = this.clock().getTime();
     return this.store.schedulerDeliveries(this.assistantId).filter((entry) => {
       const occurrence = this.store.getOccurrence(entry.occurrenceId)!;
@@ -391,7 +391,7 @@ export class AssistantScheduler {
         occurrence.state === "completed" &&
         this.eligible(schedule, occurrence) &&
         (schedule.kind !== "brief" || this.latest(schedule, now)?.key === occurrence.key) &&
-        !this.quiet(schedule, now)
+        (includeQuiet || !this.quiet(schedule, now))
       );
     });
   }

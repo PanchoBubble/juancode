@@ -37,7 +37,7 @@ async function server() {
   servers.push(listener);
   await new Promise<void>((resolve) => listener.once("listening", resolve));
   const address = listener.address() as { port: number };
-  return { url: `http://127.0.0.1:${address.port}/api/assistant`, service };
+  return { url: `http://127.0.0.1:${address.port}/api/assistant`, service, store };
 }
 
 describe("scoped assistant HTTP boundary", () => {
@@ -157,4 +157,71 @@ describe("scoped assistant HTTP boundary", () => {
     expect(service.snapshot().messages).toEqual([]);
     expect(service.store.actions("owner")).toEqual([]);
   });
+});
+
+it("round-trips private reminder receipts and stale actions through owner-only HTTP", async () => {
+  const { url, service, store } = await server();
+  const dueAt = new Date(Date.now() - 60_000).toISOString();
+  store.putItem({
+    version: 1,
+    id: "http-synthetic-reminder",
+    assistantId: "owner",
+    kind: "reminder",
+    state: "proposed",
+    sourceRefs: [],
+    whyNow: "Private synthetic excerpt",
+    dueAt,
+  });
+  service.scheduler.configure({
+    version: 1,
+    id: "http-synthetic-schedule",
+    assistantId: "owner",
+    kind: "reminder",
+    itemId: "http-synthetic-reminder",
+    dueAt,
+    timezone: "UTC",
+    expression: "once",
+    enabled: true,
+  });
+  await service.scheduler.tick();
+  const snapshot = (await (await fetch(`${url}/snapshot`, { headers })).json()) as {
+    notifications: { id: string; itemId: string }[];
+  };
+  const receipt = snapshot.notifications[0]!;
+  expect(receipt.itemId).toBe("http-synthetic-reminder");
+  expect(JSON.stringify(receipt)).not.toContain("excerpt");
+  const action = (verb: string, key: string) => ({
+    version: 1,
+    key,
+    type: "notification",
+    notificationId: receipt.id,
+    action: verb,
+  });
+  expect(
+    (
+      await fetch(`${url}/mutate`, {
+        method: "POST",
+        headers: { ...headers, Origin: "https://untrusted.test" },
+        body: JSON.stringify(action("done", "untrusted")),
+      })
+    ).status,
+  ).toBe(403);
+  expect(store.getItem(receipt.itemId)?.state).toBe("proposed");
+  for (const verb of ["submitted", "open", "done"]) {
+    const body = JSON.stringify(action(verb, `http-${verb}`));
+    for (let retry = 0; retry < 2; retry++) {
+      const response = await fetch(`${url}/mutate`, { method: "POST", headers, body });
+      expect(response.status).toBe(200);
+      expect(((await response.json()) as { requestState: string }).requestState).toBe("done");
+    }
+  }
+  const stale = {
+    ...action("snooze", "stale-snooze"),
+    until: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  expect(
+    (await fetch(`${url}/mutate`, { method: "POST", headers, body: JSON.stringify(stale) })).status,
+  ).toBe(200);
+  expect(store.getItem(receipt.itemId)?.state).toBe("completed");
+  expect(service.snapshot().notifications).toEqual([]);
 });
