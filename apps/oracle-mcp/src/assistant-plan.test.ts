@@ -275,7 +275,14 @@ it.each(["citation", "memory", "action", "duplicate", "work"])(
     expect(f.store.getBrief("day-3")).toBeUndefined();
     const retained = f.store.getBrief(previous.brief.id)!;
     expect(retained.itemIds).toEqual(previous.brief.itemIds);
-    expect(retained.coverage.every((c) => c.status === "stale")).toBe(true);
+    expect(
+      retained.coverage
+        .filter((c) => c.sourceKind !== "calendar")
+        .every((c) => c.status === "stale"),
+    ).toBe(true);
+    expect(retained.coverage).toContainEqual(
+      expect.objectContaining({ sourceKind: "calendar", status: "unavailable" }),
+    );
     expect(f.store.items("owner")).toHaveLength(1);
     expect(f.store.actions("owner")).toEqual([]);
   },
@@ -410,7 +417,14 @@ it("consumes the repository's existing four-source bounded fixtures without clai
   });
   const result = await plan.refresh(request());
   expect(new Set(result.items![0]!.sourceRefs.map((r) => r.sourceKind)).size).toBe(4);
-  expect(result.brief.coverage.every((c) => c.status === "fixture")).toBe(true);
+  expect(
+    result.brief.coverage
+      .filter((c) => c.sourceKind !== "calendar")
+      .every((c) => c.status === "fixture"),
+  ).toBe(true);
+  expect(result.brief.coverage).toContainEqual(
+    expect.objectContaining({ sourceKind: "calendar", status: "unavailable" }),
+  );
 });
 
 it("bounds long excerpts and memories, reports omissions, and never includes superseded revision text", async () => {

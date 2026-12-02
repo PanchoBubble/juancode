@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { sourceKindSchema } from "./assistant-types.ts";
 
 const id = z
   .string()
@@ -8,7 +9,7 @@ const id = z
   .max(512)
   .refine((value) => value.trim().length > 0, "Empty identifier");
 const instant = z.string().datetime();
-const sourceKind = z.enum(["chat", "gmail", "slack", "call"]);
+const sourceKind = sourceKindSchema;
 const sourceUri = z
   .string()
   .max(2048)
@@ -125,6 +126,7 @@ export interface ReadOnlySourceAdapter {
   readonly sourceKind: SourceRecord["sourceKind"];
   readonly accountId: string;
   readonly scope: string;
+  includesRecord?(record: SourceRecord): boolean;
   readPage(request?: SourceReadRequest): Promise<SourcePage>;
 }
 

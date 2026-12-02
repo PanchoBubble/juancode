@@ -1,0 +1,189 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { AssistantStore } from "./assistant-store.ts";
+import { createHash } from "node:crypto";
+import { AssistantService } from "./assistant-service.ts";
+import { authorizeGoogle } from "./assistant-connect.ts";
+import { createConnectedSources, loadConnectedSources } from "./assistant-connected-sources.ts";
+import { createCalendarSource, CALENDAR_READONLY_SCOPE } from "./assistant-calendar-source.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "juancode-connections-"));
+const store = new AssistantStore(":memory:");
+const selection = {
+  accountId: "owner@example.test",
+  calendarId: "owner@example.test",
+  from: "2026-12-01T00:00:00.000Z",
+  to: "2026-12-20T00:00:00.000Z",
+};
+const event = {
+  id: "fixture-event",
+  summary: "Plan the test",
+  description: "Synthetic calendar evidence",
+  htmlLink: "https://example.test/untrusted",
+  start: { dateTime: "2026-12-03T10:00:00Z" },
+  end: { dateTime: "2026-12-03T11:00:00Z" },
+  updated: "2026-12-02T00:00:00Z",
+};
+const grant = { clientId: "fixture", clientSecret: "test-only", refreshToken: "test-only" };
+
+afterEach(() => vi.restoreAllMocks());
+afterAll(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+it("shows unconfigured Calendar without creating stored Calendar state", async () => {
+  const db = new AssistantStore(":memory:");
+  const service = new AssistantService(db);
+  try {
+    expect(service.snapshot().coverage).toContainEqual(
+      expect.objectContaining({
+        sourceKind: "calendar",
+        status: "unavailable",
+      }),
+    );
+    expect(db.coverage().some((row) => row.sourceKind === "calendar")).toBe(false);
+  } finally {
+    await service.stop();
+    db.close();
+  }
+});
+
+it("registers local settings without connecting or enabling analysis", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const service = new AssistantService(store, {
+    sources: (db) =>
+      createConnectedSources({ version: 1, calendar: { ...selection, grant } }, db, fetch),
+  });
+  try {
+    expect(service.snapshot().coverage).toContainEqual(
+      expect.objectContaining({
+        sourceKind: "calendar",
+        accountId: selection.accountId,
+        status: "disabled",
+      }),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    await service.stop();
+  }
+  const path = join(dir, "connections.json");
+  writeFileSync(path, JSON.stringify({ version: 1, calendar: { ...selection, grant } }), {
+    mode: 0o644,
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(loadConnectedSources(store, path)).toEqual([]);
+});
+
+it("only requests explicitly selected Calendar evidence with an exactly scoped token", async () => {
+  const token = vi.fn().mockResolvedValue({
+    accessToken: "test-only",
+    scopes: [CALENDAR_READONLY_SCOPE],
+    expiresAt: "2027-01-01T00:00:00.000Z",
+  });
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  fetch.mockResolvedValueOnce(Response.json({ items: [event] }));
+  const source = createCalendarSource(selection, {
+    store,
+    credential: token,
+    fetch,
+    now: () => "2026-12-02T12:00:00.000Z",
+  });
+  const result = await source.readPage();
+  expect(result.coverage.status).toBe("ok");
+  expect(result.records[0]).toMatchObject({
+    sourceKind: "calendar",
+    text: expect.stringContaining("Plan the test"),
+    uri: "https://calendar.google.com/calendar/",
+  });
+  const [url, request] = fetch.mock.calls[0]!;
+  expect(String(url)).toContain("/calendars/owner%40example.test/events?");
+  expect(String(url)).toContain("timeMin=2026-12-01");
+  expect(request).toMatchObject({ method: "GET", redirect: "error" });
+  token.mockResolvedValue({
+    accessToken: "test-only",
+    scopes: ["broad"],
+    expiresAt: "2027-01-01T00:00:00.000Z",
+  });
+  expect((await source.readPage()).coverage.status).toBe("unauthorized");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("uses a single Google read-only grant and binds the OAuth callback to PKCE state", async () => {
+  const exchange = vi.fn<typeof globalThis.fetch>();
+  let browserFlow: Promise<void> | undefined;
+  exchange.mockResolvedValue(
+    Response.json({
+      scope: CALENDAR_READONLY_SCOPE,
+      refresh_token: "fixture-refresh-token",
+    }),
+  );
+  const result = await authorizeGoogle(
+    {
+      client_id: "fixture.apps.googleusercontent.com",
+      client_secret: "fixture",
+    },
+    CALENDAR_READONLY_SCOPE,
+    selection.accountId,
+    (url) => {
+      expect(url.origin).toBe("https://accounts.google.com");
+      expect(url.searchParams.get("scope")).toBe(CALENDAR_READONLY_SCOPE);
+      const redirect = new URL(url.searchParams.get("redirect_uri")!);
+      redirect.searchParams.set("code", "fixture-code");
+      redirect.searchParams.set("state", "wrong-state");
+      browserFlow = fetch(redirect).then(async (wrong) => {
+        expect(wrong.status).toBe(400);
+        await wrong.text();
+        redirect.searchParams.set("state", url.searchParams.get("state")!);
+        expect((await fetch(redirect)).ok).toBe(true);
+        const body = exchange.mock.calls[0]?.[1]?.body as URLSearchParams | undefined;
+        expect(
+          createHash("sha256")
+            .update(body?.get("code_verifier") ?? "")
+            .digest("base64url"),
+        ).toBe(url.searchParams.get("code_challenge"));
+      });
+    },
+    exchange,
+  );
+  await browserFlow;
+  expect(result.refreshToken).toBe("fixture-refresh-token");
+  expect(exchange).toHaveBeenCalledTimes(1);
+  expect(String(exchange.mock.calls[0]![0])).toBe("https://oauth2.googleapis.com/token");
+});
+
+it("does not read Slack messages with an over-scoped installed token", async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValue(
+      Response.json(
+        { ok: true, team_id: "T123", user_id: "U123" },
+        { headers: { "x-oauth-scopes": "identify,channels:history,chat:write" } },
+      ),
+    );
+  const [source] = createConnectedSources(
+    {
+      version: 1,
+      slack: {
+        workspaceId: "T123",
+        ownerUserId: "U123",
+        credentialBindingId: "fixture",
+        channels: [{ id: "C123", kind: "public" }],
+        from: selection.from,
+        to: selection.to,
+        accessToken: "test-only",
+        scopes: ["channels:history"],
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    },
+    store,
+    fetch,
+  );
+  const page = await source!.readPage();
+  expect(page.coverage.status).toBe("unauthorized");
+  expect(page.records).toEqual([]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(String(fetch.mock.calls[0]![0])).toBe("https://slack.com/api/auth.test");
+});

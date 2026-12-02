@@ -1,0 +1,247 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import {
+  SourcePageSchema,
+  sourceRetryAt,
+  type Coverage,
+  type ReadOnlySourceAdapter,
+  type SourceRecord,
+} from "./assistant-sources.ts";
+import type { AssistantStore } from "./assistant-store.ts";
+
+export const CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly";
+export const calendarSelectionSchema = z
+  .object({
+    accountId: z.string().email().max(254),
+    calendarId: z
+      .string()
+      .min(1)
+      .max(254)
+      .regex(/^(?=.*[A-Za-z0-9])[A-Za-z0-9_@.+#-]+$/)
+      .refine((id) => id !== "primary"),
+    from: z.string().datetime(),
+    to: z.string().datetime(),
+  })
+  .strict()
+  .refine((selection) => Date.parse(selection.from) < Date.parse(selection.to));
+
+const eventDate = z
+  .object({
+    date: z.string().date().optional(),
+    dateTime: z.string().datetime({ offset: true }).optional(),
+  })
+  .refine((date) => Boolean(date.date) !== Boolean(date.dateTime));
+const event = z.object({
+  id: z.string().min(1).max(256),
+  summary: z.string().max(2048).default("Untitled event"),
+  description: z.string().max(32_768).default(""),
+  htmlLink: z.string().max(2048).optional(),
+  start: eventDate,
+  end: eventDate,
+  updated: z.string().datetime(),
+  status: z.enum(["confirmed", "tentative"]).default("confirmed"),
+});
+const calendarPage = z.object({
+  items: z.array(event).max(50).default([]),
+  nextPageToken: z.string().min(1).max(2048).optional(),
+});
+
+export async function boundedSourceJson(response: Response, maxBytes: number): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Empty provider response");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.length;
+      if (size > maxBytes) throw new Error("Provider response exceeded its byte limit");
+      chunks.push(chunk.value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  } finally {
+    await reader.cancel();
+  }
+}
+
+type Credential = { accessToken: string; scopes: string[]; expiresAt: string };
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const calendarUrl = "https://calendar.google.com/calendar/";
+const eventLink = (link: string | undefined) => {
+  if (!link) return calendarUrl;
+  const url = URL.parse(link);
+  return url?.origin === "https://calendar.google.com" && !url.username && !url.password
+    ? url.href
+    : calendarUrl;
+};
+const dateLabel = (date: z.infer<typeof eventDate>) => date.dateTime ?? date.date!;
+
+export function createCalendarSource(
+  input: z.input<typeof calendarSelectionSchema>,
+  access: {
+    store: AssistantStore;
+    credential(signal: AbortSignal): Promise<Credential | null>;
+    fetch?: typeof fetch;
+    now?: () => string;
+  },
+): ReadOnlySourceAdapter {
+  const selection = calendarSelectionSchema.parse(input);
+  const sourceKind = "calendar" as const;
+  const { accountId, calendarId, from, to } = selection;
+  const scope = "calendar:" + hash(selection);
+  const prefix = scope.slice(0, 25) + ":";
+  const now = access.now ?? (() => new Date().toISOString());
+
+  return {
+    sourceKind,
+    accountId,
+    scope,
+    includesRecord: (record) => record.externalId.startsWith(prefix),
+    async readPage(request = {}) {
+      const fetchedAt = now();
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(15_000),
+        ...(request.signal ? [request.signal] : []),
+      ]);
+      const previous = access.store.coverage().find((row) => row.scope === scope);
+      const coverage = (status: Coverage["status"], reason: string | null): Coverage => ({
+        version: 1,
+        sourceKind,
+        accountId,
+        scope,
+        status,
+        reason,
+        lastSuccessAt: status === "ok" ? fetchedAt : (previous?.lastSuccessAt ?? null),
+        coveredFrom: status === "ok" ? from : (previous?.coveredFrom ?? null),
+        coveredTo: status === "ok" ? to : (previous?.coveredTo ?? null),
+      });
+      const failed = (status: Coverage["status"], reason: string, retryAt?: string) =>
+        SourcePageSchema.parse({
+          version: 1,
+          records: [],
+          coverage: coverage(status, reason),
+          nextCursor: null,
+          retryAt,
+        });
+      try {
+        const credential = await access.credential(signal);
+        signal.throwIfAborted();
+        if (
+          !credential ||
+          credential.scopes.length !== 1 ||
+          credential.scopes[0] !== CALENDAR_READONLY_SCOPE ||
+          !credential.accessToken ||
+          /\s/.test(credential.accessToken) ||
+          !(Date.parse(credential.expiresAt) > Date.parse(fetchedAt))
+        ) {
+          return failed(
+            "unauthorized",
+            "Approved read-only Calendar credential is missing or expired",
+          );
+        }
+        const limit = Math.min(50, request.limit ?? 50);
+        const url = new URL(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
+        );
+        url.search = new URLSearchParams({
+          timeMin: from,
+          timeMax: to,
+          singleEvents: "true",
+          orderBy: "startTime",
+          showDeleted: "false",
+          maxResults: String(limit),
+          fields: "nextPageToken,items(id,summary,description,htmlLink,start,end,updated,status)",
+        }).toString();
+        const response = await (access.fetch ?? fetch)(url, {
+          method: "GET",
+          redirect: "error",
+          signal,
+          headers: { Authorization: `Bearer ${credential.accessToken}` },
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          if (response.status === 429)
+            return failed(
+              "partial",
+              "Calendar rate limited",
+              new Date(
+                sourceRetryAt(response.headers.get("retry-after"), Date.parse(fetchedAt)),
+              ).toISOString(),
+            );
+          return failed(
+            response.status === 401 ? "unauthorized" : "unavailable",
+            "Calendar read failed",
+          );
+        }
+        const result = calendarPage.parse(
+          await boundedSourceJson(response, request.maxBytes ?? 262_144),
+        );
+        const records: SourceRecord[] = result.items.map((item) => {
+          const externalId = prefix + item.id;
+          const start = dateLabel(item.start);
+          const end = dateLabel(item.end);
+          if (!(Date.parse(start) < Date.parse(to) && Date.parse(end) > Date.parse(from)))
+            throw new Error("Calendar event fell outside the approved window");
+          return {
+            version: 1,
+            sourceKind,
+            accountId,
+            externalId,
+            threadId: externalId,
+            revision: item.updated + ":" + hash(item),
+            authorId: calendarId,
+            occurredAt: new Date(start).toISOString(),
+            fetchedAt,
+            uri: eventLink(item.htmlLink),
+            text: `${item.summary}\n${start} to ${end}\n${item.description.slice(0, 1000)}`.trim(),
+            ownerAuthored: false,
+          };
+        });
+        if (new Set(records.map((record) => record.externalId)).size !== records.length)
+          throw new Error("Duplicate Calendar event");
+        // shortcut: only the first page is read, add resumable reconciliation if larger calendars require it.
+        const retained = new Map<string, SourceRecord>();
+        if (!result.nextPageToken) {
+          for (const record of access.store.sources()) {
+            if (
+              record.sourceKind === sourceKind &&
+              record.accountId === accountId &&
+              record.externalId.startsWith(prefix)
+            )
+              retained.set(record.externalId, record);
+          }
+        }
+        for (const record of records) retained.delete(record.externalId);
+        for (const prior of retained.values()) {
+          if (prior.deleted) continue;
+          const { contentHash: _contentHash, ...record } = prior as SourceRecord & {
+            contentHash?: string;
+          };
+          records.push({
+            ...record,
+            revision: fetchedAt + ":removed",
+            fetchedAt,
+            deleted: true,
+            text: "",
+          });
+        }
+        if (records.length > 100) return failed("partial", "Calendar reconciliation limit reached");
+        const page = SourcePageSchema.parse({
+          version: 1,
+          records,
+          coverage: result.nextPageToken
+            ? coverage("partial", "Calendar event limit reached")
+            : coverage("ok", null),
+          nextCursor: null,
+        });
+        if (Buffer.byteLength(JSON.stringify(page)) > (request.maxBytes ?? 262_144))
+          return failed("partial", "Calendar evidence exceeded its byte limit");
+        return page;
+      } catch {
+        request.signal?.throwIfAborted();
+        return failed("unavailable", "Calendar response unavailable or invalid");
+      }
+    },
+  };
+}

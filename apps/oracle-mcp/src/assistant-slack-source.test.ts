@@ -160,6 +160,7 @@ it("requires explicit consent, channels and window; absent injection is unavaila
     "accountId",
     "authorized",
     "disconnect",
+    "includesRecord",
     "readPage",
     "scope",
     "sourceKind",

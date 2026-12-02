@@ -148,6 +148,7 @@ export function createSlackSource(
     sourceKind: "slack",
     accountId: config.workspaceId,
     scope,
+    includesRecord: (record) => record.revision.startsWith(`${prefix}:`),
     get authorized() {
       return !controller.signal.aborted;
     },

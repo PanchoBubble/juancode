@@ -177,6 +177,7 @@ export function createGmailSource(
     sourceKind: "gmail",
     accountId: config.accountId,
     scope,
+    includesRecord: (record) => record.revision.startsWith(`${scope.slice(6, 22)}:`),
     get authorized() {
       return !controller.signal.aborted;
     },

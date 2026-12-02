@@ -8,7 +8,7 @@ const id = assistantIdSchema;
 export const assistantInstantSchema = z.string().datetime();
 const instant = assistantInstantSchema;
 const version = z.literal(1);
-export const sourceKindSchema = z.enum(["chat", "gmail", "slack", "call"]);
+export const sourceKindSchema = z.enum(["chat", "gmail", "slack", "calendar", "call"]);
 export const sourceRefSchema = z
   .object({
     sourceKind: sourceKindSchema,

@@ -6,6 +6,7 @@ import type { GenerateScheduledBrief, ScheduledBriefRequest } from "./assistant-
 import type { AssistantStore } from "./assistant-store.ts";
 import {
   sourceKey,
+  sourceKindSchema,
   sourceRefSchema,
   type SourceRecord,
   type Coverage,
@@ -52,10 +53,18 @@ export class AssistantPlan {
       assistantId: string;
       threadScopes: Readonly<Record<string, string>>;
       coverageScopes: ReadonlyArray<Pick<Coverage, "sourceKind" | "accountId" | "scope">>;
+      includesRecord?: (source: SourceRecord) => boolean;
       generate?: typeof generateAssistant;
       now?: () => string;
     },
   ) {}
+
+  private workRef(source: SourceRecord) {
+    const key = threadKey(source);
+    return (
+      this.options.threadScopes[key] ?? (this.options.includesRecord?.(source) ? key : undefined)
+    );
+  }
 
   private snapshot() {
     const coverage = this.options.coverageScopes.map(
@@ -77,7 +86,7 @@ export class AssistantPlan {
           reason: "No scan recorded",
         },
     );
-    for (const sourceKind of ["chat", "gmail", "slack", "call"] as const) {
+    for (const sourceKind of sourceKindSchema.options) {
       if (!coverage.some((c) => c.sourceKind === sourceKind))
         coverage.push({
           version: 1,
@@ -94,7 +103,7 @@ export class AssistantPlan {
     const records = this.store.sources();
     const sources = records
       .filter((s) => {
-        const work = this.options.threadScopes[threadKey(s)];
+        const work = this.workRef(s);
         const access = coverage.filter(
           (c) => c.sourceKind === s.sourceKind && c.accountId === s.accountId,
         );
@@ -122,7 +131,7 @@ export class AssistantPlan {
         const refs = m.sourceRefs.map((r) =>
           sources.find(
             (s) =>
-              this.options.threadScopes[threadKey(s)] === m.scope &&
+              this.workRef(s) === m.scope &&
               (sourceKey(s) === sourceKey(r) ||
                 (m.ownerOverride &&
                   s.sourceKind === r.sourceKind &&
@@ -168,11 +177,7 @@ export class AssistantPlan {
         status: c.status,
         reason: c.reason?.slice(0, 120),
       })),
-      sourceScopes: Object.fromEntries(
-        Object.entries(this.options.threadScopes).filter(([key]) =>
-          snapshot.sources.some((s) => threadKey(s) === key),
-        ),
-      ),
+      sourceScopes: {} as Record<string, string>,
       memories: [] as unknown[],
       unresolved: this.store
         .items(request.assistantId)
@@ -214,7 +219,7 @@ export class AssistantPlan {
     }
     const evidence: SourceRecord[] = [];
     // Round-robin source kinds keeps a busy account from crowding out other sources.
-    const grouped = ["chat", "gmail", "slack", "call"].map((kind) =>
+    const grouped = sourceKindSchema.options.map((kind) =>
       snapshot.sources.filter((s) => s.sourceKind === kind),
     );
     for (let index = 0; index < 16; index++)
@@ -230,14 +235,19 @@ export class AssistantPlan {
             ? "Owner-corrected evidence; use memory: " + corrected.map((m) => m.id).join(", ")
             : source.text.slice(0, 800),
         };
+        const key = threadKey(source);
+        const existingScope = seed.sourceScopes[key];
+        seed.sourceScopes[key] = this.workRef(source)!;
         evidence.push(excerpt);
         if (
           evidence.length > 16 ||
+          Buffer.byteLength(task()) > 4096 ||
           Buffer.byteLength(JSON.stringify({ version: 1, task: task(), evidence })) >
             ASSISTANT_RUN_LIMITS.requestBytes
-        )
+        ) {
           evidence.pop();
-        else {
+          if (existingScope === undefined) delete seed.sourceScopes[key];
+        } else {
           seed.omittedEvidence--;
           if (source.text.length > 800) seed.cappedEvidence++;
         }
@@ -264,9 +274,7 @@ export class AssistantPlan {
     const seen = new Set<string>();
     const items: AssistantItem[] = [];
     for (const suggestion of response.suggestions) {
-      const support = evidence.filter(
-        (s) => this.options.threadScopes[threadKey(s)] === suggestion.workRef,
-      );
+      const support = evidence.filter((s) => this.workRef(s) === suggestion.workRef);
       if (
         seen.has(suggestion.workRef) ||
         !support.length ||

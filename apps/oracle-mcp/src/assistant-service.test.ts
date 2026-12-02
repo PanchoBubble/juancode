@@ -160,7 +160,7 @@ describe("owner-local assistant composition", () => {
         .snapshot()
         .coverage.map((c) => c.status)
         .sort(),
-    ).toEqual(["disabled", "disabled", "unavailable", "unavailable"].sort());
+    ).toEqual(["disabled", "disabled", "unavailable", "unavailable", "unavailable"].sort());
     await expect(s.mutate(chat())).rejects.toThrow();
     expect(store.messages(s.conversationId)).toHaveLength(0);
     await enable(s);

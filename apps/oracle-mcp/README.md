@@ -771,3 +771,50 @@ Cloudflare Access exception; that exception trusts the tunnel's Access gate and
 does not itself verify the JWT. It does not apply to either Assistant boundary.
 Keep the sidecar bound to `127.0.0.1` behind trusted ingress; never expose port 4281
 directly to the internet.
+
+## Connect Assistant sources on the Mac
+
+These connections are explicit read-only selections. They stay on the Mac. The
+iPhone uses the existing Assistant grant and receives source health and saved
+items, without access to provider credentials.
+
+For Gmail and Google Calendar, create Google **Desktop app** OAuth credentials
+and enable the corresponding API in the Google Cloud project. Use a distinct
+client/project for each source if Google reports combined grants. Keep the
+downloaded client JSON and selection JSON owner-only (mode `0600`). Then, from
+`apps/oracle-mcp` on the Mac, run one command for each source:
+
+```sh
+pnpm assistant:connect gmail /path/to/gmail-desktop-client.json /path/to/gmail-selection.json
+pnpm assistant:connect calendar /path/to/calendar-desktop-client.json /path/to/calendar-selection.json
+```
+
+The browser requests only the selected source's read-only access. The Gmail
+selection contains `accountId` (email), `labelIds` (for example `["INBOX"]`),
+optional `excludedLabelIds`, and explicit `from` and `to` UTC timestamps.
+Calendar uses the same account and time fields plus the exact `calendarId`
+shown in Google Calendar settings. Choose only the account, labels, calendar,
+and time range you want Juancode to analyze.
+
+For Slack, use an approved Slack app's user OAuth token with only the history
+scopes for the selected conversation types. Approval can depend on your Slack
+workspace. Save a private JSON file with `workspaceId`, `ownerUserId`,
+`credentialBindingId` (your stable local name for this grant), `accessToken`,
+`scopes`, `expiresAt`, the UTC `from` and `to` limits, and `channels` containing
+`{ "id": "...", "kind": "public" }` entries. Use `channels:history` for public,
+`groups:history` for private, `im:history` for direct messages, or `mpim:history`
+for group direct messages. Import it locally with:
+
+```sh
+pnpm assistant:connect slack /path/to/private-slack-grant.json
+```
+
+Restart the Oracle sidecar after configuring sources. In **Assistant → Today →
+Source coverage**, select **Enable analysis…** for each source you want to use.
+Configured sources start disabled. Credentials are stored in the owner-only
+`~/.juancode/oracle/assistant-connections.json` file (or the configured Oracle
+directory) and kept out of the Assistant database. Source data sent to the model
+for enabled analysis follows the existing Assistant disclosure. To stop access,
+disable analysis on the Mac and revoke the grant at the provider. Calendar
+reads a bounded first page and reports partial coverage when there are more
+events.

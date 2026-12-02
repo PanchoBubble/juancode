@@ -183,6 +183,13 @@ export class AssistantService {
       assistantId: this.assistantId,
       threadScopes: this.threadScopes,
       coverageScopes: this.scopes,
+      includesRecord: (record) => {
+        const adapter = this.adapters.get(accountKey(record.sourceKind, record.accountId));
+        return (
+          this.enabled(record.sourceKind, record.accountId) &&
+          adapter?.includesRecord?.(record) === true
+        );
+      },
       generate,
       now: this.now,
     });
@@ -206,22 +213,10 @@ export class AssistantService {
     );
     this.notifications = new AssistantNotifications(store, this.scheduler);
     for (const adapter of options.sources?.(store) ?? []) this.register(adapter);
-    for (const kind of ["chat", "gmail", "slack", "call"] as const) {
+    for (const kind of sourceKindSchema.options) {
+      if (kind === "calendar") continue;
       if (!store.coverage().some((c) => c.sourceKind === kind))
-        store.putCoverage({
-          version: 1,
-          sourceKind: kind,
-          accountId: kind === "chat" ? "owner" : "unconfigured",
-          scope: kind === "chat" ? this.conversationId : "unconfigured",
-          status: kind === "chat" ? "disabled" : "unavailable",
-          lastSuccessAt: null,
-          coveredFrom: null,
-          coveredTo: null,
-          reason:
-            kind === "chat"
-              ? "Enable analysis after reviewing the disclosure"
-              : "No approved source/account/transport configured",
-        });
+        store.putCoverage(this.unconfiguredCoverage(kind));
     }
     for (const c of store
       .coverage()
@@ -282,8 +277,33 @@ export class AssistantService {
       scope: adapter.scope,
     });
   }
+  private unconfiguredCoverage(kind: Coverage["sourceKind"]): Coverage {
+    const chat = kind === "chat";
+    return {
+      version: 1,
+      sourceKind: kind,
+      accountId: chat ? "owner" : "unconfigured",
+      scope: chat ? this.conversationId : "unconfigured",
+      status: chat ? "disabled" : "unavailable",
+      lastSuccessAt: null,
+      coveredFrom: null,
+      coveredTo: null,
+      reason: chat
+        ? "Enable analysis after reviewing the disclosure"
+        : "No approved source/account/transport configured",
+    };
+  }
   snapshot() {
-    const coverage = this.store.coverage();
+    const rows = this.store.coverage();
+    if (!rows.some((row) => row.sourceKind === "calendar"))
+      rows.push(this.unconfiguredCoverage("calendar"));
+    const coverage = rows.filter(
+      (c) =>
+        c.accountId !== "unconfigured" ||
+        !rows.some(
+          (other) => other.sourceKind === c.sourceKind && other.accountId !== "unconfigured",
+        ),
+    );
     const brief = this.store.briefs(this.assistantId).at(-1);
     const refs = this.store
       .items(this.assistantId)

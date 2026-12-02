@@ -69,6 +69,7 @@ import { KEY_NAMES, unknownKey, unknownKeyMessage } from "./keys.ts";
 import { registerGithubWebhook } from "./github-webhook.ts";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
+import { loadConnectedSources } from "./assistant-connected-sources.ts";
 import { registerAssistantRoutes } from "./assistant-routes.ts";
 import {
   mobileAssistantCredentialBoundary,
@@ -754,7 +755,7 @@ registerGithubWebhook(app);
 // After the webhook (HMAC-verified on its own), before every other route.
 const pairingToken = loadOrCreateToken();
 const assistantStore = new AssistantStore();
-const assistantService = new AssistantService(assistantStore);
+const assistantService = new AssistantService(assistantStore, { sources: loadConnectedSources });
 registerMobileAssistantRoutes(app, assistantService, pairingToken);
 app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken);
