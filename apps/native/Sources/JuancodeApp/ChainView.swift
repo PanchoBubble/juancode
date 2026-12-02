@@ -642,11 +642,11 @@ struct ChainHandoffsPanel: View {
 
     var body: some View {
         let all = model.chainHandoffs.handoffs(in: chain.slug).filter { !$0.isQuestion }
-        let open = all.filter(\.isOpen)
+        let open = all.filter { $0.isOpen && $0.sessionUpdate == nil }
             .map { ($0, standing($0)) }
             .sorted { $0.1 < $1.1 }
-        let closed = all.filter { !$0.isOpen }.reversed()
-        if !all.isEmpty {
+        let history = all.filter { !$0.isOpen || ($0.sessionUpdate != nil && $0.state == .acknowledged) }.reversed()
+        if !open.isEmpty || !history.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if !open.isEmpty {
                     Text("NEXT ACTIONS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -660,10 +660,10 @@ struct ChainHandoffsPanel: View {
                     .frame(maxHeight: 180)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                if !closed.isEmpty {
-                    DisclosureGroup("History · \(closed.count) closed", isExpanded: $showHistory) {
+                if !history.isEmpty {
+                    DisclosureGroup("History · \(history.count)", isExpanded: $showHistory) {
                         VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(closed)) { row($0, standing: nil) }
+                            ForEach(Array(history)) { row($0, standing: nil) }
                         }
                     }
                     .font(.caption)
@@ -706,7 +706,7 @@ struct ChainHandoffsPanel: View {
         let opens = h.target.sessionId.map { id in model.sessions.contains { $0.id == id } } ?? false
         return Button { openOwner(h) } label: {
             HStack(alignment: .top, spacing: 8) {
-                Text(standing?.title ?? "Closed")
+                Text(standing?.title ?? (h.sessionUpdate == nil ? "Closed" : "Read"))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(tint(standing))
                     .frame(width: 70, alignment: .leading)
@@ -718,7 +718,8 @@ struct ChainHandoffsPanel: View {
                         Text("· \(relativeTime(h.updatedAt))")
                     }
                     .font(.caption).foregroundStyle(.secondary)
-                    Text(h.summary).font(.callout).lineLimit(2).truncationMode(.tail)
+                    Text(h.sessionUpdate.map { String($0) } ?? h.summary)
+                        .font(.callout).lineLimit(2).truncationMode(.tail)
                     if let reason = h.closureReason, !reason.isEmpty {
                         Text("Closed: \(reason)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }

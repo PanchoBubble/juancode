@@ -42,6 +42,25 @@ pub struct Handoff {
     pub delivery: HandoffDelivery,
 }
 
+impl Handoff {
+    pub fn answer_recipient(&self) -> Option<&str> {
+        let (HandoffOwner::Session(asker), HandoffOwner::Human) = (&self.source, &self.target)
+        else {
+            return None;
+        };
+        // Match the durable notification header written by session-notifications.ts.
+        let is_update = self.summary.split_once('\n').is_some_and(|(header, _)| {
+            header
+                .strip_prefix(&format!("Result of session {asker} ("))
+                .is_some_and(|rest| !rest.starts_with("waiting_input) for "))
+                && header.ends_with(
+                    ", which is no longer running (exited or asleep), so no agent received it:",
+                )
+        });
+        (!is_update).then_some(asker.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "sessionId", rename_all = "snake_case")]
 pub enum HandoffOwner {

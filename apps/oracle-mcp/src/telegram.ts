@@ -1582,8 +1582,8 @@ export async function notifyOracleText(
   fetchSessions: () => Promise<unknown> = listSessions,
   resolveChats: () => Promise<number[]> = resolveObserverChatIds,
   record: (ref: OutboundRef) => Promise<void> = recordOutbound,
-  /** A chain_ask question: a reply answers this handoff instead of following up. */
-  handoffId?: string,
+  /** A question id routes replies to its handoff; null sends an informational update. */
+  handoffId?: string | null,
 ): Promise<NotifyOracleResult> {
   if (!config) return { chatIds: [], title: sessionId.slice(0, 8) };
 
@@ -1599,16 +1599,19 @@ export async function notifyOracleText(
     // Native app unreachable — notify with the id slice rather than staying silent.
   }
   const header = project ? `${title} — ${project}` : title;
-  const footer = handoffId
-    ? "↩️ Reply to this message to answer."
-    : "↩️ Reply to this message to send a follow-up to this session.";
+  const footer =
+    handoffId === null
+      ? "No reply needed."
+      : handoffId
+        ? "↩️ Reply to this message to answer."
+        : "↩️ Reply to this message to send a follow-up to this session.";
   const body = `${header}\n${text}\n${footer}`;
 
   const chatIds = await resolveChats();
   for (const chatId of chatIds) {
     try {
       const mid = await send(chatId, body);
-      if (mid !== null) {
+      if (mid !== null && handoffId !== null) {
         await record({
           chatId,
           messageId: mid,

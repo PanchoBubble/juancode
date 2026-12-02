@@ -164,13 +164,17 @@ public struct ChainError: LocalizedError, Equatable {
 }
 
 /// Chain handoffs over the wire (capability `chainHandoffs`, juancode-043.1). The
-/// history is subscribed to and mirrored whole; the one write sent is `closeHandoff`,
-/// which answers a question to the human (juancode-8oa5.2).
+/// history is subscribed to and mirrored whole.
 extension RustCoreClient {
     /// Awaits the `handoffResult`, so a refusal (`handoff-closed` when another surface
     /// answered first, a store failure, an older core) throws instead of vanishing.
     public func closeHandoff(_ id: String, reason: String) async throws {
         try await chainWrite(["type": "closeHandoff", "handoffId": id, "closureReason": reason],
+                             needs: .chainHandoffs, unavailable: "handoff-unavailable")
+    }
+
+    public func acknowledgeHandoff(_ id: String) async throws {
+        try await chainWrite(["type": "acknowledgeHandoff", "handoffId": id],
                              needs: .chainHandoffs, unavailable: "handoff-unavailable")
     }
 
@@ -218,7 +222,7 @@ extension RustCoreClient {
             guard let handoff = Self.decodeJSON(ChainHandoff.self, body["handoff"]) else { return }
             publishHandoffs { $0.upsert(handoff) }
         default:
-            // `handoffResult` answers a `closeHandoff`, correlated like a chain write.
+            // `handoffResult` is correlated like a chain write.
             guard let requestId = body["requestId"] as? String else { return }
             let waiter = lock.withLock { chainWaiters.removeValue(forKey: requestId) }
             waiter?.deliver(body)

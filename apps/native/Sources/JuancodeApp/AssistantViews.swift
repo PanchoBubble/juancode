@@ -1,6 +1,8 @@
 import SwiftUI
+import JuancodeCore
 
 struct AssistantViews: View {
+    @Environment(AppModel.self) private var model
     @Bindable var assistant: AssistantModel
     @State private var editing: AssistantMemory?
     @State private var editValue = ""
@@ -27,14 +29,18 @@ struct AssistantViews: View {
             if let error = assistant.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if let notice = assistant.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             if assistant.snapshot == nil {
-                Text(assistant.busy ? "Loading assistant…" : "Assistant unavailable. Refresh to retry.")
-            } else {
+                Text(assistant.busy ? "Loading assistant plan…" : "Assistant plan unavailable. Refresh to retry.")
+            }
+            if assistant.snapshot != nil || assistant.surface == .inbox {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         switch assistant.surface {
                         case .today: today
                         case .chat: chat
-                        case .inbox: inbox
+                        case .inbox:
+                            sessionQuestions
+                            sessionUpdates
+                            if assistant.snapshot != nil { inbox }
                         case .terminal: EmptyView()
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -143,9 +149,52 @@ struct AssistantViews: View {
         }
     }
 
+    private var sessionQuestions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Session questions").font(.title2)
+            let questions = model.assistantQuestions
+            let waiting = model.assistantWaitingSessions
+            if questions.isEmpty && waiting.isEmpty {
+                Text("No sessions are waiting for an answer.").foregroundStyle(.secondary)
+            }
+            ForEach(questions) { question in
+                AssistantQuestionCard(question: question)
+            }
+            ForEach(waiting, id: \.id) { session in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(session.title).font(.headline)
+                        Text("Waiting for input in the terminal").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Open session") {
+                        if model.isOracleSession(session.id) {
+                            model.revealOracle?(session.id)
+                        } else {
+                            model.revealSession(session.id)
+                        }
+                    }
+                        .accessibilityLabel("Open \(session.title)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var sessionUpdates: some View {
+        let updates = model.unreadSessionUpdates
+        if !updates.isEmpty {
+            Text("Session updates").font(.title2)
+            ForEach(updates) { update in
+                if let detail = update.sessionUpdate {
+                    AssistantSessionUpdateCard(update: update, detail: detail)
+                }
+            }
+        }
+    }
+
     private var inbox: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Assistant inbox").font(.title2)
+            Text("Assistant items").font(.title2)
             if assistant.activeItems.isEmpty { Text("No assistant items need attention.") }
             ForEach(assistant.activeItems) { card($0) }
             memories
@@ -244,4 +293,39 @@ struct AssistantViews: View {
         }
     }
     private func run(_ action: AssistantAction) { Task { await assistant.perform(action) } }
+}
+
+private struct AssistantSessionUpdateCard: View {
+    @Environment(AppModel.self) private var model
+    let update: ChainHandoff
+    let detail: Substring
+    @State private var markingRead = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.sessions.first { $0.id == update.source.sessionId }?.title
+                 ?? model.chains[update.chainSlug]?.name ?? "Session update")
+                .font(.headline)
+            Text("No reply needed.").foregroundStyle(.secondary)
+            DisclosureGroup("Result details") {
+                Text(String(detail)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let failure { Text(failure).foregroundStyle(.red) }
+            Button("Mark read") {
+                markingRead = true
+                failure = nil
+                Task {
+                    defer { markingRead = false }
+                    do { try await model.markSessionUpdateRead(update) }
+                    catch { failure = error.localizedDescription }
+                }
+            }
+            .disabled(markingRead)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
 }

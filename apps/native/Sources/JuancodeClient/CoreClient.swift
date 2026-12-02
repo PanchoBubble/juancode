@@ -285,6 +285,7 @@ public protocol CoreClient: AnyObject, Sendable {
     /// the answer, and the daemon queues it to the asker (juancode-8oa5.2). Throws the
     /// core's refusal, a `ChainError`.
     func closeHandoff(_ id: String, reason: String) async throws
+    func acknowledgeHandoff(_ id: String) async throws
 
     // MARK: - The GitHub surface (capability: github)
 
@@ -444,6 +445,10 @@ public extension CoreClient {
 
     /// A core with no handoffs refuses, by name.
     func closeHandoff(_ id: String, reason: String) async throws {
+        throw ChainError("handoff-unavailable")
+    }
+
+    func acknowledgeHandoff(_ id: String) async throws {
         throw ChainError("handoff-unavailable")
     }
 

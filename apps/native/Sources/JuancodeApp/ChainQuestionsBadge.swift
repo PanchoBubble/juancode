@@ -180,10 +180,21 @@ private struct QuestionReply {
     var failure: String?
 }
 
+struct AssistantQuestionCard: View {
+    let question: ChainHandoff
+    @State private var reply = QuestionReply()
+
+    var body: some View {
+        ChainQuestionDetail(question: question, reply: $reply, insidePanel: false)
+            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 private struct ChainQuestionDetail: View {
     @Environment(AppModel.self) private var model
     let question: ChainHandoff
     @Binding var reply: QuestionReply
+    var insidePanel = true
     @FocusState private var composing: Bool
 
     private var asker: SessionMeta? {
@@ -195,10 +206,15 @@ private struct ChainQuestionDetail: View {
         let options = question.questionOptions
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Label(asker?.title ?? "Session unavailable", systemImage: "terminal")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(asker?.title ?? "Session unavailable", systemImage: "terminal")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .lineLimit(2)
+                    if let chain = model.chains[question.chainSlug] {
+                        Text(chain.name).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 if let asker {
                     Button("Open session") { openSession(asker.id) }
@@ -209,16 +225,12 @@ private struct ChainQuestionDetail: View {
             .padding(.horizontal, 18)
             .padding(.top, 14)
 
-            ScrollView {
-                Text(question.summary.hasPrefix("❓ ") ? String(question.summary.dropFirst(2)) : question.summary)
-                    .font(.body)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+            if insidePanel {
+                ScrollView { questionText }
+                    .frame(maxHeight: .infinity)
+            } else {
+                questionText
             }
-            .frame(maxHeight: .infinity)
 
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -251,7 +263,7 @@ private struct ChainQuestionDetail: View {
                     Spacer()
                     Button(reply.sending ? "Sending…" : "Send reply", action: send)
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.return, modifiers: .command)
+                        .keyboardShortcut(insidePanel ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(reply.sending || reply.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .clickCursor()
                 }
@@ -261,9 +273,19 @@ private struct ChainQuestionDetail: View {
         }
     }
 
+    private var questionText: some View {
+        Text(question.questionText)
+            .font(.body)
+            .lineSpacing(4)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+    }
+
     private func openSession(_ id: String) {
         let member = ChainMemberRef(kind: .session, ref: id)
-        model.questionsWindow.returnToSession()
+        if insidePanel { model.questionsWindow.returnToSession() }
         if model.chains[question.chainSlug]?.contains(member) == true {
             if model.chainView?.slug == question.chainSlug {
                 model.selectChainMember(member)

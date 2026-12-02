@@ -5,6 +5,29 @@ import Testing
 /// A chain as the daemon sends it, member role included (juancode-8oa5.7). Swift Testing so
 /// it runs without XCTest.
 @Suite struct ChainDecodeTests {
+    @Test func storedSessionUpdatesAreNotReplyableQuestions() {
+        var handoff = ChainHandoff(id: "notice", chainSlug: "chain", source: .session("worker"),
+                                   target: .human, summary: """
+                                   Result of session worker (idle) for parent, which is no longer running (exited or asleep), so no agent received it:
+                                   RESULT
+                                   status: done
+                                   """)
+        #expect(handoff.sessionUpdate == "RESULT\nstatus: done")
+        #expect(!handoff.isQuestion)
+
+        handoff.summary = """
+        Result of session worker (waiting_input) for parent, which is no longer running (exited or asleep), so no agent received it:
+        Which option?
+        """
+        #expect(handoff.isQuestion)
+        #expect(handoff.questionText == "Which option?")
+
+        handoff.summary = "❓ Which option?\n1. Continue (recommended)\nBlocked: next step"
+        #expect(handoff.sessionUpdate == nil)
+        #expect(handoff.isQuestion)
+        #expect(handoff.questionOptions == ["Continue"])
+    }
+
     @Test func aChainDecodesTheDaemonsShape() throws {
         let json = #"""
         {"slug":"auth-rewrite","state":"inactive","createdAt":1,"closedAt":2,

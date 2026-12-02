@@ -5789,9 +5789,11 @@ final class AppModel {
     }()
 
     var toolbarQuestions: [ChainHandoff] {
-        let candidates = chainHandoffs.handoffs.filter {
-            $0.isQuestion && $0.isOpen && $0.createdAt >= questionBadgeStart
-        }
+        assistantQuestions.filter { $0.createdAt >= questionBadgeStart }
+    }
+
+    var assistantQuestions: [ChainHandoff] {
+        let candidates = chainHandoffs.handoffs.filter { $0.isQuestion && $0.isOpen }
         guard !candidates.isEmpty else { return [] }
         let sessionIds = Set(sessions.map(\.id))
         return candidates.filter { question in
@@ -5800,12 +5802,30 @@ final class AppModel {
         }.sorted { $0.createdAt < $1.createdAt }
     }
 
+    var unreadSessionUpdates: [ChainHandoff] {
+        chainHandoffs.handoffs.filter { $0.state == .pending && $0.sessionUpdate != nil }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func markSessionUpdateRead(_ update: ChainHandoff) async throws {
+        guard update.sessionUpdate != nil else { return }
+        try await core.acknowledgeHandoff(update.id)
+    }
+
+    var assistantWaitingSessions: [SessionMeta] {
+        let askers = Set(assistantQuestions.compactMap { $0.source.sessionId })
+        return sessions.filter {
+            $0.status == .running && !$0.dormant && activity($0.id) == .waitingInput
+                && !askers.contains($0.id)
+        }
+    }
+
     /// Answer a question: the daemon closes it and queues the answer to the asker, once,
     /// however many surfaces (this inbox, a Telegram reply) answer it. Throws the core's
     /// refusal so the card can show it; the question stays open until the core confirms.
     func answerQuestion(_ question: ChainHandoff, _ answer: String) async throws {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard question.isQuestion, !text.isEmpty else { return }
         try await core.closeHandoff(question.id, reason: text)
     }
 

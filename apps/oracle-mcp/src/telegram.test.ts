@@ -1081,6 +1081,24 @@ describe("notifyOracleText", () => {
     });
   });
 
+  it("sends session updates without a reply route", async () => {
+    const send = vi.fn(async (_chatId: number, _text: string) => 42);
+    const record = vi.fn(async () => {});
+    await notifyOracleText(
+      "sess-1",
+      "Work finished",
+      { token: "t", allowedUserIds: new Set([7]) },
+      send,
+      async () => [],
+      async () => [7],
+      record,
+      null,
+    );
+
+    expect(send).toHaveBeenCalledWith(7, "sess-1\nWork finished\nNo reply needed.");
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it("falls back to the id slice when the native app is unreachable, and skips recording an unsent message", async () => {
     const send = vi.fn(async () => null);
     const record = vi.fn(async () => {});

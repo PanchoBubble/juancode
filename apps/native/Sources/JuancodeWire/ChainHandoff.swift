@@ -178,7 +178,31 @@ public struct ChainHandoffBook: Sendable, Equatable {
 /// from a session to the human, its summary written by `askText`
 /// (apps/oracle-mcp/src/chain-ask.ts). Closing it with the answer answers it.
 public extension ChainHandoff {
-    var isQuestion: Bool { target == .human && source.sessionId != nil }
+    var isQuestion: Bool { target == .human && source.sessionId != nil && sessionUpdate == nil }
+
+    /// Escalated dispatch notifications use the durable header written by session-notifications.ts.
+    /// Keep recognizing stored records so they cannot show up as reply forms after an upgrade.
+    private var sessionNotification: (header: Substring, detail: Substring)? {
+        guard target == .human, let session = source.sessionId,
+              let endOfHeader = summary.firstIndex(of: "\n") else { return nil }
+        let header = summary[..<endOfHeader]
+        guard header.hasPrefix("Result of session \(session) ("),
+              header.hasSuffix(", which is no longer running (exited or asleep), so no agent received it:")
+        else { return nil }
+        return (header, summary[summary.index(after: endOfHeader)...])
+    }
+
+    var sessionUpdate: Substring? {
+        guard let session = source.sessionId, let notification = sessionNotification,
+              !notification.header.hasPrefix("Result of session \(session) (waiting_input) for ")
+        else { return nil }
+        return notification.detail
+    }
+
+    var questionText: String {
+        if let notification = sessionNotification { return String(notification.detail) }
+        return summary.hasPrefix("❓ ") ? String(summary.dropFirst(2)) : summary
+    }
 
     /// The summary's numbered option lines (`1. yes (recommended)`), without the mark.
     var questionOptions: [String] {

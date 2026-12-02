@@ -466,14 +466,17 @@ private struct NotificationsBell: View {
     @State private var showing = false
 
     private var unread: [SessionMeta] { model.unreadSessionMetas }
+    private var questionCount: Int { model.assistantQuestions.count }
+    private var updateCount: Int { model.unreadSessionUpdates.count }
 
     var body: some View {
+        let hasAttention = !unread.isEmpty || questionCount > 0 || updateCount > 0
         Button { showing = true } label: {
-            Label("Notifications", systemImage: unread.isEmpty ? "bell" : "bell.badge.fill")
+            Label("Notifications", systemImage: hasAttention ? "bell.badge.fill" : "bell")
         }
         .hintTarget { showing = true }
-        .help(unread.isEmpty ? "Notifications and Assistant Inbox" : "\(unread.count) unread session notifications")
-        .foregroundStyle(unread.isEmpty ? Color.primary : Color.red)
+        .help("Notifications and Assistant Inbox")
+        .foregroundStyle(hasAttention ? Color.red : Color.primary)
         .clickCursor()
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
@@ -495,13 +498,22 @@ private struct NotificationsBell: View {
                 }
                 .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
                 Button {
-                    showing = false
-                    oracle.assistant.surface = .inbox
-                    oracle.reveal()
+                    openAssistantInbox()
                 } label: {
-                    Label("Assistant Inbox", systemImage: "tray")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                    HStack {
+                        Label("Assistant Inbox", systemImage: "tray")
+                        Spacer(minLength: 4)
+                        if questionCount > 0 {
+                            Text(questionCount == 1 ? "1 question" : "\(questionCount) questions")
+                                .foregroundStyle(.secondary)
+                        }
+                        if updateCount > 0 {
+                            Text(updateCount == 1 ? "1 update" : "\(updateCount) updates")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .clickCursor()
@@ -521,8 +533,15 @@ private struct NotificationsBell: View {
         }
     }
 
+    private func openAssistantInbox() {
+        showing = false
+        oracle.assistant.surface = .inbox
+        oracle.reveal()
+    }
+
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let askingSessions = Set(model.assistantQuestions.compactMap { $0.source.sessionId })
+        return VStack(alignment: .leading, spacing: 0) {
             if unread.isEmpty {
                 Text("No unread session notifications.")
                     .font(.system(size: 12))
@@ -531,8 +550,12 @@ private struct NotificationsBell: View {
             } else {
                 ForEach(unread, id: \.id) { meta in
                     Button {
-                        model.selection = meta.id
-                        showing = false
+                        if askingSessions.contains(meta.id) {
+                            openAssistantInbox()
+                        } else {
+                            model.selection = meta.id
+                            showing = false
+                        }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.activity(meta.id) == .waitingInput
