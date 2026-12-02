@@ -47,14 +47,13 @@ struct RootView: View {
             Group {
                 if let id = selected {
                     SessionView(core: core, sessionId: id, terminalInset: terminalInset, unpair: unpair,
-                                openChains: { popover = nil; panel = .chains }, compact: keyboardUp).id(id)
+                                openChains: { popover = nil; panel = .chains },
+                                openAssistant: openAssistant, compact: keyboardUp).id(id)
                 } else {
                     ContentUnavailableView {
                         Label("No session", systemImage: "terminal")
                     } description: {
                         Text(core.lastError ?? "Tap ⌃ for actions, then ☰ or ⚡︎.")
-                    } actions: {
-                        Button("Assistant", systemImage: "sun.max") { assistant = true }
                     }
                 }
             }
@@ -63,6 +62,9 @@ struct RootView: View {
                 if selected == nil {
                     ToolbarItem(placement: .topBarLeading) { StatusLine(core: core, sessionId: nil, unpair: unpair) }
                         .hidingSharedBackground()
+                    ToolbarItem(placement: .topBarTrailing) {
+                        AssistantHeaderButton(action: openAssistant)
+                    }
                 }
             }
         }
@@ -190,10 +192,14 @@ struct RootView: View {
         .accessibilityLabel(dockCollapsed ? "Show actions" : "Hide actions")
     }
 
+    private func openAssistant() {
+        popover = nil
+        assistant = true
+    }
+
     private func tap(_ item: ActionDock.Item) {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             switch item {
-            case .assistant: assistant = true
             case .new: popover = popover == .new ? nil : .new
             case .active: popover = popover == .active ? nil : .active
             case .keys: popover = popover == .keys ? nil : .keys
@@ -240,18 +246,12 @@ struct ActionDock: View {
     let expanded: Bool
     let tap: (Item) -> Void
 
-    enum Item { case assistant, chains, search, active, projects, keys, new }
+    enum Item { case chains, search, active, projects, keys, new }
 
     var body: some View {
         let waiting = core.sessions.filter(core.isWaiting).count
         let n = hasSession ? 5 : 4 // pill items; stagger order counts up from the + button
         VStack(spacing: 10) {
-            Button { tap(.assistant) } label: {
-                Label("Assistant", systemImage: "sun.max")
-                    .font(.body).padding(.horizontal, 12).frame(minHeight: 44)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-            .emerge(expanded, order: n + 1, travel: 44)
             VStack(spacing: 4) {
                 button(.chains, "link", "Chains").emerge(expanded, order: n, travel: 44)
                 button(.search, "magnifyingglass", "Search").emerge(expanded, order: n - 1, travel: 44)
@@ -296,6 +296,20 @@ struct ActionDock: View {
                 .background(selected ? Tok.surface2 : .clear, in: Circle())
         }
         .accessibilityLabel(label)
+    }
+}
+
+struct AssistantHeaderButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Assistant", systemImage: "sparkles")
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
     }
 }
 

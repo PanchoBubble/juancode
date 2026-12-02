@@ -12,6 +12,7 @@ struct SessionView: View {
     var terminalInset = EdgeInsets()
     var unpair: () -> Void = {}
     var openChains: () -> Void = {}
+    var openAssistant: () -> Void = {}
     /// Keyboard up: the header drops to one line.
     var compact = false
     @State private var line = ""
@@ -112,6 +113,7 @@ struct SessionView: View {
                 Image(systemName: "bolt.shield").font(.caption).foregroundStyle(Tok.waiting)
                     .accessibilityLabel("Accepting all permissions")
             }
+            AssistantHeaderButton(action: openAssistant)
             sessionMenu.font(.title3).frame(width: 44, height: 44)
         }
         .padding(.trailing, 6).padding(.vertical, compact ? 0 : 4)
