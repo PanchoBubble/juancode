@@ -1,0 +1,675 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AssistantStore } from "./assistant-store.ts";
+import { AssistantService, type AssistantAdapter } from "./assistant-service.ts";
+import { createFixtureSourceAdapter } from "./assistant-sources.ts";
+import type { SourceRecord } from "./assistant-types.ts";
+import { createGmailSource } from "./assistant-gmail-source.ts";
+import type { generateAssistant } from "./assistant-runner.ts";
+
+const time = "2026-12-02T12:00:00.000Z";
+const text = "I prefer risk review before email.";
+const source = {
+  version: 1 as const,
+  sourceKind: "slack" as const,
+  accountId: "synthetic",
+  externalId: "m1",
+  revision: "1",
+  threadId: "t1",
+  authorId: "owner",
+  occurredAt: time,
+  fetchedAt: time,
+  uri: "https://example.test/synthetic",
+  text,
+  ownerAuthored: true,
+};
+const coverage = {
+  version: 1 as const,
+  sourceKind: "slack" as const,
+  accountId: "synthetic",
+  scope: "selected-channel",
+  status: "fixture" as const,
+  lastSuccessAt: time,
+  coveredFrom: null,
+  coveredTo: null,
+  reason: "Synthetic only",
+};
+const stores: AssistantStore[] = [];
+const services: AssistantService[] = [];
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const s of services.splice(0)) await s.stop();
+  for (const s of stores.splice(0)) s.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  vi.useRealTimers();
+});
+const storeAt = (path = ":memory:") => {
+  const s = new AssistantStore(path);
+  stores.push(s);
+  return s;
+};
+const directory = () => {
+  const d = mkdtempSync(join(tmpdir(), "assistant-service-synthetic-"));
+  dirs.push(d);
+  return d;
+};
+function generator(store: AssistantStore): typeof generateAssistant {
+  return async (input, schema) => {
+    const request = input as { task: string; evidence: SourceRecord[] };
+    if (request.task.startsWith("Extract")) {
+      const s = request.evidence[0]!;
+      return schema.parse({
+        version: 1,
+        claims: [
+          {
+            kind: "preference",
+            subject: "owner:owner",
+            predicate: "review_order",
+            value: s.text,
+            scope: JSON.parse(request.task.match(/Scope: ("[^"\n]+")/)![1]!),
+            confidence: 0.95,
+            quote: s.text,
+          },
+        ],
+      });
+    }
+    if (request.task.startsWith("Return JSON"))
+      return schema.parse({
+        version: 1,
+        reply: "Saved preference for risk review.",
+        checkpoint: {
+          intent: "Risk review",
+          decisions: [],
+          openQuestions: [],
+          memoryIds: [],
+          evidenceIds: [],
+        },
+      });
+    const memory = store.memories("owner").find((m) => m.state === "active");
+    return schema.parse({
+      version: 1,
+      suggestions: memory
+        ? [
+            {
+              workRef: memory.scope,
+              whyNow: `Prioritize ${memory.value}`,
+              nextSteps: ["Review risk list"],
+              uncertainty: "External sources may be unavailable",
+              memoryIds: [memory.id],
+              evidenceIds: memory.sourceRefs,
+            },
+          ]
+        : [],
+    });
+  };
+}
+function setup(store = storeAt(), options: ConstructorParameters<typeof AssistantService>[1] = {}) {
+  const service = new AssistantService(store, {
+    now: () => time,
+    generate: generator(store),
+    ...options,
+  });
+  services.push(service);
+  return service;
+}
+const enable = (s: AssistantService, key = "consent") =>
+  s.mutate({
+    version: 1,
+    key,
+    type: "source",
+    sourceKind: "chat",
+    accountId: "owner",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+const chat = (key = "message") => ({
+  version: 1,
+  key,
+  type: "message",
+  conversationId: "owner-assistant-chat",
+  text,
+});
+const refresh = (key = "refresh") => ({
+  version: 1,
+  key,
+  type: "refresh",
+  timezone: "Europe/London",
+});
+
+describe("owner-local assistant composition", () => {
+  it("persists owner chat before generation, deduplicates retries, extracts memory, plans and survives restart", async () => {
+    const path = join(directory(), "synthetic.sqlite");
+    const store = storeAt(path);
+    const generate = vi.fn(generator(store));
+    const registry = {
+      sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [source] })],
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "owner-assistant" },
+    };
+    const s = setup(store, {
+      ...registry,
+      generate: async (request, schema, options) =>
+        schema.parse(await generate(request, schema, options)),
+    });
+    expect(
+      s
+        .snapshot()
+        .coverage.map((c) => c.status)
+        .sort(),
+    ).toEqual(["disabled", "disabled", "unavailable", "unavailable"].sort());
+    await expect(s.mutate(chat())).rejects.toThrow();
+    expect(store.messages(s.conversationId)).toHaveLength(0);
+    await enable(s);
+    const reply = await s.mutate(chat());
+    expect(reply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(reply.memories[0]?.value).toBe(text);
+    await s.mutate(chat());
+    expect(generate).toHaveBeenCalledTimes(2);
+    await s.mutate({
+      version: 1,
+      key: "fixture-slack",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    const plan = await s.mutate(refresh());
+    expect(plan.memories[0]?.sourceRefs).toHaveLength(2);
+    expect(plan.brief?.coverage.find((c) => c.sourceKind === "slack")?.status).toBe("fixture");
+    expect(plan.brief?.itemIds).toHaveLength(1);
+    expect(plan.items[0]?.whyNow).toContain(text);
+    expect(plan.brief?.coverage.find((c) => c.sourceKind === "gmail")?.status).toBe("unavailable");
+    await s.stop();
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const reopened = setup(storeAt(path), registry);
+    expect(reopened.snapshot().coverage.find((c) => c.sourceKind === "slack")?.status).toBe(
+      "fixture",
+    );
+    expect(reopened.snapshot().messages).toHaveLength(2);
+    expect((await reopened.mutate(chat())).messages).toHaveLength(2);
+    expect(reopened.snapshot().brief?.id).toBe(plan.brief?.id);
+    expect(reopened.snapshot().memories[0]?.value).toBe(text);
+  });
+
+  it("round trips correction, forget, snooze/done/dismiss, schedule and idempotency conflict without resurrection", async () => {
+    const s = setup();
+    await enable(s);
+    await s.mutate(chat());
+    await s.mutate(refresh());
+    const memory = s.snapshot().memories[0]!;
+    await s.mutate({
+      version: 1,
+      key: "correct",
+      type: "correct",
+      memoryId: memory.id,
+      value: "Owner exact edit",
+    });
+    expect(s.snapshot().memories[0]?.ownerOverride).toBe(true);
+    await expect(
+      s.mutate({
+        version: 1,
+        key: "correct",
+        type: "correct",
+        memoryId: memory.id,
+        value: "Different",
+      }),
+    ).rejects.toThrow("conflict");
+    expect(s.snapshot().memories[0]?.value).toBe("Owner exact edit");
+    const item = {
+      version: 1 as const,
+      assistantId: "owner",
+      id: "reminder",
+      kind: "reminder" as const,
+      state: "proposed" as const,
+      sourceRefs: [],
+      whyNow: "Synthetic reminder",
+      dueAt: "2026-12-02T13:00:00.000Z",
+    };
+    s.store.putItem(item);
+    await s.mutate({
+      version: 1,
+      key: "schedule",
+      type: "schedule",
+      disclosure: "analysis-v1",
+      schedule: {
+        version: 1,
+        id: "r1",
+        assistantId: "owner",
+        kind: "reminder",
+        timezone: "UTC",
+        expression: "once",
+        enabled: true,
+        dueAt: item.dueAt,
+        itemId: item.id,
+      },
+    });
+    for (const [key, action, state] of [
+      ["snooze", "snooze", "snoozed"],
+      ["done", "done", "completed"],
+      ["dismiss", "dismiss", "dismissed"],
+    ]) {
+      await s.mutate({
+        version: 1,
+        key,
+        type: "item",
+        itemId: item.id,
+        action,
+        ...(action === "snooze" ? { until: "2026-12-02T14:00:00.000Z" } : {}),
+      });
+      expect(s.store.getItem(item.id)?.state).toBe(state);
+    }
+    expect(s.scheduler.deliverableOutbox()).toEqual([]);
+    await s.mutate({ version: 1, key: "forget", type: "forget", memoryId: memory.id });
+    await s.mutate(refresh("after-forget"));
+    expect(s.snapshot().items.filter((i) => i.state === "proposed")).toEqual([]);
+    expect(s.snapshot().sources).toEqual([]);
+    expect(s.store.contextMessages(s.conversationId)).toEqual([]);
+    expect(s.snapshot().messages).toHaveLength(2);
+  });
+
+  it("serializes bounded fixture adapter polls, stores same-store cursors and does not analyze denied sources", async () => {
+    const read = vi.fn(
+      createFixtureSourceAdapter({ version: 1, coverage, records: [source] }).readPage,
+    );
+    const store = storeAt();
+    const generate = vi.fn(generator(store));
+    const s = setup(store, {
+      generate: async (request, schema, options) =>
+        schema.parse(await generate(request, schema, options)),
+      sources: () => [
+        { sourceKind: "slack", accountId: "synthetic", scope: coverage.scope, readPage: read },
+      ],
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
+    });
+    await enable(s);
+    await s.mutate({
+      version: 1,
+      key: "slack-consent",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await Promise.all([s.mutate(refresh("r1")), s.mutate(refresh("r2"))]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(
+      s.snapshot().coverage.find((c) => c.sourceKind === "slack" && c.accountId === "synthetic")
+        ?.status,
+    ).toBe("fixture");
+    expect(s.snapshot().memories[0]?.value).toBe(text);
+    const previous = generate.mock.calls.length;
+    await s.mutate({
+      version: 1,
+      key: "disconnect",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: false,
+      purge: false,
+    });
+    s.store.putSource({ ...source, externalId: "queued", revision: "2" });
+    await s.memory.runPending();
+    expect(generate).toHaveBeenCalledTimes(previous);
+    expect(s.store.sources().some((r) => r.text === text)).toBe(true);
+    await s.mutate({
+      version: 1,
+      key: "purge",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: false,
+      purge: true,
+    });
+    expect(s.store.sources().every((r) => r.text === "")).toBe(true);
+  });
+
+  it("interrupts generation on consent withdrawal, keeps one recoverable message and fences late results", async () => {
+    let entered!: () => void;
+    const ready = new Promise<void>((r) => {
+      entered = r;
+    });
+    let release!: () => void;
+    const wait = new Promise<void>((r) => {
+      release = r;
+    });
+    const store = storeAt();
+    const normal = generator(store);
+    const s = setup(store, {
+      generate: async (req, schema, options) => {
+        entered();
+        await wait;
+        expect(options?.signal?.aborted).toBe(true);
+        return normal(req, schema, options);
+      },
+    });
+    await enable(s);
+    const turn = s.mutate(chat());
+    const refused = expect(turn).rejects.toThrow();
+    await ready;
+    expect(s.snapshot().messages).toHaveLength(1);
+    const queued = s.mutate({ ...chat("queued"), text: "Must not be analyzed after withdrawal" });
+    const queuedRefused = expect(queued).rejects.toThrow();
+    const disconnect = s.mutate({
+      version: 1,
+      key: "withdraw",
+      type: "source",
+      sourceKind: "chat",
+      accountId: "owner",
+      enabled: false,
+      purge: false,
+    });
+    release();
+    await refused;
+    await queuedRefused;
+    await disconnect;
+    expect(s.snapshot().messages).toHaveLength(1);
+    const recovery = s.snapshot().recovery!;
+    expect(recovery).toBeTruthy();
+    await s.mutate(chat());
+    expect(s.snapshot().messages).toHaveLength(1);
+    await s.mutate({
+      version: 1,
+      key: "reconcile",
+      type: "reconcile",
+      conversationId: s.conversationId,
+      turnId: recovery,
+    });
+    expect(s.snapshot().recovery).toBeNull();
+    expect(s.snapshot().memories).toEqual([]);
+  });
+
+  it("requires explicit source and file consent; restart never renews a file selection", async () => {
+    const path = join(directory(), "synthetic.sqlite");
+    const s = setup(storeAt(path));
+    await enable(s);
+    await expect(
+      s.mutate({
+        version: 1,
+        key: "bad",
+        type: "source",
+        sourceKind: "gmail",
+        accountId: "real",
+        enabled: true,
+        disclosure: "analysis-v1",
+      }),
+    ).rejects.toThrow();
+    const file = join(directory(), "synthetic-notes.md");
+    writeFileSync(file, "Selected synthetic notes only");
+    await expect(
+      s.mutate({
+        version: 1,
+        key: "no-consent",
+        type: "importCall",
+        selectedPath: file,
+        documentId: "selected",
+        format: "notes",
+      }),
+    ).rejects.toThrow();
+    // No claims avoids asserting unknown note authorship or event dates.
+    const importer = setup(s.store, {
+      generate: async (_req, schema) => schema.parse({ version: 1, claims: [] }),
+    });
+    await importer.mutate({
+      version: 1,
+      key: "import",
+      type: "importCall",
+      selectedPath: file,
+      documentId: "selected",
+      format: "notes",
+      disclosure: "analysis-v1",
+    });
+    expect(s.store.sources().find((r) => r.sourceKind === "call")?.text).toContain(
+      "Selected synthetic notes",
+    );
+    expect(
+      s.store
+        .coverage()
+        .find((c) => c.sourceKind === "call" && c.accountId.startsWith("owner-selected-call"))
+        ?.status,
+    ).toBe("partial");
+    await importer.stop();
+    await s.stop();
+    s.store.close();
+    stores.splice(stores.indexOf(s.store), 1);
+    const reopened = setup(storeAt(path));
+    expect(
+      reopened.snapshot().coverage.find((c) => c.accountId.startsWith("owner-selected-call"))
+        ?.status,
+    ).toBe("disabled");
+    await expect(
+      reopened.mutate({
+        version: 1,
+        key: "renew",
+        type: "source",
+        sourceKind: "call",
+        accountId: reopened
+          .snapshot()
+          .coverage.find((c) => c.accountId.startsWith("owner-selected-call"))!.accountId,
+        enabled: true,
+        disclosure: "analysis-v1",
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("owns one timer and stops without queued workers; preserves durable polling/backoff across restart", async () => {
+    vi.useFakeTimers();
+    const read = vi.fn(async () => ({
+      version: 1 as const,
+      records: [],
+      nextCursor: null,
+      coverage: {
+        ...coverage,
+        status: "partial" as const,
+        reason: "Rate limited; honor Retry-After",
+      },
+    }));
+    const path = join(directory(), "synthetic.sqlite");
+    const options = {
+      sources: () => [
+        {
+          sourceKind: "slack",
+          accountId: "synthetic",
+          scope: coverage.scope,
+          readPage: read,
+        } satisfies AssistantAdapter,
+      ],
+    };
+    const s = setup(storeAt(path), options);
+    await enable(s);
+    await s.mutate({
+      version: 1,
+      key: "enable-slack",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await s.mutate(refresh());
+    s.start();
+    s.start();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+    await s.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    s.store.close();
+    stores.splice(stores.indexOf(s.store), 1);
+    const reopened = setup(storeAt(path), options);
+    await reopened.mutate(refresh("restart"));
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("composes configured Gmail using the same store and keeps absent approved credentials unavailable", async () => {
+    const s = setup(storeAt(), {
+      sources: (store) => [
+        createGmailSource(
+          {
+            accountId: "synthetic@example.test",
+            labelIds: ["INBOX"],
+            excludedLabelIds: [],
+            from: "2026-12-01T00:00:00Z",
+            to: "2026-12-03T00:00:00Z",
+            readAndAnalyze: true,
+            synthetic: true,
+          },
+          { store },
+        ),
+      ],
+    });
+    await enable(s);
+    await s.mutate({
+      version: 1,
+      key: "gmail",
+      type: "source",
+      sourceKind: "gmail",
+      accountId: "synthetic@example.test",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await s.mutate(refresh());
+    expect(
+      s.snapshot().coverage.find((c) => c.accountId === "synthetic@example.test")?.status,
+    ).toBe("unavailable");
+    expect(s.store.sources()).toEqual([]);
+  });
+  it("does not carry consent to changed source scopes; requires purge before reauthorization", async () => {
+    const path = join(directory(), "synthetic.sqlite");
+    const make = (scope: string) => () => {
+      const adapter = createFixtureSourceAdapter({
+        version: 1,
+        coverage: { ...coverage, scope },
+        records: [source],
+      });
+      return [{ ...adapter, readPage: adapter.readPage }];
+    };
+    const first = setup(storeAt(path), {
+      sources: make(coverage.scope),
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
+    });
+    await enable(first);
+    await first.mutate({
+      version: 1,
+      key: "original-source",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await first.mutate(refresh());
+    await first.stop();
+    first.store.close();
+    stores.splice(stores.indexOf(first.store), 1);
+    const replacement = createFixtureSourceAdapter({
+      version: 1,
+      coverage: { ...coverage, scope: "different-channel" },
+      records: [source],
+    });
+    const read = vi.fn(replacement.readPage);
+    const next = setup(storeAt(path), {
+      sources: () => [{ ...replacement, readPage: read }],
+      generate: async (_req, schema) => schema.parse({ version: 1, suggestions: [] }),
+    });
+    await next.mutate(refresh("before-new-consent"));
+    expect(read).not.toHaveBeenCalled();
+    await expect(
+      next.mutate({
+        version: 1,
+        key: "different-scope",
+        type: "source",
+        sourceKind: "slack",
+        accountId: "synthetic",
+        enabled: true,
+        disclosure: "analysis-v1",
+      }),
+    ).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+    expect(next.snapshot().settings.find((s) => s.accountId === "synthetic")?.enabled).toBe(false);
+  });
+
+  it("propagates the scheduler deadline through analysis and drains cancellation before shutdown", async () => {
+    vi.useFakeTimers();
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let aborted = false;
+    const store = storeAt();
+    const normal = generator(store);
+    const s = setup(store, {
+      generate: async (input, schema, options) => {
+        const task = (input as { task: string }).task;
+        if (task.startsWith("Extract") || task.startsWith("Return JSON"))
+          return normal(input, schema, options);
+        entered();
+        return new Promise<never>((_resolve, reject) => {
+          options!.signal!.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(new Error("Synthetic cancellation"));
+            },
+            { once: true },
+          );
+        });
+      },
+    });
+    await enable(s);
+    await s.mutate(chat());
+    await s.mutate({
+      version: 1,
+      key: "daily",
+      type: "schedule",
+      disclosure: "analysis-v1",
+      schedule: {
+        version: 1,
+        id: "daily",
+        assistantId: "owner",
+        kind: "brief",
+        expression: "0 8 * * *",
+        timezone: "UTC",
+        enabled: true,
+      },
+    });
+    s.start();
+    await ready;
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(aborted).toBe(true);
+    expect(s.snapshot().brief).toBeUndefined();
+    await s.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("denied cached jobs cannot starve authorized chat extraction and resume only after consent", async () => {
+    const s = setup(storeAt(), {
+      sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [source] })],
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
+    });
+    await enable(s);
+    for (let i = 0; i < 40; i++) s.store.putSource({ ...source, externalId: `denied-${i}` });
+    await s.mutate(chat());
+    expect(s.snapshot().memories).toHaveLength(1);
+    expect(s.snapshot().memories[0]?.sourceRefs[0]?.sourceKind).toBe("chat");
+    await s.mutate({
+      version: 1,
+      key: "allow-cached",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    expect(await s.memory.runPending(1)).toBe(1);
+    expect(
+      s.snapshot().memories.some((m) => m.sourceRefs.some((r) => r.sourceKind === "slack")),
+    ).toBe(true);
+  });
+});

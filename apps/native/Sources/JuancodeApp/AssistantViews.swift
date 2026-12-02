@@ -4,17 +4,25 @@ struct AssistantViews: View {
     @Bindable var assistant: AssistantModel
     @State private var editing: AssistantMemory?
     @State private var editValue = ""
+    @State private var enablingSource: AssistantCoverage?
+    @State private var scheduleHour = 8
+    @State private var scheduleMinute = 0
     @State private var forgetting: AssistantMemory?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Fixture assistant · local synthetic data only").font(.headline)
-            Text("No live accounts scanned. Actions never send messages or start agents.")
+            HStack {
+                Text(assistant.fixtureMode ? "Fixture assistant · local synthetic data only" : "Local assistant · scoped sources").font(.headline)
+                Toggle("Synthetic fixtures", isOn: Binding(get: { assistant.fixtureMode }, set: { value in Task { await assistant.selectFixture(value) } }))
+                    .disabled(assistant.busy)
+            }
+            Text(assistant.fixtureMode ? "No live accounts scanned. Actions never send messages or start agents." : "Only explicitly enabled sources are analyzed. Actions never send messages or start agents.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("Refresh") { Task { await assistant.load() } }.disabled(assistant.busy)
+                Button("Refresh plan") { Task { await assistant.refresh() } }
+                Button("Reload saved state") { Task { await assistant.load() } }.disabled(assistant.busy)
                 if assistant.busy { ProgressView().controlSize(.small) }
-                if assistant.stale { Text("Stale plan · refresh may still return fixture data").foregroundStyle(.orange) }
+                if assistant.stale { Text("Stale plan · refresh to retry").foregroundStyle(.orange) }
             }
             if let error = assistant.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if let notice = assistant.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
@@ -36,12 +44,18 @@ struct AssistantViews: View {
         }
         .padding(16)
         .task { if assistant.snapshot == nil { await assistant.load() } }
+        .confirmationDialog("Enable source analysis?", isPresented: Binding(get: { enablingSource != nil }, set: { if !$0 { enablingSource = nil } }), titleVisibility: .visible) {
+            if let source = enablingSource {
+                Button("Enable read and analysis") { run(.source(kind: source.sourceKind, accountId: source.accountId, enabled: true, purge: false)); enablingSource = nil }
+            }
+            Button("Cancel", role: .cancel) { enablingSource = nil }
+        } message: { Text(assistant.snapshot?.disclosure ?? "Source analysis is unavailable.") }
         .sheet(item: $editing) { memory in
             VStack(alignment: .leading, spacing: 16) {
                 Text("Correct memory").font(.title2)
                 Text("\(memory.subject) · \(memory.predicate)")
                 TextField("Corrected value", text: $editValue, axis: .vertical)
-                Text("Save replaces the local fixture value and marks it as your correction.").font(.caption)
+                Text("Save replaces the local memory value and marks it as your correction.").font(.caption)
                 HStack {
                     Button("Cancel", role: .cancel) { editing = nil }.keyboardShortcut(.cancelAction)
                     Button("Save correction") {
@@ -61,12 +75,12 @@ struct AssistantViews: View {
             }
             Button("Cancel", role: .cancel) { forgetting = nil }
         } message: {
-            Text("Removes the local fixture memory value and its evidence references. Original messages and conversation history remain.")
+            Text("Forgets the local memory, cached support and derived plans; suppresses automatic re-extraction. External originals and independent chat history remain.")
         }
         .sheet(isPresented: Binding(get: { assistant.reviewingItemId != nil || assistant.openedItemId != nil },
             set: { if !$0 { assistant.reviewingItemId = nil; assistant.openedItemId = nil } })) {
             VStack(alignment: .leading, spacing: 16) {
-                Text(assistant.reviewingItemId == nil ? "Assistant item · fixture" : "Review dispatch · fixture").font(.title2)
+                Text(assistant.reviewingItemId == nil ? "Assistant item" : "Review dispatch").font(.title2)
                 if let item = assistant.snapshot?.items.first(where: { $0.id == (assistant.reviewingItemId ?? assistant.openedItemId) }) {
                     Text("\(item.kind.capitalized) · \(item.state) · \(item.id)").font(.caption).textSelection(.enabled)
                     Text(item.whyNow).textSelection(.enabled)
@@ -84,20 +98,44 @@ struct AssistantViews: View {
             if let brief = assistant.snapshot?.brief {
                 Text("\(brief.localDate) · \(brief.timezone) · generated \(brief.generatedAt)").font(.caption)
             } else { Text("No plan yet.") }
-            if assistant.orderedItems.isEmpty { Text("No planned work in this fixture.") }
+            if assistant.orderedItems.isEmpty { Text("No planned work available.") }
             ForEach(Array(assistant.orderedItems.enumerated()), id: \.element.id) { index, item in
                 card(item, position: index + 1)
             }
             Text("Source coverage").font(.headline)
-            if assistant.snapshot?.brief?.coverage.isEmpty != false { Text("No source coverage available.") }
-            ForEach(assistant.snapshot?.brief?.coverage ?? []) { coverage in
+            if (assistant.snapshot?.coverage ?? assistant.snapshot?.brief?.coverage)?.isEmpty != false { Text("No source coverage available.") }
+            ForEach(assistant.snapshot?.coverage ?? assistant.snapshot?.brief?.coverage ?? []) { coverage in
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(coverage.sourceKind.capitalized) · \(coverage.accountId) · \(coverage.status)").font(.headline)
                     Text(coverage.scope)
+                    if !assistant.fixtureMode && coverage.accountId != "unconfigured" {
+                        HStack {
+                            if coverage.sourceKind != "call" {
+                                Button("Enable analysis…") { enablingSource = coverage }.disabled(assistant.busy)
+                            }
+                            Button("Disconnect · keep cache") { run(.source(kind: coverage.sourceKind, accountId: coverage.accountId, enabled: false, purge: false)) }.disabled(assistant.busy)
+                            Button("Disconnect · purge local evidence") { run(.source(kind: coverage.sourceKind, accountId: coverage.accountId, enabled: false, purge: true)) }.disabled(assistant.busy)
+                        }
+                    }
                     Text(coverage.reason ?? "No additional coverage details")
                     Text("Last success: \(coverage.lastSuccessAt ?? "never")")
                     Text("Covered: \(coverage.coveredFrom ?? "unknown") → \(coverage.coveredTo ?? "unknown")")
                 }.font(.caption).textSelection(.enabled)
+            }
+            if !assistant.fixtureMode {
+                Button("Import authorized call notes…") { Task { await assistant.importCall() } }.disabled(assistant.busy)
+                Text("After restart, reselect the document to renew import consent. File evidence opens only a matching owner-selected bookmark.").font(.caption)
+                Text("Morning plan · local time").font(.headline)
+                Stepper("Hour: \(scheduleHour)", value: $scheduleHour, in: 0...23)
+                Stepper("Minute: \(scheduleMinute)", value: $scheduleMinute, in: 0...59)
+                Text("Explicit enablement uses source/model analysis consent above. Sidecar must be running; asleep/off Macs catch up on wake.").font(.caption)
+                HStack {
+                    Button("Enable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: true, hour: scheduleHour, minute: scheduleMinute)) }
+                    Button("Disable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: false, hour: scheduleHour, minute: scheduleMinute)) }
+                }.disabled(assistant.busy)
+                ForEach(assistant.snapshot?.schedules ?? [], id: \.schedule.id) { entry in
+                    Text("\(entry.schedule.enabled ? "Enabled" : "Disabled") · \(entry.schedule.expression) · \(entry.schedule.timezone) · next \(entry.nextRun ?? "none")").font(.caption)
+                }
             }
             memories
         }
@@ -167,7 +205,9 @@ struct AssistantViews: View {
             ForEach(refs, id: \.self) { ref in
                 if let source = assistant.snapshot?.sources.first(where: { $0.ref == ref }) {
                     Text(source.text).font(.caption).textSelection(.enabled)
-                    if let url = URL(string: source.uri), ["https", "http"].contains(url.scheme) {
+                    if source.sourceKind == "call", let url = URL(string: source.uri), url.isFileURL {
+                        Button("Open selected call document") { assistant.openEvidence(url, documentId: source.externalId) }
+                    } else if let url = URL(string: source.uri), url.scheme == "https" {
                         Link("\(ref.sourceKind.capitalized): \(source.uri)", destination: url)
                             .font(.caption).accessibilityLabel("Open source \(source.uri)")
                     }
@@ -180,6 +220,10 @@ struct AssistantViews: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Persistent assistant chat").font(.title2)
             if assistant.snapshot?.messages.isEmpty != false { Text("No messages yet.") }
+            if let turn = assistant.snapshot?.recovery, let conversation = assistant.snapshot?.conversationId {
+                Text("An earlier generation was interrupted. The owner message is saved; no action was executed.")
+                Button("Discard interrupted generation fence") { run(.reconcile(conversationId: conversation, turnId: turn)) }.disabled(assistant.busy)
+            }
             ForEach(assistant.snapshot?.messages ?? []) { message in
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(message.role.capitalized) · \(message.createdAt)").font(.caption).foregroundStyle(.secondary)
@@ -190,7 +234,7 @@ struct AssistantViews: View {
     }
     private var compose: some View {
         HStack(alignment: .bottom) {
-            TextField("Message the fixture assistant", text: $assistant.draft, axis: .vertical)
+            TextField(assistant.fixtureMode ? "Message the fixture assistant" : "Message the assistant", text: $assistant.draft, axis: .vertical)
                 .lineLimit(2...6)
             Button("Save message") { Task { await assistant.send() } }
                 .keyboardShortcut(.return, modifiers: .command)

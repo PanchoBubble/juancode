@@ -203,13 +203,16 @@ export class AssistantContext {
     conversationId: string,
     text: string,
     force = false,
+    persistedMessageId?: string,
   ): Promise<{
     response: ContextResponse;
     generationId: string;
     diagnostics: ContextDiagnostics;
   }> {
     const prior = queues.get(conversationId) ?? Promise.resolve();
-    const next = prior.catch(() => undefined).then(() => this.runTurn(conversationId, text, force));
+    const next = prior
+      .catch(() => undefined)
+      .then(() => this.runTurn(conversationId, text, force, persistedMessageId));
     queues.set(conversationId, next);
     void next
       .finally(() => {
@@ -219,7 +222,12 @@ export class AssistantContext {
     return next;
   }
 
-  private async runTurn(conversationId: string, text: string, force: boolean) {
+  private async runTurn(
+    conversationId: string,
+    text: string,
+    force: boolean,
+    persistedMessageId?: string,
+  ) {
     const prepared = this.store.transaction(() => {
       this.requireConversation(conversationId);
       const state = this.store.generationState(conversationId);
@@ -245,7 +253,9 @@ export class AssistantContext {
       }));
       this.store.putPendingQuestions(conversationId, questions);
       if (contextReset) this.store.invalidateContextHistory(this.options.assistantId);
-      const messages = this.store.contextMessages(conversationId);
+      const messages = this.store
+        .contextMessages(conversationId)
+        .filter((m) => m.id !== persistedMessageId);
       const stored = this.store.getCheckpoint(conversationId);
       let checkpoint: Continuity | null = null;
       if (stored) {
@@ -374,14 +384,21 @@ export class AssistantContext {
                 : "fresh-turn";
       const generationId = randomUUID();
       const turnId = randomUUID();
-      this.store.appendMessage({
-        version: 1,
-        id: randomUUID(),
-        conversationId,
-        role: "user",
-        text,
-        createdAt: now,
-      });
+      if (persistedMessageId) {
+        const message = this.store
+          .messages(conversationId)
+          .find((m) => m.id === persistedMessageId);
+        if (!message || message.role !== "user" || message.text !== text)
+          throw new ContextRefused("reconciliation");
+      } else
+        this.store.appendMessage({
+          version: 1,
+          id: randomUUID(),
+          conversationId,
+          role: "user",
+          text,
+          createdAt: now,
+        });
       this.store.putGenerationState({
         ...state,
         generationId,

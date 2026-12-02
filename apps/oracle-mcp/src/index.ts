@@ -67,6 +67,9 @@ import { consoleHtml, iconPng, webManifest } from "./ui.ts";
 import { openScreenStream, type ScreenPatch } from "./screen-stream.ts";
 import { KEY_NAMES, unknownKey, unknownKeyMessage } from "./keys.ts";
 import { registerGithubWebhook } from "./github-webhook.ts";
+import { AssistantStore } from "./assistant-store.ts";
+import { AssistantService } from "./assistant-service.ts";
+import { registerAssistantRoutes } from "./assistant-routes.ts";
 import { loadOrCreateToken, remoteAuth } from "./remote-auth.ts";
 import { transcribeBytes } from "./transcribe.ts";
 import { PhoneAlerts } from "./phone-alerts.ts";
@@ -749,8 +752,19 @@ const app = express();
 // HMAC verification, and express.json() would consume application/json streams.
 registerGithubWebhook(app);
 // After the webhook (HMAC-verified on its own), before every other route.
-app.use(remoteAuth(loadOrCreateToken()));
+const pairingToken = loadOrCreateToken();
+app.use(remoteAuth(pairingToken));
+const assistantStore = new AssistantStore();
+const assistantService = new AssistantService(assistantStore);
+registerAssistantRoutes(app, assistantService, pairingToken);
 app.use(express.json());
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+  process.once(signal, () => {
+    void assistantService.stop().finally(() => {
+      assistantStore.close();
+      process.exit(0);
+    });
+  });
 
 // Phone hold-to-talk (juancode-3aq8.8): raw audio in, `{text}` out, via the same local
 // whisper the Telegram bridge uses. Behind remoteAuth like every route.
@@ -1602,6 +1616,7 @@ app.listen(port, host, () => {
   console.log(`oracle-mcp listening on http://${host}:${port}/mcp`);
   // Watch the native backend over WS and fan session activity out to subscribers
   // (the Telegram bridge). Owns the single long-lived client socket.
+  assistantService.start();
   startAutoHandoff();
   const notifications = sessionNotifications();
   const report = (error: unknown) => console.warn("session notifications:", error);

@@ -1,0 +1,115 @@
+import Foundation
+import Testing
+@testable import JuancodeApp
+
+@Suite(.serialized) @MainActor struct AssistantTransportTests {
+    private func client(_ log: AssistantRequestLog, defaults: UserDefaults) -> NativeAssistantClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AssistantHTTPStub.self]
+        AssistantHTTPStub.log = log
+        return NativeAssistantClient(session: URLSession(configuration: config), defaults: defaults, token: { "synthetic-owner-token" })
+    }
+
+    private func decodeBody(_ request: URLRequest) throws -> [String: Any] {
+        let data = try #require(request.httpBody)
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test func retriesUseSameDurableMutationKeyAndStrictOwnerHeaders() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var snapshot = FixtureAssistantClient.seed
+        snapshot.mode = "connected"
+        snapshot.requestState = "done"
+        let log = AssistantRequestLog(data: try JSONEncoder().encode(snapshot))
+        log.failNext()
+        let first = client(log, defaults: defaults)
+        await #expect(throws: (any Error).self) { _ = try await first.perform(.message(conversationId: "synthetic-conversation", text: "Synthetic preference")) }
+        // A newly constructed client uses persisted retry identity after lost response/restart.
+        let second = client(log, defaults: defaults)
+        _ = try await second.perform(.message(conversationId: "synthetic-conversation", text: "Synthetic preference"))
+        let requests = log.requests()
+        #expect(requests.count == 2)
+        let bodies = try requests.map(decodeBody)
+        #expect(bodies[0]["key"] as? String == bodies[1]["key"] as? String)
+        #expect(bodies[1]["type"] as? String == "message")
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-owner-token" && $0.value(forHTTPHeaderField: "X-Juancode-Assistant") == "1" && $0.url?.path == "/api/assistant/mutate" })
+        _ = try await second.perform(.message(conversationId: "synthetic-conversation", text: "Synthetic preference"))
+        let last = try #require(log.requests().last)
+        let next = try decodeBody(last)
+        #expect(next["key"] as? String != bodies[1]["key"] as? String)
+    }
+
+    @Test func mapsLifecycleConsentAndFileSelectionWithoutExecution() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = AssistantRequestLog(data: try JSONEncoder().encode(FixtureAssistantClient.seed))
+        let transport = client(log, defaults: defaults)
+        for action in [AssistantAction.snooze(itemId: "synthetic-item", until: "2026-12-03T12:00:00Z"),
+                       .correct(memoryId: "synthetic-memory", value: "Owner exact edit"),
+                       .source(kind: "chat", accountId: "owner", enabled: true, purge: false),
+                       .schedule(timezone: "Europe/London", enabled: true, hour: 8, minute: 15),
+                       .importCall(path: "/synthetic/selected.md", documentId: "synthetic-selected", format: "notes"),
+                       .reviewDispatch(itemId: "synthetic-proposal")] {
+            _ = try await transport.perform(action)
+        }
+        let bodies = try log.requests().map(decodeBody)
+        #expect(bodies[0]["until"] as? String == "2026-12-03T12:00:00Z")
+        #expect(bodies[1]["value"] as? String == "Owner exact edit")
+        #expect(bodies[2]["disclosure"] as? String == "analysis-v1")
+        #expect((bodies[3]["schedule"] as? [String: Any])?["expression"] as? String == "15 8 * * *")
+        #expect(bodies[4]["selectedPath"] as? String == "/synthetic/selected.md")
+        #expect(bodies[5]["type"] as? String == "item")
+        #expect(bodies[5]["action"] as? String == "review")
+        #expect(bodies.allSatisfy { $0["send"] == nil && $0["dispatch"] == nil })
+    }
+
+    @Test func refusesNonlocalTransportBeforeAccessingOwnerToken() async throws {
+        let transport = NativeAssistantClient(baseURL: URL(string: "https://example.test")!, token: { Issue.record("Must not read credentials for nonlocal URL"); return "synthetic" })
+        await #expect(throws: AssistantFailure.self) { _ = try await transport.load() }
+    }
+}
+
+private final class AssistantRequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [URLRequest] = []
+    private var failure = false
+    let data: Data
+    init(data: Data) { self.data = data }
+    func failNext() { lock.lock(); defer { lock.unlock() }; failure = true }
+    func append(_ request: URLRequest) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        values.append(request)
+        let result = failure; failure = false; return result
+    }
+    func requests() -> [URLRequest] { lock.lock(); defer { lock.unlock() }; return values }
+}
+
+private final class AssistantHTTPStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var log: AssistantRequestLog?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let log = Self.log else { return }
+        var captured = request
+        if captured.httpBody == nil, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var data = Data()
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&bytes, maxLength: bytes.count)
+                guard count > 0 else { break }
+                data.append(contentsOf: bytes.prefix(count))
+            }
+            captured.httpBody = data
+        }
+        if log.append(captured) { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: log.data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

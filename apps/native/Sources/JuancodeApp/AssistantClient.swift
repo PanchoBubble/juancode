@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 struct AssistantSourceRef: Codable, Hashable {
     var sourceKind: String
@@ -87,6 +88,17 @@ struct AssistantMessage: Codable, Identifiable {
     var createdAt: String
 }
 
+struct AssistantScheduleStatus: Codable {
+    struct Schedule: Codable {
+        var id: String
+        var enabled: Bool
+        var expression: String
+        var timezone: String
+    }
+    var schedule: Schedule
+    var nextRun: String?
+}
+
 struct AssistantSnapshot: Codable {
     var version = 1
     var assistantId: String
@@ -96,9 +108,20 @@ struct AssistantSnapshot: Codable {
     var memories: [AssistantMemory]
     var sources: [AssistantSource]
     var messages: [AssistantMessage]
+    var coverage: [AssistantCoverage]?
+    var mode: String?
+    var disclosure: String?
+    var recovery: String?
+    var requestState: String?
+    var schedules: [AssistantScheduleStatus]?
 }
 
 enum AssistantAction: Equatable {
+    case refresh(timezone: String)
+    case source(kind: String, accountId: String, enabled: Bool, purge: Bool)
+    case schedule(timezone: String, enabled: Bool, hour: Int, minute: Int)
+    case importCall(path: String, documentId: String, format: String)
+    case reconcile(conversationId: String, turnId: String)
     case open(itemId: String)
     case snooze(itemId: String, until: String)
     case dismiss(itemId: String)
@@ -128,6 +151,8 @@ enum AssistantAction: Equatable {
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
         var snapshot = try await load()
         switch action {
+        case .refresh: return snapshot
+        case .source, .schedule, .importCall, .reconcile: throw AssistantFailure.invalidAction
         case let .message(conversationId, text):
             guard conversationId == snapshot.conversationId, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AssistantFailure.invalidAction
@@ -205,4 +230,88 @@ enum AssistantAction: Equatable {
 enum AssistantFailure: LocalizedError {
     case invalidAction
     var errorDescription: String? { "This action is no longer valid. Refresh and try again." }
+}
+
+
+/// Direct owner-local transport; fixture data is selected explicitly and never impersonates connected coverage.
+@MainActor final class NativeAssistantClient: AssistantService {
+    private let baseURL: URL
+    private let session: URLSession
+    private let defaults: UserDefaults
+    private let token: () throws -> String
+    init(baseURL: URL = URL(string: "http://127.0.0.1:4281")!, session: URLSession = .shared,
+         defaults: UserDefaults = .standard, token: @escaping () throws -> String = {
+             try String(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".juancode/remote-token"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+         }) {
+        self.baseURL = baseURL; self.session = session; self.defaults = defaults; self.token = token
+    }
+    func load() async throws -> AssistantSnapshot { try await request(path: "snapshot") }
+    func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
+        var payload: [String: Any] = ["version": 1]
+        switch action {
+        case let .message(id, text): payload.merge(["type": "message", "conversationId": id, "text": text]) { _, new in new }
+        case let .refresh(zone): payload.merge(["type": "refresh", "timezone": zone]) { _, new in new }
+        case let .correct(id, value): payload.merge(["type": "correct", "memoryId": id, "value": value]) { _, new in new }
+        case let .forget(id): payload.merge(["type": "forget", "memoryId": id]) { _, new in new }
+        case let .source(kind, account, enabled, purge):
+            payload.merge(["type": "source", "sourceKind": kind, "accountId": account, "enabled": enabled, "purge": purge, "disclosure": "analysis-v1"]) { _, new in new }
+        case let .schedule(zone, enabled, hour, minute):
+            guard (0...23).contains(hour), (0...59).contains(minute) else { throw AssistantFailure.invalidAction }
+            payload.merge(["type": "schedule", "disclosure": "analysis-v1", "schedule": ["version": 1, "id": "owner-morning-brief", "assistantId": "owner", "kind": "brief", "timezone": zone, "expression": "\(minute) \(hour) * * *", "enabled": enabled]]) { _, new in new }
+        case let .importCall(path, id, format): payload.merge(["type": "importCall", "selectedPath": path, "documentId": id, "format": format, "disclosure": "analysis-v1"]) { _, new in new }
+        case let .reconcile(id, turn): payload.merge(["type": "reconcile", "conversationId": id, "turnId": turn]) { _, new in new }
+        default:
+            let id: String
+            let verb: String
+            switch action {
+            case let .open(value): id = value; verb = "open"
+            case let .reviewDispatch(value): id = value; verb = "review"
+            case let .snooze(value, until): id = value; verb = "snooze"; payload["until"] = until
+            case let .dismiss(value): id = value; verb = "dismiss"
+            case let .done(value): id = value; verb = "done"
+            default: throw AssistantFailure.invalidAction
+            }
+            payload.merge(["type": "item", "itemId": id, "action": verb]) { _, new in new }
+        }
+        let canonical = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        let fingerprint = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
+        let receipt = "assistant.request.v1.\(fingerprint)"
+        let key = defaults.string(forKey: receipt) ?? UUID().uuidString
+        defaults.set(key, forKey: receipt)
+        payload["key"] = key
+        let result = try await request(path: "mutate", body: JSONSerialization.data(withJSONObject: payload))
+        if result.requestState == "done" {
+            defaults.removeObject(forKey: receipt)
+            if case .reconcile = action {
+                for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("assistant.request.v1.") { defaults.removeObject(forKey: key) }
+            }
+        }
+        return result
+    }
+    private func request(path: String, body: Data? = nil) async throws -> AssistantSnapshot {
+        guard baseURL.scheme == "http", ["127.0.0.1", "localhost", "[::1]"].contains(baseURL.host),
+              baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil else { throw AssistantFailure.invalidAction }
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/assistant/\(path)"))
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpBody = body
+        request.timeoutInterval = 180
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("1", forHTTPHeaderField: "X-Juancode-Assistant")
+        let ownerToken = try token()
+        guard !ownerToken.isEmpty else { throw AssistantFailure.invalidAction }
+        request.setValue("Bearer \(ownerToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
+        return try JSONDecoder().decode(AssistantSnapshot.self, from: data)
+    }
+}
+
+
+private final class AssistantNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
 }

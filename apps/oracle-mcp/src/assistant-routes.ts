@@ -1,0 +1,65 @@
+import { timingSafeEqual } from "node:crypto";
+import express, { type Express, type Request } from "express";
+import { ZodError } from "zod";
+import type { AssistantService } from "./assistant-service.ts";
+
+/** Assistant evidence is owner-local: no proxy, browser-origin, remote-token or Access exception. */
+export function assistantOwnerRequest(
+  req: Pick<Request, "headers"> & { socket: Pick<Request["socket"], "remoteAddress"> },
+  token: string,
+): boolean {
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? ""))
+    return false;
+  if (
+    Object.keys(req.headers).some(
+      (name) =>
+        name === "origin" ||
+        name === "forwarded" ||
+        name.startsWith("x-forwarded-") ||
+        name.startsWith("tailscale-") ||
+        name.startsWith("cf-"),
+    )
+  )
+    return false;
+  if (req.headers["x-juancode-assistant"] !== "1") return false;
+  const presented = Buffer.from(req.headers.authorization ?? "");
+  const expected = Buffer.from(`Bearer ${token}`);
+  return (
+    token.length > 0 && presented.length === expected.length && timingSafeEqual(presented, expected)
+  );
+}
+
+export function registerAssistantRoutes(app: Express, service: AssistantService, token: string) {
+  const router = express.Router();
+  router.use((req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!assistantOwnerRequest(req, token)) {
+      res
+        .status(403)
+        .json({ error: "Assistant requires a direct authenticated local owner client" });
+      return;
+    }
+    next();
+  });
+  router.use(express.json({ limit: "24kb", strict: true }));
+  router.get("/snapshot", (_req, res) => {
+    res.json(service.snapshot());
+  });
+  router.post("/mutate", async (req, res) => {
+    const controller = new AbortController();
+    const cancel = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.once("close", cancel);
+    try {
+      res.json(await service.mutate(req.body, controller.signal));
+    } catch (error) {
+      res
+        .status(error instanceof ZodError ? 400 : 409)
+        .json({ error: "Assistant request refused or interrupted; reload persisted state" });
+    } finally {
+      res.removeListener("close", cancel);
+    }
+  });
+  app.use("/api/assistant", router);
+}

@@ -137,6 +137,9 @@ export class AssistantStore {
       this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_generations (
         id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
       );`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_service_state (
+        key TEXT PRIMARY KEY, body TEXT NOT NULL
+      );`);
       this.transaction(() => {
         for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
           this.adoptCheckpointQuestions(this.getCheckpoint(String(row.id))!);
@@ -145,6 +148,17 @@ export class AssistantStore {
       this.db.close();
       throw error;
     }
+  }
+
+  serviceState<T>(key: string, schema: z.ZodType<T>): T | undefined {
+    return this.read("SELECT body FROM assistant_service_state WHERE key=?", schema, key);
+  }
+  putServiceState(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        "INSERT INTO assistant_service_state(key,body) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
+      )
+      .run(key, JSON.stringify(value));
   }
 
   close(): void {
@@ -1001,9 +1015,17 @@ export class AssistantStore {
       throw new Error("Invalid job lease");
     const leaseUntil = new Date(Date.parse(now) + leaseMs).toISOString();
     return this.transaction(() => {
+      const permission =
+        kind === "extraction"
+          ? ` AND NOT EXISTS (
+        SELECT 1 FROM coverage c WHERE json_extract(c.body,'$.sourceKind')=json_extract(jobs.target_id,'$[0]')
+        AND json_extract(c.body,'$.accountId')=json_extract(jobs.target_id,'$[1]')
+        AND json_extract(c.body,'$.status') IN ('disabled','unauthorized','unavailable')
+      )`
+          : "";
       const row = this.db
         .prepare(
-          "SELECT * FROM jobs WHERE kind=? AND done=0 AND julianday(available_at)<=julianday(?) AND (token IS NULL OR julianday(lease_until)<=julianday(?)) ORDER BY rowid LIMIT 1",
+          `SELECT * FROM jobs WHERE kind=? AND done=0 AND julianday(available_at)<=julianday(?) AND (token IS NULL OR julianday(lease_until)<=julianday(?)) ${permission} ORDER BY rowid LIMIT 1`,
         )
         .get(kind, now, now);
       if (!row) return undefined;

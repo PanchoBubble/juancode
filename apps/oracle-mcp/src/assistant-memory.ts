@@ -130,6 +130,17 @@ export class AssistantMemory {
         })(),
       );
       const source = this.store.getSource(ref)!;
+      if (
+        this.store
+          .coverage()
+          .some(
+            (c) =>
+              c.sourceKind === source.sourceKind &&
+              c.accountId === source.accountId &&
+              ["disabled", "unauthorized", "unavailable"].includes(c.status),
+          )
+      )
+        continue;
       const context = this.context(source);
       const output =
         source.deleted ||

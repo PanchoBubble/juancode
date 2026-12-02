@@ -1,0 +1,758 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { AssistantStore } from "./assistant-store.ts";
+import { AssistantMemory } from "./assistant-memory.ts";
+import { AssistantContext } from "./assistant-context.ts";
+import { AssistantPlan } from "./assistant-plan.ts";
+import { AssistantScheduler } from "./assistant-scheduler.ts";
+import { generateAssistant } from "./assistant-runner.ts";
+import { createAuthorizedCallSource } from "./assistant-call-source.ts";
+import type { ReadOnlySourceAdapter } from "./assistant-sources.ts";
+import { SourcePageSchema } from "./assistant-sources.ts";
+import {
+  sourceKindSchema,
+  scheduleSchema,
+  timezoneSchema,
+  sourceKey,
+  type Coverage,
+} from "./assistant-types.ts";
+
+const id = z.string().trim().min(1).max(128);
+const consent = z.literal("analysis-v1");
+export const ASSISTANT_DISCLOSURE =
+  "Selected source text and metadata are processed by the configured constrained Claude CLI/model provider (which may use its network host). Minimal cited excerpts are cached locally; nonessential cache expires after 30 days. Owner chat and durable memories remain until deleted, corrected or forgotten. Disconnect stops reads and analysis; choose whether to purge local evidence. Source access authorizes no sends or agent dispatch. Asleep/off Macs catch up after wake.";
+const base = { version: z.literal(1), key: id };
+export const assistantMutationSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      ...base,
+      type: z.literal("message"),
+      conversationId: id,
+      text: z.string().trim().min(1).max(1600),
+    })
+    .strict(),
+  z.object({ ...base, type: z.literal("refresh"), timezone: timezoneSchema }).strict(),
+  z
+    .object({
+      ...base,
+      type: z.literal("correct"),
+      memoryId: id,
+      value: z.string().trim().min(1).max(1024),
+    })
+    .strict(),
+  z.object({ ...base, type: z.literal("forget"), memoryId: id }).strict(),
+  z
+    .object({
+      ...base,
+      type: z.literal("item"),
+      itemId: id,
+      action: z.enum(["open", "review", "snooze", "dismiss", "done"]),
+      until: z.string().datetime().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
+      type: z.literal("source"),
+      sourceKind: sourceKindSchema,
+      accountId: id,
+      enabled: z.boolean(),
+      disclosure: consent.optional(),
+      purge: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({ ...base, type: z.literal("schedule"), schedule: scheduleSchema, disclosure: consent })
+    .strict(),
+  z.object({ ...base, type: z.literal("reconcile"), conversationId: id, turnId: id }).strict(),
+  z
+    .object({
+      ...base,
+      type: z.literal("importCall"),
+      selectedPath: z.string().min(1).max(2048),
+      documentId: id,
+      format: z.enum(["notes", "transcript"]),
+      disclosure: consent,
+    })
+    .strict(),
+]);
+export type AssistantMutation = z.infer<typeof assistantMutationSchema>;
+export type AssistantAdapter = ReadOnlySourceAdapter & {
+  disconnect?: () => void;
+  revoke?: () => void;
+};
+const settingSchema = z.object({
+  enabled: z.boolean(),
+  scope: z.string().optional(),
+  nextPollAt: z.number(),
+  cooldown: z.boolean().optional(),
+});
+const receiptSchema = z.object({
+  digest: z.string(),
+  state: z.enum(["pending", "done", "interrupted"]),
+});
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const accountKey = (kind: string, account: string) => `source:${JSON.stringify([kind, account])}`;
+
+/** One owner-local composition. Adapters/identity maps are trusted host configuration, never model output. */
+export class AssistantService {
+  readonly assistantId = "owner";
+  readonly conversationId = "owner-assistant-chat";
+  readonly memory: AssistantMemory;
+  readonly scheduler: AssistantScheduler;
+  private context: AssistantContext;
+  private plan: AssistantPlan;
+  private adapters = new Map<string, AssistantAdapter>();
+  private scopes: Pick<Coverage, "sourceKind" | "accountId" | "scope">[] = [
+    { sourceKind: "chat", accountId: "owner", scope: "owner-assistant-chat" },
+  ];
+  private threadScopes: Record<string, string>;
+  private lifetime = new AbortController();
+  private operation = new AbortController();
+  private queue: Promise<unknown> = Promise.resolve();
+  private timer?: ReturnType<typeof setInterval>;
+  private started = false;
+  private ticking = false;
+  private briefing?: Promise<unknown>;
+  private sourceFactory: ((store: AssistantStore) => AssistantAdapter[]) | undefined;
+  private disconnected = new Set<string>();
+  private closed = false;
+  private now: () => string;
+  constructor(
+    readonly store: AssistantStore,
+    options: {
+      sources?: (store: AssistantStore) => AssistantAdapter[];
+      identities?: Readonly<Record<string, string>>;
+      threadScopes?: Readonly<Record<string, string>>;
+      generate?: typeof generateAssistant;
+      now?: () => string;
+    } = {},
+  ) {
+    this.threadScopes = {
+      [JSON.stringify(["chat", "owner", this.conversationId])]: "owner-assistant",
+      ...options.threadScopes,
+    };
+    this.sourceFactory = options.sources;
+    this.now = options.now ?? (() => new Date().toISOString());
+    store.ensureAssistant(this.assistantId);
+    if (!store.conversations(this.assistantId).includes(this.conversationId))
+      store.createConversation(this.assistantId, this.conversationId);
+    const generate: typeof generateAssistant = (request, schema, settings) => {
+      if (!this.enabled("chat", "owner"))
+        return Promise.reject(new Error("Analysis consent required"));
+      const signal = AbortSignal.any([
+        this.lifetime.signal,
+        this.operation.signal,
+        ...(settings?.signal ? [settings.signal] : []),
+      ]);
+      signal.throwIfAborted();
+      return (options.generate ?? generateAssistant)(request, schema, { ...settings, signal }).then(
+        (result) => {
+          signal.throwIfAborted();
+          return result;
+        },
+      );
+    };
+    this.memory = new AssistantMemory(store, {
+      assistantId: this.assistantId,
+      ...options,
+      identities: {
+        [JSON.stringify(["chat", "owner", "owner"])]: "owner:owner",
+        ...options.identities,
+      },
+      threadScopes: this.threadScopes,
+      generate,
+    });
+    this.context = new AssistantContext(store, {
+      assistantId: this.assistantId,
+      generate,
+      now: this.now,
+    });
+    this.plan = new AssistantPlan(store, {
+      assistantId: this.assistantId,
+      threadScopes: this.threadScopes,
+      coverageScopes: this.scopes,
+      generate,
+      now: this.now,
+    });
+    this.scheduler = new AssistantScheduler(
+      store,
+      this.assistantId,
+      (request) => {
+        const operation = this.operation;
+        const cancel = () => operation.abort();
+        request.signal.addEventListener("abort", cancel, { once: true });
+        if (request.signal.aborted) cancel();
+        const work = (async () => {
+          await this.poll(request.signal, true);
+          await this.memory.runPending(10);
+          return this.plan.generate(request);
+        })().finally(() => request.signal.removeEventListener("abort", cancel));
+        this.briefing = work;
+        return work;
+      },
+      () => new Date(this.now()),
+    );
+    for (const adapter of options.sources?.(store) ?? []) this.register(adapter);
+    for (const kind of ["chat", "gmail", "slack", "call"] as const) {
+      if (!store.coverage().some((c) => c.sourceKind === kind))
+        store.putCoverage({
+          version: 1,
+          sourceKind: kind,
+          accountId: kind === "chat" ? "owner" : "unconfigured",
+          scope: kind === "chat" ? this.conversationId : "unconfigured",
+          status: kind === "chat" ? "disabled" : "unavailable",
+          lastSuccessAt: null,
+          coveredFrom: null,
+          coveredTo: null,
+          reason:
+            kind === "chat"
+              ? "Enable analysis after reviewing the disclosure"
+              : "No approved source/account/transport configured",
+        });
+    }
+    for (const c of store
+      .coverage()
+      .filter(
+        (c) =>
+          c.sourceKind !== "chat" &&
+          c.accountId !== "unconfigured" &&
+          !this.adapters.has(accountKey(c.sourceKind, c.accountId)),
+      )) {
+      store.putCoverage({
+        ...c,
+        status: c.sourceKind === "call" ? "disabled" : "unavailable",
+        reason:
+          c.sourceKind === "call"
+            ? "Reselect document and authorize import after restart"
+            : "Approved account transport is not configured in this process; analysis inactive",
+      });
+      store.putServiceState(accountKey(c.sourceKind, c.accountId), {
+        enabled: false,
+        nextPollAt: 0,
+      });
+    }
+  }
+  private enabled(kind: string, account: string) {
+    const setting = this.store.serviceState(accountKey(kind, account), settingSchema);
+    const adapter = this.adapters.get(accountKey(kind, account));
+    return setting?.enabled === true && (!adapter || setting.scope === adapter.scope);
+  }
+  private register(adapter: AssistantAdapter) {
+    const key = accountKey(adapter.sourceKind, adapter.accountId);
+    if (this.adapters.has(key))
+      throw new Error("One coordinated selection per source account required");
+    this.adapters.set(key, adapter);
+    if (
+      !this.store
+        .coverage()
+        .some(
+          (c) =>
+            c.sourceKind === adapter.sourceKind &&
+            c.accountId === adapter.accountId &&
+            c.scope === adapter.scope,
+        )
+    )
+      this.store.putCoverage({
+        version: 1,
+        sourceKind: adapter.sourceKind,
+        accountId: adapter.accountId,
+        scope: adapter.scope,
+        status: "disabled",
+        lastSuccessAt: null,
+        coveredFrom: null,
+        coveredTo: null,
+        reason: "Configured scoped source; explicit analysis consent required",
+      });
+    this.scopes.push({
+      sourceKind: adapter.sourceKind,
+      accountId: adapter.accountId,
+      scope: adapter.scope,
+    });
+  }
+  snapshot() {
+    const coverage = this.store.coverage();
+    const brief = this.store.briefs(this.assistantId).at(-1);
+    const refs = this.store
+      .items(this.assistantId)
+      .flatMap((i) => i.sourceRefs)
+      .concat(this.store.memories(this.assistantId).flatMap((m) => m.sourceRefs));
+    return {
+      version: 1,
+      assistantId: this.assistantId,
+      conversationId: this.conversationId,
+      brief,
+      coverage,
+      disclosure: ASSISTANT_DISCLOSURE,
+      mode: "connected",
+      items: this.store.items(this.assistantId),
+      memories: this.store.memories(this.assistantId),
+      // Only cited minimal evidence is exposed; list/status never returns the source corpus.
+      sources: this.store
+        .sources()
+        .filter(
+          (s) =>
+            !!s.text &&
+            !this.store.isSuppressed(s) &&
+            refs.some((r) => sourceKey(r) === sourceKey(s)),
+        ),
+      messages: this.store.messages(this.conversationId),
+      schedules: this.scheduler.inspect(),
+      recovery: this.store.generationState(this.conversationId).turnId,
+      settings: coverage.map((c) => ({
+        sourceKind: c.sourceKind,
+        accountId: c.accountId,
+        enabled: this.enabled(c.sourceKind, c.accountId),
+      })),
+    };
+  }
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const work = this.queue
+      .catch(() => undefined)
+      .then(() => {
+        if (this.closed) throw new Error("Assistant stopped");
+        return fn();
+      });
+    this.queue = work;
+    return work;
+  }
+  start() {
+    if (this.started || this.closed) return;
+    this.started = true;
+    const tick = () => {
+      if (this.ticking) return;
+      this.ticking = true;
+      void this.serial(async () => {
+        this.operation = new AbortController();
+        await this.poll(this.lifetime.signal);
+        if (this.enabled("chat", "owner")) await this.memory.runPending(10);
+        await this.scheduler.tick();
+        await this.briefing?.catch(() => undefined);
+      })
+        .catch(() => undefined)
+        .finally(() => {
+          this.ticking = false;
+        });
+    };
+    tick();
+    this.timer = setInterval(tick, 60_000);
+    this.timer.unref();
+  }
+  async stop() {
+    this.closed = true;
+    if (this.timer) clearInterval(this.timer);
+    this.lifetime.abort();
+    for (const adapter of this.adapters.values()) {
+      adapter.disconnect?.();
+      adapter.revoke?.();
+    }
+    await this.queue.catch(() => undefined);
+  }
+  private async poll(signal: AbortSignal, force = false) {
+    const deadline = AbortSignal.any([
+      signal,
+      this.operation.signal,
+      this.lifetime.signal,
+      AbortSignal.timeout(60_000),
+    ]);
+    for (const [key, adapter] of this.adapters) {
+      const setting = this.store.serviceState(key, settingSchema);
+      if (
+        !setting?.enabled ||
+        setting.scope !== adapter.scope ||
+        (setting.nextPollAt > Date.parse(this.now()) && (!force || setting.cooldown === true))
+      )
+        continue;
+      // Persist before the read; crash/restart cannot create a tight retry loop.
+      this.store.putServiceState(key, {
+        ...setting,
+        cooldown: false,
+        nextPollAt: Date.parse(this.now()) + 15 * 60_000,
+      });
+      try {
+        for (let pass = 0; pass < 4; pass++) {
+          deadline.throwIfAborted();
+          const cursor = this.store.sourceCursor(
+            adapter.sourceKind,
+            adapter.accountId,
+            adapter.scope,
+          );
+          const page = SourcePageSchema.parse(
+            await adapter.readPage({
+              cursor: cursor || undefined,
+              limit: 100,
+              maxBytes: 262_144,
+              signal: deadline,
+            }),
+          );
+          deadline.throwIfAborted();
+          if (!this.enabled(adapter.sourceKind, adapter.accountId)) break;
+          if (
+            page.coverage.sourceKind !== adapter.sourceKind ||
+            page.coverage.accountId !== adapter.accountId ||
+            page.coverage.scope !== adapter.scope ||
+            page.records.some(
+              (r) => r.sourceKind !== adapter.sourceKind || r.accountId !== adapter.accountId,
+            )
+          )
+            throw new Error("Adapter scope mismatch");
+          if (/rate limit|Retry-After/i.test(page.coverage.reason ?? "")) {
+            // shortcut: no shared Retry-After instant; hold 24h conservatively until adapters expose it.
+            this.store.putServiceState(key, {
+              ...setting,
+              enabled: true,
+              cooldown: true,
+              nextPollAt: Date.parse(this.now()) + 86_400_000,
+            });
+            page.coverage.reason += `; service holds reads until ${new Date(Date.parse(this.now()) + 86_400_000).toISOString()} (conservative 24-hour fence)`;
+          }
+          this.store.ingest({
+            sources: page.records,
+            coverage: page.coverage,
+            cursor: page.nextCursor ?? "",
+          });
+          if (
+            !page.nextCursor ||
+            page.nextCursor === cursor ||
+            /rate limit|Retry-After/i.test(page.coverage.reason ?? "") ||
+            ["unauthorized", "unavailable", "disabled"].includes(page.coverage.status)
+          )
+            break;
+        }
+      } catch {
+        if (!this.enabled(adapter.sourceKind, adapter.accountId)) continue;
+        const old = this.store
+          .coverage()
+          .find(
+            (c) =>
+              c.sourceKind === adapter.sourceKind &&
+              c.accountId === adapter.accountId &&
+              c.scope === adapter.scope,
+          );
+        this.store.putCoverage({
+          version: 1,
+          sourceKind: adapter.sourceKind,
+          accountId: adapter.accountId,
+          scope: adapter.scope,
+          lastSuccessAt: null,
+          coveredFrom: null,
+          coveredTo: null,
+          ...old,
+          status: "partial",
+          reason: "Read interrupted or failed; previous checkpoint retained",
+        });
+      }
+    }
+  }
+  async mutate(input: unknown, signal?: AbortSignal) {
+    if (this.closed) throw new Error("Assistant stopped");
+    const action = assistantMutationSchema.parse(input);
+    const existingReceipt = this.store.serviceState(`receipt:${action.key}`, receiptSchema);
+    if (existingReceipt && existingReceipt.digest !== digest(action))
+      return Promise.reject(new Error("Idempotency key conflict"));
+    // Owner revocation/correction takes effect before queued work can reuse obsolete evidence.
+    if (
+      !existingReceipt &&
+      (action.type === "correct" ||
+        action.type === "forget" ||
+        (action.type === "source" && !action.enabled))
+    ) {
+      this.validate(action);
+      this.operation.abort();
+      if (action.type === "source") {
+        const adapter = this.adapters.get(accountKey(action.sourceKind, action.accountId));
+        adapter?.disconnect?.();
+        adapter?.revoke?.();
+        this.disconnected.add(accountKey(action.sourceKind, action.accountId));
+      }
+      return this.store.transaction(() => {
+        this.apply(action);
+        this.store.putServiceState(`receipt:${action.key}`, {
+          digest: digest(action),
+          state: "done",
+        });
+        return { ...this.snapshot(), requestState: "done" };
+      });
+    }
+    return this.serial(async () => {
+      const key = `receipt:${action.key}`;
+      const hash = digest(action);
+      const previous = this.store.serviceState(key, receiptSchema);
+      if (previous) {
+        if (previous.digest !== hash) throw new Error("Idempotency key conflict");
+        return { ...this.snapshot(), requestState: previous.state };
+      }
+      this.operation = new AbortController();
+      const cancel = () => this.operation.abort();
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+      try {
+        this.validate(action);
+        if (action.type !== "message")
+          this.store.putServiceState(key, { digest: hash, state: "pending" });
+        if (action.type === "message") {
+          const at = this.now();
+          const messageId = `chat-${digest(action.key)}`;
+          this.store.transaction(() => {
+            this.store.putServiceState(key, { digest: hash, state: "pending" });
+            this.store.appendMessage({
+              version: 1,
+              id: messageId,
+              conversationId: action.conversationId,
+              role: "user",
+              text: action.text,
+              createdAt: at,
+            });
+            this.store.ingest({
+              sources: [
+                {
+                  version: 1,
+                  sourceKind: "chat",
+                  accountId: "owner",
+                  externalId: messageId,
+                  revision: "1",
+                  threadId: action.conversationId,
+                  authorId: "owner",
+                  occurredAt: at,
+                  fetchedAt: at,
+                  uri: `juancode://assistant/chat/${messageId}`,
+                  text: action.text,
+                  ownerAuthored: true,
+                },
+              ],
+              coverage: {
+                version: 1,
+                sourceKind: "chat",
+                accountId: "owner",
+                scope: action.conversationId,
+                status: "ok",
+                lastSuccessAt: at,
+                coveredFrom: null,
+                coveredTo: null,
+                reason: "Owner assistant chat only; no external source coverage",
+              },
+              cursor: "",
+            });
+          });
+          await this.context.turn(action.conversationId, action.text, false, messageId);
+          await this.memory.runPending(10);
+        } else if (action.type === "refresh") {
+          await this.poll(this.operation.signal, true);
+          await this.memory.runPending(10);
+          await this.plan.refresh({
+            occurrenceId: `refresh-${digest(action.key)}`,
+            assistantId: this.assistantId,
+            localDate: new Intl.DateTimeFormat("en-CA", {
+              timeZone: action.timezone,
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+            }).format(new Date(this.now())),
+            timezone: action.timezone,
+            dueAt: this.now(),
+            late: false,
+            signal: this.operation.signal,
+          });
+        } else if (action.type === "importCall") {
+          for (const [key, selected] of this.adapters) {
+            if (selected.sourceKind !== "call") continue;
+            selected.revoke?.();
+            this.apply({
+              version: 1,
+              key: action.key,
+              type: "source",
+              sourceKind: "call",
+              accountId: selected.accountId,
+              enabled: false,
+              purge: false,
+            });
+            this.adapters.delete(key);
+          }
+          const adapter = createAuthorizedCallSource({
+            selectedPath: action.selectedPath,
+            accountId: `owner-selected-call-${digest(action.documentId).slice(0, 32)}`,
+            documentId: action.documentId,
+            meetingId: action.documentId,
+            format: action.format,
+            readAndAnalyze: true,
+            synthetic: false,
+          });
+          const old = this.adapters.get(accountKey("call", adapter.accountId));
+          old?.revoke?.();
+          this.adapters.delete(accountKey("call", adapter.accountId));
+          this.scopes.splice(
+            0,
+            this.scopes.length,
+            ...this.scopes.filter(
+              (s) => !(s.sourceKind === "call" && s.accountId === adapter.accountId),
+            ),
+          );
+          this.register(adapter);
+          this.threadScopes[JSON.stringify(["call", adapter.accountId, action.documentId])] =
+            `owner-call:${action.documentId}`;
+          this.store.putServiceState(accountKey("call", adapter.accountId), {
+            enabled: true,
+            scope: adapter.scope,
+            nextPollAt: 0,
+          });
+          await this.poll(this.operation.signal, true);
+          await this.memory.runPending(10);
+        } else
+          return this.store.transaction(() => {
+            this.apply(action);
+            this.store.putServiceState(key, { digest: hash, state: "done" });
+            return { ...this.snapshot(), requestState: "done" };
+          });
+        this.store.putServiceState(key, { digest: hash, state: "done" });
+        return { ...this.snapshot(), requestState: "done" };
+      } catch {
+        if (this.store.serviceState(key, receiptSchema))
+          this.store.putServiceState(key, { digest: hash, state: "interrupted" });
+        throw new Error("Assistant request failed; reload for persisted state and recovery");
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
+    });
+  }
+  private validate(action: AssistantMutation) {
+    if (
+      ["message", "refresh", "importCall"].includes(action.type) &&
+      !this.enabled("chat", "owner")
+    )
+      throw new Error("Analysis consent required");
+    if (
+      (action.type === "message" || action.type === "reconcile") &&
+      action.conversationId !== this.conversationId
+    )
+      throw new Error("Unknown conversation");
+    if (
+      (action.type === "correct" || action.type === "forget") &&
+      this.store.getMemory(action.memoryId)?.assistantId !== this.assistantId
+    )
+      throw new Error("Unknown memory");
+    if (
+      action.type === "item" &&
+      (this.store.getItem(action.itemId)?.assistantId !== this.assistantId ||
+        (action.action === "snooze" &&
+          (!action.until || Date.parse(action.until) <= Date.parse(this.now()))))
+    )
+      throw new Error("Invalid item action");
+    if (
+      action.type === "source" &&
+      action.enabled &&
+      (action.disclosure !== "analysis-v1" ||
+        (action.sourceKind !== "chat" &&
+          !this.adapters.has(accountKey(action.sourceKind, action.accountId))) ||
+        (action.sourceKind === "chat" && action.accountId !== "owner"))
+    )
+      throw new Error("Source unavailable or consent required");
+    if (
+      action.type === "source" &&
+      !this.store
+        .coverage()
+        .some((c) => c.sourceKind === action.sourceKind && c.accountId === action.accountId)
+    )
+      throw new Error("Unknown source");
+    if (action.type === "source" && action.enabled && action.sourceKind === "call")
+      throw new Error("Reselect document to authorize import");
+    if (action.type === "schedule" && action.schedule.assistantId !== this.assistantId)
+      throw new Error("Unknown assistant");
+  }
+  private apply(action: AssistantMutation) {
+    switch (action.type) {
+      case "correct":
+        this.memory.correct(action.memoryId, action.value);
+        break;
+      case "forget":
+        this.memory.forget(action.memoryId);
+        break;
+      case "reconcile":
+        this.context.reconcileTurn(action.conversationId, action.turnId);
+        break;
+      case "schedule":
+        this.scheduler.configure(action.schedule);
+        break;
+      case "item": {
+        const item = this.store.getItem(action.itemId)!;
+        const schedule = this.store
+          .schedules(this.assistantId)
+          .find((s) => s.itemId === item.id && s.kind === "reminder");
+        if (schedule && ["snooze", "dismiss", "done"].includes(action.action))
+          this.scheduler.reminderAction(
+            schedule.id,
+            action.action === "dismiss" ? "cancel" : (action.action as "snooze" | "done"),
+            action.until,
+          );
+        else if (action.action !== "open" && action.action !== "review")
+          this.store.putItem({
+            ...item,
+            state:
+              action.action === "snooze"
+                ? "snoozed"
+                : action.action === "done"
+                  ? "completed"
+                  : "dismissed",
+            dueAt: action.until ?? item.dueAt,
+          });
+        break;
+      }
+      case "source": {
+        const key = accountKey(action.sourceKind, action.accountId);
+        if (action.enabled && this.disconnected.has(key) && action.sourceKind !== "chat") {
+          const replacement = this.sourceFactory?.(this.store).find(
+            (s) => accountKey(s.sourceKind, s.accountId) === key,
+          );
+          if (!replacement) throw new Error("Reselect source after disconnect");
+          this.adapters.set(key, replacement);
+          this.disconnected.delete(key);
+        }
+        const previous = this.store.serviceState(key, settingSchema);
+        const scope = this.adapters.get(key)?.scope ?? this.conversationId;
+        if (
+          action.enabled &&
+          previous?.scope &&
+          previous.scope !== scope &&
+          this.store
+            .sources()
+            .some(
+              (s) =>
+                s.sourceKind === action.sourceKind && s.accountId === action.accountId && !!s.text,
+            )
+        )
+          throw new Error(
+            "Disconnect and purge old account evidence before authorizing a changed selection",
+          );
+        this.store.putServiceState(key, {
+          ...previous,
+          scope,
+          enabled: action.enabled,
+          nextPollAt: previous?.nextPollAt ?? 0,
+        });
+        if (!action.enabled && action.purge)
+          this.memory.disconnect(action.sourceKind, action.accountId);
+        for (const c of this.store
+          .coverage()
+          .filter((c) => c.sourceKind === action.sourceKind && c.accountId === action.accountId)) {
+          this.store.putCoverage({
+            ...c,
+            status: action.enabled ? "partial" : "disabled",
+            reason: action.enabled
+              ? "Enabled with analysis consent; awaiting scoped read"
+              : "Disconnected; analysis inactive",
+          });
+          if (!action.enabled && !action.purge) {
+            this.store.invalidateContextHistory(this.assistantId);
+            for (const memory of this.store.memories(this.assistantId))
+              if (
+                memory.sourceRefs.some(
+                  (r) => r.sourceKind === action.sourceKind && r.accountId === action.accountId,
+                )
+              )
+                this.store.invalidateMemoryEvidence(memory);
+          }
+        }
+        break;
+      }
+    }
+  }
+}
