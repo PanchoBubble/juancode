@@ -28,6 +28,11 @@ export const sourceRecordSchema = sourceRefSchema
     text: z.string(),
     ownerAuthored: z.boolean(),
     deleted: z.boolean().optional(),
+    // Store-generated fingerprint lets retained history be suppressed without retaining its text.
+    contentHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
   })
   .strict();
 export const coverageSchema = z
@@ -66,6 +71,21 @@ export const memorySchema = z
     observedAt: instant,
     state: z.enum(["active", "uncertain", "superseded", "forgotten"]),
     ownerOverride: z.boolean(),
+    provenance: z
+      .array(
+        z
+          .object({
+            sourceRef: sourceRefSchema,
+            actor: id,
+            ownerAuthored: z.boolean(),
+            occurredAt: instant,
+            scope: id,
+            extractionVersion: id,
+            status: z.enum(["pending", "completed", "cancelled"]).optional(),
+          })
+          .strict(),
+      )
+      .optional(),
   })
   .strict();
 export const itemSchema = z

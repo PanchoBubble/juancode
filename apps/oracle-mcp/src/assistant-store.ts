@@ -210,16 +210,46 @@ export class AssistantStore {
       conversationId,
     );
   }
+  /** Independent history remains visible, but pre-correction/forget turns are excluded from generation. */
+  contextMessages(conversationId: string): AssistantMessage[] {
+    return this.messages(conversationId).filter(
+      (message) =>
+        !this.db
+          .prepare("SELECT id FROM forgotten_keys WHERE id=?")
+          .get(this.messageSuppressionKey(message.id)),
+    );
+  }
+  private messageSuppressionKey(id: string): string {
+    return createHash("sha256")
+      .update(JSON.stringify(["message", id]))
+      .digest("hex");
+  }
   putSource(input: SourceRecord): SourceRecord {
     const source = sourceRecordSchema.parse(input);
     return this.transaction(() => {
       const key = sourceKey(source);
+      source.contentHash = createHash("sha256")
+        .update(source.text.trim().replace(/\s+/g, " "))
+        .digest("hex");
+      if (
+        source.text &&
+        this.db
+          .prepare("SELECT id FROM forgotten_keys WHERE id=?")
+          .get("content:" + source.contentHash)
+      )
+        this.db
+          .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+          .run(this.sourceSuppressionKey(source));
       if (this.isSuppressed(source)) source.text = "";
       this.db
         .prepare("INSERT INTO sources(id,body) VALUES (?,?) ON CONFLICT DO NOTHING")
         .run(key, JSON.stringify(source));
+      if (!this.isSuppressed(source)) this.enqueue("extraction", key);
       return this.getSource(source)!;
     });
+  }
+  sources(): SourceRecord[] {
+    return this.list("SELECT body FROM sources ORDER BY rowid", sourceRecordSchema);
   }
   getSource(ref: SourceRef): SourceRecord | undefined {
     return this.read("SELECT body FROM sources WHERE id=?", sourceRecordSchema, sourceKey(ref));
@@ -298,12 +328,17 @@ export class AssistantStore {
   getMemory(id: string): Memory | undefined {
     return this.read("SELECT body FROM memories WHERE id=?", memorySchema, id);
   }
-  memories(assistantId: string): Memory[] {
+  memories(assistantId: string, includeSuperseded = false): Memory[] {
     return this.list(
       "SELECT body FROM memories WHERE assistant_id=? ORDER BY rowid",
       memorySchema,
       assistantId,
-    ).filter((m) => m.state === "active" || m.state === "uncertain");
+    ).filter(
+      (m) =>
+        m.state === "active" ||
+        m.state === "uncertain" ||
+        (includeSuperseded && m.state === "superseded"),
+    );
   }
   correctMemory(id: string, value: string, observedAt: string): Memory {
     return this.transaction(() => {
@@ -316,6 +351,12 @@ export class AssistantStore {
         state: "active",
         ownerOverride: true,
       });
+      for (const related of this.memories(old.assistantId, true)) {
+        if (related.id !== id && this.memoryKey(related) === this.memoryKey(old))
+          this.db
+            .prepare("UPDATE memories SET body=? WHERE id=?")
+            .run(JSON.stringify({ ...related, state: "superseded" }), related.id);
+      }
       this.db.prepare("UPDATE memories SET body=? WHERE id=?").run(JSON.stringify(corrected), id);
       this.db
         .prepare(
@@ -327,6 +368,12 @@ export class AssistantStore {
     });
   }
   private invalidateDerived(assistantId: string): void {
+    for (const conversation of this.conversations(assistantId)) {
+      for (const message of this.messages(conversation))
+        this.db
+          .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+          .run(this.messageSuppressionKey(message.id));
+    }
     // A summary/plan may paraphrase evidence without a direct citation; rebuild it after owner edits.
     this.db
       .prepare(
@@ -353,17 +400,142 @@ export class AssistantStore {
       .update(JSON.stringify([ref.sourceKind, ref.accountId, ref.externalId]))
       .digest("hex");
   }
-  private isSuppressed(ref: SourceRef): boolean {
+  isSuppressed(ref: SourceRef): boolean {
+    return (
+      !!this.db
+        .prepare("SELECT id FROM forgotten_keys WHERE id=?")
+        .get(this.sourceSuppressionKey(ref)) ||
+      !!this.db.prepare("SELECT id FROM forgotten_keys WHERE id=?").get(
+        createHash("sha256")
+          .update(JSON.stringify(["account", ref.sourceKind, ref.accountId]))
+          .digest("hex"),
+      )
+    );
+  }
+  memorySuppressed(memory: Memory): boolean {
     return !!this.db
       .prepare("SELECT id FROM forgotten_keys WHERE id=?")
-      .get(this.sourceSuppressionKey(ref));
+      .get(this.memoryKey(memory));
+  }
+  /** Explicit owner restoration; old evidence text and completed jobs stay erased. */
+  restoreMemory(input: Memory, observedAt: string): Memory {
+    const memory = memorySchema.parse(input);
+    return this.transaction(() => {
+      this.db.prepare("DELETE FROM forgotten_keys WHERE id=?").run(this.memoryKey(memory));
+      for (const ref of memory.sourceRefs) {
+        this.db
+          .prepare("DELETE FROM forgotten_keys WHERE id=?")
+          .run(this.sourceSuppressionKey(ref));
+        this.db.prepare("DELETE FROM tombstones WHERE source_id=?").run(sourceKey(ref));
+      }
+      const old = this.getMemory(memory.id);
+      if (!old || old.state !== "forgotten" || old.assistantId !== memory.assistantId)
+        throw new Error("Memory is not forgotten or belongs to another assistant");
+      this.db.prepare("DELETE FROM memories WHERE id=?").run(memory.id);
+      this.putMemory({ ...memory, state: "active", ownerOverride: false });
+      return this.correctMemory(memory.id, memory.value, observedAt);
+    });
+  }
+  /** Drop only uncited cache text; keep revision/provenance markers and fence outstanding readers. */
+  expireSourceCache(before: string): void {
+    assistantInstantSchema.parse(before);
+    this.transaction(() => {
+      for (const source of this.sources()) {
+        if (Date.parse(source.fetchedAt) >= Date.parse(before)) continue;
+        const cited = this.db
+          .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
+          .all(sourceKey(source))
+          .some((row) => {
+            const m = this.getMemory(String(row.memory_id));
+            return m?.state === "active" || m?.state === "uncertain";
+          });
+        if (!cited) this.eraseSource(source);
+      }
+    });
+  }
+  purgeSourceAccount(sourceKind: SourceRef["sourceKind"], accountId: string): void {
+    this.transaction(() => {
+      this.db.prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING").run(
+        createHash("sha256")
+          .update(JSON.stringify(["account", sourceKind, accountId]))
+          .digest("hex"),
+      );
+      const records = this.sources().filter(
+        (s) => s.sourceKind === sourceKind && s.accountId === accountId,
+      );
+      for (const source of records) {
+        for (const row of this.db
+          .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
+          .all(sourceKey(source)))
+          this.forgetMemory(String(row.memory_id));
+        this.eraseSource(source);
+        this.db
+          .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+          .run(this.sourceSuppressionKey(source));
+      }
+    });
+  }
+  retractSource(ref: SourceRef): void {
+    this.transaction(() => {
+      const deletion = this.getSource(ref);
+      if (!deletion) throw new Error("Unknown source");
+      for (const source of this.sources().filter(
+        (s) =>
+          s.sourceKind === ref.sourceKind &&
+          s.accountId === ref.accountId &&
+          s.externalId === ref.externalId &&
+          Date.parse(s.occurredAt) <= Date.parse(deletion.occurredAt),
+      )) {
+        for (const row of this.db
+          .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
+          .all(sourceKey(source)))
+          this.invalidateDerived(this.getMemory(String(row.memory_id))!.assistantId);
+        this.eraseSource(source);
+      }
+    });
+  }
+  /** Conservatively suppress the whole record when it repeats a forgotten claim. */
+  suppressSource(source: SourceRef): void {
+    this.transaction(() => {
+      for (const row of this.db
+        .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
+        .all(sourceKey(source)))
+        this.forgetMemory(String(row.memory_id));
+      this.db
+        .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+        .run(this.sourceSuppressionKey(source));
+      for (const record of this.sources().filter(
+        (r) =>
+          r.sourceKind === source.sourceKind &&
+          r.accountId === source.accountId &&
+          r.externalId === source.externalId,
+      ))
+        this.eraseSource(record);
+    });
+  }
+  /** Keep bounded supporting excerpts rather than the entire cited message. */
+  retainSourceExcerpts(source: SourceRef, excerpts: string[]): void {
+    this.db
+      .prepare("UPDATE sources SET body=json_set(body,'$.text',?) WHERE id=?")
+      .run([...new Set(excerpts)].join("\n"), sourceKey(source));
+  }
+  private eraseSource(source: SourceRef): void {
+    const key = sourceKey(source);
+    this.db.prepare("UPDATE sources SET body=json_set(body,'$.text','') WHERE id=?").run(key);
+    this.db
+      .prepare(
+        "UPDATE jobs SET done=1,token=NULL,lease_until=NULL WHERE kind='extraction' AND target_id=?",
+      )
+      .run(key);
   }
   forgetMemory(id: string): void {
     this.transaction(() => {
       const old = this.getMemory(id);
       if (!old) throw new Error("Unknown memory");
       if (old.state === "forgotten") return;
-      const pending = [...old.sourceRefs];
+      const pending = this.memories(old.assistantId, true)
+        .filter((memory) => this.memoryKey(memory) === this.memoryKey(old))
+        .flatMap((memory) => memory.sourceRefs);
       const seen = new Set<string>();
       while (pending.length) {
         const ref = pending.pop()!;
@@ -382,6 +554,11 @@ export class AssistantStore {
           .run(suppressionKey);
         for (const revision of revisions) {
           const key = String(revision.id);
+          const cached = this.read("SELECT body FROM sources WHERE id=?", sourceRecordSchema, key)!;
+          if (cached.contentHash)
+            this.db
+              .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+              .run("content:" + cached.contentHash);
           this.db
             .prepare(
               "UPDATE jobs SET done=1,token=NULL,lease_until=NULL WHERE kind='extraction' AND target_id=?",
@@ -409,6 +586,8 @@ export class AssistantStore {
                 predicate: "forgotten",
                 value: "",
                 state: "forgotten",
+                scope: "forgotten",
+                provenance: [],
                 ownerOverride: true,
               }),
               memory.id,
