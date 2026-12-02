@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "coverage": {
+    "version": 1,
+    "sourceKind": "slack",
+    "accountId": "fixture-slack-account",
+    "scope": "Project Lantern synthetic evidence only",
+    "status": "fixture",
+    "lastSuccessAt": "2026-12-02T07:55:00Z",
+    "coveredFrom": "2026-12-01T00:00:00Z",
+    "coveredTo": "2026-12-02T07:55:00Z",
+    "reason": "Synthetic fixture; no live account was scanned"
+  },
+  "records": [
+    {
+      "version": 1,
+      "sourceKind": "slack",
+      "accountId": "fixture-slack-account",
+      "externalId": "message-1",
+      "revision": "r1",
+      "threadId": "slack-lantern-thread",
+      "authorId": "maya-security",
+      "occurredAt": "2026-12-01T12:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/slack/message-1",
+      "text": "Maya Chen, Security (a different person from Product Maya): Lantern https://example.com/projects/lantern cannot launch December 4. Security review moved to December 7. Check the risk list tomorrow morning.",
+      "ownerAuthored": false
+    },
+    {
+      "version": 1,
+      "sourceKind": "slack",
+      "accountId": "fixture-slack-account",
+      "externalId": "message-2",
+      "revision": "r1",
+      "threadId": "slack-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T12:05:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/slack/message-2",
+      "text": "I will review the Lantern security risks at 09:00 December 2. I prefer the risk list before drafting email.",
+      "ownerAuthored": true
+    },
+    {
+      "version": 1,
+      "sourceKind": "slack",
+      "accountId": "fixture-slack-account",
+      "externalId": "message-1",
+      "revision": "r2",
+      "threadId": "slack-lantern-thread",
+      "authorId": "maya-security",
+      "occurredAt": "2026-12-01T15:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/slack/message-1",
+      "text": "EDIT: Security review is December 8, not December 7. Lantern launch date needs confirmation with Product. Review the open risk list on December 2.",
+      "ownerAuthored": false
+    }
+  ]
+}

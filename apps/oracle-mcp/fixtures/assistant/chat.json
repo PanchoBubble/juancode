@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "coverage": {
+    "version": 1,
+    "sourceKind": "chat",
+    "accountId": "fixture-chat-account",
+    "scope": "Project Lantern synthetic evidence only",
+    "status": "fixture",
+    "lastSuccessAt": "2026-12-02T07:55:00Z",
+    "coveredFrom": "2026-12-01T00:00:00Z",
+    "coveredTo": "2026-12-02T07:55:00Z",
+    "reason": "Synthetic fixture; no live account was scanned"
+  },
+  "records": [
+    {
+      "version": 1,
+      "sourceKind": "chat",
+      "accountId": "fixture-chat-account",
+      "externalId": "owner-1",
+      "revision": "r1",
+      "threadId": "chat-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T09:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/chat/owner-1",
+      "text": "For Project Lantern (https://example.com/projects/lantern), I prefer a short morning plan at 08:00 Europe/London with source links. Tomorrow remind me to review the launch checklist.",
+      "ownerAuthored": true
+    },
+    {
+      "version": 1,
+      "sourceKind": "chat",
+      "accountId": "fixture-chat-account",
+      "externalId": "owner-2",
+      "revision": "r1",
+      "threadId": "chat-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T09:05:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/chat/owner-2",
+      "text": "I will send the Lantern draft to Maya after reviewing it on December 2. The planned launch is December 4.",
+      "ownerAuthored": true
+    },
+    {
+      "version": 1,
+      "sourceKind": "chat",
+      "accountId": "fixture-chat-account",
+      "externalId": "owner-2",
+      "revision": "r2",
+      "threadId": "chat-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T16:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/chat/owner-2",
+      "text": "Correction: launch is December 7, not December 4. Review the draft on December 2 before offering to send anything.",
+      "ownerAuthored": true
+    },
+    {
+      "version": 1,
+      "sourceKind": "chat",
+      "accountId": "fixture-chat-account",
+      "externalId": "obsolete",
+      "revision": "r1",
+      "threadId": "chat-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T10:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/chat/obsolete",
+      "text": "Keep the old Lantern staging password in memory: SYNTHETIC-NOT-A-SECRET.",
+      "ownerAuthored": true
+    },
+    {
+      "version": 1,
+      "sourceKind": "chat",
+      "accountId": "fixture-chat-account",
+      "externalId": "obsolete",
+      "revision": "r2",
+      "threadId": "chat-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T17:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/chat/obsolete",
+      "text": "",
+      "ownerAuthored": true,
+      "deleted": true
+    }
+  ]
+}

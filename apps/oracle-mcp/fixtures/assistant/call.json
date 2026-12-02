@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "coverage": {
+    "version": 1,
+    "sourceKind": "call",
+    "accountId": "fixture-call-account",
+    "scope": "Project Lantern synthetic evidence only",
+    "status": "fixture",
+    "lastSuccessAt": "2026-12-02T07:55:00Z",
+    "coveredFrom": "2026-12-01T00:00:00Z",
+    "coveredTo": "2026-12-02T07:55:00Z",
+    "reason": "Synthetic fixture; no live account was scanned"
+  },
+  "records": [
+    {
+      "version": 1,
+      "sourceKind": "call",
+      "accountId": "fixture-call-account",
+      "externalId": "notes-1",
+      "revision": "r1",
+      "threadId": "call-lantern-thread",
+      "authorId": "meeting-scribe",
+      "occurredAt": "2026-12-01T14:00:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/call/notes-1",
+      "text": "Authorized synthetic call notes for Lantern https://example.com/projects/lantern. Attendees: Juan, Maya Chen (Product), Maya Chen (Security); names do not establish account identity. Product says December 4; Security says December 7. Unresolved launch date. Juan agreed to review risks and draft tomorrow at 09:00. Juan prefers a short linked morning plan.",
+      "ownerAuthored": false
+    },
+    {
+      "version": 1,
+      "sourceKind": "call",
+      "accountId": "fixture-call-account",
+      "externalId": "notes-2",
+      "revision": "r1",
+      "threadId": "call-lantern-thread",
+      "authorId": "owner",
+      "occurredAt": "2026-12-01T14:10:00Z",
+      "fetchedAt": "2026-12-02T07:55:00Z",
+      "uri": "https://example.com/fixtures/call/notes-2",
+      "text": "My follow-up: review Lantern risks on December 2 before sending a draft. Do not automatically send messages. Ask Product and Security to confirm the launch date.",
+      "ownerAuthored": true
+    }
+  ]
+}
