@@ -110,6 +110,7 @@ struct ChainOverviewView: View {
         let rows = model.chainDetailRows(chain)
         let sections = ChainDetail.sections(rows, query: query)
         let attention = model.chainAttention(chain)
+        let questions = model.openQuestions(in: chain.slug).count
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -128,15 +129,29 @@ struct ChainOverviewView: View {
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    if attention.total > 0 {
-                        Label("\(attention.total) need attention", systemImage: "exclamationmark.circle.fill")
-                            .font(.caption.weight(.medium))
+                    HStack(spacing: 10) {
+                        if questions > 0 {
+                            Button {
+                                model.chainQuestionsScope = .chain(chain.slug)
+                            } label: {
+                                Label(questions == 1 ? "1 question" : "\(questions) questions",
+                                      systemImage: "questionmark.bubble.fill")
+                            }
+                            .controlSize(.small)
                             .foregroundStyle(.orange)
-                            .accessibilityLabel("\(attention.waitingInput) sessions need input, \(attention.needsDecision) pull requests need a decision")
-                    } else {
-                        Label("No attention needed", systemImage: "checkmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .help("Review questions and reply")
+                            .clickCursor()
+                        }
+                        if attention.total > 0 {
+                            Label("\(attention.total) need attention", systemImage: "exclamationmark.circle.fill")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.orange)
+                                .accessibilityLabel("\(attention.waitingInput) sessions need input, \(attention.needsDecision) pull requests need a decision")
+                        } else if questions == 0 {
+                            Label("No attention needed", systemImage: "checkmark.circle")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Spacer(minLength: 4)
@@ -181,8 +196,6 @@ struct ChainOverviewView: View {
                 .menuIndicator(.hidden)
                 .help("Chain actions")
             }
-            // Questions for you first (juancode-8oa5.14), then the graph, its search and next actions.
-            ChainQuestionsInbox(slug: chain.slug)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search members", text: $query)
@@ -235,7 +248,7 @@ struct ChainOverviewView: View {
                     .padding(.bottom, 12)
                 }
             }
-            // Notes sit under the graph (juancode-2ilc): questions, graph, notes.
+            // Notes sit under the graph (juancode-2ilc).
             if showNotes {
                 Divider()
                 ChainNotesPanel(chain: chain).frame(height: 240)
@@ -616,94 +629,6 @@ private struct ChainGoneCard: View {
         Text("This session no longer exists.")
             .font(.callout)
             .foregroundStyle(.secondary)
-    }
-}
-
-/// The chain's unanswered questions to you (chain_ask, juancode-8oa5.2), above the
-/// graph: each with its options as buttons and a free-text answer. Answering closes the
-/// question; the daemon queues the answer to the asking session.
-struct ChainQuestionsInbox: View {
-    @Environment(AppModel.self) private var model
-    let slug: String
-
-    var body: some View {
-        let questions = model.openQuestions(in: slug)
-        if !questions.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("\(questions.count) question\(questions.count == 1 ? "" : "s") for you",
-                      systemImage: "questionmark.bubble.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
-                // Long question text must not set the split view's minimum height.
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(questions) { ChainQuestionCard(question: $0) }
-                    }
-                }
-                .frame(maxHeight: 220)
-            }
-        }
-    }
-}
-
-private struct ChainQuestionCard: View {
-    @Environment(AppModel.self) private var model
-    let question: ChainHandoff
-    @State private var draft = ""
-    @State private var sending = false
-    @State private var failure: String?
-
-    var body: some View {
-        let asker = question.source.sessionId.flatMap { id in model.sessions.first { $0.id == id }?.title }
-        VStack(alignment: .leading, spacing: 6) {
-            Text(asker ?? "A session that no longer exists")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(question.summary)
-                .font(.system(size: 12))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                ForEach(question.questionOptions, id: \.self) { option in
-                    Button(option) { send(option) }
-                        .disabled(sending)
-                        .help("Answer \u{201C}\(option)\u{201D}")
-                }
-            }
-            HStack(spacing: 6) {
-                TextField("Answer in your own words", text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { send(draft) }
-                    .accessibilityLabel("Answer")
-                Button("Send") { send(draft) }
-                    .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.08)))
-    }
-
-    /// The draft is kept until the core confirms: a refused answer stays typed, with the
-    /// reason beside it. A confirmed one closes the question and the card goes away.
-    private func send(_ answer: String) {
-        guard !sending else { return }
-        sending = true
-        failure = nil
-        Task {
-            defer { sending = false }
-            do {
-                try await model.answerQuestion(question, answer)
-                draft = ""
-            } catch {
-                failure = error.localizedDescription
-            }
-        }
     }
 }
 
