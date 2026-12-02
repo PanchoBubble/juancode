@@ -1,0 +1,129 @@
+import Foundation
+import Testing
+@testable import JuancodeApp
+
+@Suite @MainActor struct AssistantTests {
+    @Test func decodesSharedSourceFixtureContract() throws {
+        struct Fixture: Decodable {
+            var version: Int
+            var coverage: AssistantCoverage
+            var records: [AssistantSource]
+        }
+        let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for kind in ["chat", "gmail", "slack", "call"] {
+            let data = try Data(contentsOf: root.appendingPathComponent("oracle-mcp/fixtures/assistant/\(kind).json"))
+            let fixture = try JSONDecoder().decode(Fixture.self, from: data)
+            #expect(fixture.version == 1)
+            #expect(fixture.coverage.sourceKind == kind)
+            #expect(fixture.records.allSatisfy { $0.ref.sourceKind == kind })
+        }
+    }
+
+    @Test func emptyAndFailedRefreshKeepStateExplicit() async {
+        let service = RecordingAssistantService()
+        service.value.items = []
+        service.value.memories = []
+        service.value.messages = []
+        service.value.brief?.generatedAt = "2000-01-01T00:00:00Z"
+        let model = AssistantModel(service: service)
+        await model.load()
+        #expect(model.activeItems.isEmpty)
+        #expect(model.orderedItems.isEmpty)
+        #expect(model.stale)
+        service.fail = true
+        await model.load()
+        #expect(model.snapshot != nil)
+        #expect(model.error != nil)
+        #expect(!model.busy)
+    }
+
+    @Test func fixtureActionsPersistAcrossClientsWithoutExecution() async throws {
+        let suite = "AssistantTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = FixtureAssistantClient(defaults: defaults)
+        let seed = try await client.load()
+        #expect(seed.brief?.itemIds == ["fixture-review", "fixture-dispatch"])
+        #expect(seed.brief?.coverage.map(\.status) == Array(repeating: "fixture", count: 4))
+        _ = try await client.perform(.message(conversationId: seed.conversationId, text: "Keep this conversation"))
+        _ = try await client.perform(.correct(memoryId: "fixture-memory", value: "December 8"))
+        var restored = try await FixtureAssistantClient(defaults: defaults).load()
+        #expect(restored.assistantId == seed.assistantId)
+        #expect(restored.conversationId == seed.conversationId)
+        #expect(restored.messages.contains { $0.text == "Keep this conversation" })
+        #expect(restored.memories.first?.value == "December 8")
+        #expect(restored.memories.first?.ownerOverride == true)
+        _ = try await client.perform(.open(itemId: "fixture-dispatch"))
+        restored = try await client.perform(.reviewDispatch(itemId: "fixture-dispatch"))
+        #expect(restored.items.last?.state == "proposed")
+        #expect(restored.items.last?.dispatchId == nil)
+        restored = try await client.perform(.snooze(itemId: "fixture-review", until: "2026-12-02T12:00:00Z"))
+        #expect(restored.items.first?.state == "snoozed")
+        #expect(restored.items.first?.dueAt == "2026-12-02T12:00:00Z")
+        restored = try await client.perform(.dismiss(itemId: "fixture-review"))
+        #expect(restored.items.first?.state == "dismissed")
+        restored = try await client.perform(.done(itemId: "fixture-dispatch"))
+        #expect(restored.items.last?.state == "completed")
+        restored = try await client.perform(.forget(memoryId: "fixture-memory"))
+        #expect(restored.memories.first?.state == "forgotten")
+        #expect(restored.memories.first?.value == "")
+        #expect(restored.memories.first?.sourceRefs.isEmpty == true)
+    }
+
+    @Test func invalidEditsDoNotOverwritePersistedWork() async throws {
+        let suite = "AssistantTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = FixtureAssistantClient(defaults: defaults)
+        for action in [AssistantAction.correct(memoryId: "fixture-memory", value: "  "),
+                       .correct(memoryId: "missing", value: "new"),
+                       .done(itemId: "missing"),
+                       .snooze(itemId: "fixture-review", until: "not a date"),
+                       .message(conversationId: "wrong-conversation", text: "lost")] {
+            await #expect(throws: AssistantFailure.self) { _ = try await client.perform(action) }
+        }
+        let restored = try await client.load()
+        #expect(restored.memories.first?.value == "December 7")
+        #expect(restored.items.first?.state == "proposed")
+        #expect(restored.messages.count == 1)
+    }
+
+    @Test func routesStableIDsAndEditedValuesAndKeepsFailedDraft() async {
+        let service = RecordingAssistantService()
+        let model = AssistantModel(service: service)
+        await model.load()
+        await model.perform(.correct(memoryId: "fixture-memory", value: "Owner's exact edit"))
+        #expect(service.actions.last == .correct(memoryId: "fixture-memory", value: "Owner's exact edit"))
+        await model.perform(.reviewDispatch(itemId: "fixture-dispatch"))
+        #expect(model.reviewingItemId == "fixture-dispatch")
+        await model.perform(.open(itemId: "fixture-review"))
+        #expect(model.openedItemId == "fixture-review")
+        model.draft = "Do not lose this"
+        service.fail = true
+        await model.send()
+        #expect(model.draft == "Do not lose this")
+        #expect(model.error != nil)
+        #expect(service.actions.last == .message(conversationId: "fixture-conversation", text: "Do not lose this"))
+        service.fail = false
+        await model.send()
+        #expect(model.draft.isEmpty)
+        #expect(model.error == nil)
+    }
+}
+
+@MainActor private final class RecordingAssistantService: AssistantService {
+    var actions: [AssistantAction] = []
+    var fail = false
+    var value = FixtureAssistantClient.seed
+    func load() async throws -> AssistantSnapshot {
+        if fail { throw AssistantFailure.invalidAction }
+        return value
+    }
+    func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
+        actions.append(action)
+        if fail { throw AssistantFailure.invalidAction }
+        return FixtureAssistantClient.seed
+    }
+}

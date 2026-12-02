@@ -18,6 +18,7 @@ import JuancodeServices
 @Observable
 final class OracleModel {
     private let app: AppModel
+    let assistant = AssistantModel()
 
     /// True once the control dir is bootstrapped and the agent session is up.
     var ready = false
@@ -211,7 +212,7 @@ final class OracleModel {
     /// whatever control opened it. A no-op unless the chat is actually on screen
     /// (the rail owns its own text fields).
     func focusChat() {
-        guard expanded else { return }
+        guard expanded, assistant.surface == .terminal else { return }
         chatFocusToken += 1
     }
 
@@ -349,6 +350,7 @@ final class OracleModel {
     /// Oracle in play, so the keyboard paths (⌘N / ⌃N over the dock) stay one keystroke
     /// and still land on the CLI you're already working with.
     func newOracle(provider: ProviderId? = nil) {
+        assistant.surface = .terminal
         guard ready else { bootstrap(); return }
         afterDockSettles { [weak self] in
             guard let self else { return }
@@ -378,6 +380,7 @@ final class OracleModel {
     /// including when it's the one already showing, which an identity-only guard used
     /// to skip.
     func selectOracle(_ id: String) {
+        assistant.surface = .terminal
         // Repointing the chat rebuilds the terminal surface, so on a rail tap that
         // also opened the drawer it waits for the slide; with the dock already open
         // `afterDockSettles` runs inline and the switch stays instant.

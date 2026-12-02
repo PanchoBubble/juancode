@@ -117,6 +117,15 @@ struct OracleDock: View {
             VStack(spacing: 0) {
                 header
                 Divider()
+                Picker("Oracle surface", selection: Bindable(oracle.assistant).surface) {
+                    ForEach(AssistantModel.Surface.allCases, id: \.self) { surface in
+                        Text(surface.rawValue).tag(surface)
+                    }
+                }
+                .pickerStyle(.segmented).padding(8)
+                .onChange(of: oracle.assistant.surface) { _, surface in
+                    if surface == .terminal { oracle.focusChat() }
+                }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(width: w)
@@ -191,11 +200,14 @@ struct OracleDock: View {
         Button(action: action) { Image(systemName: icon) }
             .buttonStyle(.borderless)
             .help(help)
+            .accessibilityLabel(help)
             .clickCursor()
     }
 
     @ViewBuilder private var content: some View {
-        if let err = oracle.setupError {
+        if oracle.assistant.surface != .terminal {
+            AssistantViews(assistant: oracle.assistant)
+        } else if let err = oracle.setupError {
             centered("Oracle unavailable:\n\(err)")
         } else if !oracle.ready {
             // Same copy as the chat's own starting state: bootstrap and a spawn are
