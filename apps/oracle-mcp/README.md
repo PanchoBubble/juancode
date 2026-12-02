@@ -689,9 +689,79 @@ Oracle from your phone.
 
 ## Security notes
 
-- The sidecar performs **no auth itself** — it trusts that Cloudflare Access gated
-  the request, and binds to `127.0.0.1`. **Never** expose port 4281 directly to the
-  internet or bind it to `0.0.0.0`.
-- For defense-in-depth you may additionally validate the `Cf-Access-Jwt-Assertion`
-  header against your team's public keys, but it isn't required given the
-  tunnel-only ingress + Access gate.
+### Paired iPhone Assistant API (juancode-5xh1.1)
+
+The mobile Assistant has its own authentication boundary; neither the existing
+phone pairing token nor Cloudflare/Tailscale identity grants Assistant access.
+The desktop `/api/assistant/snapshot` and `/mutate` remain direct owner-local only.
+No sources, chat, private evidence, credentials, regeneration, dispatch, or arbitrary
+URL opening/proxying are available through the mobile API.
+
+Owner setup is a direct loopback request with `Authorization: Bearer <owner-token>`
+and `X-Juancode-Assistant: 1`, without Origin or forwarding headers:
+
+- `GET /api/assistant/mobile-devices`: `{version:1,macId,devices:[{deviceId,revoked}]}`.
+- `POST /api/assistant/mobile-devices/grant` with
+  `{deviceId,consent:"mobile-assistant-v1"}` explicitly opts that device in and returns
+  `{version:1,macId,deviceId,token}` once. This discloses saved item identities,
+  kinds, states, due times and source health to that device. Regrant rotates the
+  credential and its retry namespace. Do not log or put the returned token in a URL.
+- `POST /api/assistant/mobile-devices/revoke` with `{deviceId}` immediately revokes
+  that device, including reads and retries, and persists across restarts.
+
+Only token hashes are saved. Each mobile request uses `Authorization: Bearer
+jca1.<deviceId>.<secret>` over the trusted paired HTTPS transport. Such credentials
+are rejected on other Oracle routes, including loopback and Access requests.
+Device IDs and action keys are 1–128 ASCII letters, digits, `_` or `-`.
+All responses use `Cache-Control: no-store`.
+
+Under `/api/mobile-assistant/v1/macs/:macId`:
+
+| Method/path                                                  | Response beyond `{version:1,macId}`                                                                                    |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `GET /today`                                                 | `brief:null` or `{id,localDate,timezone,generatedAt,itemIds}`, `items`, `coverage:[{sourceKind,status,lastSuccessAt}]` |
+| `GET /inbox`                                                 | `items`, `receipts:[{id,itemId,revision,state}]`                                                                       |
+| `GET /items/:itemId`                                         | `item`; optional `?revision=<saved item revision>` fences a saved link                                                 |
+| `GET /receipts/:receiptId?revision=<saved receipt revision>` | `receipt`, `item` or null; exact current receipt required                                                              |
+| `POST /items/:itemId/actions`                                | `{key,requestState:"done",item}`                                                                                       |
+
+An item is exactly `{id,kind,state,dueAt,revision,actions}`. Labels are generic on
+the client: `whyNow` may contain private excerpts, so it is deliberately omitted.
+`dueAt`, `lastSuccessAt`, and receipt `itemId` can be null; times are ISO instants.
+Item `kind`/`state` and coverage `status` retain the values in `assistant-types.ts`.
+Receipt `state` is `pending`, `submitted`, or `inbox`, and is not proof of OS display.
+The saved brief date/timezone/generatedAt expose freshness without generating work.
+Item revisions include the full stored item and its reminder schedules; receipt
+revisions identify the original notification, and are separate from item revisions.
+
+An action body is strictly `{version:1,key,revision,action}`, where action is
+`open`, `review`, `snooze`, `done`, or `dismiss`. Open/Review return only projected
+detail and never execute or launch a URL. Snooze uses one hour from server acceptance.
+Effects and their minimized retry result commit atomically in the same SQLite
+transaction; concurrent/restarted retries with the same grant/key/body return that
+result, even if the item subsequently changes. A key reused for another body or item
+conflicts. Terminal/invalidated items cannot be changed by a fresh mobile action.
+
+Bad/revoked grants return 401, cross-Mac/unknown items 404, unsupported routes 404,
+malformed bodies 400, and stale revisions/links or key conflicts 409. Error responses
+are generic and contain no evidence. Query tokens, browser Origin, additional action
+fields, URL/proxy targets and unsupported mutations are rejected. Native notification
+integration must resolve only saved Mac/item/receipt identities against the already
+trusted paired base URL; never take a server URL or bearer from a notification link.
+
+The stable random `macId` is persisted in the Assistant database, survives sidecar
+restart and credential rotation, and is independent of hostname/address. A database
+reset creates a new identity; copying that database to another Mac also copies its
+identity/grants and is not a supported pairing migration. The first slice has no
+owner consent UI or grant transport/Keychain provisioning: native integration owns
+those explicit steps. Do not auto-upgrade shared phone pairing into consent.
+Verification here uses synthetic SQLite fixtures and loopback HTTP only; real-device
+pairing, TLS routing, notification presentation, sleep/offline catch-up and owner UI
+remain release checks for the native/integration tickets. No live credentials or
+source accounts were accessed or provisioned.
+
+The legacy remote APIs retain their shared pairing-token checks and their
+Cloudflare Access exception; that exception trusts the tunnel's Access gate and
+does not itself verify the JWT. It does not apply to either Assistant boundary.
+Keep the sidecar bound to `127.0.0.1` behind trusted ingress; never expose port 4281
+directly to the internet.

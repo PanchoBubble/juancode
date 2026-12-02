@@ -687,6 +687,33 @@ export class AssistantService {
     if (action.type === "schedule" && action.schedule.assistantId !== this.assistantId)
       throw new Error("Unknown assistant");
   }
+  /** Trusted host entry point; callers fence revision and receipt in the same transaction. */
+  applyItemAction(action: Extract<AssistantMutation, { type: "item" }>) {
+    if (this.closed) throw new Error("Assistant stopped");
+    this.validate(action);
+    const item = this.store.getItem(action.itemId)!;
+    if (["completed", "dismissed", "failed"].includes(item.state)) return;
+    const schedule = this.store
+      .schedules(this.assistantId)
+      .find((s) => s.itemId === item.id && s.kind === "reminder");
+    if (schedule && ["snooze", "dismiss", "done"].includes(action.action))
+      this.scheduler.reminderAction(
+        schedule.id,
+        action.action === "dismiss" ? "cancel" : (action.action as "snooze" | "done"),
+        action.until,
+      );
+    else if (action.action !== "open" && action.action !== "review")
+      this.store.putItem({
+        ...item,
+        state:
+          action.action === "snooze"
+            ? "snoozed"
+            : action.action === "done"
+              ? "completed"
+              : "dismissed",
+        dueAt: action.until ?? item.dueAt,
+      });
+  }
   private apply(action: AssistantMutation) {
     switch (action.type) {
       case "notification":
@@ -721,31 +748,9 @@ export class AssistantService {
       case "schedule":
         this.scheduler.configure(action.schedule);
         break;
-      case "item": {
-        const item = this.store.getItem(action.itemId)!;
-        if (["completed", "dismissed", "failed"].includes(item.state)) break;
-        const schedule = this.store
-          .schedules(this.assistantId)
-          .find((s) => s.itemId === item.id && s.kind === "reminder");
-        if (schedule && ["snooze", "dismiss", "done"].includes(action.action))
-          this.scheduler.reminderAction(
-            schedule.id,
-            action.action === "dismiss" ? "cancel" : (action.action as "snooze" | "done"),
-            action.until,
-          );
-        else if (action.action !== "open" && action.action !== "review")
-          this.store.putItem({
-            ...item,
-            state:
-              action.action === "snooze"
-                ? "snoozed"
-                : action.action === "done"
-                  ? "completed"
-                  : "dismissed",
-            dueAt: action.until ?? item.dueAt,
-          });
+      case "item":
+        this.applyItemAction(action);
         break;
-      }
       case "source": {
         const key = accountKey(action.sourceKind, action.accountId);
         if (action.enabled && this.disconnected.has(key) && action.sourceKind !== "chat") {

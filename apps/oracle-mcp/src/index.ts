@@ -70,6 +70,7 @@ import { registerGithubWebhook } from "./github-webhook.ts";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { registerAssistantRoutes } from "./assistant-routes.ts";
+import { registerMobileAssistantRoutes } from "./assistant-mobile.ts";
 import { loadOrCreateToken, remoteAuth } from "./remote-auth.ts";
 import { transcribeBytes } from "./transcribe.ts";
 import { PhoneAlerts } from "./phone-alerts.ts";
@@ -111,12 +112,7 @@ import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
 import { isRole, ROLES } from "./roles.ts";
 import { registerChainTools } from "./chain-tools.ts";
 import { startAutoHandoff } from "./auto-handoff.ts";
-import {
-  HandoffRefused,
-  handoffReady,
-  handOffSession,
-  handoffSummary,
-} from "./session-handoff.ts";
+import { HandoffRefused, handoffReady, handOffSession, handoffSummary } from "./session-handoff.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 import { notifyOracleText, startDispatchResultRelay, startTelegramBridge } from "./telegram.ts";
 
@@ -753,9 +749,10 @@ const app = express();
 registerGithubWebhook(app);
 // After the webhook (HMAC-verified on its own), before every other route.
 const pairingToken = loadOrCreateToken();
-app.use(remoteAuth(pairingToken));
 const assistantStore = new AssistantStore();
 const assistantService = new AssistantService(assistantStore);
+registerMobileAssistantRoutes(app, assistantService, pairingToken);
+app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken);
 app.use(express.json());
 for (const signal of ["SIGINT", "SIGTERM"] as const)
