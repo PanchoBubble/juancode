@@ -359,6 +359,33 @@ mod tests {
         assert_eq!(child.stuck.lock().unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn an_unconfirmed_codex_repaint_is_not_delivered_or_requeued() {
+        let mut child = FakeChild::new(false);
+        let script = Arc::get_mut(&mut child).unwrap();
+        script.provider = juancoded_core::model::ProviderId::Codex;
+        script.enter_repaint = Some(b"\x1b[2J\x1b[H> Ask Codex to do anything");
+        let sessions = child.api();
+        let queue = queue();
+        queue.enqueue("s", Content::text("fixed synthetic marker"), "test");
+        let outcome = deliver_next(&sessions, &queue, "s", fast()).await;
+        assert!(
+            matches!(outcome, Some(Delivery::Discarded { .. })),
+            "{outcome:?}"
+        );
+        assert!(queue.snapshot("s").items.is_empty());
+        let mut expected = vec![crate::seed::paste_bytes("fixed synthetic marker", true)];
+        expected.extend((0..fast().max_enter_attempts).map(|_| b"\r".to_vec()));
+        assert_eq!(child.written(), expected);
+        assert!(deliver_next(&sessions, &queue, "s", fast()).await.is_none());
+        assert_eq!(
+            child.written(),
+            expected,
+            "a later queue pass must not resend it"
+        );
+        assert_eq!(child.stuck.lock().unwrap().len(), 1);
+    }
+
     /// The anti-duplicate-paste guard. A payload that landed in the box but has not
     /// been submitted keeps its claim, so a second pass finds nothing to take rather
     /// than pasting a second copy.

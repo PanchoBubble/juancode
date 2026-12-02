@@ -43,6 +43,10 @@ pub fn sessions() -> Arc<dyn SessionsApi> {
 /// child received in which order, and the answer must not depend on when a child
 /// process happened to be scheduled.
 pub struct FakeChild {
+    pub provider: ProviderId,
+    /// Startup can repaint an empty input after Enter without starting a turn.
+    pub enter_repaint: Option<&'static [u8]>,
+    pub busy_on_enter: AtomicBool,
     writes: Mutex<Vec<Vec<u8>>>,
     model: Mutex<TerminalModel>,
     /// Whether the child paints what it is sent, the way a TUI's input box does.
@@ -78,6 +82,9 @@ impl FakeChild {
         model.feed(banner);
         let (events, _) = broadcast::channel(16);
         Arc::new(Self {
+            provider: ProviderId::Claude,
+            enter_repaint: None,
+            busy_on_enter: AtomicBool::new(false),
             writes: Mutex::new(Vec::new()),
             model: Mutex::new(model),
             echoes,
@@ -89,6 +96,10 @@ impl FakeChild {
             stuck: Mutex::new(Vec::new()),
             events,
         })
+    }
+
+    pub fn paint(&self, bytes: &[u8]) {
+        self.model.lock().unwrap().feed(bytes);
     }
 
     pub fn written(&self) -> Vec<Vec<u8>> {
@@ -146,9 +157,14 @@ impl SessionsApi for FakeChild {
         if data == b"\r" && self.swallows_enter.load(Ordering::Relaxed) {
             // Nothing moves: the box keeps the text and the child never answers.
         } else if data == b"\r" {
-            // Submitting clears the box and the child answers, which is what both
-            // of the engine's submission signals are looking at.
-            model.feed(b"\x1b[2J\x1b[Hthe child ran its turn\r\n");
+            // A scripted startup repaint need not mean the child took a turn.
+            model.feed(
+                self.enter_repaint
+                    .unwrap_or(b"\x1b[2J\x1b[Hthe child ran its turn\r\n"),
+            );
+            if self.busy_on_enter.load(Ordering::Relaxed) {
+                self.busy.store(true, Ordering::Relaxed);
+            }
         } else if self.echoes {
             // Painted at the bottom of the grid, because that is where a TUI's
             // input box is and the submission check only looks there. Echoing at
@@ -185,7 +201,7 @@ impl SessionsApi for FakeChild {
     fn meta(&self, id: &str) -> Option<SessionMeta> {
         let mut meta = SessionMeta::new(
             id.into(),
-            ProviderId::Claude,
+            self.provider,
             "/tmp".into(),
             "fake".into(),
             0,

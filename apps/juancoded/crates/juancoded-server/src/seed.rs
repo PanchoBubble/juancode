@@ -20,14 +20,16 @@
 //! not painting an input box. Swift gives up there and never sends the Enter. Here a
 //! screen that has not moved at all since the paste is read as "this child echoes
 //! nothing", and the Enter goes anyway with the submission confirmed against the
-//! child's own output instead. What is never done is the thing the Swift bugs
+//! child's own output instead. Codex is stricter: its startup redraw can look like
+//! that output, so an unverified paste needs the activity classifier's turn signal.
+//! What is never done is the thing the Swift bugs
 //! (juancode-8sta, juancode-g4id) were about: a re-paste without positive evidence
 //! that the first one was lost.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use juancoded_core::model::{PromptDelivery, PromptDeliveryState, SessionActivity};
+use juancoded_core::model::{PromptDelivery, PromptDeliveryState, ProviderId, SessionActivity};
 use juancoded_state::SessionsApi;
 use tracing::{debug, warn};
 
@@ -206,9 +208,9 @@ pub async fn deliver_text(
             verified_land: true,
         };
     }
-    let bracketed = sessions
-        .meta(id)
-        .map(|m| juancoded_core::provider::Providers::spec(m.provider).bracketed_paste)
+    let provider = sessions.meta(id).map(|m| m.provider);
+    let bracketed = provider
+        .map(|p| juancoded_core::provider::Providers::spec(p).bracketed_paste)
         .unwrap_or(true);
     let signature = signature(trimmed);
     let payload = paste_bytes(trimmed, bracketed);
@@ -314,9 +316,8 @@ pub async fn deliver_text(
                 let footer = bottom(&sessions, id, timing.input_rows);
                 !region_contains(&footer, &signature) && !shows_collapsed_paste(&footer)
             } else {
-                // Nothing echoed the paste, so the only honest signal is the child
-                // reacting at all.
-                screen(&sessions, id) != at_enter
+                // Codex can redraw its empty input during startup without taking a turn.
+                provider != Some(ProviderId::Codex) && screen(&sessions, id) != at_enter
             }
         })
         .await;
@@ -326,7 +327,11 @@ pub async fn deliver_text(
     }
     SeedOutcome::stopped(
         wrote,
-        "the prompt stayed in the input box; it was never submitted",
+        if provider == Some(ProviderId::Codex) && !verified_land {
+            "the Codex prompt did not echo and its submission was not confirmed"
+        } else {
+            "the prompt stayed in the input box; it was never submitted"
+        },
     )
 }
 
@@ -479,7 +484,7 @@ pub fn log_outcome(id: &str, outcome: &SeedOutcome) {
             warn!(session = id, reason = %reason, "seed: nothing typed")
         }
         SeedOutcome::Failed { reason } => {
-            warn!(session = id, reason = %reason, "seed: never submitted")
+            warn!(session = id, reason = %reason, "seed: submission unconfirmed")
         }
     }
 }
@@ -570,7 +575,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_codex_collapsed_prompt_is_pasted_and_submitted_exactly_once() {
-        let child = FakeChild::new(true);
+        let mut child = FakeChild::new(true);
+        Arc::get_mut(&mut child).unwrap().provider = ProviderId::Codex;
         child.collapses_paste.store(true, Ordering::Relaxed);
         let prompt = "Implement the migration ticket\nPreserve existing user changes";
         let outcome = deliver_seed(child.api(), "fake", prompt, fast()).await;
@@ -588,7 +594,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_codex_chip_that_stays_in_the_box_is_not_a_successful_submission() {
-        let child = FakeChild::new(true);
+        let mut child = FakeChild::new(true);
+        Arc::get_mut(&mut child).unwrap().provider = ProviderId::Codex;
         child.collapses_paste.store(true, Ordering::Relaxed);
         child.swallows_enter.store(true, Ordering::Relaxed);
         let outcome = deliver_seed(child.api(), "fake", "Implement this ticket", fast()).await;
@@ -618,6 +625,74 @@ mod tests {
         // is never re-sent.
         assert_eq!(writes[0], paste_bytes("run the suite", true));
         assert_eq!(writes[1], b"\r".to_vec());
+    }
+
+    #[tokio::test]
+    async fn a_codex_startup_repaint_cannot_confirm_an_unseen_prompt() {
+        const EMPTY_INPUT: &[u8] =
+            b"\x1b[2J\x1b[HOpenAI Codex\r\n\x1b[23;1H> Ask Codex to do anything";
+        let mut child = FakeChild::new(false);
+        let script = Arc::get_mut(&mut child).unwrap();
+        script.provider = ProviderId::Codex;
+        script.enter_repaint = Some(EMPTY_INPUT);
+        child.paint(EMPTY_INPUT);
+        assert!(screen(&child.api(), "fake").contains("Ask Codex"));
+        child.paint(b"\x1b[2J\x1b[HOpenAI Codex startup logo");
+        assert!(!screen(&child.api(), "fake").contains("Ask Codex"));
+
+        let prompt = "fixed synthetic marker";
+        let outcome = deliver_seed(child.api(), "fake", prompt, fast()).await;
+        assert!(matches!(outcome, SeedOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(child.activity("fake"), Some(SessionActivity::Idle));
+        assert!(screen(&child.api(), "fake").contains("Ask Codex"));
+        assert!(!screen(&child.api(), "fake").contains(prompt));
+        let mut expected = vec![paste_bytes(prompt, true)];
+        expected.extend((0..fast().max_enter_attempts).map(|_| b"\r".to_vec()));
+        assert_eq!(
+            child.written(),
+            expected,
+            "a repaint must never trigger a re-paste"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_silent_codex_turn_still_submits_one_paste_and_one_enter() {
+        let mut child = FakeChild::new(false);
+        Arc::get_mut(&mut child).unwrap().provider = ProviderId::Codex;
+        child.busy_on_enter.store(true, Ordering::Relaxed);
+        let prompt = "fixed synthetic marker";
+        let outcome = deliver_seed(child.api(), "fake", prompt, fast()).await;
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: false
+            }
+        );
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(prompt, true), b"\r".to_vec()]
+        );
+    }
+
+    #[test]
+    fn codex_startup_paint_is_not_classified_as_a_turn() {
+        use juancoded_core::activity::{ActivityDetector, ScreenText};
+        use juancoded_transcripts::TranscriptEvent;
+        let mut detector = ActivityDetector::for_provider(ProviderId::Codex);
+        for paint in [
+            "OpenAI Codex\n> Ask Codex to do anything",
+            "OpenAI Codex startup logo",
+            "> Ask Codex to do anything",
+        ] {
+            detector.on_output(paint.as_bytes(), || ScreenText::new(paint, paint));
+            assert_eq!(detector.state(), SessionActivity::Idle);
+        }
+        let reply = TranscriptEvent::Assistant {
+            step: None,
+            text: "fixed synthetic marker".into(),
+        };
+        detector.on_transcript([&reply]);
+        assert_eq!(detector.state(), SessionActivity::Busy);
     }
 
     #[tokio::test]
