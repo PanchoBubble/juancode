@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
+import { bindBeadsBrief } from "./beads-brief.ts";
 import { bindNodBoard } from "./nod-board.ts";
 import { createNodApp } from "./nod-mcp.ts";
 
@@ -67,12 +68,15 @@ if (process.env.JUANCODE_NOD_TOKEN || process.env.NOD_AUTH_TOKEN || process.env.
 const command = args[4];
 fs.appendFileSync(path.join(cwd, 'calls.jsonl'), JSON.stringify(args) + '\\n');
 if (data.fail === command || (data.fail === 'closed' && args.includes('--status'))) { console.error('sensitive backend diagnostic'); process.exit(3); }
+if (data.hang === command) { fs.writeFileSync(path.join(cwd, 'child.pid'), String(process.pid)); setTimeout(() => process.exit(0), 30000); return; }
+if (data.large === command) { console.log('x'.repeat(9 * 1024 * 1024)); return; }
 let result;
 if (command === 'where' && args.length === 6) result = data.where || {path: store, database_path: prefix[3]};
 else if (command === 'list' && JSON.stringify(args.slice(5,-1)) === JSON.stringify(['--brief','--all','--limit','1001'])) result = data.all;
 else if (command === 'list' && JSON.stringify(args.slice(5,-1)) === JSON.stringify(['--brief','--status','closed','--sort','closed','--limit','21'])) result = data.closed;
 else if (command === 'ready' && JSON.stringify(args.slice(5,-1)) === JSON.stringify(['--brief','--limit','1001'])) result = data.ready;
 else if (command === 'dep' && args[5] === 'list' && args.slice(6,-1).every(id => data.all.some(row => row.id === id))) result = data.edges.filter(e => args.slice(6,-1).includes(e.issue_id));
+else if (command === 'show' && args.length === 7) result = data.detail || data.all.concat(data.closed).filter(r => r.id === args[5]);
 else process.exit(93);
 console.log(JSON.stringify(result));
 `,
@@ -363,6 +367,9 @@ it("distinguishes empty, bounded partial/unknown and unavailable without fabrica
   }
   for (const invalid of [
     { ...f.data, ready: null },
+    { ...f.data, ready: [f.data.ready[0], f.data.ready[0]] },
+    { ...f.data, all: [], ready: f.data.ready, edges: [] },
+    { ...f.data, closed: [f.data.closed[0], f.data.closed[0]] },
     { ...f.data, closed: null },
     { ...f.data, closed: [issue("done", { status: "closed" })] },
     { ...f.data, closed: [issue("done", { status: "closed", closed_at: "1" })] },
@@ -374,6 +381,105 @@ it("distinguishes empty, bounded partial/unknown and unavailable without fabrica
     expect(await board()).toMatchObject({ state: "unavailable" });
   }
 });
+
+it("shares the scoped reader with the pilot and resolves only evidenced ticket IDs", async () => {
+  const f = await fixture();
+  const other = await fixture();
+  const reader = await bindBeadsBrief({ project: f.project, store: f.store }, f.env);
+  expect(reader.binding).toEqual({ project: f.project, store: f.store });
+  expect(await reader.board()).toEqual(await (await bindNodBoard(f.env))());
+  const parent = issue("fixture-parent", { dependency_count: 1 });
+  const unknown = issue("fixture-unknown", { dependency_count: 1 });
+  await f.setData({
+    ...f.data,
+    all: [...f.data.all, parent, unknown],
+    edges: [
+      ...f.data.edges,
+      { issue_id: parent.id, depends_on_id: "fixture-ready", type: "parent-child" },
+      { issue_id: unknown.id, depends_on_id: "other-project-id", type: "blocks" },
+    ],
+  });
+  const board = await reader.board();
+  expect(
+    board.state !== "unavailable" && board.issues.find((r) => r.id === parent.id),
+  ).toMatchObject({ ready: false, blocked: false, blockingEdges: [] });
+  expect(
+    board.state !== "unavailable" && board.issues.find((r) => r.id === unknown.id),
+  ).toMatchObject({
+    blocked: null,
+    blockingEdges: [{ id: "other-project-id", status: "unknown" }],
+  });
+  expect(await reader.detail("fixture-ready")).toMatchObject({
+    state: "available",
+    ticket: { id: "fixture-ready", description: "DO_NOT_EXPOSE", ready: true },
+  });
+  expect(await reader.detail("fixture-done")).toMatchObject({
+    state: "available",
+    ticket: { status: "closed" },
+  });
+  const before = await readFile(join(f.project, "calls.jsonl"), "utf8");
+  for (const id of ["--help", "../other", "bad/id", "x".repeat(82)]) {
+    expect(await reader.detail(id)).toMatchObject({ state: "unavailable" });
+  }
+  expect(await readFile(join(f.project, "calls.jsonl"), "utf8")).toBe(before);
+  expect(await reader.detail("other-project-id")).toEqual({
+    state: "not_found",
+    id: "other-project-id",
+  });
+  const calls = await readFile(join(f.project, "calls.jsonl"), "utf8");
+  expect(calls).not.toContain('"show","other-project-id"');
+  expect(await readFile(join(other.project, "calls.jsonl"), "utf8").catch(() => "")).toBe("");
+  for (const detail of [
+    [],
+    [issue("wrong-id")],
+    [issue("fixture-ready", { description: 7 })],
+    [issue("fixture-ready", { updated_at: "2026-12-02T12:00:00Z" })],
+  ]) {
+    await f.setData({ ...f.data, detail });
+    expect(await reader.detail("fixture-ready")).toMatchObject({ state: "unavailable" });
+  }
+});
+
+it("sorts recent completions before capping and refuses detail outside partial evidence", async () => {
+  const f = await fixture();
+  const reader = await bindBeadsBrief({ project: f.project, store: f.store }, f.env);
+  await f.setData({
+    ...f.data,
+    closed: Array.from({ length: 21 }, (_, n) =>
+      issue(`done-${n}`, {
+        status: "closed",
+        closed_at: `2026-12-${String(n + 1).padStart(2, "0")}T12:00:00Z`,
+      }),
+    ),
+  });
+  const board = await reader.board();
+  expect(board.state !== "unavailable" && board.recentCompleted.map((r) => r.id)).toEqual(
+    Array.from({ length: 20 }, (_, n) => `done-${20 - n}`),
+  );
+  expect(await reader.detail("done-0")).toMatchObject({ state: "unavailable" });
+});
+
+it("bounds output and kills a timed-out reader subprocess", async () => {
+  const f = await fixture();
+  const reader = await bindBeadsBrief({ project: f.project, store: f.store }, f.env);
+  await f.setData({ ...f.data, large: "ready" });
+  expect(await reader.board()).toMatchObject({ state: "unavailable" });
+  await f.setData({ ...f.data, hang: "ready" });
+  try {
+    expect(await reader.board()).toMatchObject({ state: "unavailable" });
+    const pid = Number(await readFile(join(f.project, "child.pid"), "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    const pid = Number(await readFile(join(f.project, "child.pid"), "utf8").catch(() => "0"));
+    if (pid > 0) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already reaped */
+      }
+    }
+  }
+}, 25000);
 
 it("fails closed on environment, canonical path, store, redirect, backend and config escapes", async () => {
   const f = await fixture();
@@ -574,7 +680,32 @@ it("reads real isolated embedded Beads without changing logical rows or revision
   const c = await bd("create", "--title", "Synthetic completed", "--type", "task", "--json");
   await bd("dep", "add", b.id, a.id, "--json");
   await bd("close", c.id, "--json");
-  const before = await bd("--readonly", "--sandbox", "show", a.id, b.id, c.id, "--json");
+  // bd sql cannot inspect embedded stores; use the local Dolt CLI only in this fixture.
+  async function sql(query: string): Promise<Record<string, unknown>[]> {
+    const { stdout } = await exec("dolt", ["sql", "-r", "json", "-q", query], {
+      cwd: join(project, ".beads", "embeddeddolt"),
+      env,
+      timeout: 15000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const result = JSON.parse(stdout);
+    return result.rows ?? [];
+  }
+  async function snapshot() {
+    const tables = await sql("SHOW TABLES");
+    const result: Record<string, unknown> = {};
+    for (const table of tables.map((r) => String(Object.values(r)[0]))) {
+      if (!/^[a-z_]+$/.test(table)) throw new Error("Unexpected fixture table");
+      result[table] = (await sql(`SELECT * FROM \`${table}\``))
+        .map((r) => JSON.stringify(r))
+        .sort();
+    }
+    result.revisions = await sql("SELECT commit_hash FROM dolt_log");
+    result.branches = await sql("SELECT * FROM dolt_branches");
+    result.status = await sql("SELECT * FROM dolt_status");
+    return result;
+  }
+  const before = await snapshot();
   const board = await bindNodBoard({
     PATH: env.PATH,
     HOME: env.HOME,
@@ -582,7 +713,16 @@ it("reads real isolated embedded Beads without changing logical rows or revision
     JUANCODE_NOD_PROJECT: project,
     JUANCODE_NOD_STORE: join(project, ".beads"),
   });
+  const reader = await bindBeadsBrief(
+    { project, store: join(project, ".beads") },
+    {
+      PATH: env.PATH,
+      HOME: env.HOME,
+      TMPDIR: env.TMPDIR,
+    },
+  );
   for (let n = 0; n < 2; n++) {
+    expect(await reader.detail(a.id)).toMatchObject({ state: "available", ticket: { id: a.id } });
     const result = await board();
     expect(result).toMatchObject({ state: "available" });
     expect("issues" in result && result.issues).toEqual(
@@ -595,5 +735,5 @@ it("reads real isolated embedded Beads without changing logical rows or revision
       expect.objectContaining({ id: c.id, status: "closed", closedAt: expect.any(String) }),
     ]);
   }
-  expect(await bd("--readonly", "--sandbox", "show", a.id, b.id, c.id, "--json")).toEqual(before);
+  expect(await snapshot()).toEqual(before);
 }, 60000);
