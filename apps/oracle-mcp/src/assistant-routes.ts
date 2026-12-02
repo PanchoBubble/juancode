@@ -1,6 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import express, { type Express, type Request } from "express";
 import { ZodError } from "zod";
+import {
+  registerAssistantBriefRoutes,
+  type AssistantBriefDependencies,
+} from "./assistant-brief.ts";
 import type { AssistantService } from "./assistant-service.ts";
 
 /** Assistant evidence is owner-local: no proxy, browser-origin, remote-token or Access exception. */
@@ -29,7 +33,12 @@ export function assistantOwnerRequest(
   );
 }
 
-export function registerAssistantRoutes(app: Express, service: AssistantService, token: string) {
+export function registerAssistantRoutes(
+  app: Express,
+  service: AssistantService,
+  token: string,
+  brief?: AssistantBriefDependencies,
+) {
   const router = express.Router();
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -41,6 +50,7 @@ export function registerAssistantRoutes(app: Express, service: AssistantService,
     }
     next();
   });
+  registerAssistantBriefRoutes(router, brief);
   router.use(express.json({ limit: "24kb", strict: true }));
   router.get("/snapshot", (_req, res) => {
     res.json(service.snapshot());
