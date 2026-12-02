@@ -157,6 +157,15 @@ export const scheduleSchema = z
     timezone: timezoneSchema,
     expression: id,
     enabled: z.boolean(),
+    dueAt: instant.optional(),
+    itemId: id.optional(),
+    quietHours: z
+      .object({
+        start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+        end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export const occurrenceSchema = z
@@ -166,6 +175,13 @@ export const occurrenceSchema = z
     scheduleId: id,
     key: id,
     dueAt: instant,
+    timezone: timezoneSchema.optional(),
+    state: z
+      .enum(["pending", "deferred", "running", "completed", "cancelled", "missed", "failed"])
+      .optional(),
+    attempts: z.number().int().nonnegative().optional(),
+    late: z.boolean().optional(),
+    error: z.string().optional(),
   })
   .strict();
 export const outboxSchema = z

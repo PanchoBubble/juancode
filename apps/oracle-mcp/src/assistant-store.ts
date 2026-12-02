@@ -857,6 +857,137 @@ export class AssistantStore {
       return result;
     });
   }
+  // Scheduler operations stay in the same database/transaction as jobs and outbox.
+  schedulerOccurrences(scheduleId: string): Occurrence[] {
+    return this.list(
+      "SELECT body FROM occurrences WHERE schedule_id=? ORDER BY rowid",
+      occurrenceSchema,
+      scheduleId,
+    );
+  }
+  schedulerUpdate(input: Occurrence): void {
+    const occurrence = occurrenceSchema.parse(input);
+    const old = this.getOccurrence(occurrence.id);
+    if (
+      !old ||
+      old.scheduleId !== occurrence.scheduleId ||
+      old.key !== occurrence.key ||
+      old.dueAt !== occurrence.dueAt
+    )
+      throw new Error("Occurrence identity is immutable");
+    this.db
+      .prepare("UPDATE occurrences SET body=? WHERE id=?")
+      .run(JSON.stringify(occurrence), occurrence.id);
+  }
+  schedulerStop(occurrence: Occurrence, state: "cancelled" | "missed"): void {
+    this.transaction(() => {
+      this.schedulerUpdate({ ...occurrence, state });
+      this.db
+        .prepare(
+          "UPDATE jobs SET done=1,token=NULL,lease_until=NULL WHERE (kind='occurrence' AND target_id=?) OR (kind='outbox' AND target_id IN (SELECT id FROM outbox WHERE occurrence_id=?))",
+        )
+        .run(occurrence.id, occurrence.id);
+    });
+  }
+  /** One live generation per assistant, shared across processes; expired claims are recoverable. */
+  schedulerClaim(
+    assistantId: string,
+    now: string,
+    leaseMs: number,
+    maxAttempts: number,
+  ): AssistantJob | undefined {
+    assistantInstantSchema.parse(now);
+    if (
+      !Number.isSafeInteger(leaseMs) ||
+      leaseMs <= 0 ||
+      !Number.isSafeInteger(maxAttempts) ||
+      maxAttempts < 1
+    )
+      throw new Error("Invalid scheduler lease");
+    return this.transaction(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT j.*,o.body FROM jobs j
+        JOIN occurrences o ON o.id=j.target_id JOIN schedules s ON s.id=o.schedule_id
+        WHERE j.kind='occurrence' AND j.done=0 AND s.assistant_id=? ORDER BY j.rowid`,
+        )
+        .all(assistantId);
+      if (rows.some((r) => r.token && Date.parse(String(r.lease_until)) > Date.parse(now))) return;
+      const row = rows.find(
+        (r) =>
+          Date.parse(String(r.available_at)) <= Date.parse(now) &&
+          ["pending", "running"].includes(
+            occurrenceSchema.parse(JSON.parse(String(r.body))).state ?? "pending",
+          ),
+      );
+      if (!row) return;
+      const occurrence = occurrenceSchema.parse(JSON.parse(String(row.body)));
+      if ((occurrence.attempts ?? 0) >= maxAttempts && !this.getBrief(occurrence.id)) {
+        this.schedulerUpdate({ ...occurrence, state: "failed" });
+        this.db
+          .prepare("UPDATE jobs SET done=1,token=NULL,lease_until=NULL WHERE id=?")
+          .run(String(row.id));
+        return;
+      }
+      const token = randomUUID();
+      const leaseUntil = new Date(Date.parse(now) + leaseMs).toISOString();
+      this.schedulerUpdate({
+        ...occurrence,
+        state: "running",
+        attempts: Math.min(maxAttempts, (occurrence.attempts ?? 0) + 1),
+      });
+      this.db
+        .prepare("UPDATE jobs SET token=?,lease_until=? WHERE id=?")
+        .run(token, leaseUntil, String(row.id));
+      return {
+        id: String(row.id),
+        kind: "occurrence",
+        targetId: String(row.target_id),
+        token,
+        leaseUntil,
+      };
+    });
+  }
+  schedulerRetry(job: AssistantJob, now: string, retryAt: string, maxAttempts: number): void {
+    assistantInstantSchema.parse(retryAt);
+    this.transaction(() => {
+      this.completeJob(job.id, job.token, now, () => {
+        const occurrence = this.getOccurrence(job.targetId)!;
+        this.schedulerUpdate({
+          ...occurrence,
+          state: (occurrence.attempts ?? 0) >= maxAttempts ? "failed" : "pending",
+          error: "Generation failed",
+        });
+      });
+      this.db
+        .prepare("UPDATE jobs SET done=?,available_at=? WHERE id=?")
+        .run(this.getOccurrence(job.targetId)!.state === "failed" ? 1 : 0, retryAt, job.id);
+    });
+  }
+  schedulerJobStatus(occurrenceId: string) {
+    const row = this.db
+      .prepare(
+        "SELECT available_at,lease_until,done FROM jobs WHERE kind='occurrence' AND target_id=?",
+      )
+      .get(occurrenceId);
+    return row
+      ? {
+          retryAt: String(row.available_at),
+          leaseUntil: row.lease_until === null ? null : String(row.lease_until),
+          done: !!row.done,
+        }
+      : undefined;
+  }
+
+  schedulerDeliveries(assistantId: string): OutboxEntry[] {
+    return this.list(
+      `SELECT o.body FROM outbox o JOIN occurrences c ON c.id=o.occurrence_id
+      JOIN schedules s ON s.id=c.schedule_id JOIN jobs j ON j.kind='outbox' AND j.target_id=o.id
+      WHERE s.assistant_id=? AND j.done=0`,
+      outboxSchema,
+      assistantId,
+    );
+  }
   confirmAction(input: ActionConfirmation): ActionConfirmation {
     const action = actionConfirmationSchema.parse(input);
     if (action.dispatchId) throw new Error("Record dispatch only after confirmed execution");
