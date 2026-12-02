@@ -6,7 +6,9 @@ import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService, type AssistantAdapter } from "./assistant-service.ts";
 import { createFixtureSourceAdapter } from "./assistant-sources.ts";
 import type { SourceRecord } from "./assistant-types.ts";
-import { createGmailSource } from "./assistant-gmail-source.ts";
+import { z } from "zod";
+import { createSlackSource } from "./assistant-slack-source.ts";
+import { createGmailSource, GMAIL_READONLY_SCOPE } from "./assistant-gmail-source.ts";
 import type { generateAssistant } from "./assistant-runner.ts";
 
 const time = "2026-12-02T12:00:00.000Z";
@@ -673,3 +675,209 @@ describe("owner-local assistant composition", () => {
     ).toBe(true);
   });
 });
+
+describe("precise trusted source cooldown", () => {
+  it.each([2000, 5000, 86_400_000])(
+    "persists %ims atomically and surfaces eligibility across SQLite restart",
+    async (delay) => {
+      let now = Date.parse(time);
+      const retryAt = new Date(now + delay).toISOString();
+      const read = vi.fn(async () => ({
+        version: 1 as const,
+        records: [],
+        nextCursor: "retained-checkpoint",
+        retryAt,
+        coverage: { ...coverage, status: "partial" as const, reason: "Provider cooldown" },
+      }));
+      const options = {
+        now: () => new Date(now).toISOString(),
+        sources: () => [
+          {
+            sourceKind: "slack" as const,
+            accountId: "synthetic",
+            scope: coverage.scope,
+            readPage: read,
+          },
+        ],
+      };
+      const path = join(directory(), "retry.sqlite");
+      const s = setup(storeAt(path), options);
+      await enable(s);
+      await s.mutate({
+        version: 1,
+        key: "slack",
+        type: "source",
+        sourceKind: "slack",
+        accountId: "synthetic",
+        enabled: true,
+        disclosure: "analysis-v1",
+      });
+      await s.mutate(refresh());
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(s.snapshot().coverage.find((c) => c.accountId === "synthetic")?.reason).toContain(
+        `next eligible poll ${retryAt}`,
+      );
+      expect(s.snapshot().coverage.find((c) => c.accountId === "synthetic")?.reason).not.toContain(
+        "fallback",
+      );
+      expect(s.store.sourceCursor("slack", "synthetic", coverage.scope)).toBe(
+        "retained-checkpoint",
+      );
+      await s.stop();
+      s.store.close();
+      stores.splice(stores.indexOf(s.store), 1);
+      const reopened = setup(storeAt(path), options);
+      now += delay - 1;
+      await reopened.mutate(refresh("before"));
+      expect(read).toHaveBeenCalledTimes(1);
+      now++;
+      await reopened.mutate(refresh("eligible"));
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("rolls back the exact fence with a failed page commit", async () => {
+    const store = storeAt();
+    const retryAt = new Date(Date.parse(time) + 2000).toISOString();
+    const s = setup(store, {
+      sources: () => [
+        {
+          sourceKind: "slack",
+          accountId: "synthetic",
+          scope: coverage.scope,
+          readPage: async () => ({
+            version: 1,
+            records: [],
+            nextCursor: "new",
+            retryAt,
+            coverage: { ...coverage, status: "partial", reason: "Rate limited" },
+          }),
+        },
+      ],
+    });
+    await enable(s);
+    await s.mutate({
+      version: 1,
+      key: "slack",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    const ingest = store.ingest.bind(store);
+    vi.spyOn(store, "ingest").mockImplementation((input) => {
+      ingest(input);
+      throw new Error("synthetic commit failure");
+    });
+    await s.mutate(refresh());
+    expect(store.sourceCursor("slack", "synthetic", coverage.scope)).toBeUndefined();
+    expect(
+      store.serviceState(
+        'source:["slack","synthetic"]',
+        z.object({ cooldown: z.boolean(), nextPollAt: z.number() }),
+      ),
+    ).toEqual({ cooldown: false, nextPollAt: Date.parse(time) + 15 * 60_000 });
+  });
+});
+
+it.each(["gmail", "slack"] as const)(
+  "composes %s HTTP-date retry through restart and native-visible coverage",
+  async (kind) => {
+    let now = Date.parse(time);
+    const retryAt = new Date(now + 5000).toISOString();
+    const transport = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 429,
+          headers: { "retry-after": new Date(retryAt).toUTCString() },
+        }),
+    );
+    const options = {
+      now: () => new Date(now).toISOString(),
+      sources: (store: AssistantStore) => {
+        const access = {
+          store,
+          now: () => new Date(now).toISOString(),
+          fetch: transport as typeof fetch,
+        };
+        return kind === "gmail"
+          ? [
+              createGmailSource(
+                {
+                  accountId: "synthetic@example.test",
+                  labelIds: ["INBOX"],
+                  excludedLabelIds: [],
+                  from: "2026-12-01T00:00:00Z",
+                  to: "2026-12-03T00:00:00Z",
+                  readAndAnalyze: true,
+                  synthetic: true,
+                },
+                {
+                  ...access,
+                  credential: async () => ({
+                    accountId: "synthetic@example.test",
+                    accessToken: "synthetic",
+                    scopes: [GMAIL_READONLY_SCOPE],
+                    expiresAt: "2026-12-04T00:00:00Z",
+                  }),
+                },
+              ),
+            ]
+          : [
+              createSlackSource(
+                {
+                  workspaceId: "T123",
+                  ownerUserId: "U123",
+                  credentialBindingId: "synthetic",
+                  channels: [{ id: "C123", kind: "public" }],
+                  from: "2026-12-01T00:00:00Z",
+                  to: "2026-12-03T00:00:00Z",
+                  readAndAnalyze: true,
+                  synthetic: true,
+                },
+                {
+                  ...access,
+                  credential: async () => ({
+                    workspaceId: "T123",
+                    ownerUserId: "U123",
+                    credentialBindingId: "synthetic",
+                    accessToken: "synthetic",
+                    scopes: ["channels:history"],
+                    expiresAt: "2026-12-04T00:00:00Z",
+                  }),
+                },
+              ),
+            ];
+      },
+    };
+    const path = join(directory(), "provider.sqlite");
+    const s = setup(storeAt(path), options);
+    await enable(s);
+    const accountId = kind === "gmail" ? "synthetic@example.test" : "T123";
+    await s.mutate({
+      version: 1,
+      key: "provider",
+      type: "source",
+      sourceKind: kind,
+      accountId,
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await s.mutate(refresh());
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(s.snapshot().coverage.find((c) => c.accountId === accountId)?.reason).toContain(
+      `next eligible poll ${retryAt}`,
+    );
+    await s.stop();
+    s.store.close();
+    stores.splice(stores.indexOf(s.store), 1);
+    const reopened = setup(storeAt(path), options);
+    now += 4999;
+    await reopened.mutate(refresh("before-provider"));
+    expect(transport).toHaveBeenCalledTimes(1);
+    now++;
+    await reopened.mutate(refresh("provider-due"));
+    expect(transport).toHaveBeenCalledTimes(2);
+  },
+);

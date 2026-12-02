@@ -601,3 +601,30 @@ it("stops between requests when the approved credential expires and resyncs over
   expect(reset.coverage.reason).toContain("exceeds bounded page size");
   expect(h.store.sources()).toHaveLength(1);
 });
+
+it.each([
+  ["2", 2000],
+  ["Wed, 02 Dec 2026 08:00:05 GMT", 5000],
+  ["9999999999999999999999999999999999999999", 86_400_000],
+  ["0", 1000],
+  ["Tue, 01 Dec 2026 08:00:00 GMT", 1000],
+  ["invalid", 60_000],
+  [null, 60_000],
+])("exposes bounded Retry-After %s as a trusted instant", async (header, delay) => {
+  const h = harness();
+  h.setHandler(
+    () =>
+      new Response(null, {
+        status: 429,
+        headers: header === null ? {} : { "retry-after": header },
+      }),
+  );
+  const page = await h.poll();
+  const retryAt = new Date(Date.parse(instant) + delay).toISOString();
+  expect(page.retryAt).toBe(retryAt);
+  expect(page.records).toEqual([]);
+  const calls = h.transport.mock.calls.length;
+  h.setTime(new Date(Date.parse(retryAt) - 1).toISOString());
+  expect((await h.poll()).retryAt).toBe(retryAt);
+  expect(h.transport).toHaveBeenCalledTimes(calls);
+});

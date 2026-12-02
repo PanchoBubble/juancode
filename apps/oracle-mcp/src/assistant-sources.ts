@@ -99,9 +99,19 @@ export const SourcePageSchema = z
     records: z.array(SourceRecordSchema).max(100),
     coverage: CoverageSchema,
     nextCursor: z.string().max(256).nullable(),
+    // Trusted adapter scheduling metadata, never source/model content.
+    retryAt: instant.optional(),
   })
   .strict();
 export type SourcePage = z.infer<typeof SourcePageSchema>;
+
+/** Provider delay bounded to the adapters' existing 1s–24h policy. */
+export function sourceRetryAt(header: string | null, now: number): number {
+  const value = header?.trim();
+  const delay =
+    value && /^\d+$/.test(value) ? Number(value) * 1000 : value ? Date.parse(value) - now : NaN;
+  return now + Math.max(1000, Math.min(86_400_000, Number.isNaN(delay) ? 60_000 : delay));
+}
 
 export interface SourceReadRequest {
   cursor?: string;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   SourcePageSchema,
+  sourceRetryAt,
   SourceRecordSchema,
   type Coverage,
   type ReadOnlySourceAdapter,
@@ -144,7 +145,7 @@ export function createGmailSource(
     )
     .digest("hex")}`;
   const controller = new AbortController();
-  // shortcut: cooldown is process-local; service scheduling must preserve backoff across restarts.
+  // Service persists this deadline atomically with the returned page across restarts.
   let retryAt = 0;
   const previous = () =>
     access.store
@@ -207,6 +208,9 @@ export function createGmailSource(
           version: 1,
           records,
           nextCursor: cursor,
+          ...(retryAt > Date.parse(fetchedAt) && status !== "disabled"
+            ? { retryAt: new Date(retryAt).toISOString() }
+            : {}),
           coverage: {
             version: 1,
             sourceKind: "gmail",
@@ -285,16 +289,7 @@ export function createGmailSource(
           if (!response.ok) {
             await response.body?.cancel();
             if (response.status === 429 || response.status === 403) {
-              const header = response.headers.get("retry-after");
-              const delay =
-                header && /^\d+$/.test(header)
-                  ? Number(header) * 1000
-                  : header
-                    ? Date.parse(header) - Date.parse(now())
-                    : 60_000;
-              retryAt =
-                Date.parse(now()) +
-                Math.max(1000, Math.min(86_400_000, Number.isFinite(delay) ? delay : 60_000));
+              retryAt = sourceRetryAt(response.headers.get("retry-after"), Date.parse(now()));
             }
             throw new ReadFailure(
               response.status === 401

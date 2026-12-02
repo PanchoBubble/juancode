@@ -396,25 +396,33 @@ export class AssistantService {
             )
           )
             throw new Error("Adapter scope mismatch");
-          if (/rate limit|Retry-After/i.test(page.coverage.reason ?? "")) {
-            // shortcut: no shared Retry-After instant; hold 24h conservatively until adapters expose it.
-            this.store.putServiceState(key, {
-              ...setting,
-              enabled: true,
-              cooldown: true,
-              nextPollAt: Date.parse(this.now()) + 86_400_000,
+          const limited =
+            page.retryAt !== undefined ||
+            /rate limit|Retry-After/i.test(page.coverage.reason ?? "");
+          this.store.transaction(() => {
+            if (limited) {
+              // Legacy adapters without a deadline retain the conservative restart fence.
+              const nextPollAt =
+                page.retryAt === undefined
+                  ? Date.parse(this.now()) + 86_400_000
+                  : Date.parse(page.retryAt);
+              this.store.putServiceState(key, {
+                ...setting,
+                cooldown: true,
+                nextPollAt,
+              });
+              page.coverage.reason = `${page.coverage.reason ?? "Provider cooldown"}; next eligible poll ${new Date(nextPollAt).toISOString()}${page.retryAt === undefined ? " (conservative 24-hour fallback; exact deadline unavailable)" : ""}`;
+            }
+            this.store.ingest({
+              sources: page.records,
+              coverage: page.coverage,
+              cursor: page.nextCursor ?? "",
             });
-            page.coverage.reason += `; service holds reads until ${new Date(Date.parse(this.now()) + 86_400_000).toISOString()} (conservative 24-hour fence)`;
-          }
-          this.store.ingest({
-            sources: page.records,
-            coverage: page.coverage,
-            cursor: page.nextCursor ?? "",
           });
           if (
             !page.nextCursor ||
             page.nextCursor === cursor ||
-            /rate limit|Retry-After/i.test(page.coverage.reason ?? "") ||
+            limited ||
             ["unauthorized", "unavailable", "disabled"].includes(page.coverage.status)
           )
             break;

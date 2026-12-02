@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   SourcePageSchema,
+  sourceRetryAt,
   SourceRecordSchema,
   type Coverage,
   type ReadOnlySourceAdapter,
@@ -173,11 +174,13 @@ export function createSlackSource(
         cursor: string | null,
         status: Coverage["status"],
         reason: string,
+        retryAt?: number,
       ) =>
         SourcePageSchema.parse({
           version: 1,
           records,
           nextCursor: cursor,
+          ...(retryAt === undefined ? {} : { retryAt: new Date(retryAt).toISOString() }),
           coverage: {
             version: 1,
             sourceKind: "slack",
@@ -219,7 +222,13 @@ export function createSlackSource(
         if (cursor.s !== prefix || !channels[cursor.c])
           throw new ReadFailure("partial", "Slack cursor belongs to a different scope");
         if (cursor.b && Date.parse(fetchedAt) < cursor.b)
-          return unchanged("partial", "Slack rate limited; persisted Retry-After has not elapsed");
+          return page(
+            [],
+            options.cursor ?? null,
+            "partial",
+            "Slack rate limited; persisted Retry-After has not elapsed",
+            cursor.b,
+          );
         cursor = { ...cursor, b: undefined };
         encode(cursor);
         const approved = await access.credential(signal);
@@ -279,9 +288,7 @@ export function createSlackSource(
           if (!response.ok) {
             await response.body?.cancel();
             if (response.status === 429) {
-              const header = response.headers.get("retry-after");
-              const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : 60_000;
-              retryAt = Date.parse(now()) + Math.max(1000, Math.min(86_400_000, delay));
+              retryAt = sourceRetryAt(response.headers.get("retry-after"), Date.parse(now()));
             }
             throw new ReadFailure(
               response.status === 401
@@ -539,6 +546,7 @@ export function createSlackSource(
             encode({ ...cursor, b: retryAt }),
             "partial",
             "Slack rate limited; honor persisted Retry-After; data checkpoint retained",
+            retryAt,
           );
         if (error instanceof ReadFailure && error.code === "invalid_cursor")
           return page([], null, "partial", error.message);
