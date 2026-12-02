@@ -388,7 +388,7 @@ it("shares the scoped reader with the pilot and resolves only evidenced ticket I
   const reader = await bindBeadsBrief({ project: f.project, store: f.store }, f.env);
   expect(reader.binding).toEqual({ project: f.project, store: f.store });
   expect(await reader.board()).toEqual(await (await bindNodBoard(f.env))());
-  const parent = issue("fixture-parent", { dependency_count: 1 });
+  const parent = issue("fixture-parent");
   const unknown = issue("fixture-unknown", { dependency_count: 1 });
   await f.setData({
     ...f.data,
@@ -429,6 +429,28 @@ it("shares the scoped reader with the pilot and resolves only evidenced ticket I
   const calls = await readFile(join(f.project, "calls.jsonl"), "utf8");
   expect(calls).not.toContain('"show","other-project-id"');
   expect(await readFile(join(other.project, "calls.jsonl"), "utf8").catch(() => "")).toBe("");
+  const mixed = {
+    ...f.data,
+    all: [issue("proof", { dependency_count: 1 }), issue("target"), issue("parent")],
+    ready: [],
+    closed: [],
+    edges: [
+      { issue_id: "proof", depends_on_id: "target", type: "blocks" },
+      { issue_id: "proof", depends_on_id: "parent", type: "parent-child" },
+    ],
+  };
+  await f.setData(mixed);
+  expect(await reader.board()).toMatchObject({ state: "available" });
+  for (const edges of [
+    mixed.edges.slice(1),
+    [...mixed.edges, mixed.edges[0]],
+    [...mixed.edges, { ...mixed.edges[0], type: "related" }],
+    [{ ...mixed.edges[0], type: "related" }],
+  ]) {
+    await f.setData({ ...mixed, edges });
+    expect(await reader.board()).toMatchObject({ state: "unavailable" });
+    expect(await reader.detail("proof")).toMatchObject({ state: "unavailable" });
+  }
   for (const detail of [
     [],
     [issue("wrong-id")],
@@ -653,7 +675,7 @@ it("runs the standalone entrypoint and stops it without loading Oracle", async (
   expect(child.exitCode).toBe(0);
 }, 15000);
 
-it("reads real isolated embedded Beads without changing logical rows or revisions", async () => {
+it("reads real embedded hierarchy and mixed edges without changing logical rows or revisions", async () => {
   const project = await realpath(await mkdtemp(join(tmpdir(), "nod-real-synthetic-")));
   cleanup.push(() => rm(project, { recursive: true, force: true }));
   const env = {
@@ -678,8 +700,45 @@ it("reads real isolated embedded Beads without changing logical rows or revision
   const a = await bd("create", "--title", "Synthetic ready", "--type", "task", "--json");
   const b = await bd("create", "--title", "Synthetic blocked", "--type", "task", "--json");
   const c = await bd("create", "--title", "Synthetic completed", "--type", "task", "--json");
+  const child = await bd("create", "--title", "Synthetic child", "--type", "task", "--json");
+  await bd("dep", "add", child.id, a.id, "--type", "parent-child", "--json");
+  const conditional = await bd(
+    "create",
+    "--title",
+    "Synthetic conditional target",
+    "--type",
+    "task",
+    "--json",
+  );
+  const waits = await bd("create", "--title", "Synthetic wait target", "--type", "task", "--json");
   await bd("dep", "add", b.id, a.id, "--json");
+  await bd("dep", "add", b.id, waits.id, "--type", "parent-child", "--json");
+  await bd("dep", "add", b.id, child.id, "--type", "related", "--json");
+  await bd("dep", "add", b.id, conditional.id, "--type", "conditional-blocks", "--json");
+  await bd("dep", "add", b.id, c.id, "--type", "waits-for", "--json");
   await bd("close", c.id, "--json");
+  const readArgs = ["--readonly", "--sandbox", "--db", join(project, ".beads", "embeddeddolt")];
+  const listed = await bd(...readArgs, "list", "--brief", "--all", "--limit", "1001", "--json");
+  expect(listed.find((r: { id: string }) => r.id === child.id)).toMatchObject({
+    dependency_count: 0,
+  });
+  expect(await bd(...readArgs, "dep", "list", child.id, a.id, "--json")).toEqual([
+    expect.objectContaining({ issue_id: child.id, depends_on_id: a.id, type: "parent-child" }),
+  ]);
+  expect(listed.find((r: { id: string }) => r.id === b.id)).toMatchObject({ dependency_count: 1 });
+  expect(await bd(...readArgs, "dep", "list", b.id, a.id, "--json")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ issue_id: b.id, depends_on_id: a.id, type: "blocks" }),
+      expect.objectContaining({ issue_id: b.id, depends_on_id: waits.id, type: "parent-child" }),
+      expect.objectContaining({ issue_id: b.id, depends_on_id: child.id, type: "related" }),
+      expect.objectContaining({
+        issue_id: b.id,
+        depends_on_id: conditional.id,
+        type: "conditional-blocks",
+      }),
+      expect.objectContaining({ issue_id: b.id, depends_on_id: c.id, type: "waits-for" }),
+    ]),
+  );
   // bd sql cannot inspect embedded stores; use the local Dolt CLI only in this fixture.
   async function sql(query: string): Promise<Record<string, unknown>[]> {
     const { stdout } = await exec("dolt", ["sql", "-r", "json", "-q", query], {
@@ -722,13 +781,23 @@ it("reads real isolated embedded Beads without changing logical rows or revision
     },
   );
   for (let n = 0; n < 2; n++) {
-    expect(await reader.detail(a.id)).toMatchObject({ state: "available", ticket: { id: a.id } });
+    const hierarchyDetail = await reader.detail(child.id);
     const result = await board();
+    expect(hierarchyDetail).toMatchObject({
+      state: "available",
+      ticket: { id: child.id, blocked: false, blockingEdges: [] },
+    });
+    expect(await reader.detail(a.id)).toMatchObject({ state: "available", ticket: { id: a.id } });
+    expect(await reader.detail(b.id)).toMatchObject({
+      state: "available",
+      ticket: { id: b.id, blocked: true, blockingEdges: [{ id: a.id, status: "open" }] },
+    });
     expect(result).toMatchObject({ state: "available" });
     expect("issues" in result && result.issues).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: a.id, ready: true, blocked: false }),
         expect.objectContaining({ id: b.id, ready: false, blocked: true }),
+        expect.objectContaining({ id: child.id, blocked: false, blockingEdges: [] }),
       ]),
     );
     expect("recentCompleted" in result && result.recentCompleted).toEqual([
@@ -736,4 +805,4 @@ it("reads real isolated embedded Beads without changing logical rows or revision
     ]);
   }
   expect(await snapshot()).toEqual(before);
-}, 60000);
+}, 90000);

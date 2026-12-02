@@ -230,10 +230,14 @@ export async function bindBeadsBrief(binding: BeadsBinding, env: NodeJS.ProcessE
       }
       if (
         dependencies.length > 10000 ||
-        new Set(dependencies.map((d) => JSON.stringify(d))).size !== dependencies.length ||
+        new Set(dependencies.map((d) => JSON.stringify([d.issue_id, d.depends_on_id]))).size !==
+          dependencies.length ||
         dependencies.some((d) => !selected.some((r) => r.id === d.issue_id)) ||
         selected.some(
-          (r) => dependencies.filter((d) => d.issue_id === r.id).length !== r.dependency_count,
+          // bd list counts direct blocks only, including resolved targets; other edge types remain bounded above.
+          (r) =>
+            dependencies.filter((d) => d.issue_id === r.id && d.type === "blocks").length !==
+            r.dependency_count,
         )
       ) {
         throw new Error("Incomplete dependency evidence");
