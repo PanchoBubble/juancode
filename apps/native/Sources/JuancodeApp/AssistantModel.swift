@@ -13,6 +13,113 @@ import Observation
     var reviewingItemId: String?
     @ObservationIgnored private var service: any AssistantService
 
+    @ObservationIgnored private let projectService: any AssistantProjectService
+    @ObservationIgnored private var metadataGeneration = UUID()
+    @ObservationIgnored private var briefGeneration = UUID()
+    @ObservationIgnored private var detailGeneration = UUID()
+    private(set) var projects: [AssistantProject] = []
+    private(set) var projectsLoading = false
+    private(set) var projectsError: String?
+    private(set) var selectedProject: String?
+    private(set) var projectBrief: AssistantProjectRead<AssistantProjectBoard>?
+    private(set) var briefLoading = false
+    private(set) var briefError: String?
+    private(set) var selectedTicket: String?
+    private(set) var projectDetail: AssistantProjectRead<AssistantProjectDetail>?
+    private(set) var detailLoading = false
+    private(set) var detailError: String?
+
+    func loadProjects() async {
+        guard !fixtureMode, !projectsLoading else { return }
+        let generation = UUID()
+        metadataGeneration = generation
+        projectsLoading = true
+        projectsError = nil
+        do {
+            let response = try await projectService.projects()
+            guard generation == metadataGeneration else { return }
+            guard response.version == 1 else { throw AssistantFailure.invalidAction }
+            projects = response.projects
+            if let selectedProject, !projects.contains(where: { $0.path == selectedProject }) { selectProject(nil) }
+        } catch {
+            guard generation == metadataGeneration else { return }
+            projectsError = "Project metadata unavailable. Retry loading projects."
+        }
+        if generation == metadataGeneration { projectsLoading = false }
+    }
+
+    func selectProject(_ path: String?) {
+        briefGeneration = UUID()
+        closeProjectTicket()
+        selectedProject = path.flatMap { path in projects.contains(where: { $0.path == path }) ? path : nil }
+        projectBrief = nil
+        briefLoading = false
+        briefError = nil
+    }
+
+    func requestProjectBrief() async {
+        guard !fixtureMode, let path = selectedProject else { return }
+        let generation = UUID()
+        briefGeneration = generation
+        closeProjectTicket()
+        briefLoading = true
+        briefError = nil
+        do {
+            let response = try await projectService.projectBrief(path)
+            guard generation == briefGeneration, selectedProject == path else { return }
+            try response.validate(project: path)
+            if case .unavailable(let reason) = response.result {
+                briefError = reason
+            } else {
+                guard response.binding != nil else { throw AssistantFailure.invalidAction }
+                projectBrief = response
+            }
+        } catch {
+            guard generation == briefGeneration, selectedProject == path else { return }
+            briefError = "Project brief unavailable. Request again to retry."
+        }
+        if generation == briefGeneration { briefLoading = false }
+    }
+
+    var briefIsStale: Bool { projectBrief != nil && (briefLoading || briefError != nil) }
+
+    func closeProjectTicket() {
+        detailGeneration = UUID()
+        selectedTicket = nil
+        projectDetail = nil
+        detailError = nil
+        detailLoading = false
+    }
+
+    func openProjectTicket(_ id: String) async {
+        guard !fixtureMode, !briefIsStale, let path = selectedProject,
+              let projectBrief, case let .board(_, issues, completed, _) = projectBrief.result,
+              (issues + completed).contains(where: { $0.id == id }) else { return }
+        let generation = UUID()
+        detailGeneration = generation
+        selectedTicket = id
+        projectDetail = nil
+        detailError = nil
+        detailLoading = true
+        do {
+            let response = try await projectService.projectTicket(path, id: id)
+            guard generation == detailGeneration, selectedProject == path, selectedTicket == id else { return }
+            try response.validate(project: path, ticket: id)
+            switch response.result {
+            case let .ticket(ticket, _):
+                guard ticket.id == id, response.binding != nil else { throw AssistantFailure.invalidAction }
+            case let .notFound(missing):
+                guard missing == id else { throw AssistantFailure.invalidAction }
+            case .unavailable: break
+            }
+            projectDetail = response
+        } catch {
+            guard generation == detailGeneration, selectedProject == path, selectedTicket == id else { return }
+            detailError = "Scoped ticket unavailable. Close and request the brief again."
+        }
+        if generation == detailGeneration { detailLoading = false }
+    }
+
     @ObservationIgnored var enableNotifications: (() -> Void)?
 
     /// Called on launch/reconnect and periodically while the native surface is mounted.
@@ -49,10 +156,18 @@ import Observation
         } catch { self.error = error.localizedDescription }
     }
 
-    init(service: any AssistantService = NativeAssistantClient()) { self.service = service }
+    init(service: any AssistantService = NativeAssistantClient(), projectService: any AssistantProjectService = NativeAssistantClient()) {
+        self.service = service
+        self.projectService = projectService
+    }
     var fixtureMode = false
     func selectFixture(_ fixture: Bool) async {
         guard !busy else { return }
+        selectProject(nil)
+        projects = []
+        projectsError = nil
+        metadataGeneration = UUID()
+        projectsLoading = false
         fixtureMode = fixture
         service = fixture ? FixtureAssistantClient() : NativeAssistantClient()
         snapshot = nil; notice = nil; error = nil; draft = ""

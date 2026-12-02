@@ -249,7 +249,12 @@ enum AssistantFailure: LocalizedError {
     private let session: URLSession
     private let defaults: UserDefaults
     private let token: () throws -> String
-    init(baseURL: URL = URL(string: "http://127.0.0.1:4281")!, session: URLSession = .shared,
+    static var ownerLocalURL: URL {
+        let raw = ProcessInfo.processInfo.environment["ORACLE_MCP_PORT"] ?? "4281"
+        guard let port = Int(raw), (1...65535).contains(port) else { return URL(fileURLWithPath: "/invalid-assistant-port") }
+        return URL(string: "http://127.0.0.1:\(port)")!
+    }
+    init(baseURL: URL = NativeAssistantClient.ownerLocalURL, session: URLSession = .shared,
          defaults: UserDefaults = .standard, token: @escaping () throws -> String = {
              try String(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".juancode/remote-token"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
          }) {
@@ -327,10 +332,13 @@ enum AssistantFailure: LocalizedError {
         let result: Revoked = try await request(path: "mobile-devices/revoke", body: JSONSerialization.data(withJSONObject: ["deviceId": deviceId]))
         guard result.revoked else { throw AssistantFailure.invalidAction }
     }
-    private func request<T: Decodable>(path: String, body: Data? = nil) async throws -> T {
+    func request<T: Decodable>(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> T {
         guard baseURL.scheme == "http", ["127.0.0.1", "localhost", "[::1]"].contains(baseURL.host),
               baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil else { throw AssistantFailure.invalidAction }
-        var request = URLRequest(url: baseURL.appendingPathComponent("api/assistant/\(path)"))
+        var components = URLComponents(url: baseURL.appendingPathComponent("api/assistant/\(path)"), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty { components.queryItems = query }
+        guard let url = components.url else { throw AssistantFailure.invalidAction }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body
         request.timeoutInterval = 180

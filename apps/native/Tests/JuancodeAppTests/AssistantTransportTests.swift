@@ -70,6 +70,32 @@ import Testing
         #expect(bodies.allSatisfy { $0["send"] == nil && $0["dispatch"] == nil })
     }
 
+    @Test func projectReadsUseTypedGETRoutesWithExactEncodedSelection() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let project = AssistantProject(name: "Synthetic encoded", path: "/synthetic/A & B?#", sessions: 1)
+        let metadata = try JSONEncoder().encode([project])
+        let metadataLog = AssistantRequestLog(data: Data("{\"version\":1,\"projects\":".utf8) + metadata + Data("}".utf8))
+        let projects = try await client(metadataLog, defaults: defaults).projects()
+        #expect(projects.projects == [project])
+        let boardLog = AssistantRequestLog(data: try AssistantProjectBriefTests.data(project: project))
+        let board = try await client(boardLog, defaults: defaults).projectBrief(project.path)
+        try board.validate(project: project.path)
+        let detailLog = AssistantRequestLog(data: try AssistantProjectBriefTests.data(project: project, ticket: "fixture-same"))
+        let detail = try await client(detailLog, defaults: defaults).projectTicket(project.path, id: "fixture-same")
+        try detail.validate(project: project.path, ticket: "fixture-same")
+        let requests = metadataLog.requests() + boardLog.requests() + detailLog.requests()
+        #expect(requests.map { $0.url!.path } == ["/api/assistant/projects", "/api/assistant/brief", "/api/assistant/ticket"])
+        #expect(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil && $0.cachePolicy == .reloadIgnoringLocalCacheData &&
+            $0.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-owner-token" && $0.value(forHTTPHeaderField: "X-Juancode-Assistant") == "1" })
+        #expect(requests[0].url?.query == nil)
+        #expect(requests.allSatisfy { $0.url?.port == NativeAssistantClient.ownerLocalURL.port })
+        let query = URLComponents(url: requests[2].url!, resolvingAgainstBaseURL: false)!.queryItems
+        #expect(query == [URLQueryItem(name: "project", value: project.path), URLQueryItem(name: "id", value: "fixture-same")])
+        #expect(defaults.dictionaryRepresentation().keys.allSatisfy { !$0.hasPrefix("assistant.request.v1.") })
+    }
+
     @Test func refusesNonlocalTransportBeforeAccessingOwnerToken() async throws {
         let transport = NativeAssistantClient(baseURL: URL(string: "https://example.test")!, token: { Issue.record("Must not read credentials for nonlocal URL"); return "synthetic" })
         await #expect(throws: AssistantFailure.self) { _ = try await transport.load() }

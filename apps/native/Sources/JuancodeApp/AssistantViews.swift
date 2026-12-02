@@ -31,7 +31,7 @@ struct AssistantViews: View {
             if assistant.snapshot == nil {
                 Text(assistant.busy ? "Loading assistant plan…" : "Assistant plan unavailable. Refresh to retry.")
             }
-            if assistant.snapshot != nil || assistant.surface == .inbox {
+            if assistant.snapshot != nil || assistant.surface == .inbox || assistant.surface == .today {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         switch assistant.surface {
@@ -100,7 +100,9 @@ struct AssistantViews: View {
 
     private var today: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Today").font(.title2)
+            AssistantProjectBriefView(assistant: assistant)
+            Divider()
+            Text("Assistant plan").font(.title2)
             if let brief = assistant.snapshot?.brief {
                 Text("\(brief.localDate) · \(brief.timezone) · generated \(brief.generatedAt)").font(.caption)
             } else { Text("No plan yet.") }
