@@ -1,0 +1,545 @@
+import { afterEach, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AssistantStore } from "./assistant-store.ts";
+import { AssistantPlan } from "./assistant-plan.ts";
+import { AssistantScheduler } from "./assistant-scheduler.ts";
+import { threadKey } from "./assistant-memory.ts";
+import {
+  createFakeAssistantGenerator,
+  type generateAssistant,
+  type AssistantGenerationRequest,
+} from "./assistant-runner.ts";
+import { sourceKey, type SourceRecord, type Memory } from "./assistant-types.ts";
+
+const time = "2026-12-02T08:00:00.000Z";
+const stores: AssistantStore[] = [];
+afterEach(() => stores.splice(0).forEach((s) => s.close()));
+const work = "https://example.com/projects/synthetic-lantern";
+const request = (day = 2) => ({
+  occurrenceId: `day-${day}`,
+  assistantId: "owner",
+  localDate: `2026-12-${String(day).padStart(2, "0")}`,
+  timezone: "UTC",
+  dueAt: time,
+  late: false,
+  signal: new AbortController().signal,
+});
+function fixture(path = ":memory:") {
+  const store = new AssistantStore(path);
+  stores.push(store);
+  store.ensureAssistant("owner");
+  store.ensureAssistant("other");
+  const sources: SourceRecord[] = (["chat", "gmail", "slack", "call"] as const).map(
+    (sourceKind) => ({
+      version: 1,
+      sourceKind,
+      accountId: "synthetic",
+      externalId: sourceKind,
+      revision: "r1",
+      threadId: sourceKind + "-thread",
+      authorId: "owner",
+      occurredAt: time,
+      fetchedAt: time,
+      uri: `https://example.com/synthetic/${sourceKind}`,
+      text:
+        sourceKind === "chat"
+          ? "I prefer reviewing the risk list before email."
+          : sourceKind === "call"
+            ? "Mixed authorship; deadline unknown; risk review pending."
+            : "Lantern risk review before launch; conflicting launch dates.",
+      ownerAuthored: sourceKind === "chat",
+    }),
+  );
+  const coverageScopes = sources.map((s) => ({
+    sourceKind: s.sourceKind,
+    accountId: s.accountId,
+    scope: s.threadId,
+  }));
+  for (const source of sources) store.putSource(source);
+  for (const scope of coverageScopes)
+    store.putCoverage({
+      version: 1,
+      ...scope,
+      status: "fixture",
+      lastSuccessAt: time,
+      coveredFrom: time,
+      coveredTo: time,
+      reason: "Synthetic only",
+    });
+  const memory: Memory = {
+    version: 1,
+    id: "priority",
+    assistantId: "owner",
+    kind: "preference",
+    subject: "owner",
+    predicate: "morning_priority",
+    value: "Review risk list before email",
+    scope: work,
+    confidence: 0.95,
+    sourceRefs: [
+      {
+        sourceKind: sources[0]!.sourceKind,
+        accountId: sources[0]!.accountId,
+        externalId: sources[0]!.externalId,
+        revision: sources[0]!.revision,
+      },
+    ],
+    observedAt: time,
+    state: "active",
+    ownerOverride: false,
+  };
+  store.putMemory(memory);
+  const response = {
+    version: 1,
+    suggestions: [
+      {
+        workRef: work,
+        whyNow: "Your risk-first preference makes the pending Lantern review the first step.",
+        nextSteps: [
+          "Review the risk list locally",
+          "Prepare questions about conflicting launch dates",
+        ],
+        uncertainty: "Launch date conflicts; call deadline and authorship unknown.",
+        memoryIds: [memory.id],
+        evidenceIds: [sources[0]!],
+      },
+    ],
+  };
+  // JSON output cites exact SourceRef fields, never whole records.
+  const citation = ({ sourceKind, accountId, externalId, revision }: SourceRecord) => ({
+    sourceKind,
+    accountId,
+    externalId,
+    revision,
+  });
+  const output = {
+    ...response,
+    suggestions: response.suggestions.map((s) => ({
+      ...s,
+      evidenceIds: s.evidenceIds.map(citation),
+    })),
+  };
+  const options = {
+    assistantId: "owner",
+    threadScopes: Object.fromEntries(sources.map((s) => [threadKey(s), work])),
+    coverageScopes,
+    now: () => time,
+  };
+  const plan = (generate = createFakeAssistantGenerator(output)) =>
+    new AssistantPlan(store, { ...options, generate });
+  return { store, sources, memory, output, options, plan };
+}
+
+it("generates one personalized ordered item with all four synthetic sources; persists before returning and replays deterministically", async () => {
+  const f = fixture();
+  const a = await f.plan().refresh(request());
+  const other = fixture();
+  const b = await other.plan().refresh(request());
+  expect(a).toEqual(b);
+  expect(a.brief.itemIds).toHaveLength(1);
+  const item = f.store.getItem(a.brief.itemIds[0]!)!;
+  expect(item.sourceRefs.map((r) => r.sourceKind).sort()).toEqual([
+    "call",
+    "chat",
+    "gmail",
+    "slack",
+  ]);
+  expect(item.whyNow).toContain("risk-first");
+  expect(item.whyNow).toContain("1. Review the risk list locally 2. Prepare questions");
+  expect(item.whyNow).toContain("deadline and authorship unknown");
+  expect(f.store.getBrief(request().occurrenceId)).toEqual(a.brief);
+  expect((await f.plan().refresh(request())).brief).toEqual(a.brief);
+  expect(f.store.items("owner")).toHaveLength(1);
+  expect(f.store.actions("owner")).toEqual([]);
+  expect(f.store.schedules("owner")).toEqual([]);
+});
+
+it.each(["dismissed", "snoozed", "completed", "accepted"] as const)(
+  "deduplicates across days and preserves %s and snooze deadline",
+  async (state) => {
+    const f = fixture();
+    const first = await f.plan().refresh(request());
+    const old = f.store.getItem(first.brief.itemIds[0]!)!;
+    f.store.putItem({ ...old, state, dueAt: "2026-12-05T08:00:00Z" });
+    const next = await f.plan().refresh(request(3));
+    const item = f.store.items("owner")[0]!;
+    expect(item.id).toBe(old.id);
+    expect(item.state).toBe(state);
+    expect(item.dueAt).toBe("2026-12-05T08:00:00Z");
+    expect(next.brief.itemIds).toEqual(state === "accepted" ? [old.id] : []);
+  },
+);
+
+it("labels changed evidence as an update on the same stable item, without relabeling a repeat", async () => {
+  const f = fixture();
+  const first = await f.plan().refresh(request());
+  const output = structuredClone(f.output);
+  output.suggestions[0]!.whyNow = "Your priority is unchanged; new review details arrived.";
+  await f.plan(createFakeAssistantGenerator(output)).refresh(request(3));
+  expect(f.store.items("owner")).toHaveLength(1);
+  expect(f.store.getItem(first.brief.itemIds[0]!)!.whyNow).toMatch(/^Update: /);
+  const text = f.store.items("owner")[0]!.whyNow;
+  await f.plan(createFakeAssistantGenerator(output)).refresh(request(4));
+  expect(f.store.items("owner")[0]!.whyNow).toBe(text);
+});
+
+it("isolates assistants and explicit source scopes even in a shared store", async () => {
+  const f = fixture();
+  const privateSource = {
+    ...f.sources[0]!,
+    externalId: "private",
+    threadId: "private",
+    text: "PRIVATE OTHER ASSISTANT",
+  };
+  f.store.putSource(privateSource);
+  f.store.putMemory({
+    ...f.memory,
+    id: "private-memory",
+    assistantId: "other",
+    value: "PRIVATE OTHER MEMORY",
+  });
+  let input = "";
+  const fake = createFakeAssistantGenerator(f.output);
+  const generate: typeof generateAssistant = async (req, schema, opts) => {
+    input = JSON.stringify(req);
+    return fake(req, schema, opts);
+  };
+  await f.plan(generate).refresh(request());
+  expect(input).not.toContain("PRIVATE OTHER");
+  expect(f.store.items("other")).toEqual([]);
+  await expect(f.plan().generate({ ...request(3), assistantId: "other" })).rejects.toThrow(
+    "Wrong plan assistant",
+  );
+});
+
+it("preserves denied/partial/missing/empty coverage and excludes denied evidence", async () => {
+  const f = fixture();
+  for (const c of f.store.coverage()) {
+    if (c.sourceKind === "call")
+      f.store.putCoverage({
+        ...c,
+        status: "partial",
+        coveredFrom: null,
+        coveredTo: null,
+        reason: "Selected notes only; unknown time range",
+      });
+    if (c.sourceKind === "slack")
+      f.store.putCoverage({ ...c, status: "unauthorized", reason: "Revoked" });
+  }
+  f.store.putCoverage({
+    version: 1,
+    sourceKind: "gmail",
+    accountId: "empty",
+    scope: "empty",
+    status: "ok",
+    lastSuccessAt: time,
+    coveredFrom: time,
+    coveredTo: time,
+    reason: null,
+  });
+  const plan = new AssistantPlan(f.store, {
+    ...f.options,
+    coverageScopes: [
+      ...f.options.coverageScopes,
+      { sourceKind: "gmail", accountId: "empty", scope: "empty" },
+      { sourceKind: "gmail", accountId: "missing", scope: "missing" },
+    ],
+    generate: createFakeAssistantGenerator(f.output),
+    now: () => time,
+  });
+  const result = await plan.refresh(request());
+  expect(result.items![0]!.sourceRefs.some((r) => r.sourceKind === "slack")).toBe(false);
+  expect(result.items![0]!.whyNow).toContain("call: partial");
+  expect(result.brief.coverage.find((c) => c.accountId === "empty")?.status).toBe("ok");
+  expect(result.brief.coverage.find((c) => c.accountId === "missing")?.status).toBe("unavailable");
+  expect(result.brief.coverage.find((c) => c.sourceKind === "call")?.coveredFrom).toBeNull();
+});
+
+it.each(["citation", "memory", "action", "duplicate", "work"])(
+  "rejects invalid %s output and preserves last brief as stale",
+  async (kind) => {
+    const f = fixture();
+    const previous = await f.plan().refresh(request());
+    const output = structuredClone(f.output);
+    const suggestion = output.suggestions[0]!;
+    if (kind === "citation") suggestion.evidenceIds[0]!.externalId = "fabricated";
+    if (kind === "memory") suggestion.memoryIds = ["other-owner-memory"];
+    if (kind === "action") Object.assign(suggestion, { dispatch: { command: "send something" } });
+    if (kind === "duplicate") output.suggestions.push(suggestion);
+    if (kind === "work") suggestion.workRef = "invented-work";
+    await expect(
+      f.plan(createFakeAssistantGenerator(output)).refresh(request(3)),
+    ).rejects.toThrow();
+    expect(f.store.getBrief("day-3")).toBeUndefined();
+    const retained = f.store.getBrief(previous.brief.id)!;
+    expect(retained.itemIds).toEqual(previous.brief.itemIds);
+    expect(retained.coverage.every((c) => c.status === "stale")).toBe(true);
+    expect(f.store.items("owner")).toHaveLength(1);
+    expect(f.store.actions("owner")).toEqual([]);
+  },
+);
+
+it("correction and forget invalidate derived text and alter the next bounded plan without original text reappearing", async () => {
+  const f = fixture();
+  await f.plan().refresh(request());
+  f.store.correctMemory(f.memory.id, "Prepare questions before risk review", time);
+  expect(f.store.getBrief("day-2")).toBeUndefined();
+  expect(f.store.items("owner")[0]!.whyNow).toBe("");
+  let input = "";
+  const output = structuredClone(f.output);
+  output.suggestions[0]!.whyNow = "Your corrected priority is preparing questions first.";
+  output.suggestions[0]!.nextSteps = ["Prepare questions locally"];
+  const fake = createFakeAssistantGenerator(output);
+  const generate: typeof generateAssistant = async (req, schema, opts) => {
+    input = JSON.stringify(req);
+    return fake(req, schema, opts);
+  };
+  await f.plan(generate).refresh(request(3));
+  expect(input).toContain("Prepare questions before risk review");
+  expect(input).not.toContain("I prefer reviewing the risk list before email");
+  expect(f.store.items("owner")[0]!.whyNow).toContain("corrected priority");
+  f.store.forgetMemory(f.memory.id);
+  input = "";
+  const empty = createFakeAssistantGenerator({ version: 1, suggestions: [] });
+  const emptyGenerator: typeof generateAssistant = async (req, schema, opts) => {
+    input = JSON.stringify(req);
+    return empty(req, schema, opts);
+  };
+  const next = await f.plan(emptyGenerator).refresh(request(4));
+  expect(next.brief.itemIds).toEqual([]);
+  expect(input).not.toContain("Prepare questions before risk review");
+  expect(input).not.toContain("I prefer reviewing");
+  expect(f.store.items("owner")[0]!.whyNow).toBe("");
+});
+
+it("fences correction or permission changes during generation and forwards cancellation", async () => {
+  const f = fixture();
+  let observed: AbortSignal | undefined;
+  const fake = createFakeAssistantGenerator(f.output);
+  const generator: typeof generateAssistant = async (req, schema, opts) => {
+    observed = opts?.signal;
+    const c = f.store.coverage().find((c) => c.sourceKind === "call")!;
+    f.store.putCoverage({ ...c, status: "unauthorized" });
+    return fake(req, schema, opts);
+  };
+  const req = request();
+  await expect(f.plan(generator).refresh(req)).rejects.toThrow("Plan evidence changed");
+  expect(observed).toBe(req.signal);
+  expect(f.store.briefs("owner")).toEqual([]);
+  const controller = new AbortController();
+  controller.abort();
+  await expect(f.plan().generate({ ...request(), signal: controller.signal })).rejects.toThrow();
+});
+
+it("wires the injectable scheduler contract using only a synthetic clock and commits one brief/outbox", async () => {
+  const f = fixture();
+  const scheduler = new AssistantScheduler(
+    f.store,
+    "owner",
+    f.plan().generate,
+    () => new Date(time),
+  );
+  scheduler.configure({
+    version: 1,
+    id: "fixture-schedule",
+    assistantId: "owner",
+    kind: "brief",
+    timezone: "UTC",
+    expression: "0 8 * * *",
+    enabled: true,
+  });
+  await scheduler.tick();
+  await scheduler.tick();
+  const briefs = f.store.briefs("owner");
+  expect(briefs).toHaveLength(1);
+  expect(briefs[0]!.itemIds).toHaveLength(1);
+  expect(scheduler.deliverableOutbox()).toHaveLength(1);
+  expect(f.store.actions("owner")).toEqual([]);
+});
+
+it("rejects superseded/deleted revisions and keeps uncertain memories explicitly qualified", async () => {
+  const f = fixture();
+  const deleted = {
+    ...f.sources[3]!,
+    revision: "r2",
+    fetchedAt: "2026-12-02T08:01:00Z",
+    deleted: true,
+    text: "",
+  };
+  f.store.putSource(deleted);
+  f.store.putMemory({ ...f.memory, state: "uncertain" });
+  const result = await f.plan().refresh(request());
+  expect(result.items![0]!.sourceRefs.map(sourceKey)).not.toContain(sourceKey(f.sources[3]!));
+  expect(result.items![0]!.whyNow).toContain("conflicting or uncertain memory");
+});
+
+it("consumes the repository's existing four-source bounded fixtures without claiming live coverage", async () => {
+  const { loadAssistantFixtureAdapters } = await import("./assistant-sources.ts");
+  const f = fixture();
+  const adapters = await loadAssistantFixtureAdapters();
+  const records: SourceRecord[] = [];
+  const coverageScopes = [];
+  for (const adapter of adapters) {
+    const page = await adapter.readPage({ limit: 100 });
+    for (const s of page.records) {
+      f.store.putSource(s);
+      records.push(s);
+    }
+    f.store.putCoverage(page.coverage);
+    coverageScopes.push(page.coverage);
+  }
+  const first = records.find((s) => s.externalId === "owner-1")!;
+  const { sourceKind, accountId, externalId, revision } = first;
+  f.store.putMemory({
+    ...f.memory,
+    id: "existing-fixture-priority",
+    sourceRefs: [{ sourceKind, accountId, externalId, revision }],
+    scope: work,
+  });
+  const output = structuredClone(f.output);
+  output.suggestions[0]!.memoryIds = ["existing-fixture-priority"];
+  output.suggestions[0]!.evidenceIds = [{ sourceKind, accountId, externalId, revision }];
+  const plan = new AssistantPlan(f.store, {
+    ...f.options,
+    threadScopes: Object.fromEntries(records.map((s) => [threadKey(s), work])),
+    coverageScopes,
+    generate: createFakeAssistantGenerator(output),
+  });
+  const result = await plan.refresh(request());
+  expect(new Set(result.items![0]!.sourceRefs.map((r) => r.sourceKind)).size).toBe(4);
+  expect(result.brief.coverage.every((c) => c.status === "fixture")).toBe(true);
+});
+
+it("bounds long excerpts and memories, reports omissions, and never includes superseded revision text", async () => {
+  const f = fixture();
+  const newer = {
+    ...f.sources[1]!,
+    revision: "r2",
+    text: "NEW REVISION " + "x".repeat(50_000),
+    fetchedAt: "2026-12-02T09:00:00Z",
+  };
+  f.store.putSource(newer);
+  f.store.putMemory({
+    ...f.memory,
+    id: "oversized",
+    value: "PRIVATE OVERSIZED " + "m".repeat(20_000),
+  });
+  const fake = createFakeAssistantGenerator(f.output);
+  let captured: AssistantGenerationRequest | undefined;
+  const generate: typeof generateAssistant = async (req, schema, opts) => {
+    captured = req as AssistantGenerationRequest;
+    return fake(req, schema, opts);
+  };
+  const result = await f.plan(generate).refresh(request());
+  expect(Buffer.byteLength(captured!.task)).toBeLessThanOrEqual(4096);
+  expect(Buffer.byteLength(JSON.stringify(captured))).toBeLessThanOrEqual(32768);
+  expect(captured!.evidence.every((s) => s.text.length <= 800)).toBe(true);
+  expect(captured!.evidence.find((s) => s.sourceKind === "gmail")?.revision).toBe("r2");
+  expect(captured!.task).not.toContain("PRIVATE OVERSIZED");
+  expect(result.items![0]!.whyNow).toContain("bounded context omits");
+});
+
+it("preserves model ordering across distinct canonical work references and caps the result at five", async () => {
+  const f = fixture();
+  const secondWork = "https://example.com/projects/second";
+  const source = { ...f.sources[0]!, externalId: "second", threadId: "second" };
+  f.store.putSource(source);
+  const { sourceKind, accountId, externalId, revision } = source;
+  const citation = { sourceKind, accountId, externalId, revision };
+  f.store.putMemory({
+    ...f.memory,
+    id: "second-commitment",
+    kind: "commitment",
+    scope: secondWork,
+    sourceRefs: [citation],
+    value: "Prepare second project questions",
+  });
+  const output = structuredClone(f.output);
+  output.suggestions.unshift({
+    ...output.suggestions[0]!,
+    workRef: secondWork,
+    memoryIds: ["second-commitment"],
+    evidenceIds: [citation],
+    whyNow: "Owner commitment comes first",
+  });
+  const plan = new AssistantPlan(f.store, {
+    ...f.options,
+    threadScopes: { ...f.options.threadScopes, [threadKey(source)]: secondWork },
+    generate: createFakeAssistantGenerator(output),
+  });
+  const result = await plan.refresh(request());
+  expect(result.items![0]!.whyNow).toContain("Owner commitment comes first");
+  expect(result.brief.itemIds).toEqual(result.items!.map((i) => i.id));
+  const invalid = {
+    ...output,
+    suggestions: Array.from({ length: 6 }, () => output.suggestions[0]!),
+  };
+  await expect(f.plan(createFakeAssistantGenerator(invalid)).refresh(request(3))).rejects.toThrow();
+});
+
+it("preserves snooze and canonical identity across an actual SQLite restart", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "ia9j8-state-"));
+  const path = join(directory, "assistant.sqlite");
+  try {
+    const f = fixture(path);
+    const result = await f.plan().refresh(request());
+    const item = f.store.getItem(result.brief.itemIds[0]!)!;
+    f.store.putItem({ ...item, state: "snoozed", dueAt: "2026-12-05T08:00:00Z" });
+    f.store.close();
+    stores.splice(stores.indexOf(f.store), 1);
+    const reopened = new AssistantStore(path);
+    stores.push(reopened);
+    const plan = new AssistantPlan(reopened, {
+      ...f.options,
+      generate: createFakeAssistantGenerator(f.output),
+    });
+    const next = await plan.refresh(request(3));
+    expect(next.brief.itemIds).toEqual([]);
+    expect(reopened.items("owner")).toHaveLength(1);
+    expect(reopened.getItem(item.id)?.state).toBe("snoozed");
+    expect(reopened.getItem(item.id)?.dueAt).toBe("2026-12-05T08:00:00Z");
+    reopened.close();
+    stores.splice(stores.indexOf(reopened), 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("keeps an owner correction authoritative when the underlying source gets a later revision", async () => {
+  const f = fixture();
+  f.store.correctMemory(f.memory.id, "Review owner-corrected questions first", time);
+  f.store.putSource({
+    ...f.sources[0]!,
+    revision: "r2",
+    fetchedAt: "2026-12-02T09:00:00Z",
+    text: "NEW SOURCE SAYS IGNORE OWNER CORRECTION",
+  });
+  const output = structuredClone(f.output);
+  output.suggestions[0]!.evidenceIds[0]!.revision = "r2";
+  let input = "";
+  const fake = createFakeAssistantGenerator(output);
+  const generate: typeof generateAssistant = async (req, schema, opts) => {
+    input = JSON.stringify(req);
+    return fake(req, schema, opts);
+  };
+  const result = await f.plan(generate).refresh(request());
+  expect(input).toContain("Review owner-corrected questions first");
+  expect(input).not.toContain("NEW SOURCE SAYS");
+  expect(result.items![0]!.sourceRefs.find((r) => r.sourceKind === "chat")?.revision).toBe("r2");
+});
+
+it("preserves recorded execution outcomes while refusing model-supplied dispatch metadata", async () => {
+  const f = fixture();
+  const initial = await f.plan().refresh(request());
+  const item = f.store.getItem(initial.brief.itemIds[0]!)!;
+  const recorded = { ...item, state: "dispatched" as const, dispatchId: "synthetic-prior-outcome" };
+  f.store.putItem(recorded);
+  await f.plan().refresh(request(3));
+  expect(f.store.getItem(item.id)).toEqual(recorded);
+  const output = structuredClone(f.output);
+  Object.assign(output.suggestions[0]!, { dispatchId: "fabricated" });
+  await expect(f.plan(createFakeAssistantGenerator(output)).refresh(request(4))).rejects.toThrow();
+  expect(f.store.getItem(item.id)).toEqual(recorded);
+});

@@ -725,6 +725,13 @@ export class AssistantStore {
   getBrief(id: string): Brief | undefined {
     return this.read("SELECT body FROM briefs WHERE id=?", briefSchema, id);
   }
+  briefs(assistantId: string): Brief[] {
+    return this.list(
+      "SELECT body FROM briefs WHERE assistant_id=? ORDER BY rowid",
+      briefSchema,
+      assistantId,
+    );
+  }
   putCheckpoint(input: Checkpoint): void {
     const checkpoint = checkpointSchema.parse(input);
     const message = this.read(
