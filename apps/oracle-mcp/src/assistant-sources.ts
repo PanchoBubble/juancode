@@ -9,18 +9,24 @@ const id = z
   .refine((value) => value.trim().length > 0, "Empty identifier");
 const instant = z.string().datetime();
 const sourceKind = z.enum(["chat", "gmail", "slack", "call"]);
-const httpsUri = z
+const sourceUri = z
   .string()
   .max(2048)
   .url()
   .refine((value) => {
     try {
       const url = new URL(value);
-      return url.protocol === "https:" && !url.username && !url.password && !/\s/.test(value);
+      return (
+        (url.protocol === "https:" ||
+          (url.protocol === "file:" && !url.host && url.pathname.startsWith("/"))) &&
+        !url.username &&
+        !url.password &&
+        !/\s/.test(value)
+      );
     } catch {
       return false;
     }
-  }, "Source links must be HTTPS without credentials");
+  }, "Source links must be credential-free HTTPS or local file URLs");
 
 // Source text is untrusted evidence; adapters have no execution or send capability.
 export const SourceRecordSchema = z
@@ -34,7 +40,7 @@ export const SourceRecordSchema = z
     authorId: id,
     occurredAt: instant,
     fetchedAt: instant,
-    uri: httpsUri,
+    uri: sourceUri,
     text: z.string().max(16_384),
     ownerAuthored: z.boolean(),
     deleted: z.boolean().optional(),
@@ -43,6 +49,9 @@ export const SourceRecordSchema = z
   .superRefine((record, context) => {
     if (Buffer.byteLength(JSON.stringify(record)) > 32_768) {
       context.addIssue({ code: "custom", message: "Source record exceeds 32 KiB" });
+    }
+    if (/^file:/i.test(record.uri) && record.sourceKind !== "call") {
+      context.addIssue({ code: "custom", message: "Only call imports may reference local files" });
     }
     if (record.deleted && record.text !== "") {
       context.addIssue({ code: "custom", message: "Deleted records must have empty text" });
