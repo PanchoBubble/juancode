@@ -9,10 +9,10 @@ struct ChainQuestionsBadge: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let questions = model.allOpenQuestions
+        let questions = model.toolbarQuestions
         // Leftmost in the trailing group, so appearing at a first question shifts nothing.
         if let oldest = questions.first {
-            let label = "\(questions.count) question\(questions.count == 1 ? "" : "s") for you"
+            let label = "\(questions.count) unanswered chain question\(questions.count == 1 ? "" : "s")"
             Button {
                 model.openChain(slug: oldest.chainSlug)
             } label: {

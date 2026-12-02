@@ -459,27 +459,21 @@ enum SessionFacet: String, CaseIterable, Identifiable {
     }
 }
 
-/// Top-bar notification center: a bell with the unread count that opens a popover
-/// listing every session with a pending turn-end notification. Clicking a row jumps
-/// to that session (which clears its unread). Hidden-from-sidebar Oracle sessions are
-/// excluded — the Oracle dock clears those itself.
+/// Quick access to the assistant inbox and unread session notifications.
 private struct NotificationsBell: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
     @State private var showing = false
 
     private var unread: [SessionMeta] { model.unreadSessionMetas }
-    private var atRiskNotices: [AppModel.WorkAtRiskNotice] { model.workAtRiskNotices }
-    private var hasAny: Bool { !unread.isEmpty || !atRiskNotices.isEmpty }
 
     var body: some View {
         Button { showing = true } label: {
-            Label("Notifications", systemImage: hasAny ? "bell.badge.fill" : "bell")
+            Label("Notifications", systemImage: unread.isEmpty ? "bell" : "bell.badge.fill")
         }
         .hintTarget { showing = true }
-        .help(hasAny
-              ? "\(unread.count) unread · \(atRiskNotices.count) work-at-risk"
-              : "Notifications — sessions that finished or need a reply")
-        .foregroundStyle(!unread.isEmpty ? Color.red : (atRiskNotices.isEmpty ? Color.primary : Color.orange))
+        .help(unread.isEmpty ? "Notifications and Assistant Inbox" : "\(unread.count) unread session notifications")
+        .foregroundStyle(unread.isEmpty ? Color.primary : Color.red)
         .clickCursor()
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
@@ -487,8 +481,8 @@ private struct NotificationsBell: View {
                     Text("Notifications")
                         .font(.system(size: 12, weight: .semibold))
                     Spacer(minLength: 12)
-                    if hasAny {
-                        Button("Clear all") {
+                    if !unread.isEmpty {
+                        Button("Mark sessions read") {
                             model.markAllRead()
                             showing = false
                         }
@@ -496,10 +490,22 @@ private struct NotificationsBell: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.accentColor)
                         .clickCursor()
-                        .help("Clear every unread dot, done check and at-risk notice")
+                        .help("Clear unread session notifications")
                     }
                 }
                 .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+                Button {
+                    showing = false
+                    oracle.assistant.surface = .inbox
+                    oracle.reveal()
+                } label: {
+                    Label("Assistant Inbox", systemImage: "tray")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .clickCursor()
+                .padding(.horizontal, 10).padding(.vertical, 8)
                 Divider()
                 // A day of background sessions can list more rows than the screen is
                 // tall; unscrolled, the popover grew past the screen and clipped this
@@ -518,7 +524,7 @@ private struct NotificationsBell: View {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             if unread.isEmpty {
-                Text("Nothing unread.")
+                Text("No unread session notifications.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10).padding(.bottom, 8)
@@ -546,49 +552,6 @@ private struct NotificationsBell: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .clickCursor()
-                }
-            }
-            // Work-at-risk: folders with uncommitted/unpushed work whose session
-            // went idle or exited (juancode-rxu). Clicking opens the Worktrees
-            // panel where the full list + actions live.
-            if !atRiskNotices.isEmpty {
-                Divider().padding(.vertical, 4)
-                Text("Work at risk")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 10).padding(.bottom, 4)
-                ForEach(atRiskNotices) { notice in
-                    HStack(spacing: 8) {
-                        Button {
-                            model.showingWorktrees = true
-                            model.loadWorktrees()
-                            showing = false
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 11)).foregroundStyle(.orange)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(notice.title.isEmpty ? "A session" : notice.title)
-                                        .font(.system(size: 12, weight: .medium)).lineLimit(1)
-                                    Text((notice.path as NSString).lastPathComponent)
-                                        .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 8)
-                            }
-                            .contentShape(Rectangle())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        .clickCursor()
-                        Button {
-                            model.dismissWorkAtRiskNotice(notice.id)
-                        } label: {
-                            Image(systemName: "xmark").font(.system(size: 9))
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Dismiss")
-                        .clickCursor()
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
                 }
             }
         }
@@ -654,6 +617,10 @@ private struct ToolsMenu: View {
                 toolButton("square.stack.3d.up", "Heavy Queue",
                            trailing: model.heavyQueue.isEmpty ? nil : "\(model.heavyQueue.total)") {
                     model.showingHeavyQueue = true
+                }
+                toolButton("folder", "Worktrees",
+                           trailing: model.workAtRiskList.isEmpty ? nil : "\(model.workAtRiskList.count) at risk") {
+                    model.showingWorktrees = true
                 }
                 toolButton("point.3.filled.connected.trianglepath.dotted", "Dispatch Chains") {
                     model.showingDispatchGraph = true

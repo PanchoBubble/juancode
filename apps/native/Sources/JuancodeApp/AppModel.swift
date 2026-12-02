@@ -840,7 +840,7 @@ final class AppModel {
 
     /// Clear the colours on every visible session at once — the bell's "Mark all read".
     func markAllRead() {
-        markRead(sessionIds: sessions.map(\.id) + Array(unreadSessions))
+        for id in Set(sessions.map(\.id)).union(unreadSessions) { clearUnread(id) }
     }
 
     /// Is this one of Oracle's own sessions (rooted in its control dir)?
@@ -5776,10 +5776,26 @@ final class AppModel {
         chainHandoffs.handoffs(in: slug).filter { $0.isQuestion && $0.isOpen }
     }
 
-    /// Every chain's unanswered questions, oldest first: the toolbar's needs-you count
-    /// (juancode-8oa5.14).
-    var allOpenQuestions: [ChainHandoff] {
-        chainHandoffs.handoffs.filter { $0.isQuestion && $0.isOpen }.sorted { $0.createdAt < $1.createdAt }
+    /// Start the toolbar count fresh once, keeping earlier questions in their chains.
+    private let questionBadgeStart: Int = {
+        let key = "chainQuestions.toolbarStart"
+        let defaults = UserDefaults.standard
+        if let start = defaults.object(forKey: key) as? Int { return start }
+        let start = nowMs()
+        defaults.set(start, forKey: key)
+        return start
+    }()
+
+    var toolbarQuestions: [ChainHandoff] {
+        let candidates = chainHandoffs.handoffs.filter {
+            $0.isQuestion && $0.isOpen && $0.createdAt >= questionBadgeStart
+        }
+        guard !candidates.isEmpty else { return [] }
+        let sessionIds = Set(sessions.map(\.id))
+        return candidates.filter { question in
+            guard let asker = question.source.sessionId else { return false }
+            return sessionIds.contains(asker) && chains[question.chainSlug]?.isActive == true
+        }.sorted { $0.createdAt < $1.createdAt }
     }
 
     /// Answer a question: the daemon closes it and queues the answer to the asker, once,
@@ -6407,7 +6423,7 @@ final class AppModel {
     }
 
     /// A raised "this session's work is about to be forgotten" notice, listed in
-    /// the notifications bell until dismissed. One per session at a time.
+    /// the sidebar's unread state until dismissed. One per session at a time.
     struct WorkAtRiskNotice: Identifiable, Equatable, Sendable {
         var id: String { sessionId }
         var sessionId: String
@@ -6416,10 +6432,6 @@ final class AppModel {
         var createdAt: Int
     }
     var workAtRiskNotices: [WorkAtRiskNotice] = []
-
-    func dismissWorkAtRiskNotice(_ id: String) {
-        workAtRiskNotices.removeAll { $0.id == id }
-    }
 
     /// Cadence of the *full* sweep — the one that enumerates worktrees to find
     /// orphaned ones (no session references them), which no filesystem event can
