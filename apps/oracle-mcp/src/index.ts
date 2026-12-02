@@ -70,7 +70,10 @@ import { registerGithubWebhook } from "./github-webhook.ts";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { registerAssistantRoutes } from "./assistant-routes.ts";
-import { registerMobileAssistantRoutes } from "./assistant-mobile.ts";
+import {
+  mobileAssistantCredentialBoundary,
+  registerMobileAssistantRoutes,
+} from "./assistant-mobile.ts";
 import { loadOrCreateToken, remoteAuth } from "./remote-auth.ts";
 import { transcribeBytes } from "./transcribe.ts";
 import { PhoneAlerts } from "./phone-alerts.ts";
@@ -744,6 +747,7 @@ function unobserveMessage(o: ObserveOutcome): string {
 }
 
 const app = express();
+app.use(mobileAssistantCredentialBoundary);
 // Registered before the global json parser: the route needs the raw bytes for
 // HMAC verification, and express.json() would consume application/json streams.
 registerGithubWebhook(app);

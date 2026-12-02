@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { registerAssistantRoutes } from "./assistant-routes.ts";
-import { registerMobileAssistantRoutes } from "./assistant-mobile.ts";
+import {
+  mobileAssistantCredentialBoundary,
+  registerMobileAssistantRoutes,
+} from "./assistant-mobile.ts";
 import { remoteAuth } from "./remote-auth.ts";
 
 const ownerToken = "synthetic-owner-token";
@@ -27,6 +30,7 @@ async function host(path = ":memory:") {
   });
   const service = new AssistantService(store, { generate });
   const app = express();
+  app.use(mobileAssistantCredentialBoundary);
   registerMobileAssistantRoutes(app, service, ownerToken);
   app.use(remoteAuth(ownerToken));
   registerAssistantRoutes(app, service, ownerToken);

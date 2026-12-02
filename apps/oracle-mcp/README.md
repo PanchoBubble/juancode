@@ -712,6 +712,12 @@ and `X-Juancode-Assistant: 1`, without Origin or forwarding headers:
 Only token hashes are saved. Each mobile request uses `Authorization: Bearer
 jca1.<deviceId>.<secret>` over the trusted paired HTTPS transport. Such credentials
 are rejected on other Oracle routes, including loopback and Access requests.
+The credential boundary runs before every route (including MCP and the webhook).
+Bearer scheme casing and whitespace share one parser for classification and
+authentication. Duplicate Authorization fields, comma-joined credentials, repeated
+or structured query tokens, and header-plus-query credentials are rejected before
+loopback/Access exceptions. Mobile authentication requires a single header bearer;
+query tokens never authorize mobile routes.
 Device IDs and action keys are 1–128 ASCII letters, digits, `_` or `-`.
 All responses use `Cache-Control: no-store`.
 

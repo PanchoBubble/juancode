@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import express, { type Express, type Request } from "express";
+import express, { type Express, type Request, type RequestHandler } from "express";
 import { z, ZodError } from "zod";
 import { assistantOwnerRequest } from "./assistant-routes.ts";
 import type { AssistantService } from "./assistant-service.ts";
 import type { AssistantItem } from "./assistant-types.ts";
+import { requestCredentials } from "./remote-auth.ts";
 
 const prefix = "/api/mobile-assistant";
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -17,6 +18,22 @@ const devicesSchema = z.object({
 const actionSchema = z.object({ version: z.literal(1), key: id, revision, action: verb }).strict();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const receiptSchema = z.object({ digest: revision, result: z.unknown() });
+
+/** Install before every route, including independently authenticated webhooks. */
+export const mobileAssistantCredentialBoundary: RequestHandler = (req, res, next) => {
+  const credentials = requestCredentials(req);
+  if (credentials.mobile && !req.path.startsWith(`${prefix}/`)) {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(403).json({ error: "Assistant device credential is scoped to mobile Assistant" });
+    return;
+  }
+  if (credentials.ambiguous) {
+    res.setHeader("Cache-Control", "no-store");
+    res.status(401).json({ error: "Ambiguous credentials" });
+    return;
+  }
+  next();
+};
 
 class Refused extends Error {
   constructor(readonly status: number) {
@@ -66,8 +83,7 @@ export function registerMobileAssistantRoutes(
       state,
     }));
   const deviceFor = (req: Request) => {
-    const authorization = req.headers.authorization ?? "";
-    const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+    const token = requestCredentials(req).bearer ?? "";
     const match = /^jca1\.([A-Za-z0-9_-]{1,128})\.([a-f0-9]{64})$/.exec(token);
     if (!match || "origin" in req.headers || Object.keys(req.query).some((k) => k !== "revision"))
       throw new Refused(401);
@@ -76,20 +92,6 @@ export function registerMobileAssistantRoutes(
     if (!device || !timingSafeEqual(given, Buffer.from(device.tokenHash))) throw new Refused(401);
     return device.tokenHash;
   };
-
-  // A scoped credential must never inherit loopback/Cloudflare exceptions on other APIs.
-  app.use((req, res, next) => {
-    if (
-      !req.path.startsWith(`${prefix}/`) &&
-      (req.headers.authorization?.startsWith("Bearer jca1.") ||
-        (typeof req.query.token === "string" && req.query.token.startsWith("jca1.")))
-    ) {
-      res.setHeader("Cache-Control", "no-store");
-      res.status(403).json({ error: "Assistant device credential is scoped to mobile Assistant" });
-      return;
-    }
-    next();
-  });
 
   const owner = express.Router();
   owner.use((req, res, next) => {

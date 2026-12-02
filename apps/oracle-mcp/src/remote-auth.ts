@@ -39,10 +39,31 @@ function isRemote(req: Request): boolean {
   return names.includes("x-forwarded-for") || names.includes("forwarded");
 }
 
-function presented(req: Request): string | undefined {
-  const auth = req.headers.authorization;
-  if (auth?.startsWith("Bearer ")) return auth.slice("Bearer ".length);
-  return typeof req.query.token === "string" ? req.query.token : undefined;
+/** Inspect the wire values: Node drops duplicate Authorization headers from req.headers. */
+export function requestCredentials(req: Request) {
+  const authorizations: string[] = [];
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i]!.toLowerCase() === "authorization")
+      authorizations.push(req.rawHeaders[i + 1]!);
+  }
+  // Read all query entries, independently of Express's parser and parameter limit.
+  const query = [...new URLSearchParams(req.originalUrl.split("?").slice(1).join("?"))].filter(
+    ([key]) => key === "token" || key.startsWith("token["),
+  );
+  const bearer = /^[ \t]*Bearer[ \t]+([^\s,]+)[ \t]*$/i.exec(authorizations[0] ?? "")?.[1];
+  const ambiguous =
+    authorizations.length + query.length > 1 ||
+    authorizations.some((value) => value.includes(",")) ||
+    query.some(([key]) => key !== "token");
+  return {
+    bearer: ambiguous ? undefined : bearer,
+    token: ambiguous ? undefined : (bearer ?? query[0]?.[1]),
+    ambiguous,
+    // Classify even malformed/alternate presentations conservatively; never fall back to Access.
+    mobile: [...authorizations, ...query.map(([, value]) => value)].some((value) =>
+      value.includes("jca1."),
+    ),
+  };
 }
 
 function matches(given: string | undefined, expected: string): boolean {
@@ -54,7 +75,8 @@ function matches(given: string | undefined, expected: string): boolean {
 
 export function remoteAuth(token: string) {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (isRemote(req) && !matches(presented(req), token)) {
+    const credentials = requestCredentials(req);
+    if (credentials.ambiguous || (isRemote(req) && !matches(credentials.token, token))) {
       res.status(401).json({ error: "remote clients need the pairing token" });
       return;
     }
