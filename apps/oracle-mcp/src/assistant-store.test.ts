@@ -1,0 +1,445 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { AssistantStore } from "./assistant-store.ts";
+import {
+  sourceKey,
+  type Memory,
+  type SourceRecord,
+  type AssistantItem,
+  type Coverage,
+} from "./assistant-types.ts";
+
+const now = "2026-12-02T08:00:00.000Z";
+const later = "2026-12-02T08:01:00.000Z";
+const source: SourceRecord = {
+  version: 1,
+  sourceKind: "gmail",
+  accountId: "owner",
+  externalId: "email-1",
+  revision: "r1",
+  threadId: "thread",
+  authorId: "owner",
+  occurredAt: now,
+  fetchedAt: now,
+  uri: "https://example.test/email-1",
+  text: "Prefers morning meetings",
+  ownerAuthored: true,
+};
+const ref = {
+  sourceKind: source.sourceKind,
+  accountId: source.accountId,
+  externalId: source.externalId,
+  revision: source.revision,
+};
+const memory: Memory = {
+  version: 1,
+  id: "memory",
+  assistantId: "assistant",
+  kind: "preference",
+  subject: "owner",
+  predicate: "meeting time",
+  value: "morning",
+  scope: "work",
+  confidence: 0.9,
+  sourceRefs: [ref],
+  observedAt: now,
+  state: "active",
+  ownerOverride: false,
+};
+const item: AssistantItem = {
+  version: 1,
+  id: "item",
+  assistantId: "assistant",
+  kind: "suggestion",
+  state: "proposed",
+  sourceRefs: [ref],
+  whyNow: "Plan meetings",
+  dueAt: null,
+};
+const coverage: Coverage = {
+  version: 1,
+  sourceKind: "gmail",
+  accountId: "owner",
+  scope: "inbox",
+  status: "fixture",
+  lastSuccessAt: now,
+  coveredFrom: now,
+  coveredTo: now,
+  reason: null,
+};
+const stores = new Set<AssistantStore>();
+const dirs: string[] = [];
+afterEach(() => {
+  for (const store of stores) store.close();
+  stores.clear();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function path() {
+  const dir = mkdtempSync(join(tmpdir(), "assistant-store-"));
+  dirs.push(dir);
+  return join(dir, "private", "assistant.sqlite");
+}
+function make(file = path()) {
+  const store = new AssistantStore(file);
+  stores.add(store);
+  store.ensureAssistant("assistant");
+  return store;
+}
+function close(store: AssistantStore) {
+  store.close();
+  stores.delete(store);
+}
+function seed(store: AssistantStore) {
+  store.putSource(source);
+  store.putMemory(memory);
+  store.putItem(item);
+}
+function checkpoint(store: AssistantStore) {
+  store.createConversation("assistant", "conversation");
+  store.appendMessage({
+    version: 1,
+    id: "message",
+    conversationId: "conversation",
+    role: "user",
+    text: "hello",
+    createdAt: now,
+  });
+  store.putCheckpoint({
+    version: 1,
+    conversationId: "conversation",
+    throughMessageId: "message",
+    summary: "summary",
+    updatedAt: now,
+  });
+}
+function schedule(store: AssistantStore) {
+  store.putSchedule({
+    version: 1,
+    id: "schedule",
+    assistantId: "assistant",
+    kind: "brief",
+    timezone: "Europe/London",
+    expression: "0 8 * * *",
+    enabled: true,
+  });
+  return store.putOccurrence({
+    version: 1,
+    id: "occurrence",
+    scheduleId: "schedule",
+    key: "2026-12-02",
+    dueAt: now,
+  });
+}
+
+describe("assistant SQLite contract", () => {
+  it("reopens stable identity and insertion-ordered messages without relying on CLI IDs", () => {
+    const file = path();
+    let store = make(file);
+    expect(store.ensureAssistant("assistant")).toBe("assistant");
+    store.createConversation("assistant", "conversation");
+    for (const [id, createdAt] of [
+      ["second-by-time", later],
+      ["first-by-time", now],
+    ]) {
+      store.appendMessage({
+        version: 1,
+        id: id!,
+        conversationId: "conversation",
+        role: "user",
+        text: id!,
+        createdAt: createdAt!,
+      });
+    }
+    const ownerId = store.ensureAssistant();
+    const messages = store.messages("conversation");
+    store.appendMessage(messages[0]!);
+    expect(() => store.appendMessage({ ...messages[0]!, text: "changed" })).toThrow(
+      "different content",
+    );
+    close(store);
+    store = make(file);
+    expect(store.messages("conversation")).toEqual(messages);
+    expect(store.ensureAssistant()).toBe(ownerId);
+    expect(store.conversations("assistant")).toEqual(["conversation"]);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(join(file, "..")).mode & 0o777).toBe(0o700);
+  });
+
+  it("migrates an existing version-zero identity table without removing rows", () => {
+    const file = path();
+    const initial = make(file);
+    close(initial);
+    const db = new DatabaseSync(file);
+    db.exec("PRAGMA user_version=0; INSERT INTO assistants VALUES ('old-assistant')");
+    db.close();
+    const store = make(file);
+    expect(store.createConversation("old-assistant", "old-conversation")).toBe("old-conversation");
+    close(store);
+    const inspect = new DatabaseSync(file);
+    try {
+      expect(inspect.prepare("PRAGMA user_version").get()!.user_version).toBe(1);
+    } finally {
+      inspect.close();
+    }
+  });
+
+  it("rejects a future schema without clearing data", () => {
+    const file = path();
+    const store = make(file);
+    close(store);
+    const db = new DatabaseSync(file);
+    db.exec("PRAGMA user_version=99");
+    db.close();
+    expect(() => new AssistantStore(file)).toThrow("Unsupported assistant schema");
+    const inspect = new DatabaseSync(file);
+    try {
+      expect(inspect.prepare("SELECT id FROM assistants").get()!.id).toBe("assistant");
+    } finally {
+      inspect.close();
+    }
+  });
+
+  it("deduplicates immutable revisions, distinguishes accounts and persists page cursors atomically", () => {
+    const store = make();
+    store.ingest({ sources: [source], coverage, cursor: "page2" });
+    expect(store.putSource({ ...source, text: "changed replay" }).text).toBe(source.text);
+    store.putSource({ ...source, accountId: "other", text: "other account" });
+    expect(store.getSource({ ...ref, accountId: "other" })!.text).toBe("other account");
+    expect(store.sourceCursor("gmail", "owner", "inbox")).toBe("page2");
+    expect(store.coverage()).toEqual([coverage]);
+    expect(() =>
+      store.ingest({
+        sources: [{ ...source, revision: "r2" }],
+        coverage: { ...coverage, version: 2 } as unknown as Coverage,
+        cursor: "page3",
+      }),
+    ).toThrow();
+    expect(store.getSource({ ...ref, revision: "r2" })).toBeUndefined();
+    expect(store.sourceCursor("gmail", "owner", "inbox")).toBe("page2");
+    expect(sourceKey({ ...ref, accountId: "a:b", externalId: "c" })).not.toBe(
+      sourceKey({ ...ref, accountId: "a", externalId: "b:c" }),
+    );
+  });
+
+  it("rejects dangling evidence and rolls back an entire extraction and checkpoint", () => {
+    const store = make();
+    store.putSource(source);
+    checkpoint(store);
+    expect(() =>
+      store.transaction(() => {
+        store.putMemory(memory);
+        store.putCheckpoint({ ...store.getCheckpoint("conversation")!, summary: "new summary" });
+        store.putItem({ ...item, sourceRefs: [{ ...ref, revision: "missing" }] });
+      }),
+    ).toThrow(/FOREIGN KEY/);
+    expect(store.getMemory(memory.id)).toBeUndefined();
+    expect(store.getItem(item.id)).toBeUndefined();
+    expect(store.getCheckpoint("conversation")!.summary).toBe("summary");
+    store.putMemory(memory);
+    expect(() =>
+      store.putMemory({
+        ...memory,
+        value: "broken",
+        sourceRefs: [{ ...ref, revision: "missing" }],
+      }),
+    ).toThrow();
+    expect(store.getMemory(memory.id)).toEqual(memory);
+  });
+
+  it("checks assistant and conversation ownership, preserves briefs on invalid updates", () => {
+    const store = make();
+    seed(store);
+    checkpoint(store);
+    const brief = {
+      version: 1 as const,
+      id: "brief",
+      assistantId: "assistant",
+      localDate: "2026-12-02",
+      timezone: "Europe/London",
+      generatedAt: now,
+      coverage: [coverage],
+      itemIds: [item.id],
+    };
+    store.putBrief(brief);
+    expect(() => store.putBrief({ ...brief, itemIds: [item.id, "missing"] })).toThrow();
+    expect(store.getBrief("brief")).toEqual(brief);
+    store.ensureAssistant("other");
+    store.createConversation("other", "other-conversation");
+    expect(() => store.putItem({ ...item, assistantId: "other" })).toThrow("another assistant");
+    expect(() =>
+      store.putCheckpoint({
+        ...store.getCheckpoint("conversation")!,
+        conversationId: "other-conversation",
+      }),
+    ).toThrow("another conversation");
+    expect(() =>
+      store.putSchedule({
+        version: 1,
+        id: "bad",
+        assistantId: "assistant",
+        kind: "brief",
+        expression: "0 8 * * *",
+        enabled: true,
+        timezone: "Not/AZone",
+      }),
+    ).toThrow();
+  });
+
+  it("keeps owner corrections across restart and invalidates derived context atomically", () => {
+    const file = path();
+    let store = make(file);
+    seed(store);
+    checkpoint(store);
+    expect(() =>
+      store.transaction(() => {
+        store.correctMemory(memory.id, "evening", later);
+        throw new Error("fail");
+      }),
+    ).toThrow("fail");
+    expect(store.getMemory(memory.id)).toEqual(memory);
+    expect(store.getCheckpoint("conversation")).toBeDefined();
+    store.putItem({
+      ...item,
+      id: "dispatched-item",
+      state: "dispatched",
+      dispatchId: "existing-dispatch",
+    });
+    store.correctMemory(memory.id, "afternoon", later);
+    close(store);
+    store = make(file);
+    expect(store.getMemory(memory.id)).toMatchObject({ value: "afternoon", ownerOverride: true });
+    expect(store.getCheckpoint("conversation")).toBeUndefined();
+    expect(store.getItem("dispatched-item")).toMatchObject({
+      state: "dispatched",
+      dispatchId: "existing-dispatch",
+    });
+    expect(store.getItem(item.id)).toMatchObject({ state: "dismissed", whyNow: "" });
+    expect(() => store.putMemory(memory)).toThrow("cannot be overwritten");
+  });
+
+  it("atomically forgets shared evidence, purges revisions and suppresses re-extraction", () => {
+    const file = path();
+    let store = make(file);
+    seed(store);
+    checkpoint(store);
+    store.putSource({ ...source, revision: "r2", text: "new revision" });
+    store.putMemory({
+      ...memory,
+      id: "shared",
+      predicate: "other fact",
+      sourceRefs: [{ ...ref, revision: "r2" }],
+    });
+    store.enqueueExtraction(ref);
+    expect(() =>
+      store.transaction(() => {
+        store.forgetMemory(memory.id);
+        throw new Error("fail");
+      }),
+    ).toThrow("fail");
+    expect(store.getSource(ref)!.text).toBe(source.text);
+    expect(store.memories("assistant")).toHaveLength(2);
+    store.forgetMemory(memory.id);
+    store.forgetMemory(memory.id);
+    close(store);
+    store = make(file);
+    expect(store.memories("assistant")).toEqual([]);
+    expect(store.getMemory(memory.id)).toMatchObject({
+      state: "forgotten",
+      value: "",
+      subject: "forgotten",
+    });
+    expect(store.getSource(ref)!.text).toBe("");
+    expect(store.getSource({ ...ref, revision: "r2" })!.text).toBe("");
+    expect(store.putSource({ ...source, revision: "r3" }).text).toBe("");
+    expect(() => store.putMemory({ ...memory, id: "resurrected" })).toThrow("forgotten");
+    expect(() => store.putItem({ ...item, id: "resurrected-item" })).toThrow("forgotten");
+    expect(() => store.enqueueExtraction({ ...ref, revision: "r3" })).toThrow("Forgotten");
+    expect(store.leaseJob("extraction", later, 1000)).toBeUndefined();
+  });
+
+  it("deduplicates occurrences and outbox, respects due time and fences expired workers across handles", () => {
+    const file = path();
+    const store = make(file);
+    const other = make(file);
+    const occurrence = schedule(store);
+    expect(store.putOccurrence({ ...occurrence, id: "duplicate" })).toEqual(occurrence);
+    expect(store.leaseJob("occurrence", "2026-12-02T07:59:00Z", 1000)).toBeUndefined();
+    const first = store.leaseJob("occurrence", now, 1000)!;
+    expect(first.targetId).toBe(occurrence.id);
+    expect(other.leaseJob("occurrence", now, 1000)).toBeUndefined();
+    const second = other.leaseJob("occurrence", later, 1000)!;
+    expect(second.id).toBe(first.id);
+    expect(second.token).not.toBe(first.token);
+    expect(() => store.completeJob(first.id, first.token, later, () => {})).toThrow("lease");
+    const entry = {
+      version: 1 as const,
+      id: "outbox",
+      occurrenceId: occurrence.id,
+      key: "reminder1",
+      text: "Reminder available",
+    };
+    expect(() =>
+      other.completeJob(second.id, second.token, later, () => {
+        other.putOutbox(entry);
+        throw new Error("fail");
+      }),
+    ).toThrow("fail");
+    expect(store.getOutbox(entry.id)).toBeUndefined();
+    other.completeJob(second.id, second.token, later, () => other.putOutbox(entry));
+    expect(store.putOutbox({ ...entry, id: "duplicate" })).toEqual(entry);
+    expect(() => store.putOutbox({ ...entry, text: "different" })).toThrow("different content");
+    expect(store.leaseJob("occurrence", later, 1000)).toBeUndefined();
+    const delivery = store.leaseJob("outbox", later, 1000)!;
+    store.completeJob(delivery.id, delivery.token, later, () => {});
+    expect(other.leaseJob("outbox", later, 1000)).toBeUndefined();
+    expect(() => store.leaseJob("outbox", now, -1)).toThrow("Invalid");
+  });
+
+  it("requires an exact persisted confirmation before recording a dispatch, with idempotent action keys", () => {
+    const store = make();
+    seed(store);
+    expect(() => store.recordDispatch("action", "dispatch")).toThrow("not confirmed");
+    const action = {
+      version: 1 as const,
+      id: "confirmation",
+      assistantId: "assistant",
+      itemId: item.id,
+      key: "action",
+      payload: { prompt: "Build the report", cwd: "/project" },
+      confirmedAt: now,
+    };
+    store.confirmAction(action);
+    expect(store.confirmAction({ ...action, id: "retry" })).toEqual(action);
+    expect(() => store.confirmAction({ ...action, payload: { prompt: "something else" } })).toThrow(
+      "different payload",
+    );
+    expect(() =>
+      store.confirmAction({ ...action, payload: { bad: undefined } } as unknown as typeof action),
+    ).toThrow();
+    store.recordDispatch("action", "dispatch");
+    store.recordDispatch("action", "dispatch");
+    expect(store.getAction("action")!.dispatchId).toBe("dispatch");
+    expect(store.getItem(item.id)).toMatchObject({ state: "dispatched", dispatchId: "dispatch" });
+    expect(() => store.recordDispatch("action", "another-dispatch")).toThrow("already dispatched");
+  });
+
+  it("rejects malformed input and async transactions without destroying existing rows", () => {
+    const store = make();
+    seed(store);
+    expect(() => store.putSource({ ...source, version: 2 } as unknown as SourceRecord)).toThrow();
+    expect(() => store.putMemory({ ...memory, confidence: NaN })).toThrow();
+    expect(() =>
+      store.transaction(() => {
+        store.putItem({ ...item, id: "rolled-back" });
+        return Promise.resolve();
+      }),
+    ).toThrow("synchronous");
+    expect(store.getItem("rolled-back")).toBeUndefined();
+    expect(store.getMemory(memory.id)).toEqual(memory);
+    close(store);
+    expect(() => store.putSource(source)).toThrow();
+  });
+});

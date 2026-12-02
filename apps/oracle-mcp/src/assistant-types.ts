@@ -1,0 +1,201 @@
+import { z } from "zod";
+
+export const assistantIdSchema = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0, "Empty identifier");
+const id = assistantIdSchema;
+export const assistantInstantSchema = z.string().datetime();
+const instant = assistantInstantSchema;
+const version = z.literal(1);
+export const sourceKindSchema = z.enum(["chat", "gmail", "slack", "call"]);
+export const sourceRefSchema = z
+  .object({
+    sourceKind: sourceKindSchema,
+    accountId: id,
+    externalId: id,
+    revision: id,
+  })
+  .strict();
+export const sourceRecordSchema = sourceRefSchema
+  .extend({
+    version,
+    threadId: id,
+    authorId: id,
+    occurredAt: instant,
+    fetchedAt: instant,
+    uri: z.string().url(),
+    text: z.string(),
+    ownerAuthored: z.boolean(),
+    deleted: z.boolean().optional(),
+  })
+  .strict();
+export const coverageSchema = z
+  .object({
+    version,
+    sourceKind: sourceKindSchema,
+    accountId: id,
+    scope: id,
+    status: z.enum([
+      "fixture",
+      "ok",
+      "partial",
+      "stale",
+      "unavailable",
+      "unauthorized",
+      "disabled",
+    ]),
+    lastSuccessAt: instant.nullable(),
+    coveredFrom: instant.nullable(),
+    coveredTo: instant.nullable(),
+    reason: z.string().nullable(),
+  })
+  .strict();
+export const memorySchema = z
+  .object({
+    version,
+    id,
+    assistantId: id,
+    kind: z.enum(["preference", "commitment", "fact"]),
+    subject: id,
+    predicate: id,
+    value: z.string(),
+    scope: id,
+    confidence: z.number().min(0).max(1),
+    sourceRefs: z.array(sourceRefSchema).min(1),
+    observedAt: instant,
+    state: z.enum(["active", "uncertain", "superseded", "forgotten"]),
+    ownerOverride: z.boolean(),
+  })
+  .strict();
+export const itemSchema = z
+  .object({
+    version,
+    id,
+    assistantId: id,
+    kind: z.enum(["suggestion", "reminder", "dispatch"]),
+    state: z.enum([
+      "proposed",
+      "accepted",
+      "dismissed",
+      "snoozed",
+      "dispatched",
+      "completed",
+      "failed",
+    ]),
+    sourceRefs: z.array(sourceRefSchema),
+    whyNow: z.string(),
+    dueAt: instant.nullable(),
+    dispatchId: id.optional(),
+  })
+  .strict();
+export const timezoneSchema = z.string().refine((zone) => {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}, "Invalid IANA timezone");
+export const briefSchema = z
+  .object({
+    version,
+    id,
+    assistantId: id,
+    localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    timezone: timezoneSchema,
+    generatedAt: instant,
+    coverage: z.array(coverageSchema),
+    itemIds: z.array(id),
+  })
+  .strict();
+export const messageSchema = z
+  .object({
+    version,
+    id,
+    conversationId: id,
+    role: z.enum(["user", "assistant"]),
+    text: z.string(),
+    createdAt: instant,
+  })
+  .strict();
+export const checkpointSchema = z
+  .object({
+    version,
+    conversationId: id,
+    throughMessageId: id,
+    summary: z.string(),
+    updatedAt: instant,
+  })
+  .strict();
+export const scheduleSchema = z
+  .object({
+    version,
+    id,
+    assistantId: id,
+    kind: z.enum(["brief", "reminder"]),
+    timezone: timezoneSchema,
+    expression: id,
+    enabled: z.boolean(),
+  })
+  .strict();
+export const occurrenceSchema = z
+  .object({
+    version,
+    id,
+    scheduleId: id,
+    key: id,
+    dueAt: instant,
+  })
+  .strict();
+export const outboxSchema = z
+  .object({
+    version,
+    id,
+    occurrenceId: id,
+    key: id,
+    text: z.string(),
+  })
+  .strict();
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+const jsonValue: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number().finite(),
+    z.boolean(),
+    z.null(),
+    z.array(jsonValue),
+    z.record(jsonValue),
+  ]),
+);
+export const actionConfirmationSchema = z
+  .object({
+    version,
+    id,
+    assistantId: id,
+    itemId: id,
+    key: id,
+    payload: z.record(jsonValue),
+    confirmedAt: instant,
+    dispatchId: id.optional(),
+  })
+  .strict();
+export type SourceRef = z.infer<typeof sourceRefSchema>;
+export type SourceRecord = z.infer<typeof sourceRecordSchema>;
+export type Coverage = z.infer<typeof coverageSchema>;
+export type Memory = z.infer<typeof memorySchema>;
+export type AssistantItem = z.infer<typeof itemSchema>;
+export type Brief = z.infer<typeof briefSchema>;
+export type AssistantMessage = z.infer<typeof messageSchema>;
+export type Checkpoint = z.infer<typeof checkpointSchema>;
+export type AssistantSchedule = z.infer<typeof scheduleSchema>;
+export type Occurrence = z.infer<typeof occurrenceSchema>;
+export type OutboxEntry = z.infer<typeof outboxSchema>;
+export type ActionConfirmation = z.infer<typeof actionConfirmationSchema>;
+
+/** Content-free, unambiguous revision identity; never a CLI session ID. */
+export function sourceKey(ref: SourceRef): string {
+  const { sourceKind, accountId, externalId, revision } = ref;
+  const r = sourceRefSchema.parse({ sourceKind, accountId, externalId, revision });
+  return JSON.stringify([r.sourceKind, r.accountId, r.externalId, r.revision]);
+}

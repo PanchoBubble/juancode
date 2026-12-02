@@ -1,0 +1,662 @@
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import type { z } from "zod";
+import { oracleDir } from "./oracle.ts";
+import {
+  actionConfirmationSchema,
+  assistantIdSchema,
+  assistantInstantSchema,
+  briefSchema,
+  checkpointSchema,
+  coverageSchema,
+  itemSchema,
+  memorySchema,
+  messageSchema,
+  occurrenceSchema,
+  outboxSchema,
+  scheduleSchema,
+  sourceKey,
+  sourceRecordSchema,
+  type ActionConfirmation,
+  type AssistantItem,
+  type AssistantMessage,
+  type AssistantSchedule,
+  type Brief,
+  type Checkpoint,
+  type Coverage,
+  type Memory,
+  type Occurrence,
+  type OutboxEntry,
+  type SourceRecord,
+  type SourceRef,
+} from "./assistant-types.ts";
+
+export interface AssistantJob {
+  id: string;
+  kind: "extraction" | "occurrence" | "outbox";
+  targetId: string;
+  token: string;
+  leaseUntil: string;
+}
+
+/** Durable assistant data only. Dispatch IDs reference Oracle's existing session lifecycle. */
+export class AssistantStore {
+  private db: DatabaseSync;
+  private depth = 0;
+
+  constructor(path = join(oracleDir(), "assistant.sqlite")) {
+    if (path !== ":memory:") {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      // Secure the file before SQLite can create a journal containing source text.
+      closeSync(openSync(path, "a", 0o600));
+      chmodSync(path, 0o600);
+    }
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;");
+      const current = Number(this.db.prepare("PRAGMA user_version").get()!.user_version);
+      if (current > 1) throw new Error(`Unsupported assistant schema version ${current}`);
+      if (current === 0)
+        this.transaction(() => {
+          this.db.exec(`
+          CREATE TABLE IF NOT EXISTS assistants (id TEXT PRIMARY KEY);
+          CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id)
+          );
+          CREATE TABLE IF NOT EXISTS messages (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS coverage (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS memories (
+            id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS memory_evidence (
+            memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL REFERENCES sources(id), PRIMARY KEY(memory_id, source_id)
+          );
+          CREATE TABLE IF NOT EXISTS overrides (
+            memory_id TEXT PRIMARY KEY REFERENCES memories(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS forgotten_keys (id TEXT PRIMARY KEY);
+          CREATE TABLE IF NOT EXISTS tombstones (source_id TEXT PRIMARY KEY REFERENCES sources(id));
+          CREATE TABLE IF NOT EXISTS items (
+            id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS item_evidence (
+            item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            source_id TEXT NOT NULL REFERENCES sources(id), PRIMARY KEY(item_id, source_id)
+          );
+          CREATE TABLE IF NOT EXISTS briefs (
+            id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS brief_items (
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES items(id), position INTEGER NOT NULL,
+            PRIMARY KEY(brief_id, position), UNIQUE(brief_id, item_id)
+          );
+          CREATE TABLE IF NOT EXISTS checkpoints (
+            id TEXT PRIMARY KEY REFERENCES conversations(id),
+            message_id TEXT NOT NULL REFERENCES messages(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS source_checkpoints (id TEXT PRIMARY KEY, cursor TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS schedules (
+            id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id), body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS occurrences (
+            id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id),
+            occurrence_key TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(schedule_id, occurrence_key)
+          );
+          CREATE TABLE IF NOT EXISTS outbox (
+            id TEXT PRIMARY KEY, occurrence_id TEXT NOT NULL REFERENCES occurrences(id),
+            delivery_key TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS confirmations (
+            id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id),
+            item_id TEXT NOT NULL REFERENCES items(id), action_key TEXT NOT NULL UNIQUE, body TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, target_id TEXT NOT NULL,
+            done INTEGER NOT NULL DEFAULT 0, token TEXT, lease_until TEXT, available_at TEXT NOT NULL,
+            UNIQUE(kind, target_id)
+          );
+          PRAGMA user_version=1;
+        `);
+        });
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  /** Synchronous callbacks only: no network/model work while holding the write lock. */
+  transaction<T>(fn: () => T): T {
+    const level = this.depth++;
+    try {
+      this.db.exec(level === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT assistant_${level}`);
+      try {
+        const result = fn();
+        if (result && typeof (result as { then?: unknown }).then === "function")
+          throw new Error("Assistant transactions must be synchronous");
+        this.db.exec(level === 0 ? "COMMIT" : `RELEASE assistant_${level}`);
+        return result;
+      } catch (error) {
+        this.db.exec(
+          level === 0 ? "ROLLBACK" : `ROLLBACK TO assistant_${level}; RELEASE assistant_${level}`,
+        );
+        throw error;
+      }
+    } finally {
+      this.depth--;
+    }
+  }
+
+  private read<T>(sql: string, schema: z.ZodType<T>, ...args: string[]): T | undefined {
+    const row = this.db.prepare(sql).get(...args);
+    return row ? schema.parse(JSON.parse(String(row.body))) : undefined;
+  }
+  private list<T>(sql: string, schema: z.ZodType<T>, ...args: string[]): T[] {
+    return this.db
+      .prepare(sql)
+      .all(...args)
+      .map((r) => schema.parse(JSON.parse(String(r.body))));
+  }
+  private requireAssistant(id: string): void {
+    if (!this.db.prepare("SELECT id FROM assistants WHERE id=?").get(id))
+      throw new Error("Unknown assistant");
+  }
+  ensureAssistant(id: string = "owner"): string {
+    assistantIdSchema.parse(id);
+    this.db.prepare("INSERT INTO assistants(id) VALUES (?) ON CONFLICT DO NOTHING").run(id);
+    return id;
+  }
+  createConversation(assistantId: string, id: string = randomUUID()): string {
+    assistantIdSchema.parse(id);
+    assistantIdSchema.parse(assistantId);
+    this.db.prepare("INSERT INTO conversations(id,assistant_id) VALUES (?,?)").run(id, assistantId);
+    return id;
+  }
+  conversations(assistantId: string): string[] {
+    return this.db
+      .prepare("SELECT id FROM conversations WHERE assistant_id=? ORDER BY rowid")
+      .all(assistantId)
+      .map((row) => String(row.id));
+  }
+  appendMessage(input: AssistantMessage): AssistantMessage {
+    const message = messageSchema.parse(input);
+    const old = this.read("SELECT body FROM messages WHERE id=?", messageSchema, message.id);
+    if (old) {
+      if (!isDeepStrictEqual(old, message))
+        throw new Error("Message ID already has different content");
+      return old;
+    }
+    this.db
+      .prepare("INSERT INTO messages(id,conversation_id,body) VALUES (?,?,?)")
+      .run(message.id, message.conversationId, JSON.stringify(message));
+    return message;
+  }
+  messages(conversationId: string): AssistantMessage[] {
+    return this.list(
+      "SELECT body FROM messages WHERE conversation_id=? ORDER BY seq",
+      messageSchema,
+      conversationId,
+    );
+  }
+  putSource(input: SourceRecord): SourceRecord {
+    const source = sourceRecordSchema.parse(input);
+    return this.transaction(() => {
+      const key = sourceKey(source);
+      if (this.isSuppressed(source)) source.text = "";
+      this.db
+        .prepare("INSERT INTO sources(id,body) VALUES (?,?) ON CONFLICT DO NOTHING")
+        .run(key, JSON.stringify(source));
+      return this.getSource(source)!;
+    });
+  }
+  getSource(ref: SourceRef): SourceRecord | undefined {
+    return this.read("SELECT body FROM sources WHERE id=?", sourceRecordSchema, sourceKey(ref));
+  }
+  putCoverage(input: Coverage): void {
+    const value = coverageSchema.parse(input);
+    this.db
+      .prepare(
+        "INSERT INTO coverage(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+      )
+      .run(JSON.stringify([value.sourceKind, value.accountId, value.scope]), JSON.stringify(value));
+  }
+  coverage(): Coverage[] {
+    return this.list("SELECT body FROM coverage ORDER BY id", coverageSchema);
+  }
+  /** Persist a fetched page and its cursor together; a failed page is retried in full. */
+  ingest(input: { sources: SourceRecord[]; coverage: Coverage; cursor: string }): void {
+    if (typeof input.cursor !== "string") throw new Error("Invalid cursor");
+    this.transaction(() => {
+      for (const source of input.sources) this.putSource(source);
+      this.putCoverage(input.coverage);
+      const c = coverageSchema.parse(input.coverage);
+      this.db
+        .prepare(
+          "INSERT INTO source_checkpoints(id,cursor) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor",
+        )
+        .run(JSON.stringify([c.sourceKind, c.accountId, c.scope]), input.cursor);
+    });
+  }
+  sourceCursor(
+    sourceKind: Coverage["sourceKind"],
+    accountId: string,
+    scope: string,
+  ): string | undefined {
+    const row = this.db
+      .prepare("SELECT cursor FROM source_checkpoints WHERE id=?")
+      .get(JSON.stringify([sourceKind, accountId, scope]));
+    return row ? String(row.cursor) : undefined;
+  }
+  private evidence(
+    table: "memory_evidence" | "item_evidence",
+    id: string,
+    refs: SourceRef[],
+  ): void {
+    const column = table === "memory_evidence" ? "memory_id" : "item_id";
+    this.db.prepare(`DELETE FROM ${table} WHERE ${column}=?`).run(id);
+    for (const ref of refs) {
+      const key = sourceKey(ref);
+      if (this.isSuppressed(ref))
+        throw new Error("Source was forgotten; cannot reuse it as evidence");
+      this.db
+        .prepare(`INSERT INTO ${table}(${column},source_id) VALUES (?,?) ON CONFLICT DO NOTHING`)
+        .run(id, key);
+    }
+  }
+  putMemory(input: Memory): void {
+    const memory = memorySchema.parse(input);
+    if (memory.ownerOverride || memory.state === "forgotten")
+      throw new Error("Use correctMemory/forgetMemory for owner changes");
+    this.transaction(() => {
+      if (this.db.prepare("SELECT id FROM forgotten_keys WHERE id=?").get(this.memoryKey(memory)))
+        throw new Error("Memory was forgotten");
+      const old = this.getMemory(memory.id);
+      if (old?.ownerOverride || old?.state === "forgotten")
+        throw new Error("Owner memory changes cannot be overwritten");
+      if (old && old.assistantId !== memory.assistantId)
+        throw new Error("Memory belongs to another assistant");
+      this.db
+        .prepare(
+          "INSERT INTO memories(id,assistant_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        )
+        .run(memory.id, memory.assistantId, JSON.stringify(memory));
+      this.evidence("memory_evidence", memory.id, memory.sourceRefs);
+    });
+  }
+  getMemory(id: string): Memory | undefined {
+    return this.read("SELECT body FROM memories WHERE id=?", memorySchema, id);
+  }
+  memories(assistantId: string): Memory[] {
+    return this.list(
+      "SELECT body FROM memories WHERE assistant_id=? ORDER BY rowid",
+      memorySchema,
+      assistantId,
+    ).filter((m) => m.state === "active" || m.state === "uncertain");
+  }
+  correctMemory(id: string, value: string, observedAt: string): Memory {
+    return this.transaction(() => {
+      const old = this.getMemory(id);
+      if (!old || old.state === "forgotten") throw new Error("Unknown or forgotten memory");
+      const corrected = memorySchema.parse({
+        ...old,
+        value,
+        observedAt,
+        state: "active",
+        ownerOverride: true,
+      });
+      this.db.prepare("UPDATE memories SET body=? WHERE id=?").run(JSON.stringify(corrected), id);
+      this.db
+        .prepare(
+          "INSERT INTO overrides(memory_id,body) VALUES (?,?) ON CONFLICT(memory_id) DO UPDATE SET body=excluded.body",
+        )
+        .run(id, JSON.stringify({ version: 1, value, observedAt }));
+      this.invalidateDerived(old.assistantId);
+      return corrected;
+    });
+  }
+  private invalidateDerived(assistantId: string): void {
+    // A summary/plan may paraphrase evidence without a direct citation; rebuild it after owner edits.
+    this.db
+      .prepare(
+        "DELETE FROM checkpoints WHERE id IN (SELECT id FROM conversations WHERE assistant_id=?)",
+      )
+      .run(assistantId);
+    this.db.prepare("DELETE FROM briefs WHERE assistant_id=?").run(assistantId);
+    this.db
+      .prepare(
+        `UPDATE items SET body=json_set(body,'$.whyNow','','$.state',
+          CASE WHEN json_extract(body,'$.state') IN ('proposed','accepted','snoozed')
+          AND json_extract(body,'$.dispatchId') IS NULL THEN 'dismissed'
+          ELSE json_extract(body,'$.state') END) WHERE assistant_id=?`,
+      )
+      .run(assistantId);
+  }
+  private memoryKey(memory: Memory): string {
+    return createHash("sha256")
+      .update(JSON.stringify([memory.assistantId, memory.scope, memory.subject, memory.predicate]))
+      .digest("hex");
+  }
+  private sourceSuppressionKey(ref: SourceRef): string {
+    return createHash("sha256")
+      .update(JSON.stringify([ref.sourceKind, ref.accountId, ref.externalId]))
+      .digest("hex");
+  }
+  private isSuppressed(ref: SourceRef): boolean {
+    return !!this.db
+      .prepare("SELECT id FROM forgotten_keys WHERE id=?")
+      .get(this.sourceSuppressionKey(ref));
+  }
+  forgetMemory(id: string): void {
+    this.transaction(() => {
+      const old = this.getMemory(id);
+      if (!old) throw new Error("Unknown memory");
+      if (old.state === "forgotten") return;
+      const pending = [...old.sourceRefs];
+      const seen = new Set<string>();
+      while (pending.length) {
+        const ref = pending.pop()!;
+        const suppressionKey = this.sourceSuppressionKey(ref);
+        if (seen.has(suppressionKey)) continue;
+        seen.add(suppressionKey);
+        const revisions = this.db
+          .prepare(
+            `SELECT id FROM sources WHERE
+          json_extract(body,'$.sourceKind')=? AND json_extract(body,'$.accountId')=?
+          AND json_extract(body,'$.externalId')=?`,
+          )
+          .all(ref.sourceKind, ref.accountId, ref.externalId);
+        this.db
+          .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+          .run(suppressionKey);
+        for (const revision of revisions) {
+          const key = String(revision.id);
+          this.db
+            .prepare(
+              "UPDATE jobs SET done=1,token=NULL,lease_until=NULL WHERE kind='extraction' AND target_id=?",
+            )
+            .run(key);
+          this.db
+            .prepare("INSERT INTO tombstones(source_id) VALUES (?) ON CONFLICT DO NOTHING")
+            .run(key);
+          this.db.prepare("UPDATE sources SET body=json_set(body,'$.text','') WHERE id=?").run(key);
+          // Shared evidence can otherwise resurrect the same forgotten text through another memory.
+          const related = this.db
+            .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
+            .all(key);
+          for (const row of related) {
+            const memory = this.getMemory(String(row.memory_id))!;
+            if (memory.state === "forgotten") continue;
+            pending.push(...memory.sourceRefs);
+            this.db
+              .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+              .run(this.memoryKey(memory));
+            this.db.prepare("UPDATE memories SET body=? WHERE id=?").run(
+              JSON.stringify({
+                ...memory,
+                subject: "forgotten",
+                predicate: "forgotten",
+                value: "",
+                state: "forgotten",
+                ownerOverride: true,
+              }),
+              memory.id,
+            );
+            this.db.prepare("DELETE FROM overrides WHERE memory_id=?").run(memory.id);
+            this.invalidateDerived(memory.assistantId);
+          }
+        }
+      }
+      this.db
+        .prepare(
+          "DELETE FROM memory_evidence WHERE memory_id IN (SELECT id FROM memories WHERE json_extract(body,'$.state')='forgotten')",
+        )
+        .run();
+      this.invalidateDerived(old.assistantId);
+    });
+  }
+  putItem(input: AssistantItem): void {
+    const item = itemSchema.parse(input);
+    this.transaction(() => {
+      const old = this.getItem(item.id);
+      if (old && old.assistantId !== item.assistantId)
+        throw new Error("Item belongs to another assistant");
+      this.db
+        .prepare(
+          "INSERT INTO items(id,assistant_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        )
+        .run(item.id, item.assistantId, JSON.stringify(item));
+      this.evidence("item_evidence", item.id, item.sourceRefs);
+    });
+  }
+  getItem(id: string): AssistantItem | undefined {
+    return this.read("SELECT body FROM items WHERE id=?", itemSchema, id);
+  }
+  items(assistantId: string): AssistantItem[] {
+    return this.list(
+      "SELECT body FROM items WHERE assistant_id=? ORDER BY rowid",
+      itemSchema,
+      assistantId,
+    );
+  }
+  putBrief(input: Brief): void {
+    const brief = briefSchema.parse(input);
+    this.transaction(() => {
+      const old = this.getBrief(brief.id);
+      if (old && old.assistantId !== brief.assistantId)
+        throw new Error("Brief belongs to another assistant");
+      this.db
+        .prepare(
+          "INSERT INTO briefs(id,assistant_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        )
+        .run(brief.id, brief.assistantId, JSON.stringify(brief));
+      this.db.prepare("DELETE FROM brief_items WHERE brief_id=?").run(brief.id);
+      brief.itemIds.forEach((id, position) => {
+        if (this.getItem(id)?.assistantId !== brief.assistantId)
+          throw new Error("Unknown item or wrong assistant");
+        this.db
+          .prepare("INSERT INTO brief_items(brief_id,item_id,position) VALUES (?,?,?)")
+          .run(brief.id, id, position);
+      });
+    });
+  }
+  getBrief(id: string): Brief | undefined {
+    return this.read("SELECT body FROM briefs WHERE id=?", briefSchema, id);
+  }
+  putCheckpoint(input: Checkpoint): void {
+    const checkpoint = checkpointSchema.parse(input);
+    const message = this.read(
+      "SELECT body FROM messages WHERE id=?",
+      messageSchema,
+      checkpoint.throughMessageId,
+    );
+    if (message?.conversationId !== checkpoint.conversationId)
+      throw new Error("Checkpoint message belongs to another conversation");
+    this.db
+      .prepare(
+        "INSERT INTO checkpoints(id,message_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET message_id=excluded.message_id,body=excluded.body",
+      )
+      .run(checkpoint.conversationId, checkpoint.throughMessageId, JSON.stringify(checkpoint));
+  }
+  getCheckpoint(conversationId: string): Checkpoint | undefined {
+    return this.read("SELECT body FROM checkpoints WHERE id=?", checkpointSchema, conversationId);
+  }
+  putSchedule(input: AssistantSchedule): void {
+    const schedule = scheduleSchema.parse(input);
+    const old = this.read("SELECT body FROM schedules WHERE id=?", scheduleSchema, schedule.id);
+    if (old && old.assistantId !== schedule.assistantId)
+      throw new Error("Schedule belongs to another assistant");
+    this.db
+      .prepare(
+        "INSERT INTO schedules(id,assistant_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+      )
+      .run(schedule.id, schedule.assistantId, JSON.stringify(schedule));
+  }
+  schedules(assistantId: string): AssistantSchedule[] {
+    return this.list(
+      "SELECT body FROM schedules WHERE assistant_id=? ORDER BY rowid",
+      scheduleSchema,
+      assistantId,
+    );
+  }
+  private enqueue(
+    kind: AssistantJob["kind"],
+    targetId: string,
+    availableAt = "1970-01-01T00:00:00.000Z",
+  ): void {
+    this.db
+      .prepare(
+        "INSERT INTO jobs(id,kind,target_id,available_at) VALUES (?,?,?,?) ON CONFLICT(kind,target_id) DO NOTHING",
+      )
+      .run(randomUUID(), kind, targetId, availableAt);
+  }
+  enqueueExtraction(ref: SourceRef): void {
+    this.transaction(() => {
+      if (!this.getSource(ref)) throw new Error("Unknown source");
+      if (this.isSuppressed(ref)) throw new Error("Forgotten source");
+      this.enqueue("extraction", sourceKey(ref));
+    });
+  }
+  putOccurrence(input: Occurrence): Occurrence {
+    const occurrence = occurrenceSchema.parse(input);
+    return this.transaction(() => {
+      const old = this.read(
+        "SELECT body FROM occurrences WHERE schedule_id=? AND occurrence_key=?",
+        occurrenceSchema,
+        occurrence.scheduleId,
+        occurrence.key,
+      );
+      if (old) return old;
+      this.db
+        .prepare("INSERT INTO occurrences(id,schedule_id,occurrence_key,body) VALUES (?,?,?,?)")
+        .run(occurrence.id, occurrence.scheduleId, occurrence.key, JSON.stringify(occurrence));
+      this.enqueue("occurrence", occurrence.id, occurrence.dueAt);
+      return occurrence;
+    });
+  }
+  putOutbox(input: OutboxEntry): OutboxEntry {
+    const entry = outboxSchema.parse(input);
+    return this.transaction(() => {
+      const old = this.read(
+        "SELECT body FROM outbox WHERE delivery_key=?",
+        outboxSchema,
+        entry.key,
+      );
+      if (old) {
+        if (old.occurrenceId !== entry.occurrenceId || old.text !== entry.text)
+          throw new Error("Outbox key has different content");
+        return old;
+      }
+      this.db
+        .prepare("INSERT INTO outbox(id,occurrence_id,delivery_key,body) VALUES (?,?,?,?)")
+        .run(entry.id, entry.occurrenceId, entry.key, JSON.stringify(entry));
+      this.enqueue("outbox", entry.id);
+      return entry;
+    });
+  }
+  getOccurrence(id: string): Occurrence | undefined {
+    return this.read("SELECT body FROM occurrences WHERE id=?", occurrenceSchema, id);
+  }
+  getOutbox(id: string): OutboxEntry | undefined {
+    return this.read("SELECT body FROM outbox WHERE id=?", outboxSchema, id);
+  }
+  /** Token fencing prevents an expired worker committing after another worker reclaimed the job. */
+  leaseJob(kind: AssistantJob["kind"], now: string, leaseMs: number): AssistantJob | undefined {
+    assistantInstantSchema.parse(now);
+    if (
+      !["extraction", "occurrence", "outbox"].includes(kind) ||
+      !Number.isSafeInteger(leaseMs) ||
+      leaseMs <= 0
+    )
+      throw new Error("Invalid job lease");
+    const leaseUntil = new Date(Date.parse(now) + leaseMs).toISOString();
+    return this.transaction(() => {
+      const row = this.db
+        .prepare(
+          "SELECT * FROM jobs WHERE kind=? AND done=0 AND julianday(available_at)<=julianday(?) AND (token IS NULL OR julianday(lease_until)<=julianday(?)) ORDER BY rowid LIMIT 1",
+        )
+        .get(kind, now, now);
+      if (!row) return undefined;
+      const token = randomUUID();
+      this.db
+        .prepare("UPDATE jobs SET token=?,lease_until=? WHERE id=?")
+        .run(token, leaseUntil, String(row.id));
+      return { id: String(row.id), kind, targetId: String(row.target_id), token, leaseUntil };
+    });
+  }
+  completeJob<T>(id: string, token: string, now: string, write: () => T): T {
+    assistantInstantSchema.parse(now);
+    return this.transaction(() => {
+      const row = this.db
+        .prepare(
+          "SELECT id FROM jobs WHERE id=? AND token=? AND done=0 AND julianday(lease_until)>julianday(?)",
+        )
+        .get(id, token, now);
+      if (!row) throw new Error("Job lease expired or no longer owned");
+      const result = write();
+      if (result && typeof (result as { then?: unknown }).then === "function")
+        throw new Error("Job completion must be synchronous");
+      this.db.prepare("UPDATE jobs SET done=1,token=NULL,lease_until=NULL WHERE id=?").run(id);
+      return result;
+    });
+  }
+  confirmAction(input: ActionConfirmation): ActionConfirmation {
+    const action = actionConfirmationSchema.parse(input);
+    if (action.dispatchId) throw new Error("Record dispatch only after confirmed execution");
+    return this.transaction(() => {
+      this.requireAssistant(action.assistantId);
+      if (this.getItem(action.itemId)?.assistantId !== action.assistantId)
+        throw new Error("Unknown item or wrong assistant");
+      const old = this.getAction(action.key);
+      if (old) {
+        if (
+          old.assistantId !== action.assistantId ||
+          old.itemId !== action.itemId ||
+          !isDeepStrictEqual(old.payload, action.payload)
+        )
+          throw new Error("Action key already confirms a different payload");
+        return old;
+      }
+      this.db
+        .prepare(
+          "INSERT INTO confirmations(id,assistant_id,item_id,action_key,body) VALUES (?,?,?,?,?)",
+        )
+        .run(action.id, action.assistantId, action.itemId, action.key, JSON.stringify(action));
+      return action;
+    });
+  }
+  getAction(key: string): ActionConfirmation | undefined {
+    return this.read(
+      "SELECT body FROM confirmations WHERE action_key=?",
+      actionConfirmationSchema,
+      key,
+    );
+  }
+  recordDispatch(key: string, dispatchId: string): void {
+    assistantIdSchema.parse(dispatchId);
+    this.transaction(() => {
+      const action = this.getAction(key);
+      if (!action) throw new Error("Action is not confirmed");
+      if (action.dispatchId && action.dispatchId !== dispatchId)
+        throw new Error("Action already dispatched");
+      const item = this.getItem(action.itemId)!;
+      if (item.dispatchId && item.dispatchId !== dispatchId)
+        throw new Error("Item already dispatched");
+      this.db
+        .prepare("UPDATE confirmations SET body=? WHERE action_key=?")
+        .run(JSON.stringify({ ...action, dispatchId }), key);
+      this.putItem({ ...item, state: "dispatched", dispatchId });
+    });
+  }
+}
