@@ -565,9 +565,7 @@ struct GitHubQueueBadge: View {
         }
     }
 
-    /// One PR in the queue, under its repo's header: number, stack link, open
-    /// threads and age (or, on hover, the actions) on one line, the title (full
-    /// text on hover) under it, and the checks dot and tracked eye in a lead column.
+    /// One PR in the queue, with its facts and actions above the title.
     private struct QueueRow: View {
         @Environment(AppModel.self) private var model
         let row: ViewerPr
@@ -579,7 +577,6 @@ struct GitHubQueueBadge: View {
         /// Agent spawn in the background and leave it open.
         let dismiss: () -> Void
         let onOpen: () -> Void
-        /// Whether the pointer is over the row — the actions take the age's place.
         @State private var hovering = false
         @State private var showingStack = false
         @State private var eyeHovering = false
@@ -593,6 +590,7 @@ struct GitHubQueueBadge: View {
         private var tracked: TrackedPr? {
             cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) }
         }
+        private var isFocused: Bool { model.panelNavigation.isFocused(.prs, row: row.id) }
 
         var body: some View {
             Button(action: onOpen) { rowContent }
@@ -620,68 +618,97 @@ struct GitHubQueueBadge: View {
         private var rowLayout: some View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    // Verbatim: an interpolated Int is localized, so #35875 read "#35,875".
-                    Text(verbatim: "#\(pr.number)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .help(helpText)
-                    if let base = pr.baseBranch, !base.isEmpty {
-                        Image(systemName: base == "main" || base == "master"
-                              ? "house.fill" : "arrow.triangle.branch")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .help("Targets \(base)")
-                            .accessibilityLabel("Targets branch \(base)")
+                    ViewThatFits(in: .horizontal) {
+                        facts
+                        HStack(spacing: 6) {
+                            prNumber
+                            Spacer(minLength: 4)
+                            if let counts = pr.diffCounts { DiffStatLabel(counts: counts) }
+                        }
+                        prNumber.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    // Always shown, not a hover action: being one of a stack is a
-                    // fact about the PR, like its number.
-                    if let stack {
-                        PrStackBadge(stack: stack, number: pr.number, showing: $showingStack)
-                    }
-                    if let t = tracked { trackEye(t) }
-                    if let t = tracked, let chain = model.chain(of: .trackedPr, ref: t.id) {
-                        ChainBadge(chain: chain, member: ChainMemberRef(kind: .trackedPr, ref: t.id),
-                                   compact: true, willOpen: dismiss)
-                    }
-                    if pr.unresolvedComments > 0 {
-                        Image(systemName: "bubble.left.fill").font(.system(size: 10))
-                            .foregroundStyle(.orange)
-                            .cornerCount(pr.unresolvedComments, color: .orange)
-                            .padding(.trailing, 4)
-                            .help("\(pr.unresolvedComments) unresolved review threads")
-                    }
-                    reviewIcon
-                    reviewAssignmentIcons
-                    if let reason {
-                        // The reason is the status: what this row is in Needs you for.
-                        Text(reason)
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.orange)
-                            .lineLimit(1).truncationMode(.tail)
-                            .layoutPriority(-1)
-                    }
-                    if pr.draft {
-                        Text("draft")
-                            .font(.system(size: 9))
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.2))
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
-                    }
-                    Spacer(minLength: 4)
-                    if let counts = pr.diffCounts {
-                        DiffStatLabel(counts: counts).fixedSize()
-                    }
-                    if hovering || model.panelNavigation.isFocused(.prs, row: row.id) {
-                        actions
-                    } else if let age = prAgeLabel(pr.createdAt) {
-                        Text(age).font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    if let github = rowActions.first(where: { $0.id == "github" }) {
+                        actionButton(github)
+                            .layoutPriority(1)
                     }
                 }
                 .frame(height: Self.factsHeight)
+                if rowActions.count > 1, hovering || isFocused {
+                    HStack(spacing: 1) {
+                        ForEach(rowActions.filter { $0.id != "github" }) { action in
+                            actionButton(action)
+                        }
+                    }
+                }
                 Text(pr.title).font(.system(size: 12)).lineLimit(2).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .help(helpText)
+            }
+        }
+
+        private var prNumber: some View {
+            // Verbatim keeps the PR number free of localized grouping separators.
+            Text(verbatim: "#\(pr.number)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .help(helpText)
+        }
+
+        private var facts: some View {
+            HStack(spacing: 6) {
+                prNumber
+                if let base = pr.baseBranch, !base.isEmpty {
+                    Image(systemName: base == "main" || base == "master"
+                          ? "house.fill" : "arrow.triangle.branch")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .help("Targets \(base)")
+                        .accessibilityLabel("Targets branch \(base)")
+                }
+                if let stack {
+                    PrStackBadge(stack: stack, number: pr.number, showing: $showingStack)
+                }
+                if let t = tracked { trackEye(t) }
+                if let t = tracked, let chain = model.chain(of: .trackedPr, ref: t.id) {
+                    ChainBadge(chain: chain, member: ChainMemberRef(kind: .trackedPr, ref: t.id),
+                               compact: true, willOpen: dismiss)
+                }
+                if pr.unresolvedComments > 0 {
+                    Image(systemName: "bubble.left.fill").font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .cornerCount(pr.unresolvedComments, color: .orange)
+                        .padding(.trailing, 4)
+                        .help("\(pr.unresolvedComments) unresolved review threads")
+                }
+                reviewIcon
+                reviewAssignmentIcons
+                if let reason {
+                    // The reason is the status: what this row is in Needs you for.
+                    Text(reason)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(idealWidth: 0, alignment: .leading)
+                        .layoutPriority(-1)
+                }
+                if pr.draft {
+                    Text("draft")
+                        .font(.system(size: 9))
+                        .fixedSize()
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.2))
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+                Spacer(minLength: 4)
+                if let counts = pr.diffCounts {
+                    DiffStatLabel(counts: counts).fixedSize()
+                }
+                if let age = prAgeLabel(pr.createdAt) {
+                    Text(age).font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
 
@@ -766,8 +793,7 @@ struct GitHubQueueBadge: View {
             )
         }
 
-        /// The facts line's height: tall enough for the 22pt action cells, so the
-        /// row doesn't grow when the pointer enters it.
+        /// Match the height of the browser action.
         private static let factsHeight: CGFloat = 22
 
         /// A separate eye button on the facts line opens the tracking session.
@@ -792,22 +818,12 @@ struct GitHubQueueBadge: View {
             .disabled(model.isTrackPending(t))
         }
 
-        /// Track, Agent, Review and GitHub, at the end of the facts line on hover.
-        /// Track hands the PR to an agent that keeps watching it, Agent asks for a
-        /// prompt and agent before opening a session, Review opens the full-width
-        /// diff; all three need a checkout, so a repo juancode has never opened gets
-        /// only the GitHub button. That one is always there because a click on a
-        /// mapped row opens the GitHub view instead.
-        private var actions: some View {
-            HStack(spacing: 1) {
-                ForEach(rowActions) { action in
-                    HoverCellButton(symbol: action.symbol, help: action.help,
-                                    focused: model.panelNavigation.isFocused(.prs, row: row.id)
-                                        && model.panelNavigation.cursor.actionID == action.id,
-                                    action: action.perform)
-                        .disabled(!action.enabled)
-                }
-            }
+        private func actionButton(_ action: QueueAction) -> some View {
+            HoverCellButton(symbol: action.symbol, help: action.help,
+                            focused: isFocused && model.panelNavigation.cursor.actionID == action.id,
+                            action: action.perform)
+                .accessibilityLabel(action.label)
+                .disabled(!action.enabled)
         }
 
         /// The same actions without the hover, for a pointer that never rests: the
