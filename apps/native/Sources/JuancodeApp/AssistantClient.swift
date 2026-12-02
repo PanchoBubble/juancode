@@ -291,7 +291,7 @@ enum AssistantFailure: LocalizedError {
         let key = defaults.string(forKey: receipt) ?? UUID().uuidString
         defaults.set(key, forKey: receipt)
         payload["key"] = key
-        let result = try await request(path: "mutate", body: JSONSerialization.data(withJSONObject: payload))
+        let result: AssistantSnapshot = try await request(path: "mutate", body: JSONSerialization.data(withJSONObject: payload))
         if result.requestState == "done" {
             defaults.removeObject(forKey: receipt)
             if case .reconcile = action {
@@ -300,7 +300,34 @@ enum AssistantFailure: LocalizedError {
         }
         return result
     }
-    private func request(path: String, body: Data? = nil) async throws -> AssistantSnapshot {
+    struct MobileDevices: Decodable {
+        struct Device: Decodable, Identifiable {
+            let deviceId: String
+            let revoked: Bool
+            var id: String { deviceId }
+        }
+        let version: Int
+        let macId: String
+        let devices: [Device]
+    }
+    struct MobileGrant: Codable {
+        let version: Int
+        let macId: String
+        let deviceId: String
+        let token: String
+    }
+    func mobileDevices() async throws -> MobileDevices { try await request(path: "mobile-devices") }
+    func grantMobileDevice(_ deviceId: String) async throws -> MobileGrant {
+        try await request(path: "mobile-devices/grant", body: JSONSerialization.data(withJSONObject: [
+            "deviceId": deviceId, "consent": "mobile-assistant-v1"
+        ]))
+    }
+    func revokeMobileDevice(_ deviceId: String) async throws {
+        struct Revoked: Decodable { let revoked: Bool }
+        let result: Revoked = try await request(path: "mobile-devices/revoke", body: JSONSerialization.data(withJSONObject: ["deviceId": deviceId]))
+        guard result.revoked else { throw AssistantFailure.invalidAction }
+    }
+    private func request<T: Decodable>(path: String, body: Data? = nil) async throws -> T {
         guard baseURL.scheme == "http", ["127.0.0.1", "localhost", "[::1]"].contains(baseURL.host),
               baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil else { throw AssistantFailure.invalidAction }
         var request = URLRequest(url: baseURL.appendingPathComponent("api/assistant/\(path)"))
@@ -315,7 +342,7 @@ enum AssistantFailure: LocalizedError {
         let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
         guard let response = response as? HTTPURLResponse, response.statusCode == 200,
               response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
-        return try JSONDecoder().decode(AssistantSnapshot.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 }
 

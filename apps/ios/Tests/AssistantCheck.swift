@@ -22,6 +22,23 @@ private final class UncertainService: AssistantService {
     }
 }
 
+@MainActor
+private final class SuspendedService: AssistantService {
+    var continuation: CheckedContinuation<AssistantSnapshot, Never>?
+    var started: CheckedContinuation<Void, Never>?
+    func waitUntilLoading() async {
+        if continuation != nil { return }
+        await withCheckedContinuation { started = $0 }
+    }
+    func load() async throws -> AssistantSnapshot {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            started?.resume(); started = nil
+        }
+    }
+    func apply(_ request: AssistantActionRequest) async throws -> AssistantSnapshot { throw AssistantError.unavailable }
+}
+
 @main
 struct AssistantCheck {
     @MainActor static func main() async throws {
@@ -37,7 +54,7 @@ struct AssistantCheck {
         await model.act(.snooze, on: initial.items[0], now: now)
         let snoozed = model.snapshot!.items[0]
         assert(snoozed.state == .snoozed && snoozed.snoozedUntil == now.addingTimeInterval(3600))
-        assert(snoozed.revision == 2 && model.error == nil)
+        assert(snoozed.revision != "1" && model.error == nil)
         await model.act(.done, on: initial.items[0], now: now)
         assert(model.error != nil && model.snapshot!.items[0] == snoozed)
         await model.act(.done, on: snoozed, now: now)
@@ -63,14 +80,14 @@ struct AssistantCheck {
 
         let idempotent = FixtureAssistantService(now: { now })
         let request = AssistantActionRequest(macId: initial.macId, itemId: initial.items[0].id,
-                                             revision: 1, action: .done, idempotencyKey: UUID())
+                                             revision: "1", action: .done, idempotencyKey: UUID())
         let first = try await idempotent.apply(request)
         let retry = try await idempotent.apply(request)
-        assert(first.items == retry.items && retry.items[0].revision == 2)
+        assert(first.items == retry.items && retry.items[0].revision != "1")
         let invalid = [
-            AssistantActionRequest(macId: "other-mac", itemId: "proposal", revision: 1, action: .done, idempotencyKey: UUID()),
-            AssistantActionRequest(macId: initial.macId, itemId: "proposal", revision: 99, action: .done, idempotencyKey: UUID()),
-            AssistantActionRequest(macId: initial.macId, itemId: "proposal", revision: 1, action: .done, idempotencyKey: request.idempotencyKey)
+            AssistantActionRequest(macId: "other-mac", itemId: "proposal", revision: "1", action: .done, idempotencyKey: UUID()),
+            AssistantActionRequest(macId: initial.macId, itemId: "proposal", revision: "99", action: .done, idempotencyKey: UUID()),
+            AssistantActionRequest(macId: initial.macId, itemId: "proposal", revision: "1", action: .done, idempotencyKey: request.idempotencyKey)
         ]
         for bad in invalid {
             do { _ = try await idempotent.apply(bad); assertionFailure("Accepted wrong Mac/revision/reused key") }
@@ -96,13 +113,23 @@ struct AssistantCheck {
         assert(uncertain.requests.count == 1)
         await retryModel.retryPending(now: now)
         assert(uncertain.requests.count == 2 && uncertain.requests[0] == uncertain.requests[1])
-        assert(retryModel.pendingRequest == nil && retryModel.snapshot!.items[0].revision == 2)
+        assert(retryModel.pendingRequest == nil && retryModel.snapshot!.items[0].revision != "1")
         uncertain.loseResponse = true
         await retryModel.act(.done, on: initial.items[1], now: now)
         assert(retryModel.pendingRequest != nil)
         uncertain.revoked = true
         await retryModel.refresh()
         assert(retryModel.snapshot!.items.isEmpty && retryModel.snapshot!.plan == nil && retryModel.pendingRequest == nil)
+
+        // Revocation/unpair while a read is in flight must never restore private cached data.
+        let suspended = SuspendedService()
+        let invalidated = AssistantModel(service: suspended)
+        let loading = Task { await invalidated.refresh() }
+        await suspended.waitUntilLoading()
+        invalidated.invalidate()
+        suspended.continuation!.resume(returning: initial)
+        await loading.value
+        assert(invalidated.snapshot == nil && invalidated.pendingRequest == nil)
 
         let unavailable = AssistantModel()
         await unavailable.refresh()

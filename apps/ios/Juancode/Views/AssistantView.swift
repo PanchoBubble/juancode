@@ -2,16 +2,22 @@ import SwiftUI
 
 /// A full-height overlay keeps the terminal mounted at exactly the same size beneath it.
 struct AssistantView: View {
+    private let connectedModel: AssistantModel
     @State private var model: AssistantModel
     @State private var tab: Tab = .today
     @State private var path = NavigationPath()
     let close: () -> Void
+    let access: (() -> Void)?
+    let itemId: String?
+    let linkError: String?
 
     enum Tab: String, CaseIterable { case today = "Today", inbox = "Inbox" }
 
-    init(model: AssistantModel = AssistantModel(), close: @escaping () -> Void) {
+    init(model: AssistantModel = AssistantModel(), close: @escaping () -> Void, access: (() -> Void)? = nil, itemId: String? = nil, linkError: String? = nil) {
+        connectedModel = model
         _model = State(initialValue: model)
         self.close = close
+        self.access = access; self.itemId = itemId; self.linkError = linkError
     }
 
     var body: some View {
@@ -53,6 +59,7 @@ struct AssistantView: View {
                 } else if model.busy {
                     ProgressView("Loading Assistant")
                 }
+                if let linkError { Section("Receipt") { Text(linkError) } }
                 if let error = model.error {
                     Section("Could not update Assistant") { Text(error).accessibilityAddTraits(.updatesFrequently) }
                 }
@@ -73,6 +80,9 @@ struct AssistantView: View {
             }
             .navigationTitle("Assistant")
             .toolbar {
+                if let access {
+                    ToolbarItem(placement: .topBarTrailing) { Button("Access", systemImage: "key", action: access) }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close", systemImage: "xmark", action: close)
                         .accessibilityLabel("Close Assistant").keyboardShortcut(.cancelAction)
@@ -99,7 +109,11 @@ struct AssistantView: View {
         }
         .background(.background)
         .accessibilityAction(.escape, close)
-        .task(id: ObjectIdentifier(model)) { await model.refresh() }
+        .task(id: ObjectIdentifier(model)) { await model.refresh(); if let itemId { path.append(itemId) } }
+        .onChange(of: itemId) { _, id in
+            path = NavigationPath()
+            if let id { model = connectedModel; path.append(id) }
+        }
     }
 
     @ViewBuilder private func today(_ snapshot: AssistantSnapshot) -> some View {
@@ -132,7 +146,7 @@ struct AssistantView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.title).font(.headline)
                 AssistantItemTiming(item: item)
-                Text(item.whyNow).foregroundStyle(.secondary)
+                if !item.whyNow.isEmpty { Text(item.whyNow).foregroundStyle(.secondary) }
                 Text("Open").font(.body)
             }.padding(.vertical, 4)
         }
@@ -174,12 +188,12 @@ private struct AssistantItemView: View {
                     Text(item.title).font(.title2).accessibilityAddTraits(.isHeader)
                     AssistantItemTiming(item: item)
                 }
-                Section("Why now") { Text(item.whyNow).textSelection(.enabled) }
+                if !item.whyNow.isEmpty { Section("Why now") { Text(item.whyNow).textSelection(.enabled) } }
                 Section("Shared evidence") {
                     if item.sharedEvidence.isEmpty { Text("No evidence was shared with this phone.") }
                     ForEach(item.sharedEvidence, id: \.self) { Text($0).textSelection(.enabled) }
                 }
-                if item.proposal != nil {
+                if item.proposal != nil || item.canReview {
                     Section {
                         NavigationLink("Review proposal") { AssistantProposalView(model: model, itemId: itemId) }
                         Text("Read-only. Execution approval is available on your Mac.").foregroundStyle(.secondary)
@@ -191,11 +205,11 @@ private struct AssistantItemView: View {
                             && (item.state == .pending || item.state == .snoozed)
                         VStack(alignment: .leading, spacing: 8) {
                             Button("Snooze 1 hour") { Task { await model.act(.snooze, on: item) } }
-                                .frame(minHeight: 44)
+                                .frame(minHeight: 44).disabled(!item.actions.contains(.snooze))
                             Button("Mark done") { Task { await model.act(.done, on: item) } }
-                                .frame(minHeight: 44)
+                                .frame(minHeight: 44).disabled(!item.actions.contains(.done))
                             Button("Dismiss…", role: .destructive) { dismissItem = item; confirmingDismiss = true }
-                                .frame(minHeight: 44)
+                                .frame(minHeight: 44).disabled(!item.actions.contains(.dismiss))
                         }.disabled(!actionable)
                         if !snapshot.canAct(at: context.date) {
                             Text("Actions paused. Reconnect and refresh this Mac's saved content.")
@@ -234,11 +248,11 @@ private struct AssistantProposalView: View {
     var body: some View {
         List {
             if let snapshot = model.snapshot,
-               let item = snapshot.items.first(where: { $0.id == itemId }), let proposal = item.proposal {
+               let item = snapshot.items.first(where: { $0.id == itemId }) {
                 Section("Read-only proposal") {
                     Text(snapshot.macName)
                     Text(item.title).font(.headline)
-                    Text(proposal).textSelection(.enabled)
+                    Text(item.proposal ?? "Proposal details are available on the originating Mac. This phone receives only the minimized item projection.").textSelection(.enabled)
                 }
                 Section { Text("No agent has been started. Review and confirm execution on your Mac.") }
             } else {

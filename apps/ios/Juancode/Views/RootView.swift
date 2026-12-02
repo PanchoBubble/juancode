@@ -24,7 +24,9 @@ struct RootView: View {
     enum Popover { case new, active, keys }
 
     @State private var assistant = false
-    @State private var assistantModel = AssistantModel()
+    @State private var assistantAccess = AssistantAccess.shared
+    @State private var assistantSettings = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private var current: SessionMeta? { core.sessions.first { $0.id == selected } }
     // On the left half the popover opens to the dock's right, so it stays on screen.
@@ -92,13 +94,30 @@ struct RootView: View {
                 .transition(.opacity)
             }
         }
-        .accessibilityHidden(assistant)
+        .accessibilityHidden(assistant || assistantAccess.presented)
         .overlay {
-            if assistant {
-                AssistantView(model: assistantModel, close: { assistant = false })
+            if assistant || assistantAccess.presented {
+                AssistantView(model: assistantAccess.model, close: { assistant = false; assistantAccess.presented = false },
+                              access: { assistantSettings = true }, itemId: assistantAccess.itemId, linkError: assistantAccess.error)
+                    .id(assistantAccess.linkGeneration)
+                    .id(ObjectIdentifier(assistantAccess.model))
                     .preferredColorScheme(.dark)
             }
         }
+        .sheet(isPresented: $assistantSettings) {
+            AssistantAccessView(access: assistantAccess, pairing: core.pairing)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task {
+                await assistantAccess.resumeLink()
+                if assistant || assistantAccess.presented { await assistantAccess.model.refresh() }
+            } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            Task { await assistantAccess.resumeLink() }
+        }
+        .onChange(of: core.pairing) { _, _ in assistantAccess.synchronize() }
+        .onDisappear { assistantAccess.synchronize() }
         .sheet(item: $panel) { p in
             Group {
                 switch p {
@@ -127,7 +146,7 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             withAnimation(.snappy) { keyboardUp = false }
         }
-        .task { core.start() }
+        .task { core.start(); await assistantAccess.resumeLink() }
     }
 
     private var moveDock: some Gesture {

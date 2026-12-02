@@ -37,7 +37,7 @@ struct PairingView: View {
 }
 
 /// AVFoundation QR reader. Calls back with each decoded string.
-private struct QRScanner: UIViewControllerRepresentable {
+struct QRScanner: UIViewControllerRepresentable {
     let onCode: (String) -> Void
 
     func makeUIViewController(context: Context) -> Controller { Controller(onCode: onCode) }

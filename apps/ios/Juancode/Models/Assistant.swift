@@ -1,10 +1,10 @@
 import Foundation
 import Observation
 
-// View projections only. The paired-Mac transport and receipt/URL routing belong to .3.
+// View projections; opaque wire revisions must survive retries without conversion.
 struct AssistantItem: Identifiable, Equatable {
     let id: String
-    var revision: Int
+    var revision: String
     let title: String
     let whyNow: String
     let dueAt: Date?
@@ -12,6 +12,8 @@ struct AssistantItem: Identifiable, Equatable {
     let proposal: String?
     var state: State = .pending
     var snoozedUntil: Date?
+    var actions: [AssistantAction] = [.snooze, .done, .dismiss]
+    var canReview = false
 
     enum State: String { case pending, snoozed, done, dismissed }
 }
@@ -61,7 +63,7 @@ enum AssistantAction: String { case snooze, done, dismiss }
 struct AssistantActionRequest: Equatable {
     let macId: String
     let itemId: String
-    let revision: Int
+    let revision: String
     let action: AssistantAction
     let idempotencyKey: UUID
 }
@@ -93,17 +95,29 @@ final class AssistantModel {
 
     init(service: any AssistantService = UnavailableAssistantService()) { self.service = service }
 
+    private var generation = 0
+
+    func invalidate() {
+        generation += 1
+        snapshot = nil
+        pendingRequest = nil
+        error = nil
+    }
+
     func refresh() async {
         guard !busy else { return }
+        let generation = self.generation
         busy = true
         defer { busy = false }
         do {
             let next = try await service.load()
+            guard generation == self.generation else { return }
             // Authorization loss must also erase the cached item details.
             snapshot = Self.sanitized(next)
             if next.availability == .revoked || next.availability == .unpaired { pendingRequest = nil }
             error = nil
         } catch {
+            guard generation == self.generation else { return }
             self.error = error.localizedDescription
             // Retain only the current Mac's in-memory snapshot, visibly offline and read-only.
             snapshot?.availability = .offline
@@ -112,7 +126,7 @@ final class AssistantModel {
 
     func act(_ action: AssistantAction, on item: AssistantItem, now: Date = .now) async {
         guard !busy, let snapshot, snapshot.canAct(at: now),
-              snapshot.visibleItems.contains(where: { $0.id == item.id && $0.revision == item.revision }) else {
+              snapshot.visibleItems.contains(where: { $0.id == item.id && $0.revision == item.revision && $0.actions.contains(action) }) else {
             error = AssistantError.stale.localizedDescription
             return
         }
@@ -130,16 +144,20 @@ final class AssistantModel {
     func retryPending(now: Date = .now) async {
         guard !busy, let request = pendingRequest, let snapshot,
               snapshot.macId == request.macId, snapshot.canAct(at: now) else { return }
+        let generation = self.generation
         busy = true
         defer { busy = false }
         do {
             let next = try await service.apply(request)
+            guard generation == self.generation else { return }
             guard next.macId == snapshot.macId else { throw AssistantError.stale }
             self.snapshot = Self.sanitized(next)
             pendingRequest = nil
             error = nil
         } catch {
+            guard generation == self.generation else { return }
             self.error = error.localizedDescription
+            if let failure = error as? AssistantError, case .stale = failure { pendingRequest = nil }
             self.snapshot?.availability = .offline
         }
     }
@@ -155,10 +173,11 @@ final class AssistantModel {
 
 @MainActor
 struct UnavailableAssistantService: AssistantService {
+    var availability: AssistantSnapshot.Availability = .unavailable
     func load() async throws -> AssistantSnapshot {
         AssistantSnapshot(macId: "", macName: "No Assistant connection", updatedAt: .now,
                           staleAt: .distantPast, plan: nil, todayItemIds: [], sourceHealth: [],
-                          items: [], availability: .unavailable)
+                          items: [], availability: availability)
     }
     func apply(_ request: AssistantActionRequest) async throws -> AssistantSnapshot { throw AssistantError.unavailable }
 }
@@ -181,13 +200,13 @@ final class FixtureAssistantService: AssistantService {
             todayItemIds: empty ? [] : ["checklist", "proposal"],
             sourceHealth: ["Calendar unavailable — today's coverage is incomplete.", "Example project notes updated 5 minutes ago."],
             items: empty ? [] : [
-                AssistantItem(id: "checklist", revision: 1, title: "Review the launch checklist",
+                AssistantItem(id: "checklist", revision: "1", title: "Review the launch checklist",
                               whyNow: "The example launch review is due this afternoon.", dueAt: date.addingTimeInterval(1800),
                               sharedEvidence: ["Synthetic project note: verify the release checklist."], proposal: nil),
-                AssistantItem(id: "proposal", revision: 1, title: "Review a proposed test run",
+                AssistantItem(id: "proposal", revision: "1", title: "Review a proposed test run",
                               whyNow: "A test plan is ready for review on your Mac.", dueAt: nil,
                               sharedEvidence: [], proposal: "Ask an agent to inspect the example project's failing tests. No agent will start from this phone."),
-                AssistantItem(id: "later", revision: 2, title: "Read the example handoff",
+                AssistantItem(id: "later", revision: "2", title: "Read the example handoff",
                               whyNow: "Saved for later.", dueAt: nil, sharedEvidence: [], proposal: nil,
                               state: .snoozed, snoozedUntil: date.addingTimeInterval(3600))
             ], availability: availability, synthetic: true)
@@ -212,7 +231,7 @@ final class FixtureAssistantService: AssistantService {
         case .done: snapshot.items[index].state = .done; snapshot.items[index].snoozedUntil = nil
         case .dismiss: snapshot.items[index].state = .dismissed; snapshot.items[index].snoozedUntil = nil
         }
-        snapshot.items[index].revision += 1
+        snapshot.items[index].revision = UUID().uuidString
         snapshot.updatedAt = now()
         applied[request.idempotencyKey] = request
         return snapshot

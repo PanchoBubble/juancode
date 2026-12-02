@@ -20,6 +20,10 @@ struct JuancodeApp: App {
 
     /// `juancode://pair?…` pairs; `juancode://session/<id>` opens a session.
     private func open(_ url: URL) {
+        if url.scheme == "juancode", url.host == "assistant" {
+            Task { await AssistantAccess.shared.open(url) }
+            return
+        }
         if let pairing = Pairing(url: url) {
             pair(pairing)
         } else if url.scheme == "juancode", url.host() == "session", let id = url.pathComponents.dropFirst().first {
