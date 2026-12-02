@@ -634,7 +634,13 @@ struct ChainQuestionsInbox: View {
                       systemImage: "questionmark.bubble.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.orange)
-                ForEach(questions) { ChainQuestionCard(question: $0) }
+                // Long question text must not set the split view's minimum height.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(questions) { ChainQuestionCard(question: $0) }
+                    }
+                }
+                .frame(maxHeight: 220)
             }
         }
     }
