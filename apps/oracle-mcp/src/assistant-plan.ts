@@ -301,7 +301,7 @@ export class AssistantPlan {
         id,
         assistantId: request.assistantId,
         kind: "suggestion",
-        state: old?.state ?? "proposed",
+        state: old?.invalidatedState ?? old?.state ?? "proposed",
         sourceRefs: [...refs.values()],
         whyNow:
           old?.whyNow && previousText !== text

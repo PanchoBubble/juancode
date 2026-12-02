@@ -107,6 +107,7 @@ export const itemSchema = z
     whyNow: z.string(),
     dueAt: instant.nullable(),
     dispatchId: id.optional(),
+    invalidatedState: z.enum(["proposed", "accepted", "snoozed"]).optional(),
   })
   .strict();
 export const timezoneSchema = z.string().refine((zone) => {

@@ -414,7 +414,7 @@ export class AssistantStore {
           !item.sourceRefs.some((ref) => refs.has(sourceKey(ref)))
         )
           continue;
-        this.putItem({ ...item, state: "dismissed", whyNow: "" });
+        this.invalidateItem(item);
         this.db
           .prepare(
             "DELETE FROM briefs WHERE id IN (SELECT brief_id FROM brief_items WHERE item_id=?)",
@@ -453,14 +453,16 @@ export class AssistantStore {
   private invalidateDerived(assistantId: string): void {
     this.invalidateContextHistory(assistantId);
     this.db.prepare("DELETE FROM briefs WHERE assistant_id=?").run(assistantId);
-    this.db
-      .prepare(
-        `UPDATE items SET body=json_set(body,'$.whyNow','','$.state',
-          CASE WHEN json_extract(body,'$.state') IN ('proposed','accepted','snoozed')
-          AND json_extract(body,'$.dispatchId') IS NULL THEN 'dismissed'
-          ELSE json_extract(body,'$.state') END) WHERE assistant_id=?`,
-      )
-      .run(assistantId);
+    for (const item of this.items(assistantId)) this.invalidateItem(item);
+  }
+  private invalidateItem(item: AssistantItem): void {
+    const invalidated = { ...item, whyNow: "" };
+    if (!item.dispatchId && ["proposed", "accepted", "snoozed"].includes(item.state)) {
+      invalidated.invalidatedState = item.state as "proposed" | "accepted" | "snoozed";
+      invalidated.state = "dismissed";
+    }
+    // Preserve the prior owner state separately; only validated regeneration may restore it.
+    this.db.prepare("UPDATE items SET body=? WHERE id=?").run(JSON.stringify(invalidated), item.id);
   }
   private memoryKey(memory: Memory): string {
     return createHash("sha256")
@@ -679,6 +681,8 @@ export class AssistantStore {
   }
   putItem(input: AssistantItem): void {
     const item = itemSchema.parse(input);
+    // Explicit item writes (including owner dismissal) supersede system invalidation.
+    delete item.invalidatedState;
     this.transaction(() => {
       const old = this.getItem(item.id);
       if (old && old.assistantId !== item.assistantId)

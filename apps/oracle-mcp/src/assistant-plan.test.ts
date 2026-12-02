@@ -296,7 +296,8 @@ it("correction and forget invalidate derived text and alter the next bounded pla
     input = JSON.stringify(req);
     return fake(req, schema, opts);
   };
-  await f.plan(generate).refresh(request(3));
+  const corrected = await f.plan(generate).refresh(request(3));
+  expect(corrected.brief.itemIds).toEqual([f.store.items("owner")[0]!.id]);
   expect(input).toContain("Prepare questions before risk review");
   expect(input).not.toContain("I prefer reviewing the risk list before email");
   expect(f.store.items("owner")[0]!.whyNow).toContain("corrected priority");
@@ -543,3 +544,137 @@ it("preserves recorded execution outcomes while refusing model-supplied dispatch
   await expect(f.plan(createFakeAssistantGenerator(output)).refresh(request(4))).rejects.toThrow();
   expect(f.store.getItem(item.id)).toEqual(recorded);
 });
+
+it.each(
+  (
+    [
+      "proposed",
+      "accepted",
+      "dismissed",
+      "snoozed",
+      "completed",
+      "dispatched",
+      "dismiss-after-invalidation",
+    ] as const
+  ).flatMap((state) =>
+    (["correction", "evidence"] as const)
+      .filter(
+        (invalidation) =>
+          invalidation === "correction" ||
+          !["dismissed", "completed", "dispatched"].includes(state),
+      )
+      .map((invalidation) => ({ state, invalidation })),
+  ),
+)(
+  "regenerates $invalidation work across restarts while preserving owner state $state",
+  async ({ state, invalidation }) => {
+    const directory = mkdtempSync(join(tmpdir(), "ia9j8-correction-"));
+    const path = join(directory, "assistant.sqlite");
+    const f = fixture(path);
+    let store = f.store;
+    const reopen = () => {
+      store.close();
+      stores.splice(stores.indexOf(store), 1);
+      store = new AssistantStore(path);
+      stores.push(store);
+    };
+    try {
+      const first = await f.plan().refresh(request());
+      const item = store.getItem(first.brief.itemIds[0]!)!;
+      const expected = state === "dismiss-after-invalidation" ? "dismissed" : state;
+      const dueAt = "2026-12-05T08:00:00Z";
+      store.putItem({
+        ...item,
+        state: state === "dismiss-after-invalidation" ? "proposed" : state,
+        dueAt,
+        ...(state === "dispatched" ? { dispatchId: "synthetic-outcome" } : {}),
+      });
+      const invalidate = () =>
+        invalidation === "correction"
+          ? store.correctMemory(f.memory.id, "Prepare corrected questions first", time)
+          : store.invalidateMemoryEvidence(f.memory);
+      invalidate();
+      if (state === "dismiss-after-invalidation")
+        store.putItem({ ...store.getItem(item.id)!, state: "dismissed" });
+      // A second invalidation must not lose the saved state or overwrite an owner action.
+      invalidate();
+      expect(store.getBrief("day-2")).toBeUndefined();
+      expect(store.getItem(item.id)?.whyNow).toBe("");
+      const output = structuredClone(f.output);
+      output.suggestions[0]!.whyNow = "Prepare corrected questions first";
+      output.suggestions[0]!.nextSteps = ["Prepare corrected questions locally"];
+      for (const day of [3, 4]) {
+        reopen();
+        const plan = new AssistantPlan(store, {
+          ...f.options,
+          generate: createFakeAssistantGenerator(output),
+        });
+        const next = await plan.refresh(request(day));
+        expect(next.brief.itemIds).toEqual(
+          ["proposed", "accepted"].includes(expected) ? [item.id] : [],
+        );
+        expect(store.items("owner")).toHaveLength(1);
+        expect(store.getItem(item.id)).toMatchObject({ state: expected, dueAt });
+        if (state === "dispatched") {
+          expect(store.getItem(item.id)?.dispatchId).toBe("synthetic-outcome");
+          expect(store.getItem(item.id)?.whyNow).toBe("");
+        } else {
+          expect(store.getItem(item.id)?.whyNow).toContain("Prepare corrected questions first");
+          expect(store.getItem(item.id)?.invalidatedState).toBeUndefined();
+        }
+        expect(store.actions("owner")).toEqual([]);
+      }
+    } finally {
+      store.close();
+      stores.splice(stores.indexOf(store), 1);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["forgotten", "revoked", "invalid-citation"] as const)(
+  "does not restore system-invalidated work from %s evidence after restart",
+  async (reason) => {
+    const directory = mkdtempSync(join(tmpdir(), "ia9j8-forbidden-"));
+    const path = join(directory, "assistant.sqlite");
+    const f = fixture(path);
+    let reopened: AssistantStore | undefined;
+    try {
+      const first = await f.plan().refresh(request());
+      const id = first.brief.itemIds[0]!;
+      f.store.correctMemory(f.memory.id, "Prepare questions first", time);
+      if (reason === "forgotten") f.store.forgetMemory(f.memory.id);
+      if (reason === "revoked")
+        for (const scope of f.options.coverageScopes)
+          f.store.putCoverage({
+            ...f.store.coverage().find((c) => c.sourceKind === scope.sourceKind)!,
+            status: "unauthorized",
+          });
+      f.store.close();
+      stores.splice(stores.indexOf(f.store), 1);
+      reopened = new AssistantStore(path);
+      stores.push(reopened);
+      const output = structuredClone(f.output);
+      if (reason === "invalid-citation") output.suggestions[0]!.evidenceIds[0]!.revision = "bogus";
+      const plan = new AssistantPlan(reopened, {
+        ...f.options,
+        generate: createFakeAssistantGenerator(output),
+      });
+      await expect(plan.refresh(request(3))).rejects.toThrow("Invalid plan citation");
+      expect(reopened.getBrief("day-3")).toBeUndefined();
+      expect(reopened.getItem(id)).toMatchObject({ state: "dismissed", whyNow: "" });
+      const empty = new AssistantPlan(reopened, {
+        ...f.options,
+        generate: createFakeAssistantGenerator({ version: 1, suggestions: [] }),
+      });
+      expect((await empty.refresh(request(4))).brief.itemIds).toEqual([]);
+      expect(reopened.getItem(id)).toMatchObject({ state: "dismissed", whyNow: "" });
+      expect(reopened.actions("owner")).toEqual([]);
+    } finally {
+      const store = reopened ?? f.store;
+      store.close();
+      stores.splice(stores.indexOf(store), 1);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
