@@ -5776,7 +5776,7 @@ final class AppModel {
         chainHandoffs.handoffs(in: slug).filter { $0.isQuestion && $0.isOpen }
     }
 
-    var chainQuestionsScope: ChainQuestionsScope?
+    @ObservationIgnored let questionsWindow = ChainQuestionsWindow()
 
     /// Start the toolbar count fresh once, keeping earlier questions in their chains.
     private let questionBadgeStart: Int = {

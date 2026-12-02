@@ -132,7 +132,7 @@ struct ChainOverviewView: View {
                     HStack(spacing: 10) {
                         if questions > 0 {
                             Button {
-                                model.chainQuestionsScope = .chain(chain.slug)
+                                model.questionsWindow.show(.chain(chain.slug), model: model)
                             } label: {
                                 Label(questions == 1 ? "1 question" : "\(questions) questions",
                                       systemImage: "questionmark.bubble.fill")

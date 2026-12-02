@@ -102,7 +102,6 @@ private struct WindowContent: View {
         // neither reflows the split view beneath — no layout shift on open/close.
         .overlay { OracleDock() }
         .sheet(isPresented: $model.showingAttention) { AttentionInbox() }
-        .sheet(item: $model.chainQuestionsScope) { ChainQuestionsSheet(scope: $0) }
         .sheet(isPresented: $model.showingWorktrees) {
             WorktreesSheet()
         }
