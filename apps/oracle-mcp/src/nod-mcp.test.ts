@@ -75,7 +75,7 @@ if (command === 'where' && args.length === 6) result = data.where || {path: stor
 else if (command === 'list' && JSON.stringify(args.slice(5,-1)) === JSON.stringify(['--brief','--all','--limit','1001'])) result = data.all;
 else if (command === 'list' && JSON.stringify(args.slice(5,-1)) === JSON.stringify(['--brief','--status','closed','--sort','closed','--limit','21'])) result = data.closed;
 else if (command === 'ready' && JSON.stringify(args.slice(5,-1)) === JSON.stringify(['--brief','--limit','1001'])) result = data.ready;
-else if (command === 'dep' && args[5] === 'list' && args.slice(6,-1).every(id => data.all.some(row => row.id === id))) result = data.edges.filter(e => args.slice(6,-1).includes(e.issue_id));
+else if (command === 'dep' && args[5] === 'list' && args.slice(6,-1).every(id => data.all.some(row => row.id === id))) { const ids = args.slice(6,-1); const found = data.edges.filter(e => ids.includes(e.issue_id)); result = ids.length === 1 ? (Object.hasOwn(data, 'singleton') ? data.singleton : found.map(e => ({...data.all.find(r => r.id === e.depends_on_id), id: e.depends_on_id, dependency_type: e.type}))) : found; }
 else if (command === 'show' && args.length === 7) result = data.detail || data.all.concat(data.closed).filter(r => r.id === args[5]);
 else process.exit(93);
 console.log(JSON.stringify(result));
@@ -675,12 +675,14 @@ it("runs the standalone entrypoint and stops it without loading Oracle", async (
   expect(child.exitCode).toBe(0);
 }, 15000);
 
-it("reads real embedded hierarchy and mixed edges without changing logical rows or revisions", async () => {
+async function embeddedFixture() {
   const project = await realpath(await mkdtemp(join(tmpdir(), "nod-real-synthetic-")));
   cleanup.push(() => rm(project, { recursive: true, force: true }));
+  const home = join(project, "home");
+  await mkdir(home);
   const env = {
     PATH: process.env.PATH,
-    HOME: process.env.HOME,
+    HOME: home,
     TMPDIR: process.env.TMPDIR,
     BEADS_ACTOR: "Synthetic pilot test",
     DO_NOT_TRACK: "1",
@@ -696,48 +698,6 @@ it("reads real embedded hierarchy and mixed edges without changing logical rows 
     "bd",
     ["init", "--prefix", "fixture", "--non-interactive", "--skip-hooks", "--skip-agents"],
     { cwd: project, env, timeout: 30000 },
-  );
-  const a = await bd("create", "--title", "Synthetic ready", "--type", "task", "--json");
-  const b = await bd("create", "--title", "Synthetic blocked", "--type", "task", "--json");
-  const c = await bd("create", "--title", "Synthetic completed", "--type", "task", "--json");
-  const child = await bd("create", "--title", "Synthetic child", "--type", "task", "--json");
-  await bd("dep", "add", child.id, a.id, "--type", "parent-child", "--json");
-  const conditional = await bd(
-    "create",
-    "--title",
-    "Synthetic conditional target",
-    "--type",
-    "task",
-    "--json",
-  );
-  const waits = await bd("create", "--title", "Synthetic wait target", "--type", "task", "--json");
-  await bd("dep", "add", b.id, a.id, "--json");
-  await bd("dep", "add", b.id, waits.id, "--type", "parent-child", "--json");
-  await bd("dep", "add", b.id, child.id, "--type", "related", "--json");
-  await bd("dep", "add", b.id, conditional.id, "--type", "conditional-blocks", "--json");
-  await bd("dep", "add", b.id, c.id, "--type", "waits-for", "--json");
-  await bd("close", c.id, "--json");
-  const readArgs = ["--readonly", "--sandbox", "--db", join(project, ".beads", "embeddeddolt")];
-  const listed = await bd(...readArgs, "list", "--brief", "--all", "--limit", "1001", "--json");
-  expect(listed.find((r: { id: string }) => r.id === child.id)).toMatchObject({
-    dependency_count: 0,
-  });
-  expect(await bd(...readArgs, "dep", "list", child.id, a.id, "--json")).toEqual([
-    expect.objectContaining({ issue_id: child.id, depends_on_id: a.id, type: "parent-child" }),
-  ]);
-  expect(listed.find((r: { id: string }) => r.id === b.id)).toMatchObject({ dependency_count: 1 });
-  expect(await bd(...readArgs, "dep", "list", b.id, a.id, "--json")).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ issue_id: b.id, depends_on_id: a.id, type: "blocks" }),
-      expect.objectContaining({ issue_id: b.id, depends_on_id: waits.id, type: "parent-child" }),
-      expect.objectContaining({ issue_id: b.id, depends_on_id: child.id, type: "related" }),
-      expect.objectContaining({
-        issue_id: b.id,
-        depends_on_id: conditional.id,
-        type: "conditional-blocks",
-      }),
-      expect.objectContaining({ issue_id: b.id, depends_on_id: c.id, type: "waits-for" }),
-    ]),
   );
   // bd sql cannot inspect embedded stores; use the local Dolt CLI only in this fixture.
   async function sql(query: string): Promise<Record<string, unknown>[]> {
@@ -762,8 +722,63 @@ it("reads real embedded hierarchy and mixed edges without changing logical rows 
     result.revisions = await sql("SELECT commit_hash FROM dolt_log");
     result.branches = await sql("SELECT * FROM dolt_branches");
     result.status = await sql("SELECT * FROM dolt_status");
+    result.remotes = await sql("SELECT * FROM dolt_remotes");
+    for (const name of ["config.yaml", "metadata.json"]) {
+      result[name] = await readFile(join(project, ".beads", name), "utf8");
+    }
     return result;
   }
+  const readArgs = ["--readonly", "--sandbox", "--db", join(project, ".beads", "embeddeddolt")];
+  const reader = await bindBeadsBrief(
+    { project, store: join(project, ".beads") },
+    { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR },
+  );
+  return { project, env, bd, readArgs, reader, snapshot };
+}
+
+it("reads real embedded hierarchy and mixed edges without changing logical rows or revisions", async () => {
+  const { project, env, bd, readArgs, snapshot } = await embeddedFixture();
+  const a = await bd("create", "--title", "Synthetic ready", "--type", "task", "--json");
+  const b = await bd("create", "--title", "Synthetic blocked", "--type", "task", "--json");
+  const c = await bd("create", "--title", "Synthetic completed", "--type", "task", "--json");
+  const child = await bd("create", "--title", "Synthetic child", "--type", "task", "--json");
+  await bd("dep", "add", child.id, a.id, "--type", "parent-child", "--json");
+  const conditional = await bd(
+    "create",
+    "--title",
+    "Synthetic conditional target",
+    "--type",
+    "task",
+    "--json",
+  );
+  const waits = await bd("create", "--title", "Synthetic wait target", "--type", "task", "--json");
+  await bd("dep", "add", b.id, a.id, "--json");
+  await bd("dep", "add", b.id, waits.id, "--type", "parent-child", "--json");
+  await bd("dep", "add", b.id, child.id, "--type", "related", "--json");
+  await bd("dep", "add", b.id, conditional.id, "--type", "conditional-blocks", "--json");
+  await bd("dep", "add", b.id, c.id, "--type", "waits-for", "--json");
+  await bd("close", c.id, "--json");
+  const listed = await bd(...readArgs, "list", "--brief", "--all", "--limit", "1001", "--json");
+  expect(listed.find((r: { id: string }) => r.id === child.id)).toMatchObject({
+    dependency_count: 0,
+  });
+  expect(await bd(...readArgs, "dep", "list", child.id, a.id, "--json")).toEqual([
+    expect.objectContaining({ issue_id: child.id, depends_on_id: a.id, type: "parent-child" }),
+  ]);
+  expect(listed.find((r: { id: string }) => r.id === b.id)).toMatchObject({ dependency_count: 1 });
+  expect(await bd(...readArgs, "dep", "list", b.id, a.id, "--json")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ issue_id: b.id, depends_on_id: a.id, type: "blocks" }),
+      expect.objectContaining({ issue_id: b.id, depends_on_id: waits.id, type: "parent-child" }),
+      expect.objectContaining({ issue_id: b.id, depends_on_id: child.id, type: "related" }),
+      expect.objectContaining({
+        issue_id: b.id,
+        depends_on_id: conditional.id,
+        type: "conditional-blocks",
+      }),
+      expect.objectContaining({ issue_id: b.id, depends_on_id: c.id, type: "waits-for" }),
+    ]),
+  );
   const before = await snapshot();
   const board = await bindNodBoard({
     PATH: env.PATH,
@@ -806,3 +821,141 @@ it("reads real embedded hierarchy and mixed edges without changing logical rows 
   }
   expect(await snapshot()).toEqual(before);
 }, 90000);
+
+it("reads real embedded singleton and 101-issue final-batch boards and details without writes", async () => {
+  const { bd, readArgs, reader, snapshot } = await embeddedFixture();
+  const target = await bd(
+    "create",
+    "--id",
+    "fixture-target",
+    "--title",
+    "Synthetic target",
+    "--type",
+    "task",
+    "--priority",
+    "0",
+    "--json",
+  );
+  expect(await bd(...readArgs, "dep", "list", target.id, "--json")).toEqual([]);
+  const singleBefore = await snapshot();
+  expect(await reader.board()).toMatchObject({
+    state: "available",
+    issues: [{ id: target.id, ready: true, blocked: false, blockingEdges: [] }],
+    coverage: { issues: "complete", ready: "complete" },
+  });
+  expect(await reader.detail(target.id)).toMatchObject({
+    state: "available",
+    ticket: { id: target.id, blocked: false },
+  });
+  expect(await reader.detail("fixture-missing")).toEqual({
+    state: "not_found",
+    id: "fixture-missing",
+  });
+  expect(await snapshot()).toEqual(singleBefore);
+  for (let n = 0; n < 100; n++) {
+    await bd(
+      "create",
+      "--id",
+      `fixture-bulk-${n}`,
+      "--title",
+      `Controlled batch ${n}`,
+      "--type",
+      "task",
+      "--priority",
+      "4",
+      "--deps",
+      target.id,
+      "--json",
+    );
+  }
+  const listed = await bd(...readArgs, "list", "--brief", "--all", "--limit", "1001", "--json");
+  expect(listed).toHaveLength(101);
+  const last = listed.at(-1);
+  expect(last).toMatchObject({ dependency_count: 1 });
+  expect(await bd(...readArgs, "dep", "list", last.id, "--json")).toEqual([
+    expect.objectContaining({ id: target.id, dependency_type: "blocks" }),
+  ]);
+  const before = await snapshot();
+  const board = await reader.board();
+  expect(board).toMatchObject({
+    state: "available",
+    coverage: { issues: "complete", ready: "complete" },
+  });
+  expect(board.state !== "unavailable" && board.issues).toHaveLength(101);
+  expect(board.state !== "unavailable" && board.issues.find((r) => r.id === last.id)).toMatchObject(
+    {
+      ready: false,
+      blocked: true,
+      blockingEdges: [{ id: target.id, status: "open" }],
+    },
+  );
+  expect(await reader.detail(last.id)).toMatchObject({
+    state: "available",
+    ticket: {
+      id: last.id,
+      ready: false,
+      blocked: true,
+      blockingEdges: [{ id: target.id, status: "open" }],
+    },
+  });
+  expect(await reader.detail(target.id)).toMatchObject({
+    state: "available",
+    ticket: { id: target.id, ready: true, blocked: false, blockingEdges: [] },
+  });
+  expect(await reader.detail("fixture-missing")).toEqual({
+    state: "not_found",
+    id: "fixture-missing",
+  });
+  expect(await snapshot()).toEqual(before);
+}, 180000);
+
+it("fails closed on missing singleton evidence and keeps uncovered targets unknown", async () => {
+  const f = await fixture();
+  const source = issue("fixture-only", { dependency_count: 1 });
+  const data = {
+    all: [source],
+    ready: [],
+    closed: [],
+    edges: [{ issue_id: source.id, depends_on_id: "fixture-uncovered", type: "blocks" }],
+  };
+  await f.setData(data);
+  const reader = await bindBeadsBrief({ project: f.project, store: f.store }, f.env);
+  expect(await reader.board()).toMatchObject({
+    state: "available",
+    issues: [
+      {
+        id: source.id,
+        ready: false,
+        blocked: null,
+        blockingEdges: [{ id: "fixture-uncovered", status: "unknown" }],
+      },
+    ],
+  });
+  expect(await reader.detail(source.id)).toMatchObject({
+    state: "available",
+    ticket: { id: source.id, blocked: null },
+  });
+  expect(await reader.detail("fixture-uncovered")).toEqual({
+    state: "not_found",
+    id: "fixture-uncovered",
+  });
+  expect(await readFile(join(f.project, "calls.jsonl"), "utf8")).not.toContain(
+    '"show","fixture-uncovered"',
+  );
+  for (const singleton of [
+    null,
+    [],
+    [{}],
+    [{ id: "fixture-uncovered" }],
+    [{ dependency_type: "blocks" }],
+    [{ id: "../unsafe", dependency_type: "blocks" }],
+    [{ id: "fixture-uncovered", dependency_type: "" }],
+    [{ id: "fixture-uncovered", dependency_type: "related" }],
+    Array(2).fill({ id: "fixture-uncovered", dependency_type: "blocks" }),
+    Array(10001).fill({ id: "fixture-uncovered", dependency_type: "blocks" }),
+  ]) {
+    await f.setData({ ...data, singleton });
+    expect(await reader.board()).toMatchObject({ state: "unavailable" });
+    expect(await reader.detail(source.id)).toMatchObject({ state: "unavailable" });
+  }
+});

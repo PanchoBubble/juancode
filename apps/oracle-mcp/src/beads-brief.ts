@@ -222,10 +222,17 @@ export async function bindBeadsBrief(binding: BeadsBinding, env: NodeJS.ProcessE
       const selected = all.slice(0, limits.issues);
       const dependencies: z.infer<typeof edges> = [];
       for (let offset = 0; offset < selected.length; offset += 100) {
+        const ids = selected.slice(offset, offset + 100).map((r) => r.id);
+        const result = await read(["dep", "list", ...ids]);
+        // bd returns target tickets for one ID, but source/target edges for multiple IDs.
         dependencies.push(
-          ...edges.parse(
-            await read(["dep", "list", ...selected.slice(offset, offset + 100).map((r) => r.id)]),
-          ),
+          ...(ids.length === 1
+            ? z
+                .array(z.object({ id: issueId, dependency_type: z.string().min(1) }))
+                .max(10000)
+                .parse(result)
+                .map((d) => ({ issue_id: ids[0]!, depends_on_id: d.id, type: d.dependency_type }))
+            : edges.parse(result)),
         );
       }
       if (
