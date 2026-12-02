@@ -11,6 +11,8 @@ import {
   assistantInstantSchema,
   briefSchema,
   checkpointSchema,
+  generationStateSchema,
+  type GenerationState,
   coverageSchema,
   itemSchema,
   memorySchema,
@@ -127,6 +129,9 @@ export class AssistantStore {
           PRAGMA user_version=1;
         `);
         });
+      this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_generations (
+        id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
+      );`);
     } catch (error) {
       this.db.close();
       throw error;
@@ -393,7 +398,7 @@ export class AssistantStore {
         .run(memory.assistantId);
     });
   }
-  private invalidateDerived(assistantId: string): void {
+  invalidateContextHistory(assistantId: string): void {
     for (const conversation of this.conversations(assistantId)) {
       for (const message of this.messages(conversation))
         this.db
@@ -406,6 +411,9 @@ export class AssistantStore {
         "DELETE FROM checkpoints WHERE id IN (SELECT id FROM conversations WHERE assistant_id=?)",
       )
       .run(assistantId);
+  }
+  private invalidateDerived(assistantId: string): void {
+    this.invalidateContextHistory(assistantId);
     this.db.prepare("DELETE FROM briefs WHERE assistant_id=?").run(assistantId);
     this.db
       .prepare(
@@ -696,6 +704,39 @@ export class AssistantStore {
   }
   getCheckpoint(conversationId: string): Checkpoint | undefined {
     return this.read("SELECT body FROM checkpoints WHERE id=?", checkpointSchema, conversationId);
+  }
+  generationState(conversationId: string): GenerationState {
+    return (
+      this.read(
+        "SELECT body FROM assistant_generations WHERE id=?",
+        generationStateSchema,
+        conversationId,
+      ) ?? {
+        conversationId,
+        generationId: null,
+        turnId: null,
+        actionKey: null,
+        lastTurnAt: null,
+        contextTokens: 0,
+        actualTokens: null,
+        fingerprint: null,
+      }
+    );
+  }
+  putGenerationState(input: GenerationState): void {
+    const state = generationStateSchema.parse(input);
+    this.db
+      .prepare(
+        "INSERT INTO assistant_generations(id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+      )
+      .run(state.conversationId, JSON.stringify(state));
+  }
+  actions(assistantId: string): ActionConfirmation[] {
+    return this.list(
+      "SELECT body FROM confirmations WHERE assistant_id=? ORDER BY rowid",
+      actionConfirmationSchema,
+      assistantId,
+    );
   }
   putSchedule(input: AssistantSchedule): void {
     const schedule = scheduleSchema.parse(input);

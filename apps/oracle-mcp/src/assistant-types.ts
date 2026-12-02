@@ -219,3 +219,18 @@ export function sourceKey(ref: SourceRef): string {
   const r = sourceRefSchema.parse({ sourceKind, accountId, externalId, revision });
   return JSON.stringify([r.sourceKind, r.accountId, r.externalId, r.revision]);
 }
+
+// Operational IDs only; semantic context belongs in the invalidatable checkpoint.
+export const generationStateSchema = z
+  .object({
+    conversationId: id,
+    generationId: id.nullable(),
+    turnId: id.nullable(),
+    actionKey: id.nullable(),
+    lastTurnAt: instant.nullable(),
+    contextTokens: z.number().int().nonnegative(),
+    actualTokens: z.number().int().nonnegative().nullable(),
+    fingerprint: z.string().nullable(),
+  })
+  .strict();
+export type GenerationState = z.infer<typeof generationStateSchema>;
