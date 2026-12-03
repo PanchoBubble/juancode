@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct AssistantConnectionSettings: View {
     @State private var selection: Provider?
     @State private var notice: String?
+    @AppStorage("assistant.sampleData") private var sampleData = false
 
     private enum Provider: String, Identifiable, CaseIterable {
         case gmail, calendar, slack
@@ -20,18 +21,24 @@ struct AssistantConnectionSettings: View {
 
     var body: some View {
         Form {
-            Section("Read-only connections") {
+            Section {
                 ForEach(Provider.allCases) { provider in
                     Button("Connect \(provider.name)…") { selection = provider }
                 }
                 if let notice { Text(notice).foregroundStyle(.secondary) }
+            } header: { Text("Accounts") } footer: {
+                Text("Read-only. Juancode never sends or changes anything in these accounts.")
+            }
+            Section("Developer") {
+                Toggle("Use sample data", isOn: $sampleData)
+                Text("Shows a made-up plan. No accounts are read.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .frame(width: 480)
         .sheet(item: $selection) { provider in
             SetupSheet(provider: provider) {
-                notice = "\(provider.name) saved. Restart the Oracle sidecar, then open Assistant → Today → Source coverage to enable analysis."
+                notice = "\(provider.name) connected. Restart the Oracle sidecar, then turn it on in Oracle → Today → Sources."
                 selection = nil
             }
         }

@@ -239,7 +239,7 @@ enum AssistantAction: Equatable {
 
 enum AssistantFailure: LocalizedError {
     case invalidAction
-    var errorDescription: String? { "This action is no longer valid. Refresh and try again." }
+    var errorDescription: String? { "That didn't work. Try again." }
 }
 
 

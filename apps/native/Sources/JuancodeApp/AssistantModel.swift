@@ -7,7 +7,8 @@ import Observation
     private(set) var snapshot: AssistantSnapshot?
     private(set) var busy = false
     var error: String?
-    var notice: String?
+    /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
+    private(set) var refreshing = false
     var draft = ""
     var openedItemId: String?
     var reviewingItemId: String?
@@ -170,10 +171,13 @@ import Observation
         projectsLoading = false
         fixtureMode = fixture
         service = fixture ? FixtureAssistantClient() : NativeAssistantClient()
-        snapshot = nil; notice = nil; error = nil; draft = ""
+        snapshot = nil; error = nil; draft = ""
         await load()
     }
     func refresh() async {
+        guard !busy else { return }
+        refreshing = true
+        defer { refreshing = false }
         if fixtureMode { await load() }
         else { await perform(.refresh(timezone: TimeZone.current.identifier)) }
     }
@@ -199,13 +203,21 @@ import Observation
     var orderedItems: [AssistantItem] {
         snapshot?.brief?.itemIds.compactMap { id in activeItems.first { $0.id == id } } ?? []
     }
+    var sources: [AssistantCoverage] { snapshot?.coverage ?? snapshot?.brief?.coverage ?? [] }
+    /// Whether any source is being read. Unconfigured placeholder rows never count.
+    var anySourceOn: Bool {
+        sources.contains { $0.accountId != "unconfigured" && ["ok", "partial", "stale"].contains($0.status) }
+    }
     var stale: Bool {
         if snapshot?.brief?.coverage.contains(where: { $0.status == "stale" || $0.reason?.hasPrefix("Brief refresh failed") == true }) == true { return true }
-        guard let value = snapshot?.brief?.generatedAt else { return false }
+        guard let date = Self.date(snapshot?.brief?.generatedAt) else { return false }
+        return Date().timeIntervalSince(date) > 86400
+    }
+    static func date(_ iso: String?) -> Date? {
+        guard let iso else { return nil }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) else { return false }
-        return Date().timeIntervalSince(date) > 86400
+        return formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
     }
     func load() async {
         guard !busy else { return }
@@ -232,7 +244,6 @@ import Observation
                 }
             default: break
             }
-            notice = fixtureMode ? "Fixture action saved locally." : (updated.requestState == "interrupted" || updated.requestState == "pending" ? "Request interrupted. Reload saved state and reconcile any interrupted generation. No action was dispatched." : "Assistant state saved locally.")
         } catch { self.error = error.localizedDescription }
     }
     func send() async {

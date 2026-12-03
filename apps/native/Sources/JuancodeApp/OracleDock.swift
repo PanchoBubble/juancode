@@ -127,16 +127,17 @@ struct OracleDock: View {
             VStack(spacing: 0) {
                 header
                 Divider()
-                Picker("Oracle surface", selection: Bindable(oracle.assistant).surface) {
+                Picker("View", selection: Bindable(oracle.assistant).surface) {
                     ForEach(AssistantModel.Surface.allCases, id: \.self) { surface in
-                        Text(surface.rawValue).tag(surface)
+                        Text(surface == .inbox && inboxCount > 0 ? "Inbox (\(inboxCount))" : surface.rawValue).tag(surface)
                     }
                 }
-                .pickerStyle(.segmented).padding(8)
+                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("View")
+                .padding(.horizontal, 12).padding(.vertical, 8)
                 .onChange(of: oracle.assistant.surface) { _, surface in
                     if surface == .terminal { oracle.focusChat() }
                 }
-                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .frame(width: w)
         }
@@ -213,6 +214,8 @@ struct OracleDock: View {
             .accessibilityLabel(help)
             .clickCursor()
     }
+
+    private var inboxCount: Int { model.assistantQuestions.count + model.unreadSessionUpdates.count }
 
     @ViewBuilder private var content: some View {
         if oracle.assistant.surface != .terminal {

@@ -21,6 +21,23 @@ import Testing
         }
     }
 
+    @Test func anySourceOnDecidesFirstRunVersusReadyToPlan() async {
+        func row(_ kind: String, _ account: String, _ status: String) -> AssistantCoverage {
+            AssistantCoverage(sourceKind: kind, accountId: account, scope: "s", status: status)
+        }
+        let service = RecordingAssistantService()
+        service.value.brief = nil
+        service.value.coverage = [row("gmail", "me@example.com", "disabled"), row("chat", "owner", "disabled"),
+                                  row("slack", "unconfigured", "ok")]
+        let model = AssistantModel(service: service)
+        await model.load()
+        #expect(model.sources.count == 3)
+        #expect(!model.anySourceOn) // all disabled, and an unconfigured row never counts as on
+        service.value.coverage?[0].status = "partial"
+        await model.load()
+        #expect(model.anySourceOn)
+    }
+
     @Test func emptyAndFailedRefreshKeepStateExplicit() async {
         let service = RecordingAssistantService()
         service.value.items = []

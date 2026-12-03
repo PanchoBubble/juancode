@@ -6,56 +6,30 @@ struct AssistantViews: View {
     @Bindable var assistant: AssistantModel
     @State private var editing: AssistantMemory?
     @State private var editValue = ""
-    @State private var enablingSource: AssistantCoverage?
     @State private var scheduleHour = 8
     @State private var scheduleMinute = 0
     @State private var forgetting: AssistantMemory?
+    @AppStorage("assistant.sampleData") private var sampleData = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(assistant.fixtureMode ? "Fixture assistant · local synthetic data only" : "Local assistant · scoped sources").font(.headline)
-                Toggle("Synthetic fixtures", isOn: Binding(get: { assistant.fixtureMode }, set: { value in Task { await assistant.selectFixture(value) } }))
-                    .disabled(assistant.busy)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) { surfaceContent }
+                    .frame(maxWidth: 640, alignment: .leading)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .top)
             }
-            Text(assistant.fixtureMode ? "No live accounts scanned. Actions never send messages or start agents." : "Only explicitly enabled sources are analyzed. Actions never send messages or start agents.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("Refresh plan") { Task { await assistant.refresh() } }
-                Button("Reload saved state") { Task { await assistant.load() } }.disabled(assistant.busy)
-                if assistant.busy { ProgressView().controlSize(.small) }
-                if assistant.stale { Text("Stale plan · refresh to retry").foregroundStyle(.orange) }
-            }
-            if let error = assistant.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            if let notice = assistant.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-            if assistant.snapshot == nil {
-                Text(assistant.busy ? "Loading assistant plan…" : "Assistant plan unavailable. Refresh to retry.")
-            }
-            if assistant.snapshot != nil || assistant.surface == .inbox || assistant.surface == .today {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        switch assistant.surface {
-                        case .today: today
-                        case .chat: chat
-                        case .inbox:
-                            sessionQuestions
-                            sessionUpdates
-                            if assistant.snapshot != nil { inbox }
-                        case .terminal: EmptyView()
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if assistant.surface == .chat { compose }
+            if assistant.surface == .chat, assistant.snapshot != nil {
+                Divider()
+                compose.padding(12)
             }
         }
-        .padding(16)
         .task { if assistant.snapshot == nil { await assistant.load() } }
-        .confirmationDialog("Enable source analysis?", isPresented: Binding(get: { enablingSource != nil }, set: { if !$0 { enablingSource = nil } }), titleVisibility: .visible) {
-            if let source = enablingSource {
-                Button("Enable read and analysis") { run(.source(kind: source.sourceKind, accountId: source.accountId, enabled: true, purge: false)); enablingSource = nil }
-            }
-            Button("Cancel", role: .cancel) { enablingSource = nil }
-        } message: { Text(assistant.snapshot?.disclosure ?? "Source analysis is unavailable.") }
+        // Sample data is a Settings switch; the dock follows it whenever it is shown.
+        .task(id: sampleData) {
+            while assistant.busy, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            if assistant.fixtureMode != sampleData { await assistant.selectFixture(sampleData) }
+        }
         .sheet(item: $editing) { memory in
             VStack(alignment: .leading, spacing: 16) {
                 Text("Correct memory").font(.title2)
@@ -98,53 +72,167 @@ struct AssistantViews: View {
         }
     }
 
-    private var today: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            AssistantProjectBriefView(assistant: assistant)
-            Divider()
-            Text("Assistant plan").font(.title2)
-            if let brief = assistant.snapshot?.brief {
-                Text("\(brief.localDate) · \(brief.timezone) · generated \(brief.generatedAt)").font(.caption)
-            } else { Text("No plan yet.") }
-            if assistant.orderedItems.isEmpty { Text("No planned work available.") }
-            ForEach(Array(assistant.orderedItems.enumerated()), id: \.element.id) { index, item in
-                card(item, position: index + 1)
+    @ViewBuilder private var surfaceContent: some View {
+        if assistant.surface == .inbox {
+            if assistant.snapshot != nil { banner }
+            sessionQuestions
+            sessionUpdates
+            if assistant.snapshot != nil { inbox }
+        } else if assistant.snapshot == nil, assistant.error != nil {
+            ContentUnavailableView {
+                Label("Can't reach the assistant", systemImage: "bolt.horizontal.circle")
+            } description: {
+                Text("It runs in the Oracle sidecar, which isn't answering. Start it with pnpm dev:oracle. This view retries by itself.")
+            } actions: {
+                Button("Try again") { Task { await assistant.load() } }.disabled(assistant.busy)
             }
-            Text("Source coverage").font(.headline)
-            if (assistant.snapshot?.coverage ?? assistant.snapshot?.brief?.coverage)?.isEmpty != false { Text("No source coverage available.") }
-            ForEach(assistant.snapshot?.coverage ?? assistant.snapshot?.brief?.coverage ?? []) { coverage in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(coverage.sourceKind.capitalized) · \(coverage.accountId) · \(coverage.status)").font(.headline)
-                    Text(coverage.scope)
-                    if !assistant.fixtureMode && coverage.accountId != "unconfigured" {
-                        HStack {
-                            if coverage.sourceKind != "call" {
-                                Button("Enable analysis…") { enablingSource = coverage }.disabled(assistant.busy)
-                            }
-                            Button("Disconnect · keep cache") { run(.source(kind: coverage.sourceKind, accountId: coverage.accountId, enabled: false, purge: false)) }.disabled(assistant.busy)
-                            Button("Disconnect · purge local evidence") { run(.source(kind: coverage.sourceKind, accountId: coverage.accountId, enabled: false, purge: true)) }.disabled(assistant.busy)
-                        }
+            .padding(.top, 48)
+        } else if assistant.snapshot == nil {
+            if assistant.surface == .today { dayRow }
+            loadingRows
+        } else {
+            switch assistant.surface {
+            case .today: today
+            case .chat: banner; chat
+            case .inbox, .terminal: EmptyView()
+            }
+        }
+    }
+
+    private var loadingRows: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(0..<3, id: \.self) { index in
+                HStack(alignment: .top, spacing: 10) {
+                    Text("00").font(.title3)
+                    Text(String(repeating: "Placeholder plan text ", count: 3 - index)).lineLimit(2)
+                }
+            }
+        }
+        .redacted(reason: .placeholder)
+        .accessibilityLabel("Loading")
+    }
+
+    private var dayRow: some View {
+        HStack(spacing: 8) {
+            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                .font(.title3.weight(.semibold))
+            Spacer(minLength: 8)
+            if assistant.refreshing {
+                planning
+            } else if let brief = assistant.snapshot?.brief {
+                if let generated = AssistantModel.date(brief.generatedAt) {
+                    Text("Updated \(generated.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button { Task { await assistant.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless).help("Update plan").accessibilityLabel("Update plan")
+                    .disabled(assistant.busy).clickCursor()
+            }
+        }
+    }
+
+    private var planning: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("Planning your day…").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The one message slot: the highest-priority status wins, so two never stack.
+    @ViewBuilder private var banner: some View {
+        if let error = assistant.error {
+            bannerView("exclamationmark.triangle", .red, error, "Try again") { Task { await assistant.load() } }
+        } else if ["interrupted", "pending"].contains(assistant.snapshot?.requestState ?? "") {
+            bannerView("exclamationmark.triangle", .orange, "The last request was interrupted. Nothing was sent.", "Try again") { Task { await assistant.load() } }
+        } else if assistant.surface == .today, assistant.stale {
+            bannerView("clock.badge.exclamationmark", .orange, "This plan is out of date.", "Update plan") { Task { await assistant.refresh() } }
+        } else if sampleData {
+            bannerView("testtube.2", .secondary, "Showing sample data. No accounts are read.", "Turn off") { sampleData = false }
+        }
+    }
+
+    private func bannerView(_ symbol: String, _ tint: Color, _ text: String, _ button: String,
+                            action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text).font(.system(size: 13)).textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button(button, action: action).controlSize(.small).disabled(assistant.busy).clickCursor()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func hero(_ title: String, _ text: String, button: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            Text(text).font(.system(size: 13)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if button {
+                if assistant.refreshing { planning }
+                else {
+                    Button("Plan my day") { Task { await assistant.refresh() } }
+                        .buttonStyle(.borderedProminent).disabled(assistant.busy).clickCursor()
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private var plan: some View {
+        if assistant.snapshot?.brief == nil {
+            if assistant.anySourceOn {
+                hero("Ready when you are", "Your sources are on. Planning takes about a minute.", button: true)
+            } else {
+                hero("Turn on a source to get your first plan",
+                     "The assistant reads only what you switch on below. It never sends messages or starts agents.", button: false)
+            }
+        } else if assistant.orderedItems.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle").font(.title3).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nothing needs you right now").font(.system(size: 13))
+                    if let generated = AssistantModel.date(assistant.snapshot?.brief?.generatedAt) {
+                        Text("Updated \(generated.formatted(date: .omitted, time: .shortened)).")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(coverage.reason ?? "No additional coverage details")
-                    Text("Last success: \(coverage.lastSuccessAt ?? "never")")
-                    Text("Covered: \(coverage.coveredFrom ?? "unknown") → \(coverage.coveredTo ?? "unknown")")
-                }.font(.caption).textSelection(.enabled)
+                }
             }
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(assistant.orderedItems.enumerated()), id: \.element.id) { index, item in
+                    card(item, position: index + 1)
+                }
+            }
+            .disabled(assistant.refreshing)
+        }
+    }
+
+    private var today: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            dayRow
+            banner
+            plan
+            AssistantSourcesView(assistant: assistant)
+            AssistantProjectBriefView(assistant: assistant)
             if !assistant.fixtureMode {
-                Button("Import authorized call notes…") { Task { await assistant.importCall() } }.disabled(assistant.busy)
-                Text("After restart, reselect the document to renew import consent. File evidence opens only a matching owner-selected bookmark.").font(.caption)
-                Button("Enable assistant notifications…") { assistant.enableNotifications?() }
-                Text("Notification previews are generic. macOS permission, Focus and display settings can suppress banners; every update stays in Inbox. Delivery never switches focus. With the native app closed, updates wait until it reopens; asleep Macs catch up after wake. Notification actions survive restart. Review dispatch only opens confirmation; it never starts an agent.").font(.caption)
-                Text("Morning plan · local time").font(.headline)
-                Stepper("Hour: \(scheduleHour)", value: $scheduleHour, in: 0...23)
-                Stepper("Minute: \(scheduleMinute)", value: $scheduleMinute, in: 0...59)
-                Text("Explicit enablement uses source/model analysis consent above. Sidecar must be running; asleep/off Macs catch up on wake.").font(.caption)
-                HStack {
-                    Button("Enable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: true, hour: scheduleHour, minute: scheduleMinute)) }
-                    Button("Disable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: false, hour: scheduleHour, minute: scheduleMinute)) }
-                }.disabled(assistant.busy)
-                ForEach(assistant.snapshot?.schedules ?? [], id: \.schedule.id) { entry in
-                    Text("\(entry.schedule.enabled ? "Enabled" : "Disabled") · \(entry.schedule.expression) · \(entry.schedule.timezone) · next \(entry.nextRun ?? "none")").font(.caption)
+                VStack(alignment: .leading, spacing: 12) {
+                    Button("Enable assistant notifications…") { assistant.enableNotifications?() }
+                    Text("Notification previews are generic. macOS permission, Focus and display settings can suppress banners; every update stays in Inbox. Delivery never switches focus. With the native app closed, updates wait until it reopens; asleep Macs catch up after wake. Notification actions survive restart. Review dispatch only opens confirmation; it never starts an agent.").font(.caption)
+                    Text("Morning plan · local time").font(.headline)
+                    Stepper("Hour: \(scheduleHour)", value: $scheduleHour, in: 0...23)
+                    Stepper("Minute: \(scheduleMinute)", value: $scheduleMinute, in: 0...59)
+                    Text("Explicit enablement uses source/model analysis consent above. Sidecar must be running; asleep/off Macs catch up on wake.").font(.caption)
+                    HStack {
+                        Button("Enable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: true, hour: scheduleHour, minute: scheduleMinute)) }
+                        Button("Disable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: false, hour: scheduleHour, minute: scheduleMinute)) }
+                    }.disabled(assistant.busy)
+                    ForEach(assistant.snapshot?.schedules ?? [], id: \.schedule.id) { entry in
+                        Text("\(entry.schedule.enabled ? "Enabled" : "Disabled") · \(entry.schedule.expression) · \(entry.schedule.timezone) · next \(entry.nextRun ?? "none")").font(.caption)
+                    }
                 }
             }
             memories

@@ -280,6 +280,7 @@ struct JuancodeApp: App {
     @State private var model: AppModel
     @State private var oracle: OracleModel
     @State private var shortcuts = Shortcuts()
+    @AppStorage("settings.tab") private var settingsTab = "shortcuts"
 
     init() {
         // FIRST line of the app: on a Dock/Finder/launchd launch, start importing the
@@ -584,30 +585,38 @@ struct JuancodeApp: App {
         // Standard ⌘, Settings window — editable shortcuts + session behaviour +
         // appearance (moved here off the top-bar toolbar, juancode-v4ep).
         Settings {
-            TabView {
+            TabView(selection: $settingsTab) {
                 ShortcutSettingsView()
                     .environment(shortcuts)
                     .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                    .tag("shortcuts")
                 SessionSettingsView()
                     .environment(model)
                     .tabItem { Label("Sessions", systemImage: "rectangle.stack") }
+                    .tag("sessions")
                 TerminalSettingsView()
                     .tabItem { Label("Terminal", systemImage: "terminal") }
+                    .tag("terminal")
                 CoreSettingsView()
                     .environment(model)
                     .tabItem { Label("Core", systemImage: "cpu") }
+                    .tag("core")
                 // Worktrees (juancode-ailq): read a dry run of the sweeper, then decide
                 // whether its daily job may remove anything. Nothing is armed by default.
                 WorktreeSweeperSettingsView()
                     .environment(model)
                     .tabItem { Label("Worktrees", systemImage: "externaldrive") }
+                    .tag("worktrees")
                 AppearanceSettingsView()
                     .environment(model)
                     .tabItem { Label("Appearance", systemImage: "circle.lefthalf.filled") }
+                    .tag("appearance")
                 AssistantConnectionSettings()
                     .tabItem { Label("Assistant", systemImage: "sparkles") }
+                    .tag("assistant")
                 PairingSettingsView()
                     .tabItem { Label("Phone", systemImage: "iphone") }
+                    .tag("phone")
             }
         }
     }
