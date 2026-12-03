@@ -159,13 +159,13 @@ it("reads the consenting Google account from the granted read-only API", async (
   const fetch = vi
     .spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ emailAddress: "owner@example.com" }))
-    .mockResolvedValueOnce(Response.json({ id: "owner@example.com" }))
+    .mockResolvedValueOnce(Response.json({ summary: "owner@example.com" }))
     .mockResolvedValueOnce(new Response(null, { status: 403 }));
   try {
     await expect(googleAccount("gmail", "fixture")).resolves.toBe("owner@example.com");
     await expect(googleAccount("calendar", "fixture")).resolves.toBe("owner@example.com");
     await expect(googleAccount("gmail", "fixture")).rejects.toThrow();
-    expect(String(fetch.mock.calls[1]![0])).toContain("/calendars/primary");
+    expect(String(fetch.mock.calls[1]![0])).toContain("/calendars/primary/events");
   } finally {
     fetch.mockRestore();
   }

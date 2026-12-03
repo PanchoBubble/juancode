@@ -192,9 +192,14 @@ export async function connectAssistantSource(input: unknown, signal?: AbortSigna
     clientSecret: "validation",
     refreshToken: "validation",
   };
-  assistantConnectionsSchema.parse({ version: 1, [kind]: {
+  // The schema wants a concrete calendar ID; the primary calendar's ID is the account email.
+  const primary = kind === "calendar" && selection.calendarId === "primary";
+  assistantConnectionsSchema.parse({
+    version: 1,
+    [kind]: {
       ...selection,
       accountId: selection.accountId ?? "validation@example.com",
+      ...(primary && { calendarId: "validation@example.com" }),
       grant: placeholder,
     },
   });
@@ -214,15 +219,21 @@ export async function connectAssistantSource(input: unknown, signal?: AbortSigna
   );
   signal?.throwIfAborted();
   const accountId = selection.accountId ?? (await googleAccount(kind, accessToken, signal));
-  save(kind, { ...selection, accountId, grant });
+  save(kind, { ...selection, accountId, ...(primary && { calendarId: accountId }), grant });
 }
 
 /** The consenting account's address, read with the read-only scope just granted. */
-export async function googleAccount(kind: "gmail" | "calendar", accessToken: string, signal?: AbortSignal) {
+export async function googleAccount(
+  kind: "gmail" | "calendar",
+  accessToken: string,
+  signal?: AbortSignal,
+) {
   const response = await fetch(
     kind === "gmail"
       ? "https://gmail.googleapis.com/gmail/v1/users/me/profile"
-      : "https://www.googleapis.com/calendar/v3/calendars/primary",
+      : // calendar.events.readonly cannot read calendars/primary; its events list's
+        // summary is the primary calendar's ID, the account email.
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=summary",
     {
       redirect: "error",
       signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(8000)]),
@@ -235,9 +246,9 @@ export async function googleAccount(kind: "gmail" | "calendar", accessToken: str
   }
   const body = z
     .object({ emailAddress: z.string().email() })
-    .or(z.object({ id: z.string().email() }))
+    .or(z.object({ summary: z.string().email() }))
     .parse(await boundedSourceJson(response, 16_384));
-  return "emailAddress" in body ? body.emailAddress : body.id;
+  return "emailAddress" in body ? body.emailAddress : body.summary;
 }
 
 async function main() {
