@@ -53,8 +53,9 @@ struct AssistantChatView: View {
             } else {
                 conversation
             }
-            Divider()
-            composer.padding(12)
+            composer.frame(maxWidth: Self.columnWidth)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
         }
         .task(id: sessionId) { await follow(sessionId) }
         .onChange(of: oracle.chatFocusToken) { _, _ in if !oracle.showTerminal { composerFocused = true } }
@@ -62,6 +63,10 @@ struct AssistantChatView: View {
     }
 
     // MARK: Conversation
+
+    /// The reading column. The dock's default width is this plus the 16pt padding each side,
+    /// so the column fills the panel unless it is dragged wider (`OracleDock.panelWidth`).
+    static let columnWidth: CGFloat = 760
 
     @ViewBuilder private var conversation: some View {
         let rows = Self.rows(messages)
@@ -76,11 +81,11 @@ struct AssistantChatView: View {
                         status
                         Color.clear.frame(height: 1).id("bottom")
                     }
-                    .frame(maxWidth: 680)
+                    .frame(maxWidth: Self.columnWidth)
                     .padding(16)
                     .frame(maxWidth: .infinity)
                 }
-                .defaultScrollAnchor(.bottom)
+                .modifier(TopAlignedChatScroll())
                 .onChange(of: messages.last?.seq) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: pending) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
             }
@@ -139,7 +144,7 @@ struct AssistantChatView: View {
     @ViewBuilder private func rowView(_ row: Row) -> some View {
         switch row {
         case let .user(m): userBubble(m.text)
-        case let .assistant(m, final): assistantText(m.text).opacity(final ? 1 : 0.6)
+        case let .assistant(m, final): assistantText(m.text).foregroundStyle(final ? Color.primary : Color.secondary)
         case let .tools(ms): toolsRow(ms)
         case let .note(_, note): noteRow(note)
         }
@@ -152,8 +157,9 @@ struct AssistantChatView: View {
                 .font(.system(size: 13))
                 .textSelection(.enabled)
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
+                .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 14))
         }
+        .padding(.top, 10)
     }
 
     private func assistantText(_ text: String) -> some View {
@@ -167,7 +173,7 @@ struct AssistantChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
                 } else {
-                    Text(Self.markdown(block.text)).font(.system(size: 13)).textSelection(.enabled)
+                    Text(Self.markdown(block.text)).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -181,8 +187,8 @@ struct AssistantChatView: View {
             Text(note.detail).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         } label: {
-            Label(session.map { "\(note.title): \($0.title)" } ?? note.title, systemImage: "arrow.turn.down.right")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(session.map { "\(note.title): \($0.title)" } ?? note.title)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
     }
 
@@ -198,7 +204,7 @@ struct AssistantChatView: View {
             }.padding(.top, 4)
         } label: {
             Text("Used \(calls.count == 1 ? "1 tool" : "\(calls.count) tools") · \(names.joined(separator: ", "))")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
     }
 
@@ -291,6 +297,8 @@ struct AssistantChatView: View {
         for m in messages {
             switch m.role {
             case "user":
+                // Codex sends AGENTS.md and its environment as user turns; they are setup, not chat.
+                if m.text.hasPrefix("# AGENTS.md instructions for") || m.text.hasPrefix("<environment_context>") { continue }
                 closeTurn()
                 if let note = note(m.text) { rows.append(.note(m, note)) } else { rows.append(.user(m)) }
             case "assistant": rows.append(.assistant(m, final: false))
@@ -340,5 +348,21 @@ struct AssistantChatView: View {
     private static func markdown(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
+    }
+}
+
+/// A short chat starts at the top, as other chat apps do; once it overflows it opens on,
+/// and follows, the latest message.
+private struct TopAlignedChatScroll: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content
+                .defaultScrollAnchor(.top, for: .alignment)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        } else {
+            // shortcut: macOS 14 has no per-role anchor, so it opens at the top; new messages still scroll down.
+            content.defaultScrollAnchor(.top)
+        }
     }
 }

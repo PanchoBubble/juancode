@@ -8,7 +8,7 @@ import JuancodeCore
 import JuancodeClient
 
 enum RightRailPanel: String, CaseIterable, Identifiable {
-    case worktree, oracle, prs, tickets, chains
+    case worktree, oracle, prs, tickets, chains, today
     /// The retired Diff panel's name for Worktree.
     static var diff: RightRailPanel { .worktree }
     var id: String { rawValue }
@@ -20,7 +20,7 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
         case .prs: .prs
         case .chains: .chains
         case .tickets: .linearTickets
-        case .worktree: nil
+        case .worktree, .today: nil
         }
     }
     var title: String {
@@ -30,6 +30,7 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
         case .prs: "PRs"
         case .chains: "Chains"
         case .tickets: "Tickets"
+        case .today: "Today"
         }
     }
     var icon: String {
@@ -39,12 +40,14 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
         case .prs: "arrow.triangle.pull"
         case .chains: "link"
         case .tickets: "checklist"
+        case .today: "sun.max"
         }
     }
 }
 
 struct RightRailPanels: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
     /// Shared with the old popover's key, so the chip you lived on carries over; a
     /// fresh install (nothing stored) opens on what needs you.
     @AppStorage(ViewerPrSlice.storageKey) private var filterRaw: String?
@@ -426,6 +429,9 @@ struct RightRailPanels: View {
             if !ticketsStore.tickets.isEmpty {
                 quiet("\(ticketsStore.tickets.count)\(ticketsStore.hasMore ? "+" : "")")
             }
+        case .today:
+            let n = model.assistantQuestions.count + model.assistantWaitingSessions.count
+            if n > 0 { actionable(n) }
         case .oracle, .worktree:
             EmptyView()
         }
@@ -471,6 +477,8 @@ struct RightRailPanels: View {
             ChainsRailPanel()
         case .tickets:
             LinearTicketsRail(store: ticketsStore, root: root)
+        case .today:
+            AssistantViews(assistant: oracle.assistant)
         }
     }
 

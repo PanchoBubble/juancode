@@ -29,7 +29,7 @@ public enum RightRailPrefs {
     /// The selection-scoped destination.
     public static let worktree = "worktree"
     /// Overview's queues in their default order.
-    public static let queues = ["oracle", "prs", "tickets", "chains"]
+    public static let queues = ["oracle", "prs", "tickets", "chains", "today"]
     /// Schema 1's standalone Diff panel, folded into Worktree.
     static let retiredDiff = "diff"
 
@@ -160,7 +160,8 @@ public enum RightRailPrefs {
         // A never-written collapsed list meant the accordion's default: only Chains.
         let collapsed = old.collapsed.map { Set(names($0).map(mapped)) } ?? ["chains"]
         let base = State(order: order)
-        let open = base.order.filter { !collapsed.contains($0) && !hidden.contains($0) }
+        // Today postdates these layouts, so it was never one of their open sections.
+        let open = base.order.filter { $0 != "today" && !collapsed.contains($0) && !hidden.contains($0) }
         let selected = old.selected.flatMap { queues.contains($0) ? $0 : nil }
         let worktreeShown = !collapsed.contains(worktree) && !hidden.contains(worktree)
         let anyStored = old.order != nil || old.collapsed != nil || old.hidden != nil

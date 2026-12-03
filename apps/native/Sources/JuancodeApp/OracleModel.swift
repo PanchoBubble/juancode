@@ -216,7 +216,7 @@ final class OracleModel {
     var showTerminal = false
 
     func focusChat() {
-        guard expanded, assistant.surface == .chat else { return }
+        guard expanded else { return }
         chatFocusToken += 1
     }
 
@@ -354,7 +354,6 @@ final class OracleModel {
     /// Oracle in play, so the keyboard paths (⌘N / ⌃N over the dock) stay one keystroke
     /// and still land on the CLI you're already working with.
     func newOracle(provider: ProviderId? = nil) {
-        assistant.surface = .chat
         guard ready else { bootstrap(); return }
         afterDockSettles { [weak self] in
             guard let self else { return }
@@ -384,7 +383,6 @@ final class OracleModel {
     /// including when it's the one already showing, which an identity-only guard used
     /// to skip.
     func selectOracle(_ id: String) {
-        assistant.surface = .chat
         // Repointing the chat rebuilds the terminal surface, so on a rail tap that
         // also opened the drawer it waits for the slide; with the dock already open
         // `afterDockSettles` runs inline and the switch stays instant.

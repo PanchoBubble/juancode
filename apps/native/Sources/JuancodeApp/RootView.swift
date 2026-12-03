@@ -535,8 +535,7 @@ private struct NotificationsBell: View {
 
     private func openAssistantInbox() {
         showing = false
-        oracle.assistant.surface = .today
-        oracle.reveal()
+        RightRailPrefs.setOpen("today", true)
     }
 
     private var rows: some View {

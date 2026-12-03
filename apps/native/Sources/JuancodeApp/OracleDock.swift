@@ -27,10 +27,12 @@ struct OracleDock: View {
     private static let minWidth: Double = 460
 
     /// Effective width: the user's persisted width if they ever dragged the edge,
-    /// else ~38% of the window (capped — the cap bounds the auto default only).
+    /// else ~38% of the window, capped at the chat's reading column so the default
+    /// never shows empty gutters (the cap bounds the auto default only).
     private var panelWidth: Double {
         storedPanelWidth ?? PanelAutoSize.width(window: model.windowWidth,
-                                                fraction: 0.38, min: 600, max: 900)
+                                                fraction: 0.38, min: 600,
+                                                max: Double(AssistantChatView.columnWidth) + 32)
     }
 
     /// Manual-drag ceiling: scales with the window (70%, up to 1400) but never
@@ -91,7 +93,7 @@ struct OracleDock: View {
             oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
             while !Task.isCancelled {
                 await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
-                    oracle.expanded = true
+                    RightRailPrefs.setOpen("today", true)
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }
@@ -168,16 +170,6 @@ struct OracleDock: View {
                             .map { "\n" + $0 } ?? ""))
             }
             Spacer()
-            Picker("View", selection: Bindable(oracle.assistant).surface) {
-                ForEach(AssistantModel.Surface.allCases, id: \.self) { surface in
-                    Text(surface == .today && needsYouCount > 0 ? "Today · \(needsYouCount)" : surface.rawValue).tag(surface)
-                }
-            }
-            .pickerStyle(.segmented).labelsHidden().accessibilityLabel("View").fixedSize()
-            .onChange(of: oracle.assistant.surface) { _, surface in
-                if surface == .chat { oracle.focusChat() }
-            }
-            Spacer()
             headerButton("square.and.pencil", help: "New chat") {
                 oracle.newOracle()
             }
@@ -215,12 +207,8 @@ struct OracleDock: View {
             .clickCursor()
     }
 
-    private var needsYouCount: Int { model.assistantQuestions.count + model.assistantWaitingSessions.count }
-
     @ViewBuilder private var content: some View {
-        if oracle.assistant.surface != .chat {
-            AssistantViews(assistant: oracle.assistant)
-        } else if let err = oracle.setupError {
+        if let err = oracle.setupError {
             centered("The assistant can't start:\n\(err)")
         } else if !oracle.ready {
             // Same copy as the chat's own starting state: bootstrap and a spawn are
