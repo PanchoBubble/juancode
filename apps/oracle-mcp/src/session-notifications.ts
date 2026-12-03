@@ -584,28 +584,19 @@ export function sessionNotifications(): SessionNotifications {
         chainForSession(id)?.slug ??
         chainForSession(item.escalatedFrom ?? item.subscriber)?.slug ??
         null;
+      // Only a session waiting on input pings Telegram; a finished turn stays in the
+      // Assistant Inbox, since one ping per child turn flooded the phone.
       const waiting = item.state === "waiting_input";
-      const notifyUpdate = (id: string) =>
-        notifyOracleText(
-          id,
-          "Session update\n" + item.output,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          null,
-        );
       if (chainSlugOf(item.sessionId)) {
         await handToHuman(item.sessionId, text, item.id, {
           ...defaultAskDeps,
           chainSlugOf,
-          ...(waiting ? {} : { notify: notifyUpdate }),
+          ...(waiting ? {} : { notify: async () => ({ chatIds: [] }) }),
         });
-      } else if (
-        !(await (waiting ? notifyOracleText(item.sessionId, text) : notifyUpdate(item.sessionId)))
-          .chatIds.length
-      ) {
+      } else if (!waiting) {
+        // shortcut: outside a chain there is no inbox, so a finished result is only in the session's transcript.
+        return;
+      } else if (!(await notifyOracleText(item.sessionId, text)).chatIds.length) {
         throw new Error("No chain and no Telegram chat to escalate to");
       }
     },
