@@ -8,7 +8,8 @@ import {
   createCalendarSource,
 } from "./assistant-calendar-source.ts";
 import { createGmailSource, GMAIL_READONLY_SCOPE } from "./assistant-gmail-source.ts";
-import { createSlackSource } from "./assistant-slack-source.ts";
+import { slackConnectorFetch } from "./assistant-slack-connector.ts";
+import { createSlackSource, historyScopes } from "./assistant-slack-source.ts";
 import type { AssistantStore } from "./assistant-store.ts";
 import type { ReadOnlySourceAdapter } from "./assistant-sources.ts";
 import { oracleDir } from "./oracle.ts";
@@ -49,15 +50,22 @@ const slack = z
     expiresAt: z.string().datetime(),
   })
   .strict();
+// Temporary: Slack read through the owner's claude.ai connector (assistant-slack-connector.ts).
+const slackConnector = slack
+  .omit({ credentialBindingId: true, accessToken: true, scopes: true, expiresAt: true })
+  .extend({ domain: z.string().regex(/^[a-z0-9-]{1,64}$/) })
+  .strict();
 const calendar = calendarSelectionSchema.innerType().extend({ grant: googleGrant }).strict();
 export const assistantConnectionsSchema = z
   .object({
     version: z.literal(1),
     gmail: gmail.optional(),
     slack: slack.optional(),
+    slackConnector: slackConnector.optional(),
     calendar: calendar.optional(),
   })
-  .strict();
+  .strict()
+  .refine((c) => !(c.slack && c.slackConnector), "Configure either slack or slackConnector");
 const tokenResponse = z.object({
   access_token: secret,
   token_type: z.string().regex(/^bearer$/i),
@@ -155,6 +163,33 @@ export function createConnectedSources(
             accessToken,
             scopes,
             expiresAt,
+            workspaceId,
+            ownerUserId,
+            credentialBindingId,
+          }),
+        },
+      ),
+    );
+  }
+  if (config.slackConnector) {
+    const { domain, ...selection } = config.slackConnector;
+    const { workspaceId, ownerUserId } = selection;
+    const credentialBindingId = "claude-connector";
+    sources.push(
+      createSlackSource(
+        { ...selection, credentialBindingId, readAndAnalyze: true, synthetic: false },
+        {
+          store,
+          // One `claude -p` per Slack call; the service's poll deadline stays the outer bound.
+          timeoutMs: 55_000,
+          fetch: slackConnectorFetch({ workspaceId, domain }),
+          // No token here: the connector holds the login. The adapter's token checks are
+          // satisfied with exactly the scopes its channels need; identity is still checked
+          // against the connector's own user.
+          credential: async () => ({
+            accessToken: credentialBindingId,
+            scopes: [...new Set(selection.channels.map((c) => historyScopes[c.kind]))],
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
             workspaceId,
             ownerUserId,
             credentialBindingId,

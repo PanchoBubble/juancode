@@ -18,7 +18,7 @@ const timeBound = z
   .refine((value) => !/\.\d{4,}Z$/.test(value), {
     message: "Slack time bounds support at most millisecond precision",
   });
-const historyScopes = {
+export const historyScopes = {
   public: "channels:history",
   private: "groups:history",
   im: "im:history",
@@ -59,6 +59,8 @@ export interface SlackSourceAccess {
   store: AssistantStore;
   credential?: (signal: AbortSignal) => Promise<ApprovedSlackCredential | null>;
   fetch?: typeof fetch;
+  /** Per-page read budget; the Claude-connector transport needs longer than REST. */
+  timeoutMs?: number;
   now?: () => string;
 }
 export interface SlackSource extends ReadOnlySourceAdapter {
@@ -166,7 +168,7 @@ export function createSlackSource(
         .parse(request);
       const signal = AbortSignal.any([
         controller.signal,
-        AbortSignal.timeout(15_000),
+        AbortSignal.timeout(access.timeoutMs ?? 15_000),
         ...(request.signal ? [request.signal] : []),
       ]);
       const fetchedAt = now();
