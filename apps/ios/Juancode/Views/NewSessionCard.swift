@@ -1,7 +1,7 @@
 import JuancodeWire
 import SwiftUI
 
-/// The + popover's body: an agent session on `cwd` (default) or the Oracle chat, and the
+/// The + popover's body: an agent session on `cwd` (default) or the Mac's Assistant session, and the
 /// provider. Calls `open` once the core answers `created`.
 struct NewSessionCard: View {
     let core: RemoteCore
@@ -21,9 +21,7 @@ struct NewSessionCard: View {
                 choice(oracle: false, icon: "terminal", title: "Session in \((cwd as NSString).lastPathComponent)",
                        detail: "current project · default")
             }
-            if core.pairing.oracle != nil {
-                choice(oracle: true, icon: "bubble.left", title: "Oracle chat", detail: "ask across all sessions")
-            }
+            choice(oracle: true, icon: "sparkles", title: "Assistant", detail: "the Mac's Assistant session")
             if !oracle, cwd != nil {
                 Text("PROVIDER").font(.caption2).foregroundStyle(Tok.secondary)
                 Picker("Provider", selection: $provider) {
@@ -35,7 +33,7 @@ struct NewSessionCard: View {
             }
             if starting, let e = core.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
             Button(action: start) {
-                Text(oracle ? "Open Oracle" : starting ? "Starting…" : "Start session")
+                Text(oracle ? "Open Assistant" : starting ? "Starting…" : "Start session")
                     .font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent).tint(Tok.blue)

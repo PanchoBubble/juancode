@@ -157,12 +157,39 @@ final class RemoteCore {
 
     /// New agent session. `dispatchId` carries a `phone-` prefix: the core echoes it on every
     /// `activity` frame, which is how the sidecar tells a phone-started session (juancode-3aq8.7).
-    func create(provider: ProviderId, cwd: String, model: String?, worktree: Bool) {
+    func create(provider: ProviderId, cwd: String, model: String?, worktree: Bool, skipPermissions: Bool = false) {
         awaitingCreate = true
         var body: [String: Any] = ["type": "create", "provider": provider.rawValue, "cwd": cwd,
-                                   "isolateWorktree": worktree, "dispatchId": "phone-\(UUID().uuidString)"]
+                                   "isolateWorktree": worktree, "skipPermissions": skipPermissions,
+                                   "dispatchId": "phone-\(UUID().uuidString)"]
         if let model, !model.isEmpty { body["model"] = model }
         send(body)
+    }
+
+    /// The Mac's Assistant is a real agent session in `~/.juancode/oracle`, same as its dock:
+    /// open the newest one (resuming it if it exited), else spawn one there with accept-all.
+    func openAssistant(_ open: @escaping (String) -> Void) {
+        let oracles = sessions.filter { $0.cwd.hasSuffix(Self.assistantDirSuffix) && !$0.archived }
+            .sorted { $0.createdAt > $1.createdAt }
+        if let s = oracles.first(where: { $0.status == .running }) ?? oracles.first {
+            open(s.id)
+            if s.status != .running { respawn("reactivate", s.id) }
+            return
+        }
+        // shortcut: the phone can't read the Mac's $HOME, so it takes it from a session under /Users/<name>;
+        // ask the core for its Oracle dir if JUANCODE_ORACLE_DIR or a non-/Users home ever matters.
+        guard let home = sessions.lazy.compactMap({ Self.home(of: $0.cwd) }).first else {
+            lastError = "Open the Assistant on the Mac once, then try again."
+            return
+        }
+        onCreated = open
+        create(provider: .claude, cwd: home + Self.assistantDirSuffix, model: nil, worktree: false, skipPermissions: true)
+    }
+    static let assistantDirSuffix = "/.juancode/oracle"
+    static func home(of path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 3, parts[0].isEmpty, parts[1] == "Users", !parts[2].isEmpty else { return nil }
+        return "/Users/\(parts[2])"
     }
 
     func kill(_ id: String) { send(["type": "kill", "sessionId": id]) }

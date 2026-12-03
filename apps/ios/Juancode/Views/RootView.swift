@@ -10,14 +10,12 @@ struct RootView: View {
     let manageDevices: () -> Void
     @State private var panel: Panel?
     @State private var popover: Popover?
-    @State private var oracle = false
     @AppStorage("dockHidden") private var dockCollapsed = true
     // Where the dock was dragged to, from its bottom-right home (press and hold, then drag).
     @AppStorage("dockX") private var dockX = 0.0
     @AppStorage("dockY") private var dockY = 0.0
     @GestureState private var drag = CGSize.zero
     @State private var lifted = false
-    @State private var chat = OracleChat()
     @State private var keyboardUp = false
 
     enum Panel: String, Identifiable { case projects, search, chains; var id: String { rawValue } }
@@ -130,14 +128,6 @@ struct RootView: View {
             }
             .preferredColorScheme(.dark)
         }
-        .sheet(isPresented: $oracle) {
-            NavigationStack {
-                OracleChatView(core: core, chat: chat)
-                    .navigationTitle("Oracle").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { oracle = false } }
-            }
-            .preferredColorScheme(.dark)
-        }
         .preferredColorScheme(.dark)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             withAnimation(.snappy) {
@@ -222,7 +212,7 @@ struct RootView: View {
             switch p {
             case .new:
                 NewSessionCard(core: core, cwd: current?.cwd ?? ProjectGroup.group(core.sessions).first?.path,
-                               open: open, openOracle: { popover = nil; oracle = true })
+                               open: open, openOracle: { core.openAssistant(open) })
             case .active:
                 ActiveList(core: core, open: open)
             case .keys:

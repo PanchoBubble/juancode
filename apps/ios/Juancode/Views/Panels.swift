@@ -112,7 +112,7 @@ struct ProjectSessionsView: View {
                 Button { newSession = true } label: { Image(systemName: "plus") }.accessibilityLabel("New session here")
             }
             .sheet(isPresented: $newSession) {
-                NewSessionCard(core: core, cwd: path, open: open, openOracle: {})
+                NewSessionCard(core: core, cwd: path, open: open, openOracle: { core.openAssistant(open) })
                     .padding().presentationDetents([.height(340)]).preferredColorScheme(.dark)
             }
     }
