@@ -6,8 +6,9 @@ struct AssistantViews: View {
     @Bindable var assistant: AssistantModel
     @State private var editing: AssistantMemory?
     @State private var editValue = ""
-    @State private var scheduleHour = 8
-    @State private var scheduleMinute = 0
+    @AppStorage("assistant.group.projects") private var projectsOpen = false
+    @AppStorage("assistant.group.morning") private var morningOpen = false
+    @AppStorage("assistant.group.memory") private var memoryOpen = false
     @State private var forgetting: AssistantMemory?
     @AppStorage("assistant.sampleData") private var sampleData = false
 
@@ -32,13 +33,14 @@ struct AssistantViews: View {
         }
         .sheet(item: $editing) { memory in
             VStack(alignment: .leading, spacing: 16) {
-                Text("Correct memory").font(.title2)
-                Text("\(memory.subject) · \(memory.predicate)")
-                TextField("Corrected value", text: $editValue, axis: .vertical)
-                Text("Save replaces the local memory value and marks it as your correction.").font(.caption)
+                Text("Edit memory").font(.title3.weight(.semibold))
+                Text("\(memory.subject), \(memory.predicate)").foregroundStyle(.secondary)
+                TextField("What's correct?", text: $editValue, axis: .vertical)
+                Text("Your version replaces what the assistant learned.").font(.caption).foregroundStyle(.secondary)
                 HStack {
+                    Spacer()
                     Button("Cancel", role: .cancel) { editing = nil }.keyboardShortcut(.cancelAction)
-                    Button("Save correction") {
+                    Button("Save") {
                         let value = editValue
                         Task { await assistant.perform(.correct(memoryId: memory.id, value: value))
                             if assistant.error == nil { editing = nil }
@@ -48,14 +50,14 @@ struct AssistantViews: View {
                 if let error = assistant.error { Text(error).foregroundStyle(.red) }
             }.padding(24).frame(width: 420)
         }
-        .confirmationDialog("Forget this memory?", isPresented: Binding(
+        .confirmationDialog("Forget this?", isPresented: Binding(
             get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), titleVisibility: .visible) {
             if let memory = forgetting {
-                Button("Forget memory", role: .destructive) { run(.forget(memoryId: memory.id)); forgetting = nil }
+                Button("Forget", role: .destructive) { run(.forget(memoryId: memory.id)); forgetting = nil }
             }
             Button("Cancel", role: .cancel) { forgetting = nil }
         } message: {
-            Text("Forgets the local memory, cached support and derived plans; suppresses automatic re-extraction. External originals and independent chat history remain.")
+            Text("The assistant forgets it and won't learn it again from the same source. Your emails and messages are not touched.")
         }
         .sheet(isPresented: Binding(get: { assistant.reviewingItemId != nil || assistant.openedItemId != nil },
             set: { if !$0 { assistant.reviewingItemId = nil; assistant.openedItemId = nil } })) {
@@ -221,35 +223,82 @@ struct AssistantViews: View {
             banner
             plan
             AssistantSourcesView(assistant: assistant)
-            AssistantProjectBriefView(assistant: assistant)
-            if !assistant.fixtureMode {
-                VStack(alignment: .leading, spacing: 12) {
-                    Button("Enable assistant notifications…") { assistant.enableNotifications?() }
-                    Text("Notification previews are generic. macOS permission, Focus and display settings can suppress banners; every update stays in Inbox. Delivery never switches focus. With the native app closed, updates wait until it reopens; asleep Macs catch up after wake. Notification actions survive restart. Review dispatch only opens confirmation; it never starts an agent.").font(.caption)
-                    Text("Morning plan · local time").font(.headline)
-                    Stepper("Hour: \(scheduleHour)", value: $scheduleHour, in: 0...23)
-                    Stepper("Minute: \(scheduleMinute)", value: $scheduleMinute, in: 0...59)
-                    Text("Explicit enablement uses source/model analysis consent above. Sidecar must be running; asleep/off Macs catch up on wake.").font(.caption)
-                    HStack {
-                        Button("Enable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: true, hour: scheduleHour, minute: scheduleMinute)) }
-                        Button("Disable morning plan") { run(.schedule(timezone: TimeZone.current.identifier, enabled: false, hour: scheduleHour, minute: scheduleMinute)) }
-                    }.disabled(assistant.busy)
-                    ForEach(assistant.snapshot?.schedules ?? [], id: \.schedule.id) { entry in
-                        Text("\(entry.schedule.enabled ? "Enabled" : "Disabled") · \(entry.schedule.expression) · \(entry.schedule.timezone) · next \(entry.nextRun ?? "none")").font(.caption)
-                    }
+            VStack(alignment: .leading, spacing: 12) {
+                group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
+                      isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }
+                if !assistant.fixtureMode {
+                    group("Morning plan", summary: morningSchedule.enabled ? "Every day at \(morningTime.formatted(date: .omitted, time: .shortened))" : "Off",
+                          isOpen: $morningOpen) { morningPlan }
                 }
+                group("Memory", summary: activeMemories.isEmpty ? "Nothing yet" : "\(activeMemories.count) thing\(activeMemories.count == 1 ? "" : "s")",
+                      isOpen: $memoryOpen) { memories }
             }
-            memories
         }
+    }
+
+    private func group<Content: View>(_ title: String, summary: String?, isOpen: Binding<Bool>,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        let content = content()
+        return DisclosureGroup(isExpanded: isOpen) {
+            content.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            HStack {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                if let summary { Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation { isOpen.wrappedValue.toggle() } }
+        }
+    }
+
+    /// The saved morning schedule: enabled flag and the "m h * * *" time, 8:00 when none is saved.
+    private var morningSchedule: (enabled: Bool, hour: Int, minute: Int) {
+        let entry = assistant.snapshot?.schedules?.first?.schedule
+        let fields = entry?.expression.split(separator: " ").compactMap { Int($0) } ?? []
+        return (entry?.enabled ?? false, fields.count >= 2 ? fields[1] : 8, fields.first ?? 0)
+    }
+
+    private var morningTime: Date {
+        Calendar.current.date(bySettingHour: morningSchedule.hour, minute: morningSchedule.minute, second: 0, of: .now) ?? .now
+    }
+
+    private func saveSchedule(enabled: Bool, time: Date) {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        run(.schedule(timezone: TimeZone.current.identifier, enabled: enabled, hour: parts.hour ?? 8, minute: parts.minute ?? 0))
+    }
+
+    private var morningPlan: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Plan my day every morning", isOn: Binding(get: { morningSchedule.enabled },
+                                                              set: { saveSchedule(enabled: $0, time: morningTime) }))
+                .toggleStyle(.switch).controlSize(.small)
+            DatePicker("Time", selection: Binding(get: { morningTime },
+                                                  set: { saveSchedule(enabled: morningSchedule.enabled, time: $0) }),
+                       displayedComponents: .hourAndMinute)
+            Text(morningCaption).font(.caption).foregroundStyle(.secondary)
+            Button("Turn on notifications…") { assistant.enableNotifications?() }
+            Text("Notifications never show the contents of your messages.").font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(assistant.busy)
+    }
+
+    private var morningCaption: String {
+        let wake = "If this Mac is asleep, the plan is made when it wakes."
+        guard morningSchedule.enabled, let next = AssistantModel.date(assistant.snapshot?.schedules?.first?.nextRun) else { return wake }
+        let time = next.formatted(date: .omitted, time: .shortened)
+        let day = Calendar.current.isDateInToday(next) ? "today" : Calendar.current.isDateInTomorrow(next) ? "tomorrow"
+            : next.formatted(.dateTime.weekday(.wide))
+        return "Next: \(day) at \(time). \(wake)"
     }
 
     private var sessionQuestions: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Session questions").font(.title2)
+            Text("Waiting for you").font(.system(size: 13, weight: .semibold))
             let questions = model.assistantQuestions
             let waiting = model.assistantWaitingSessions
             if questions.isEmpty && waiting.isEmpty {
-                Text("No sessions are waiting for an answer.").foregroundStyle(.secondary)
+                Text("Nothing is waiting for you.").foregroundStyle(.secondary)
             }
             ForEach(questions) { question in
                 AssistantQuestionCard(question: question)
@@ -277,7 +326,7 @@ struct AssistantViews: View {
     @ViewBuilder private var sessionUpdates: some View {
         let updates = model.unreadSessionUpdates
         if !updates.isEmpty {
-            Text("Session updates").font(.title2)
+            Text("Finished").font(.system(size: 13, weight: .semibold))
             ForEach(updates) { update in
                 if let detail = update.sessionUpdate {
                     AssistantSessionUpdateCard(update: update, detail: detail)
@@ -286,12 +335,12 @@ struct AssistantViews: View {
         }
     }
 
-    private var inbox: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Assistant items").font(.title2)
-            if assistant.activeItems.isEmpty { Text("No assistant items need attention.") }
-            agenda(assistant.activeItems, ranked: false)
-            memories
+    @ViewBuilder private var inbox: some View {
+        if !assistant.activeItems.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("From the assistant").font(.system(size: 13, weight: .semibold))
+                agenda(assistant.activeItems, ranked: false)
+            }
         }
     }
 
@@ -370,23 +419,33 @@ struct AssistantViews: View {
         .controlSize(.small).disabled(assistant.busy)
     }
 
+    private var activeMemories: [AssistantMemory] { assistant.snapshot?.memories.filter { $0.state != "forgotten" } ?? [] }
+
     private var memories: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Memories").font(.headline)
-            let memories = assistant.snapshot?.memories.filter { $0.state != "forgotten" } ?? []
-            if memories.isEmpty { Text("No active memories.") }
-            ForEach(memories) { memory in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(memory.subject) · \(memory.predicate): \(memory.value)").textSelection(.enabled)
-                    Text("\(memory.state) · \(memory.ownerOverride ? "your correction" : "source derived")").font(.caption)
-                    evidence(memory.sourceRefs, inSheet: false)
-                    HStack {
-                        Button("Correct") { editValue = memory.value; editing = memory }
-                            .accessibilityLabel("Correct memory \(memory.subject) \(memory.predicate)")
+        VStack(alignment: .leading, spacing: 0) {
+            if activeMemories.isEmpty {
+                Text("The assistant hasn't remembered anything yet.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Array(activeMemories.enumerated()), id: \.element.id) { index, memory in
+                if index > 0 { Rectangle().fill(Color.appHairline(0.08)).frame(height: 1) }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(memory.subject), \(memory.predicate): \(memory.value)")
+                            .font(.system(size: 13)).textSelection(.enabled)
+                        Text(memory.ownerOverride ? "You corrected this" : "From your sources")
+                            .font(.caption).foregroundStyle(.secondary)
+                        evidence(memory.sourceRefs, inSheet: false)
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        Button("Edit") { editValue = memory.value; editing = memory }
+                            .accessibilityLabel("Edit memory \(memory.subject) \(memory.predicate)")
                         Button("Forget…") { forgetting = memory }
                             .accessibilityLabel("Forget memory \(memory.subject) \(memory.predicate)")
-                    }.disabled(assistant.busy)
+                    }
+                    .controlSize(.small).fixedSize().disabled(assistant.busy)
                 }
+                .padding(.vertical, 10)
             }
         }
     }
@@ -417,15 +476,23 @@ struct AssistantViews: View {
 
     private var chat: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Persistent assistant chat").font(.title2)
-            if assistant.snapshot?.messages.isEmpty != false { Text("No messages yet.") }
+            if assistant.snapshot?.messages.isEmpty != false {
+                Text("No messages yet. Ask about your day.").foregroundStyle(.secondary)
+            }
             if let turn = assistant.snapshot?.recovery, let conversation = assistant.snapshot?.conversationId {
-                Text("An earlier generation was interrupted. The owner message is saved; no action was executed.")
-                Button("Discard interrupted generation fence") { run(.reconcile(conversationId: conversation, turnId: turn)) }.disabled(assistant.busy)
+                HStack(spacing: 10) {
+                    Text("The last reply was interrupted. Your message is saved.")
+                    Spacer(minLength: 8)
+                    Button("Dismiss") { run(.reconcile(conversationId: conversation, turnId: turn)) }
+                        .controlSize(.small).disabled(assistant.busy)
+                }
             }
             ForEach(assistant.snapshot?.messages ?? []) { message in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(message.role.capitalized) · \(message.createdAt)").font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(message.role == "user" ? "You" : "Assistant")
+                        if let time = AssistantModel.date(message.createdAt) { Text(time.formatted(date: .omitted, time: .shortened)) }
+                    }.font(.caption).foregroundStyle(.secondary)
                     Text(message.text).textSelection(.enabled)
                 }.accessibilityElement(children: .combine)
             }
@@ -433,9 +500,9 @@ struct AssistantViews: View {
     }
     private var compose: some View {
         HStack(alignment: .bottom) {
-            TextField(assistant.fixtureMode ? "Message the fixture assistant" : "Message the assistant", text: $assistant.draft, axis: .vertical)
+            TextField("Message the assistant", text: $assistant.draft, axis: .vertical)
                 .lineLimit(2...6)
-            Button("Save message") { Task { await assistant.send() } }
+            Button("Send") { Task { await assistant.send() } }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(assistant.busy || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -456,7 +523,7 @@ private struct AssistantSessionUpdateCard: View {
                  ?? model.chains[update.chainSlug]?.name ?? "Session update")
                 .font(.headline)
             Text("No reply needed.").foregroundStyle(.secondary)
-            DisclosureGroup("Result details") {
+            DisclosureGroup("Details") {
                 Text(String(detail)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -44,7 +44,7 @@ import Observation
             if let selectedProject, !projects.contains(where: { $0.path == selectedProject }) { selectProject(nil) }
         } catch {
             guard generation == metadataGeneration else { return }
-            projectsError = "Project metadata unavailable. Retry loading projects."
+            projectsError = "Couldn't load your projects."
         }
         if generation == metadataGeneration { projectsLoading = false }
     }
@@ -77,7 +77,7 @@ import Observation
             }
         } catch {
             guard generation == briefGeneration, selectedProject == path else { return }
-            briefError = "Project brief unavailable. Request again to retry."
+            briefError = "Couldn't load tickets. Try Refresh."
         }
         if generation == briefGeneration { briefLoading = false }
     }
@@ -116,7 +116,7 @@ import Observation
             projectDetail = response
         } catch {
             guard generation == detailGeneration, selectedProject == path, selectedTicket == id else { return }
-            detailError = "Scoped ticket unavailable. Close and request the brief again."
+            detailError = "Couldn't load this ticket. Close and refresh."
         }
         if generation == detailGeneration { detailLoading = false }
     }

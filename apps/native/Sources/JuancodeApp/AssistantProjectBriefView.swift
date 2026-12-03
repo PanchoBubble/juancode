@@ -5,38 +5,38 @@ struct AssistantProjectBriefView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Project brief").font(.title2)
-            Text("Choose one project, then request its Beads evidence. Selecting a project reads metadata only.")
-                .font(.caption).foregroundStyle(.secondary)
             if assistant.fixtureMode {
-                Text("Project reads are disabled in synthetic Assistant plan mode.")
+                Text("Projects are hidden while sample data is on.").font(.caption).foregroundStyle(.secondary)
             } else {
-                Picker("Project", selection: Binding(get: { assistant.selectedProject }, set: { assistant.selectProject($0) })) {
-                    Text("Select a project…").tag(String?.none)
-                    ForEach(assistant.projects) { project in
-                        Text("\(project.name) · \(project.path)").tag(Optional(project.path))
+                HStack(spacing: 8) {
+                    Picker("Project", selection: Binding(get: { assistant.selectedProject }, set: { assistant.selectProject($0) })) {
+                        Text("Choose a project…").tag(String?.none)
+                        ForEach(assistant.projects) { project in
+                            Text(project.name).tag(Optional(project.path)).help(project.path)
+                        }
                     }
-                }
-                HStack {
-                    Button("Reload projects") { Task { await assistant.loadProjects() } }.disabled(assistant.projectsLoading)
-                    Button(assistant.projectBrief == nil ? "Request brief" : "Refresh brief") {
+                    .labelsHidden()
+                    .help(assistant.selectedProject ?? "")
+                    Button { Task { await assistant.loadProjects() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless).help("Reload the project list").accessibilityLabel("Reload the project list")
+                        .disabled(assistant.projectsLoading).clickCursor()
+                    Button(assistant.projectBrief == nil ? "Show tickets" : "Refresh") {
                         Task { await assistant.requestProjectBrief() }
                     }.disabled(assistant.selectedProject == nil || assistant.briefLoading)
                     if assistant.projectsLoading || assistant.briefLoading { ProgressView().controlSize(.small) }
                 }
                 if let error = assistant.projectsError { Text(error).foregroundStyle(.red) }
-                else if !assistant.projectsLoading && assistant.projects.isEmpty { Text("No project metadata available.") }
-                if let error = assistant.briefError { Text("Unavailable: \(error)").foregroundStyle(.red).textSelection(.enabled) }
-                if assistant.briefIsStale { Text("Stale evidence · request a successful refresh before opening tickets.").foregroundStyle(.orange) }
+                else if !assistant.projectsLoading && assistant.projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
+                if let error = assistant.briefError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+                if assistant.briefIsStale { Text("This list is out of date. Refresh to open tickets.").foregroundStyle(.orange) }
                 if let read = assistant.projectBrief {
                     board(read).disabled(assistant.briefIsStale).opacity(assistant.briefIsStale ? 0.6 : 1)
                 } else if assistant.briefLoading {
-                    Text("Loading selected project evidence…")
-                } else if assistant.briefError == nil {
-                    Text(assistant.selectedProject == nil ? "Select a project to begin." : "Brief not requested.")
+                    Text("Loading tickets…").foregroundStyle(.secondary)
                 }
             }
         }
+        .font(.system(size: 13))
         .task { if assistant.projects.isEmpty { await assistant.loadProjects() } }
         .sheet(isPresented: Binding(get: { assistant.selectedTicket != nil }, set: { if !$0 { assistant.closeProjectTicket() } })) {
             detail
@@ -45,47 +45,51 @@ struct AssistantProjectBriefView: View {
 
     @ViewBuilder private func board(_ read: AssistantProjectRead<AssistantProjectBoard>) -> some View {
         if case let .board(empty, issues, completed, coverage) = read.result {
-            Text("\(read.project.name) · \(read.project.path)").font(.headline).textSelection(.enabled)
-            freshness(read.requestedAt, read.fetchedAt)
-            coverageView(coverage)
-            if empty { Text("No visible work or recent completions in this project.") }
+            updated(read.fetchedAt)
+            coverageNote(coverage)
+            if empty { Text("Nothing open or recently finished in this project.").foregroundStyle(.secondary) }
             ticketSection("Ready", issues.filter { $0.ready == true })
-            ticketSection("Blocked by direct dependencies", issues.filter { $0.blocked == true })
-            ticketSection("Other / unknown readiness", issues.filter { $0.ready != true && $0.blocked != true })
+            ticketSection("Blocked", issues.filter { $0.blocked == true })
+            ticketSection("Other", issues.filter { $0.ready != true && $0.blocked != true })
             ticketSection("Recently completed", completed)
         }
     }
 
-    private func ticketSection(_ title: String, _ tickets: [AssistantTicket]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            if tickets.isEmpty { Text("None in the returned evidence.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(tickets) { ticket in
-                VStack(alignment: .leading, spacing: 4) {
-                    Button { Task { await assistant.openProjectTicket(ticket.id) } } label: {
-                        Text("\(ticket.id) · P\(ticket.priority) · \(ticket.title)")
-                    }.accessibilityLabel("Open scoped ticket \(ticket.id): \(ticket.title)")
-                    Text("\(ticket.status) · ready: \(flag(ticket.ready)) · direct blocked: \(flag(ticket.blocked))")
+    @ViewBuilder private func ticketSection(_ title: String, _ tickets: [AssistantTicket]) -> some View {
+        if !tickets.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(.system(size: 13, weight: .semibold)).padding(.bottom, 4)
+                ForEach(Array(tickets.enumerated()), id: \.element.id) { index, ticket in
+                    if index > 0 { Rectangle().fill(Color.appHairline(0.08)).frame(height: 1) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Button { Task { await assistant.openProjectTicket(ticket.id) } } label: {
+                            Text(ticket.title).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain).clickCursor()
+                        .accessibilityLabel("Open ticket \(ticket.id): \(ticket.title)")
+                        HStack(spacing: 10) {
+                            Text(ticket.id)
+                            Text("P\(ticket.priority)")
+                            Text(ticket.status)
+                        }
                         .font(.caption).foregroundStyle(.secondary)
-                    if let closed = ticket.closedAt { Text("Closed: \(closed)").font(.caption) }
-                    edges(ticket)
+                        edges(ticket)
+                    }
+                    .padding(.vertical, 8)
                 }
-                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
             }
         }
     }
 
-    private func flag(_ value: Bool?) -> String { value.map { $0 ? "yes" : "no" } ?? "unknown / not supplied" }
-
     private func edges(_ ticket: AssistantTicket) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(ticket.blockingEdges ?? [], id: \.self) { edge in
-                // An uncovered target is evidence, never a lookup outside the returned board.
+                // A target outside the returned board is shown, never looked up.
                 if edge.status != "unknown", isVisible(edge.id) {
-                    Button("Dependency \(edge.id) · \(edge.status)") { Task { await assistant.openProjectTicket(edge.id) } }
-                        .font(.caption)
-                } else { Text("Dependency \(edge.id) · \(edge.status) (no scoped link)").font(.caption) }
+                    Button("Blocked by \(edge.id)") { Task { await assistant.openProjectTicket(edge.id) } }
+                        .buttonStyle(.link).font(.caption).help(edge.status)
+                } else { Text("Blocked by \(edge.id)").font(.caption).foregroundStyle(.secondary).help(edge.status) }
             }
         }
     }
@@ -95,56 +99,68 @@ struct AssistantProjectBriefView: View {
         return (issues + completed).contains { $0.id == id }
     }
 
-    private func freshness(_ from: String, _ to: String) -> some View {
-        Text("Fetched: \(from) → \(to). Evidence from this request; no automatic refresh.")
-            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+    private func updated(_ fetchedAt: String) -> some View {
+        Text(AssistantModel.date(fetchedAt).map { "Updated \(relativeTime(Int($0.timeIntervalSince1970 * 1000)))" } ?? "Updated")
+            .font(.caption).foregroundStyle(.secondary).help(fetchedAt)
     }
 
-    private func coverageView(_ coverage: AssistantProjectCoverage) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(coverage.partial ? "Partial evidence" : "Complete within reader limits").font(.headline)
-            Text("Issues: \(coverage.issues.rawValue) (\(coverage.limits.issues)); ready: \(coverage.ready.rawValue) (\(coverage.limits.ready)); recent completed: \(coverage.recentCompleted.rawValue) (\(coverage.limits.recentCompleted)).")
-            Text(coverage.scope)
-            Text("Sequential reads are not an atomic snapshot. Not ready does not imply dependency-blocked; unknown evidence stays unknown.")
-        }.font(.caption).textSelection(.enabled)
+    /// One caption only when the reader left tickets out; the counts and limits go in its tooltip.
+    @ViewBuilder private func coverageNote(_ coverage: AssistantProjectCoverage) -> some View {
+        if coverage.partial {
+            Text("Showing part of this project. Some tickets were left out.")
+                .font(.caption).foregroundStyle(.secondary)
+                .help("Open: \(coverage.issues.rawValue) (up to \(coverage.limits.issues)); ready: \(coverage.ready.rawValue) (up to \(coverage.limits.ready)); recently completed: \(coverage.recentCompleted.rawValue) (up to \(coverage.limits.recentCompleted)).\n\(coverage.scope)")
+        }
+    }
+
+    private static func when(_ iso: String) -> String {
+        AssistantModel.date(iso).map { $0.formatted(date: .abbreviated, time: .shortened) } ?? iso
     }
 
     private var detail: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Scoped project ticket").font(.title2)
+                Text(detailTitle).font(.title3.weight(.semibold)).textSelection(.enabled)
                 Spacer()
-                Button("Back to Today") { assistant.closeProjectTicket() }.keyboardShortcut(.cancelAction)
+                Button("Close") { assistant.closeProjectTicket() }.keyboardShortcut(.cancelAction)
             }
-            Text("\(assistant.selectedProject ?? "") · \(assistant.selectedTicket ?? "")").font(.caption).textSelection(.enabled)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if assistant.detailLoading { ProgressView("Loading scoped ticket…") }
+                    if assistant.detailLoading { ProgressView("Loading…") }
                     if let error = assistant.detailError { Text(error).foregroundStyle(.red) }
                     if let read = assistant.projectDetail {
-                        freshness(read.requestedAt, read.fetchedAt)
+                        updated(read.fetchedAt)
                         switch read.result {
                         case let .ticket(ticket, coverage):
-                            Text(ticket.title).font(.title3).textSelection(.enabled)
-                            Text("P\(ticket.priority) · \(ticket.status) · \(ticket.issueType ?? "ticket")")
-                            Text("Ready: \(flag(ticket.ready)) · direct blocked: \(flag(ticket.blocked))").font(.caption)
+                            HStack(spacing: 10) {
+                                Text(ticket.id)
+                                Text("P\(ticket.priority)")
+                                Text(ticket.status)
+                                if let type = ticket.issueType { Text(type) }
+                                if ticket.ready == true { Text("Ready") } else if ticket.blocked == true { Text("Blocked") }
+                            }.font(.caption).foregroundStyle(.secondary)
                             edges(ticket)
                             ForEach([("Description", ticket.description), ("Design", ticket.design),
                                      ("Acceptance criteria", ticket.acceptanceCriteria), ("Notes", ticket.notes),
-                                     ("Updated", ticket.updatedAt), ("Closed", ticket.closedAt),
+                                     ("Updated", ticket.updatedAt.map(Self.when)), ("Closed", ticket.closedAt.map(Self.when)),
                                      ("Close reason", ticket.closeReason)], id: \.0) { title, text in
                                 if let text, !text.isEmpty {
                                     Text(title).font(.headline)
                                     Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
-                            coverageView(coverage)
-                        case .notFound: Text("Ticket no longer visible in this project's scoped evidence. Return and refresh the brief.")
-                        case let .unavailable(reason): Text("Ticket unavailable: \(reason)").foregroundStyle(.red)
+                            coverageNote(coverage)
+                        case .notFound: Text("This ticket is no longer in the list. Close and refresh.")
+                        case let .unavailable(reason): Text(reason).foregroundStyle(.red)
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }.padding(24).frame(width: 640, height: 600)
+    }
+
+    private var detailTitle: String {
+        if case let .ticket(ticket, _)? = assistant.projectDetail?.result { return ticket.title }
+        return assistant.selectedTicket ?? ""
     }
 }
