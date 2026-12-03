@@ -127,16 +127,6 @@ struct OracleDock: View {
             VStack(spacing: 0) {
                 header
                 Divider()
-                Picker("View", selection: Bindable(oracle.assistant).surface) {
-                    ForEach(AssistantModel.Surface.allCases, id: \.self) { surface in
-                        Text(surface == .today && needsYouCount > 0 ? "Today (\(needsYouCount))" : surface.rawValue).tag(surface)
-                    }
-                }
-                .pickerStyle(.segmented).labelsHidden().accessibilityLabel("View")
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .onChange(of: oracle.assistant.surface) { _, surface in
-                    if surface == .chat { oracle.focusChat() }
-                }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             .frame(width: w)
@@ -178,26 +168,33 @@ struct OracleDock: View {
                             .map { "\n" + $0 } ?? ""))
             }
             Spacer()
+            Picker("View", selection: Bindable(oracle.assistant).surface) {
+                ForEach(AssistantModel.Surface.allCases, id: \.self) { surface in
+                    Text(surface == .today && needsYouCount > 0 ? "Today · \(needsYouCount)" : surface.rawValue).tag(surface)
+                }
+            }
+            .pickerStyle(.segmented).labelsHidden().accessibilityLabel("View").fixedSize()
+            .onChange(of: oracle.assistant.surface) { _, surface in
+                if surface == .chat { oracle.focusChat() }
+            }
+            Spacer()
             headerButton("square.and.pencil", help: "New chat") {
                 oracle.newOracle()
-            }
-            headerButton("checklist", help: "The assistant's tickets on the Beads board") {
-                model.openOracleBeads()
             }
             headerButton(sessionRailShown ? "sidebar.right" : "sidebar.squares.right",
                          help: sessionRailShown ? "Hide the chat list" : "Show the chat list") {
                 sessionRailShown.toggle()
             }
-            if oracle.session != nil {
-                headerButton("arrow.clockwise", help: "Refresh terminal — rebuild and replay scrollback to fix a corrupted render") {
-                    oracle.refreshChat()
-                    oracle.focusChat()
+            Menu {
+                Button("Tickets on the Beads board") { model.openOracleBeads() }
+                if oracle.session != nil {
+                    Divider()
+                    Button("Repaint the terminal") { oracle.refreshChat(); oracle.focusChat() }
+                    Button("Restart the assistant") { oracle.restartAgent(); oracle.focusChat() }
                 }
-                headerButton("arrow.triangle.2.circlepath", help: "Restart the assistant") {
-                    oracle.restartAgent()
-                    oracle.focusChat()
-                }
-            }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More").accessibilityLabel("More")
             headerButton("chevron.right", help: "Close (⌃Space)") { oracle.collapse() }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -218,7 +215,7 @@ struct OracleDock: View {
             .clickCursor()
     }
 
-    private var needsYouCount: Int { model.assistantQuestions.count + model.unreadSessionUpdates.count }
+    private var needsYouCount: Int { model.assistantQuestions.count + model.assistantWaitingSessions.count }
 
     @ViewBuilder private var content: some View {
         if oracle.assistant.surface != .chat {

@@ -24,13 +24,23 @@ struct AssistantChatView: View {
     }
 
     private enum Row: Identifiable {
-        case user(ChatMessage), assistant(ChatMessage), tools([ChatMessage])
+        /// `final`: the turn's last reply; the narration before it is dimmed.
+        case user(ChatMessage), assistant(ChatMessage, final: Bool), tools([ChatMessage])
+        /// Text the sidecar typed into the session (a finished-session update, a carried-over
+        /// conversation), not something you wrote.
+        case note(ChatMessage, Note)
         var id: UInt64 {
             switch self {
-            case let .user(m), let .assistant(m): m.seq
+            case let .user(m), let .assistant(m, _), let .note(m, _): m.seq
             case let .tools(ms): ms[0].seq
             }
         }
+    }
+
+    struct Note: Equatable {
+        var sessionId: String?
+        var title: String
+        var detail: String
     }
 
     private var sessionId: String? { oracle.oracleSessionId }
@@ -129,8 +139,9 @@ struct AssistantChatView: View {
     @ViewBuilder private func rowView(_ row: Row) -> some View {
         switch row {
         case let .user(m): userBubble(m.text)
-        case let .assistant(m): assistantText(m.text)
+        case let .assistant(m, final): assistantText(m.text).opacity(final ? 1 : 0.6)
         case let .tools(ms): toolsRow(ms)
+        case let .note(_, note): noteRow(note)
         }
     }
 
@@ -164,6 +175,17 @@ struct AssistantChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func noteRow(_ note: Note) -> some View {
+        let session = note.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+        return DisclosureGroup {
+            Text(note.detail).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+        } label: {
+            Label(session.map { "\(note.title): \($0.title)" } ?? note.title, systemImage: "arrow.turn.down.right")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
     private func toolsRow(_ calls: [ChatMessage]) -> some View {
         let names = calls.compactMap(\.tool).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return DisclosureGroup {
@@ -192,19 +214,16 @@ struct AssistantChatView: View {
                 .onSubmit(send)
             HStack(spacing: 10) {
                 Menu {
-                    ForEach([ProviderId.claude, .codex], id: \.self) { provider in
-                        Button {
-                            if provider != oracle.oracleProvider { oracle.newOracle(provider: provider) }
-                        } label: {
-                            if provider == oracle.oracleProvider { Label(provider.rawValue.capitalized, systemImage: "checkmark") }
-                            else { Text(provider.rawValue.capitalized) }
+                    Section("This chat runs on \(oracle.oracleProvider.rawValue.capitalized)") {
+                        ForEach([ProviderId.claude, .codex], id: \.self) { provider in
+                            Button("New chat on \(provider.rawValue.capitalized)") { oracle.newOracle(provider: provider) }
                         }
                     }
                 } label: {
                     Text(oracle.oracleProvider.rawValue.capitalized).font(.caption)
                 }
                 .menuStyle(.borderlessButton).fixedSize()
-                .help("Which CLI this chat runs on. The sessions it starts use the same one, with its default model. Switching starts a new chat.")
+                .help("This chat and the sessions it starts run on \(oracle.oracleProvider.rawValue.capitalized), with its default model. A chat can't change CLI; pick one to start a new chat.")
                 Button {
                     oracle.showTerminal.toggle()
                     oracle.focusChat()
@@ -265,17 +284,40 @@ struct AssistantChatView: View {
     /// Consecutive tool calls fold into one row; thinking and tool output stay out of the chat.
     private static func rows(_ messages: [ChatMessage]) -> [Row] {
         var rows: [Row] = []
+        func closeTurn() {
+            if let i = rows.lastIndex(where: { if case .assistant = $0 { true } else { false } }),
+               case let .assistant(m, _) = rows[i] { rows[i] = .assistant(m, final: true) }
+        }
         for m in messages {
             switch m.role {
-            case "user": rows.append(.user(m))
-            case "assistant": rows.append(.assistant(m))
+            case "user":
+                closeTurn()
+                if let note = note(m.text) { rows.append(.note(m, note)) } else { rows.append(.user(m)) }
+            case "assistant": rows.append(.assistant(m, final: false))
             case "toolCall":
                 if case let .tools(calls)? = rows.last { rows[rows.count - 1] = .tools(calls + [m]) }
                 else { rows.append(.tools([m])) }
             default: break
             }
         }
+        closeTurn()
         return rows
+    }
+
+    /// Recognises what the sidecar types into the session, so it isn't drawn as your words.
+    static func note(_ text: String) -> Note? {
+        if text.hasPrefix("[Session notification") {
+            let lines = text.split(separator: "\n", maxSplits: 2)
+            struct Payload: Decodable { let sessionId: String?; let state: String?; let output: String? }
+            let payload = lines.count > 1 ? try? JSONDecoder().decode(Payload.self, from: Data(lines[1].utf8)) : nil
+            let state = payload?.state.map { $0 == "idle" ? "finished" : $0 } ?? "update"
+            return Note(sessionId: payload?.sessionId, title: "Session \(state)",
+                        detail: payload?.output?.isEmpty == false ? payload!.output! : text)
+        }
+        if text.hasPrefix("[The previous conversation was closed") {
+            return Note(sessionId: nil, title: "Carried over from the previous conversation", detail: text)
+        }
+        return nil
     }
 
     /// Splits a reply on ``` fences into prose and code blocks. An unclosed fence runs to the end.
