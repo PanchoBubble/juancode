@@ -5,7 +5,7 @@ import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { AssistantStore } from "./assistant-store.ts";
 import { createHash } from "node:crypto";
 import { AssistantService } from "./assistant-service.ts";
-import { authorizeGoogle } from "./assistant-connect.ts";
+import { authorizeGoogle, googleAccount } from "./assistant-connect.ts";
 import { createConnectedSources, loadConnectedSources } from "./assistant-connected-sources.ts";
 import { createCalendarSource, CALENDAR_READONLY_SCOPE } from "./assistant-calendar-source.ts";
 
@@ -118,6 +118,7 @@ it("uses a single Google read-only grant and binds the OAuth callback to PKCE st
     Response.json({
       scope: CALENDAR_READONLY_SCOPE,
       refresh_token: "fixture-refresh-token",
+      access_token: "fixture-access-token",
     }),
   );
   const result = await authorizeGoogle(
@@ -152,6 +153,22 @@ it("uses a single Google read-only grant and binds the OAuth callback to PKCE st
   expect(result.refreshToken).toBe("fixture-refresh-token");
   expect(exchange).toHaveBeenCalledTimes(1);
   expect(String(exchange.mock.calls[0]![0])).toBe("https://oauth2.googleapis.com/token");
+});
+
+it("reads the consenting Google account from the granted read-only API", async () => {
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ emailAddress: "owner@example.com" }))
+    .mockResolvedValueOnce(Response.json({ id: "owner@example.com" }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  try {
+    await expect(googleAccount("gmail", "fixture")).resolves.toBe("owner@example.com");
+    await expect(googleAccount("calendar", "fixture")).resolves.toBe("owner@example.com");
+    await expect(googleAccount("gmail", "fixture")).rejects.toThrow();
+    expect(String(fetch.mock.calls[1]![0])).toContain("/calendars/primary");
+  } finally {
+    fetch.mockRestore();
+  }
 });
 
 it("does not read Slack messages with an over-scoped installed token", async () => {

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -22,13 +23,14 @@ const token = z.object({
     .min(1)
     .max(4096)
     .regex(/^[^\s]+$/),
+  access_token: z.string().min(1).max(4096),
   scope: z.string(),
 });
 
 export async function authorizeGoogle(
   client: z.infer<typeof googleClient>["installed"],
   scope: typeof GMAIL_READONLY_SCOPE | typeof CALENDAR_READONLY_SCOPE,
-  account: string,
+  account: string | undefined,
   openBrowser: (url: URL) => void,
   fetchToken: typeof fetch = fetch,
   cancellation?: AbortSignal,
@@ -95,7 +97,7 @@ export async function authorizeGoogle(
       code_challenge_method: "S256",
       access_type: "offline",
       prompt: "consent",
-      login_hint: account,
+      ...(account && { login_hint: account }),
     }).toString();
     signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
@@ -125,6 +127,7 @@ export async function authorizeGoogle(
       clientId: client.client_id,
       clientSecret: client.client_secret,
       refreshToken: result.refresh_token,
+      accessToken: result.access_token,
     };
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -166,7 +169,7 @@ const connectRequest = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.enum(["gmail", "calendar"]),
-      path: privatePath,
+      path: privatePath.default(join(homedir(), ".juancode", "google-oauth-client.json")),
       selection: z.unknown(),
     })
     .strict(),
@@ -181,7 +184,7 @@ export async function connectAssistantSource(input: unknown, signal?: AbortSigna
   }
   const client = googleClient.parse(readConnectionFile(path)).installed;
   const selection = z
-    .object({ accountId: z.string().email() })
+    .object({ accountId: z.string().email().optional() })
     .passthrough()
     .parse("selection" in request ? request.selection : undefined);
   const placeholder = {
@@ -189,11 +192,16 @@ export async function connectAssistantSource(input: unknown, signal?: AbortSigna
     clientSecret: "validation",
     refreshToken: "validation",
   };
-  assistantConnectionsSchema.parse({ version: 1, [kind]: { ...selection, grant: placeholder } });
+  assistantConnectionsSchema.parse({ version: 1, [kind]: {
+      ...selection,
+      accountId: selection.accountId ?? "validation@example.com",
+      grant: placeholder,
+    },
+  });
   assistantConnectionsSchema.parse(
     readConnectionFile(join(oracleDir(), "assistant-connections.json")) ?? { version: 1 },
   );
-  const grant = await authorizeGoogle(
+  const { accessToken, ...grant } = await authorizeGoogle(
     client,
     kind === "gmail" ? GMAIL_READONLY_SCOPE : CALENDAR_READONLY_SCOPE,
     selection.accountId,
@@ -205,7 +213,31 @@ export async function connectAssistantSource(input: unknown, signal?: AbortSigna
     signal,
   );
   signal?.throwIfAborted();
-  save(kind, { ...selection, grant });
+  const accountId = selection.accountId ?? (await googleAccount(kind, accessToken, signal));
+  save(kind, { ...selection, accountId, grant });
+}
+
+/** The consenting account's address, read with the read-only scope just granted. */
+export async function googleAccount(kind: "gmail" | "calendar", accessToken: string, signal?: AbortSignal) {
+  const response = await fetch(
+    kind === "gmail"
+      ? "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+      : "https://www.googleapis.com/calendar/v3/calendars/primary",
+    {
+      redirect: "error",
+      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(8000)]),
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("Could not read the Google account address");
+  }
+  const body = z
+    .object({ emailAddress: z.string().email() })
+    .or(z.object({ id: z.string().email() }))
+    .parse(await boundedSourceJson(response, 16_384));
+  return "emailAddress" in body ? body.emailAddress : body.id;
 }
 
 async function main() {

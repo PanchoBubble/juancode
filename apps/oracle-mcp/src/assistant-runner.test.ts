@@ -55,11 +55,11 @@ function fakeCli(body = "") {
 import fs from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
-  console.log('2.1.334 (Claude Code)');
+  console.log('2.1.335 (Claude Code)');
   process.exit(0);
 }
 const emit = e => console.log(JSON.stringify(e));
-const init = {type:'system',subtype:'init',tools:[],permissionMode:'dontAsk',claude_code_version:'2.1.334'};
+const init = {type:'system',subtype:'init',tools:[],permissionMode:'dontAsk',claude_code_version:'2.1.335'};
 const result = {type:'result',subtype:'success',is_error:false,result:JSON.stringify(${JSON.stringify(answer)}),permission_denials:[]};
 let input = '';
 process.stdin.setEncoding('utf8');

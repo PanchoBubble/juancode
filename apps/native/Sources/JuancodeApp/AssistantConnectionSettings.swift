@@ -60,7 +60,7 @@ struct AssistantConnectionSettings: View {
                 } else {
                     Text("Enable the \(provider.name) API in Google Cloud and download a Desktop app OAuth client JSON. A managed Workspace account may require administrator approval.")
                     Link("Open Google OAuth settings", destination: URL(string: "https://console.cloud.google.com/auth/clients")!)
-                    TextField("Google account email", text: $account)
+                    TextField("Google account email (optional: read from Google after consent)", text: $account)
                     if provider == .gmail {
                         TextField("Gmail label IDs, comma-separated", text: $labels)
                     } else {
@@ -75,7 +75,10 @@ struct AssistantConnectionSettings: View {
                     }
                     if let file { Text(file.lastPathComponent).lineLimit(1) }
                 }
-                Text("The JSON file must be owner-only (chmod 600).").font(.caption).foregroundStyle(.secondary)
+                Text(provider == .slack
+                     ? "The JSON file must be owner-only (chmod 600)."
+                     : "Defaults to ~/.juancode/google-oauth-client.json. The JSON file must be owner-only (chmod 600).")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let error { Text(error).foregroundStyle(.red) }
                 if task != nil {
                     ProgressView("Waiting for \(provider.name) setup…").controlSize(.small)
@@ -85,7 +88,7 @@ struct AssistantConnectionSettings: View {
                     Spacer()
                     Button(provider == .slack ? "Import grant" : "Continue in browser") { connect() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(file == nil || task != nil || (provider != .slack && (account.isEmpty || from >= to)))
+                        .disabled(task != nil || (provider == .slack ? file == nil : from >= to))
                 }
             }
             .padding(24)
@@ -96,19 +99,22 @@ struct AssistantConnectionSettings: View {
                 case .failure: error = "Could not select the JSON file."
                 }
             }
+            // Mail cannot arrive from the future, so a far end date only keeps Gmail from going stale.
+            .onAppear { if provider == .gmail { to = .now.addingTimeInterval(365 * 86_400) } }
             .onDisappear { task?.cancel() }
         }
 
         private func connect() {
-            guard let file else { return }
-            var payload: [String: Any] = ["kind": provider.rawValue, "path": file.path]
+            var payload: [String: Any] = ["kind": provider.rawValue]
+            if let file { payload["path"] = file.path } else if provider == .slack { return }
             if provider != .slack {
                 let dates = ISO8601DateFormatter()
                 var selection: [String: Any] = [
-                    "accountId": account.trimmingCharacters(in: .whitespacesAndNewlines),
                     "from": dates.string(from: from),
                     "to": dates.string(from: to)
                 ]
+                let email = account.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !email.isEmpty { selection["accountId"] = email }
                 if provider == .gmail {
                     selection["labelIds"] = labels.split(separator: ",").map {
                         $0.trimmingCharacters(in: .whitespacesAndNewlines)
