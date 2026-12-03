@@ -527,11 +527,11 @@ struct JuancodeApp: App {
                 .appShortcut(.togglePin, shortcuts)
                 // Global Oracle + issues access (juancode-6sw). ⌃Space toggles the
                 // Oracle panel from anywhere; ⌘⇧I jumps straight to global issues.
-                Button("Oracle") {
+                Button("Assistant") {
                     performShortcut(.oracle, model: model, oracle: oracle)
                 }
                 .appShortcut(.oracle, shortcuts)
-                Button("Oracle Tickets") {
+                Button("Assistant Tickets") {
                     performShortcut(.globalIssues, model: model, oracle: oracle)
                 }
                 .appShortcut(.globalIssues, shortcuts)

@@ -184,7 +184,7 @@ struct BeadsView: View {
 }
 
 private func projectName(_ cwd: String) -> String {
-    cwd == OraclePaths.controlDir ? "Oracle" : (cwd as NSString).lastPathComponent
+    cwd == OraclePaths.controlDir ? "Assistant" : (cwd as NSString).lastPathComponent
 }
 
 private extension BeadsColumn {

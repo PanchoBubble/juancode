@@ -2,8 +2,8 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class AssistantModel {
-    enum Surface: String, CaseIterable { case today = "Today", chat = "Chat", inbox = "Inbox", terminal = "Terminal" }
-    var surface: Surface = .terminal
+    enum Surface: String, CaseIterable { case today = "Today", chat = "Chat", inbox = "Inbox" }
+    var surface: Surface = .chat
     private(set) var snapshot: AssistantSnapshot?
     private(set) var busy = false
     var error: String?

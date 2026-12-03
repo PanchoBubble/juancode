@@ -75,8 +75,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .openEditor: return "Open Editor for Session"
         case .splitEditor: return "Split Editor Beside Agent"
         case .togglePin: return "Pin Session to Top"
-        case .oracle: return "Oracle"
-        case .globalIssues: return "Oracle Tickets"
+        case .oracle: return "Assistant"
+        case .globalIssues: return "Assistant Tickets"
         case .focusSessionSearch: return "Find Sessions"
         case .refreshTerminal: return "Refresh Terminal"
         case .toggleChanges: return "Toggle Code Changes"
@@ -99,7 +99,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .focusPrsPanel: return "Focus PRs"
         case .focusLinearTicketsPanel: return "Focus Linear Tickets"
         case .focusChainsPanel: return "Focus Chains"
-        case .focusOraclesPanel: return "Focus Oracles"
+        case .focusOraclesPanel: return "Focus Assistant Chats"
         case .hintMode: return "Show Keyboard Hints"
         }
     }

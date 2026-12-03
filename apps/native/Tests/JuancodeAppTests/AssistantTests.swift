@@ -3,6 +3,12 @@ import Testing
 @testable import JuancodeApp
 
 @Suite @MainActor struct AssistantTests {
+    @Test func chatRepliesSplitIntoProseAndCodeBlocks() {
+        let blocks = AssistantChatView.blocks("Run this:\n```sh\npnpm check\n```\nThen push.\n```\nunclosed")
+        #expect(blocks.map(\.code) == [false, true, false, true])
+        #expect(blocks.map(\.text) == ["Run this:", "pnpm check", "Then push.", "unclosed"])
+    }
+
     @Test func decodesSharedSourceFixtureContract() throws {
         struct Fixture: Decodable {
             var version: Int

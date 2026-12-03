@@ -365,9 +365,9 @@ struct ChainTabLabel {
             tint = live ? .green : .secondary
             if model.isOracleSession(member.ref) {
                 icon = "sparkle"
-                title = "Oracle"
+                title = "Assistant"
                 detail = meta?.provider.rawValue
-                help = "Oracle — " + (meta?.title ?? member.ref)
+                help = "Assistant — " + (meta?.title ?? member.ref)
             } else if let meta {
                 let project = (model.repoRoot(forSession: meta) as NSString).lastPathComponent
                 icon = "terminal"
@@ -611,12 +611,12 @@ private struct ChainOracleCard: View {
 
     var body: some View {
         let meta = model.sessions.first { $0.id == member.ref }
-        CardHeader(icon: "sparkle", kicker: "Oracle · \(meta?.provider.rawValue ?? "")",
-                   title: meta?.title ?? member.title ?? "Oracle")
-        Text("This Oracle runs in the Oracle dock.")
+        CardHeader(icon: "sparkle", kicker: "Assistant · \(meta?.provider.rawValue ?? "")",
+                   title: meta?.title ?? member.title ?? "Assistant")
+        Text("This chat runs in the Assistant panel.")
             .font(.callout)
             .foregroundStyle(.secondary)
-        Button("Show Oracle") { model.revealOracle?(member.ref) }
+        Button("Open chat") { model.revealOracle?(member.ref) }
             .clickCursor()
     }
 }

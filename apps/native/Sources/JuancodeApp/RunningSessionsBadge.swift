@@ -196,7 +196,7 @@ struct RunningSessionsBadge: View {
                             // here, so say which ones they are rather than leaving a
                             // number that doesn't add up against the rows on screen.
                             if model.isOracleSession(meta.id) {
-                                Text("Oracle")
+                                Text("Assistant")
                                     .font(.system(size: 9, weight: .medium))
                                     .padding(.horizontal, 4).padding(.vertical, 1)
                                     .background(RoundedRectangle(cornerRadius: 3)

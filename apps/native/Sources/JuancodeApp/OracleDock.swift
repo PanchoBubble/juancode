@@ -135,7 +135,7 @@ struct OracleDock: View {
                 .pickerStyle(.segmented).labelsHidden().accessibilityLabel("View")
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .onChange(of: oracle.assistant.surface) { _, surface in
-                    if surface == .terminal { oracle.focusChat() }
+                    if surface == .chat { oracle.focusChat() }
                 }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
@@ -165,7 +165,7 @@ struct OracleDock: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "sparkles").foregroundStyle(.tint).padding(.leading, 12)
-            Text("Oracle").font(.system(size: 13, weight: .semibold))
+            Text("Assistant").font(.system(size: 13, weight: .semibold))
             if let id = oracle.oracleSessionId,
                let usage = model.sessions.first(where: { $0.id == id })?.usage,
                let label = SessionUsageFormat.context(usage.contextPercent) ?? usage.badgeLabel {
@@ -178,11 +178,14 @@ struct OracleDock: View {
                             .map { "\n" + $0 } ?? ""))
             }
             Spacer()
-            headerButton("checklist", help: "Oracle tickets on the Beads board") {
+            headerButton("square.and.pencil", help: "New chat") {
+                oracle.newOracle()
+            }
+            headerButton("checklist", help: "The assistant's tickets on the Beads board") {
                 model.openOracleBeads()
             }
             headerButton(sessionRailShown ? "sidebar.right" : "sidebar.squares.right",
-                         help: sessionRailShown ? "Hide the Oracle session rail" : "Show the Oracle session rail") {
+                         help: sessionRailShown ? "Hide the chat list" : "Show the chat list") {
                 sessionRailShown.toggle()
             }
             if oracle.session != nil {
@@ -190,7 +193,7 @@ struct OracleDock: View {
                     oracle.refreshChat()
                     oracle.focusChat()
                 }
-                headerButton("arrow.triangle.2.circlepath", help: "Restart the Oracle agent") {
+                headerButton("arrow.triangle.2.circlepath", help: "Restart the assistant") {
                     oracle.restartAgent()
                     oracle.focusChat()
                 }
@@ -218,17 +221,17 @@ struct OracleDock: View {
     private var inboxCount: Int { model.assistantQuestions.count + model.unreadSessionUpdates.count }
 
     @ViewBuilder private var content: some View {
-        if oracle.assistant.surface != .terminal {
+        if oracle.assistant.surface != .chat {
             AssistantViews(assistant: oracle.assistant)
         } else if let err = oracle.setupError {
-            centered("Oracle unavailable:\n\(err)")
+            centered("The assistant can't start:\n\(err)")
         } else if !oracle.ready {
             // Same copy as the chat's own starting state: bootstrap and a spawn are
             // both "the agent is on its way", and swapping between two wordings as
             // one hands off to the other reads as a flicker.
-            centered("Starting Oracle…")
+            centered("Starting the assistant…")
         } else {
-            OracleChatView()
+            AssistantChatView()
         }
     }
 
@@ -247,7 +250,7 @@ struct OracleDock: View {
 /// isn't up. The session rail moved out of the drawer to the window's right edge
 /// (`OracleGlobalRail`, mounted by RootView) so it's visible even with the dock
 /// collapsed — the chat is the drawer's whole surface.
-private struct OracleChatView: View {
+struct OracleTerminalView: View {
     @Environment(OracleModel.self) private var oracle
 
     var body: some View {
@@ -279,9 +282,9 @@ private struct OracleChatView: View {
         } else if case let .start(resume) = oracle.chatState {
             VStack(spacing: 8) {
                 Spacer()
-                Text(resume ? "This Oracle's agent isn't running." : "Oracle agent isn't running.")
+                Text(resume ? "This chat is paused." : "The assistant isn't running.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
-                Button(resume ? "Resume Oracle" : "Start Oracle") { oracle.startAgent() }
+                Button(resume ? "Resume" : "Start") { oracle.startAgent() }
                     .controlSize(.small).clickCursor()
                 Spacer()
             }
@@ -293,7 +296,7 @@ private struct OracleChatView: View {
             VStack(spacing: 8) {
                 Spacer()
                 ProgressView().controlSize(.small)
-                Text("Starting Oracle…").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Starting the assistant…").font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -320,7 +323,7 @@ struct OracleRailAccessory: View {
                 .background(Color.accentColor.opacity(0.2))
                 .foregroundStyle(Color.accentColor)
                 .clipShape(Capsule())
-                .help("\(live) of \(sessions.count) Oracles running")
+                .help("\(live) of \(sessions.count) chats running")
         }
         Menu {
             ForEach(ProviderId.allCases, id: \.self) { p in
@@ -335,7 +338,7 @@ struct OracleRailAccessory: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Start another Oracle on claude, codex or opencode")
+        .help("New chat on Claude, Codex or opencode")
         .clickCursor()
     }
 }
@@ -442,7 +445,7 @@ struct OracleGlobalRail: View {
                         Image(systemName: "line.3.horizontal.decrease.circle")
                             .font(.system(size: 10))
                             .foregroundStyle(query.isEmpty ? Color.secondary : Color.accentColor)
-                        TextField("Filter Oracles…", text: $query)
+                        TextField("Filter chats…", text: $query)
                             .textFieldStyle(.plain)
                             .font(.system(size: 11))
                             .onKeyPress(.escape) {
@@ -472,10 +475,10 @@ struct OracleGlobalRail: View {
             if sessions.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
-                    Text("No Oracle running.")
+                    Text("No chats yet.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Menu("Start Oracle") { newOracleItems }
+                    Menu("New chat") { newOracleItems }
                         .menuStyle(.borderlessButton)
                         .controlSize(.small)
                         .fixedSize()
@@ -486,7 +489,7 @@ struct OracleGlobalRail: View {
             } else if all.isEmpty {
                 VStack {
                     Spacer()
-                    Text("No matching Oracles")
+                    Text("No matching chats")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -539,7 +542,7 @@ struct OracleGlobalRail: View {
         // the rail and the top strip above it read as one surface (user: "the top
         // section should match the black bg on dark mode").
         .background(Color.appSurface)
-        .alert("Rename Oracle", isPresented: Binding(
+        .alert("Rename chat", isPresented: Binding(
             get: { renaming != nil },
             set: { if !$0 { renaming = nil } }
         )) {
@@ -550,12 +553,12 @@ struct OracleGlobalRail: View {
                 renaming = nil
             }
         }
-        .alert("Delete \"\(confirmingDelete?.title ?? "Oracle")\"?", isPresented: Binding(
+        .alert("Delete \"\(confirmingDelete?.title ?? "chat")\"?", isPresented: Binding(
             get: { confirmingDelete != nil },
             set: { if !$0 { confirmingDelete = nil } }
         ), presenting: confirmingDelete) { meta in
             Button("Cancel", role: .cancel) { confirmingDelete = nil }
-            Button("Delete Oracle", role: .destructive) {
+            Button("Delete chat", role: .destructive) {
                 oracle.deleteOracle(meta.id)
                 confirmingDelete = nil
             }
@@ -688,12 +691,12 @@ private struct OracleRailRow: View {
                     $0[VerticalAlignment.center] + NSFont.systemFont(ofSize: 13).capHeight / 2
                 }
             VStack(alignment: .leading, spacing: 2) {
-                Text(placeholder ? "Oracle \(number)" : meta.title)
+                Text(placeholder ? "Chat \(number)" : meta.title)
                     .font(.system(size: 13, weight: unread ? .semibold : .regular))
                     .lineLimit(1)
                 Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 // A chain named after its Oracle would just repeat the title above.
-                if let chain, chain.name != (placeholder ? "Oracle \(number)" : meta.title) {
+                if let chain, chain.name != (placeholder ? "Chat \(number)" : meta.title) {
                     ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id))
                 }
             }
@@ -767,7 +770,7 @@ private struct OracleRailRow: View {
         if HintController.shared.isActive || hovering || showingActionsMenu
             || model.panelNavigation.isFocused(.oracles, row: meta.id) {
             RowHoverActions(menuContent: { AnyView(menuItems) },
-                            menuHelp: "Oracle actions",
+                            menuHelp: "Chat actions",
                             showingMenu: $showingActionsMenu,
                             onTogglePin: onTogglePin,
                             pinned: pinned,

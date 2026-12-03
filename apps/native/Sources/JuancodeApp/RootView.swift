@@ -125,8 +125,8 @@ private struct WindowContent: View {
         }
         .sheet(isPresented: $oracle.showingNewOracle) {
             ProviderChooserView(
-                title: "New Oracle",
-                caption: "Its dispatches inherit the provider",
+                title: "New chat",
+                caption: "Sessions it starts use the same CLI",
                 initial: oracle.oracleProvider,
                 onStart: { p in
                     oracle.reveal()
@@ -3002,7 +3002,7 @@ struct SessionRow: View {
     /// is still known.
     private var dispatcher: (id: String, name: String)? {
         guard meta.kind == .agent, let pid = meta.parentSessionId else { return nil }
-        if model.isOracleSession(pid) { return (pid, "Oracle") }
+        if model.isOracleSession(pid) { return (pid, "Assistant") }
         guard let parent = model.sessions.first(where: { $0.id == pid }) else { return nil }
         return (pid, parent.title.isEmpty ? String(pid.prefix(8)) : parent.title)
     }

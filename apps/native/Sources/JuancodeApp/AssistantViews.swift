@@ -20,10 +20,6 @@ struct AssistantViews: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .top)
             }
-            if assistant.surface == .chat, assistant.snapshot != nil {
-                Divider()
-                compose.padding(12)
-            }
         }
         .task { if assistant.snapshot == nil { await assistant.load() } }
         // Sample data is a Settings switch; the dock follows it whenever it is shown.
@@ -103,8 +99,7 @@ struct AssistantViews: View {
         } else {
             switch assistant.surface {
             case .today: today
-            case .chat: banner; chat
-            case .inbox, .terminal: EmptyView()
+            case .chat, .inbox: EmptyView()
             }
         }
     }
@@ -474,39 +469,6 @@ struct AssistantViews: View {
         .font(.caption)
     }
 
-    private var chat: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if assistant.snapshot?.messages.isEmpty != false {
-                Text("No messages yet. Ask about your day.").foregroundStyle(.secondary)
-            }
-            if let turn = assistant.snapshot?.recovery, let conversation = assistant.snapshot?.conversationId {
-                HStack(spacing: 10) {
-                    Text("The last reply was interrupted. Your message is saved.")
-                    Spacer(minLength: 8)
-                    Button("Dismiss") { run(.reconcile(conversationId: conversation, turnId: turn)) }
-                        .controlSize(.small).disabled(assistant.busy)
-                }
-            }
-            ForEach(assistant.snapshot?.messages ?? []) { message in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(message.role == "user" ? "You" : "Assistant")
-                        if let time = AssistantModel.date(message.createdAt) { Text(time.formatted(date: .omitted, time: .shortened)) }
-                    }.font(.caption).foregroundStyle(.secondary)
-                    Text(message.text).textSelection(.enabled)
-                }.accessibilityElement(children: .combine)
-            }
-        }
-    }
-    private var compose: some View {
-        HStack(alignment: .bottom) {
-            TextField("Message the assistant", text: $assistant.draft, axis: .vertical)
-                .lineLimit(2...6)
-            Button("Send") { Task { await assistant.send() } }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(assistant.busy || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-    }
     private func run(_ action: AssistantAction) { Task { await assistant.perform(action) } }
 }
 

@@ -26,7 +26,7 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .worktree: "Worktree"
-        case .oracle: "Oracles"
+        case .oracle: "Assistant"
         case .prs: "PRs"
         case .chains: "Chains"
         case .tickets: "Tickets"
@@ -337,7 +337,7 @@ struct RightRailPanels: View {
         }
         .buttonStyle(.plain)
         .clickCursor()
-        .help(view == .worktree ? worktreeHelp : "The global queues: Oracles, PRs, Tickets and Chains")
+        .help(view == .worktree ? worktreeHelp : "The global queues: Assistant chats, PRs, Tickets and Chains")
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }

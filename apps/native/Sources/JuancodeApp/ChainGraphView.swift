@@ -400,10 +400,10 @@ private struct ChainGraphCardFace {
             case .session:
                 let meta = model.sessions.first { $0.id == ref.ref }
                 let oracle = model.isOracleSession(ref.ref)
-                kicker = (oracle ? "Oracle" : "Session") + (meta.map { " · \($0.provider.rawValue)" } ?? "")
+                kicker = (oracle ? "Assistant" : "Session") + (meta.map { " · \($0.provider.rawValue)" } ?? "")
                 dot = meta.map { sessionDotColor(live: model.isLive($0.id), activity: model.activities[$0.id]) }
                 accent = oracle ? .purple : (dot ?? .secondary)
-                footer = oracle ? "Oracle dock" : (row?.project ?? "")
+                footer = oracle ? "Assistant" : (row?.project ?? "")
                 // A session sitting on an open handoff it is not moving (juancode-8oa5.14).
                 let stalled = model.chainHandoffs.handoffs.contains {
                     $0.isOpen && $0.target.sessionId == ref.ref

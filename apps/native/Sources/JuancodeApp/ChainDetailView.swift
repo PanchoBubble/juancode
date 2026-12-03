@@ -93,7 +93,7 @@ struct ChainDetailView: View {
             }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search sessions, Oracles, PRs and tickets", text: $query)
+                TextField("Search sessions, chats, PRs and tickets", text: $query)
                     .textFieldStyle(.plain)
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -267,7 +267,7 @@ extension AppModel {
                 }
                 return ChainDetailRow(
                     member: member, group: group, title: meta.title,
-                    project: group == .oracles ? "Oracle" : (repoRoot(forSession: meta) as NSString).lastPathComponent,
+                    project: group == .oracles ? "Assistant" : (repoRoot(forSession: meta) as NSString).lastPathComponent,
                     status: sessionStatus(meta), lastActivity: meta.updatedAt,
                     keywords: [meta.provider.rawValue, meta.cwd])
             case .trackedPr:
