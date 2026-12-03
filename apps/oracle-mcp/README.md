@@ -778,6 +778,13 @@ These connections are explicit read-only selections. They stay on the Mac. The
 iPhone uses the existing Assistant grant and receives source health and saved
 items, without access to provider credentials.
 
+On the Mac, open **Juancode → Settings → Assistant** and choose **Connect Gmail…**,
+**Connect Google Calendar…**, or **Connect Slack…**. The Google buttons accept your
+Desktop app OAuth client and the account and source selection, then open Google
+consent in your browser. The Slack button imports a private grant file from a
+custom app approved in your workspace. The command-line alternatives and file
+formats follow.
+
 For Gmail and Google Calendar, create Google **Desktop app** OAuth credentials
 and enable the corresponding API in the Google Cloud project. Use a distinct
 client/project for each source if Google reports combined grants. Keep the

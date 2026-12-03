@@ -5,6 +5,7 @@ import {
   registerAssistantBriefRoutes,
   type AssistantBriefDependencies,
 } from "./assistant-brief.ts";
+import { connectAssistantSource } from "./assistant-connect.ts";
 import type { AssistantService } from "./assistant-service.ts";
 
 /** Assistant evidence is owner-local: no proxy, browser-origin, remote-token or Access exception. */
@@ -52,6 +53,28 @@ export function registerAssistantRoutes(
   });
   registerAssistantBriefRoutes(router, brief);
   router.use(express.json({ limit: "24kb", strict: true }));
+  let connecting = false;
+  router.post("/connections", async (req, res) => {
+    if (connecting) {
+      res.status(409).json({ error: "Finish the current connection setup first" });
+      return;
+    }
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    connecting = true;
+    try {
+      await connectAssistantSource(req.body, controller.signal);
+      res.json({ saved: true });
+    } catch {
+      if (!controller.signal.aborted) {
+        res
+          .status(400)
+          .json({ error: "Check the private JSON, source selection, and provider approval" });
+      }
+    } finally {
+      connecting = false;
+    }
+  });
   router.get("/snapshot", (_req, res) => {
     res.json(service.snapshot());
   });

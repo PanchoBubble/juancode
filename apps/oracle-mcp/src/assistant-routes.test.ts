@@ -1,6 +1,9 @@
 import express from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Server } from "node:http";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { assistantOwnerRequest, registerAssistantRoutes } from "./assistant-routes.ts";
@@ -61,6 +64,52 @@ describe("scoped assistant HTTP boundary", () => {
       expect(assistantOwnerRequest(request("127.0.0.1", extra), "synthetic-owner-token")).toBe(
         false,
       );
+  });
+
+  it("imports a private source grant only through the owner route and leaves analysis disabled", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-connect-test-"));
+    vi.stubEnv("JUANCODE_ORACLE_DIR", dir);
+    try {
+      const { url, service } = await server();
+      const path = join(dir, "grant.json");
+      const saved = join(dir, "assistant-connections.json");
+      const grant = {
+        workspaceId: "T123",
+        ownerUserId: "U123",
+        credentialBindingId: "test",
+        channels: [{ id: "C123", kind: "public" }],
+        from: "2026-12-01T00:00:00Z",
+        to: "2026-12-03T00:00:00Z",
+        expiresAt: "2026-12-31T00:00:00Z",
+        scopes: ["channels:history"],
+        accessToken: "test-only",
+      };
+      writeFileSync(path, JSON.stringify(grant), { mode: 0o600 });
+      const post = (requestHeaders: Record<string, string>, payload: object) =>
+        fetch(`${url}/connections`, {
+          method: "POST",
+          headers: requestHeaders,
+          body: JSON.stringify(payload),
+        });
+      const payload = { kind: "slack", path };
+      expect((await post({ "Content-Type": "application/json" }, payload)).status).toBe(403);
+      expect((await post({ ...headers, Origin: "http://127.0.0.1" }, payload)).status).toBe(403);
+      expect((await post(headers, { ...payload, accessToken: "unexpected" })).status).toBe(400);
+      expect(() => statSync(saved)).toThrow(/ENOENT/);
+
+      const response = await post(headers, payload);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({ saved: true });
+      expect(JSON.parse(readFileSync(saved, "utf8"))).toEqual({ version: 1, slack: grant });
+      expect(statSync(saved).mode & 0o777).toBe(0o600);
+      expect(service.snapshot().coverage.find((c) => c.sourceKind === "slack")?.status).toBe(
+        "unavailable",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rejects unauthenticated and malformed requests without mutation, returns durable owner state with no-store", async () => {

@@ -604,6 +604,8 @@ struct JuancodeApp: App {
                 AppearanceSettingsView()
                     .environment(model)
                     .tabItem { Label("Appearance", systemImage: "circle.lefthalf.filled") }
+                AssistantConnectionSettings()
+                    .tabItem { Label("Assistant", systemImage: "sparkles") }
                 PairingSettingsView()
                     .tabItem { Label("Phone", systemImage: "iphone") }
             }

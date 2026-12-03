@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { boundedSourceJson, CALENDAR_READONLY_SCOPE } from "./assistant-calendar-source.ts";
@@ -31,10 +31,13 @@ export async function authorizeGoogle(
   account: string,
   openBrowser: (url: URL) => void,
   fetchToken: typeof fetch = fetch,
+  cancellation?: AbortSignal,
 ) {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
-  const signal = AbortSignal.timeout(180_000);
+  const timeout = AbortSignal.timeout(180_000);
+  const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
+  signal.throwIfAborted();
   let accept: (code: string) => void;
   let reject: (error: Error) => void;
   const callback = new Promise<string>((resolve, refuse) => {
@@ -94,13 +97,14 @@ export async function authorizeGoogle(
       prompt: "consent",
       login_hint: account,
     }).toString();
+    signal.throwIfAborted();
     signal.addEventListener("abort", cancel, { once: true });
     openBrowser(url);
     const code = await callback;
     const response = await fetchToken("https://oauth2.googleapis.com/token", {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       body: new URLSearchParams({
         client_id: client.client_id,
         client_secret: client.client_secret,
@@ -149,30 +153,37 @@ function save(kind: "gmail" | "calendar" | "slack", value: unknown) {
     rmSync(lock, { force: true });
     rmSync(temp, { force: true });
   }
-  console.log(
-    "Saved locally. Restart the Assistant sidecar and enable analysis for this source on the Mac.",
-  );
 }
 
-async function main() {
-  const [kind, clientPath, selectionPath] = process.argv.slice(2);
-  if (kind === "slack" && clientPath && !selectionPath) {
-    save(kind, readConnectionFile(clientPath));
+const privatePath = z.string().min(1).max(4096).refine(isAbsolute);
+const connectRequest = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("slack"),
+      path: privatePath,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.enum(["gmail", "calendar"]),
+      path: privatePath,
+      selection: z.unknown(),
+    })
+    .strict(),
+]);
+
+export async function connectAssistantSource(input: unknown, signal?: AbortSignal) {
+  const { kind, path, ...request } = connectRequest.parse(input);
+  signal?.throwIfAborted();
+  if (kind === "slack") {
+    save(kind, readConnectionFile(path));
     return;
   }
-  if ((kind !== "gmail" && kind !== "calendar") || !clientPath || !selectionPath) {
-    console.error(
-      "Usage: pnpm assistant:connect <gmail|calendar> <private OAuth client JSON> <selection JSON>",
-    );
-    console.error("       pnpm assistant:connect slack <private Slack grant JSON>");
-    process.exitCode = 1;
-    return;
-  }
-  const client = googleClient.parse(readConnectionFile(clientPath)).installed;
+  const client = googleClient.parse(readConnectionFile(path)).installed;
   const selection = z
     .object({ accountId: z.string().email() })
     .passthrough()
-    .parse(readConnectionFile(selectionPath));
+    .parse("selection" in request ? request.selection : undefined);
   const placeholder = {
     clientId: "validation",
     clientSecret: "validation",
@@ -182,7 +193,6 @@ async function main() {
   assistantConnectionsSchema.parse(
     readConnectionFile(join(oracleDir(), "assistant-connections.json")) ?? { version: 1 },
   );
-  console.log("Approve the requested read-only access in your browser.");
   const grant = await authorizeGoogle(
     client,
     kind === "gmail" ? GMAIL_READONLY_SCOPE : CALENDAR_READONLY_SCOPE,
@@ -191,8 +201,33 @@ async function main() {
       if (spawnSync("open", [url.href], { stdio: "ignore" }).status !== 0)
         throw new Error("Could not open the authorization page");
     },
+    fetch,
+    signal,
   );
+  signal?.throwIfAborted();
   save(kind, { ...selection, grant });
+}
+
+async function main() {
+  const [kind, clientPath, selectionPath] = process.argv.slice(2);
+  if (kind === "slack" && clientPath && !selectionPath) {
+    await connectAssistantSource({ kind, path: resolve(clientPath) });
+  } else if ((kind === "gmail" || kind === "calendar") && clientPath && selectionPath) {
+    console.log("Approve the requested read-only access in your browser.");
+    await connectAssistantSource({
+      kind,
+      path: resolve(clientPath),
+      selection: readConnectionFile(selectionPath),
+    });
+  } else {
+    console.error(
+      "Usage: pnpm assistant:connect <gmail|calendar> <private OAuth client JSON> <selection JSON>",
+    );
+    console.error("       pnpm assistant:connect slack <private Slack grant JSON>");
+    process.exitCode = 1;
+    return;
+  }
+  console.log("Saved locally. Restart the Oracle sidecar and enable analysis on the Mac.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
