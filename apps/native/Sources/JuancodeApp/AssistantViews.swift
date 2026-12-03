@@ -59,15 +59,23 @@ struct AssistantViews: View {
         }
         .sheet(isPresented: Binding(get: { assistant.reviewingItemId != nil || assistant.openedItemId != nil },
             set: { if !$0 { assistant.reviewingItemId = nil; assistant.openedItemId = nil } })) {
+            let item = assistant.snapshot?.items.first(where: { $0.id == (assistant.reviewingItemId ?? assistant.openedItemId) })
             VStack(alignment: .leading, spacing: 16) {
-                Text(assistant.reviewingItemId == nil ? "Assistant item" : "Review dispatch").font(.title2)
-                if let item = assistant.snapshot?.items.first(where: { $0.id == (assistant.reviewingItemId ?? assistant.openedItemId) }) {
-                    Text("\(item.kind.capitalized) · \(item.state) · \(item.id)").font(.caption).textSelection(.enabled)
-                    Text(item.whyNow).textSelection(.enabled)
-                    evidence(item.sourceRefs)
+                Text(assistant.reviewingItemId != nil ? "Review agent task" : item.map { Self.kindLabel($0.kind) } ?? "Item")
+                    .font(.title3.weight(.semibold))
+                if let item {
+                    Text(item.whyNow).textSelection(.enabled).help(item.id)
+                    meta(item)
+                    evidence(item.sourceRefs, inSheet: true)
+                    if item.kind == "dispatch" {
+                        Text("This is a preview. Starting agents from here isn't available yet.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Text("This is a local proposal preview. Confirmed execution will be connected in a later release.")
-                Button("Close item") { assistant.reviewingItemId = nil; assistant.openedItemId = nil }.keyboardShortcut(.cancelAction)
+                HStack {
+                    Spacer()
+                    Button("Close") { assistant.reviewingItemId = nil; assistant.openedItemId = nil }.keyboardShortcut(.cancelAction)
+                }
             }.padding(24).frame(width: 440)
         }
     }
@@ -202,12 +210,8 @@ struct AssistantViews: View {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(assistant.orderedItems.enumerated()), id: \.element.id) { index, item in
-                    card(item, position: index + 1)
-                }
-            }
-            .disabled(assistant.refreshing)
+            agenda(assistant.orderedItems, ranked: true)
+                .disabled(assistant.refreshing)
         }
     }
 
@@ -286,37 +290,84 @@ struct AssistantViews: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Assistant items").font(.title2)
             if assistant.activeItems.isEmpty { Text("No assistant items need attention.") }
-            ForEach(assistant.activeItems) { card($0) }
+            agenda(assistant.activeItems, ranked: false)
             memories
         }
     }
 
-    private func card(_ item: AssistantItem, position: Int? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("\(position.map { "\($0). " } ?? "")\(item.kind.capitalized) · \(item.state)").font(.headline)
-            Text(item.whyNow).textSelection(.enabled)
-            if let due = item.dueAt { Text("Due: \(due)").font(.caption) }
-            evidence(item.sourceRefs)
-            ViewThatFits(in: .horizontal) {
-                HStack { actions(item) }
-                VStack(alignment: .leading) { actions(item) }
-            }.disabled(assistant.busy)
+    /// The plan as a ranked agenda: hairline-separated rows, no card per item.
+    /// The rank is real information: `brief.itemIds` is a priority order.
+    private func agenda(_ items: [AssistantItem], ranked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { Rectangle().fill(Color.appHairline(0.08)).frame(height: 1) }
+                row(item, rank: ranked ? index + 1 : nil)
+            }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(item.kind): \(item.whyNow)")
     }
 
-    @ViewBuilder private func actions(_ item: AssistantItem) -> some View {
-        Button("Open") { run(.open(itemId: item.id)) }.accessibilityLabel("Open \(item.kind) \(item.id)")
-        Button("Snooze 1 hour") { run(.snooze(itemId: item.id, until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600)))) }
-            .accessibilityLabel("Snooze \(item.id) for one hour")
-        Button("Dismiss") { run(.dismiss(itemId: item.id)) }.accessibilityLabel("Dismiss \(item.id)")
-        Button("Done") { run(.done(itemId: item.id)) }.accessibilityLabel("Mark \(item.id) done")
-        if item.kind == "dispatch" {
-            Button("Review dispatch") { run(.reviewDispatch(itemId: item.id)) }.accessibilityLabel("Review dispatch \(item.id)")
+    private func row(_ item: AssistantItem, rank: Int?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if let rank {
+                Text("\(rank)").font(.title3.monospacedDigit()).foregroundStyle(.tertiary)
+                    .frame(minWidth: 18, alignment: .trailing)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Button { run(.open(itemId: item.id)) } label: {
+                    Text(item.whyNow).font(.system(size: 13)).lineLimit(4)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain).clickCursor()
+                .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(item.whyNow)")
+                meta(item)
+                evidence(item.sourceRefs, inSheet: false)
+            }
+            actions(item).fixedSize()
         }
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Kind, then due or snoozed, as separate words rather than one dotted string.
+    private func meta(_ item: AssistantItem) -> some View {
+        let due = AssistantModel.date(item.dueAt)
+        let when: Text? = item.state == "snoozed" ? Text("Snoozed")
+            : due.map { Text("Due \($0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened))")
+                .foregroundColor($0 < .now ? .orange : nil) }
+        return HStack(spacing: 10) {
+            Text(Self.kindLabel(item.kind))
+            if let when { when }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+    }
+
+    static func kindLabel(_ kind: String) -> String {
+        switch kind {
+        case "reminder": "Reminder"
+        case "suggestion": "Suggestion"
+        case "dispatch": "Agent task"
+        default: kind.capitalized
+        }
+    }
+
+    private func actions(_ item: AssistantItem) -> some View {
+        let snooze = { run(.snooze(itemId: item.id, until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600)))) }
+        return HStack(spacing: 4) {
+            if item.kind == "dispatch" {
+                Button("Review…") { run(.reviewDispatch(itemId: item.id)) }.accessibilityLabel("Review agent task")
+            } else {
+                Button("Done") { run(.done(itemId: item.id)) }.accessibilityLabel("Mark done")
+            }
+            Menu {
+                if item.kind == "dispatch" { Button("Done") { run(.done(itemId: item.id)) } }
+                Button("Snooze for 1 hour", action: snooze)
+                Button("Dismiss") { run(.dismiss(itemId: item.id)) }
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("More actions")
+        }
+        .controlSize(.small).disabled(assistant.busy)
     }
 
     private var memories: some View {
@@ -328,7 +379,7 @@ struct AssistantViews: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("\(memory.subject) · \(memory.predicate): \(memory.value)").textSelection(.enabled)
                     Text("\(memory.state) · \(memory.ownerOverride ? "your correction" : "source derived")").font(.caption)
-                    evidence(memory.sourceRefs)
+                    evidence(memory.sourceRefs, inSheet: false)
                     HStack {
                         Button("Correct") { editValue = memory.value; editing = memory }
                             .accessibilityLabel("Correct memory \(memory.subject) \(memory.predicate)")
@@ -340,21 +391,28 @@ struct AssistantViews: View {
         }
     }
 
-    private func evidence(_ refs: [AssistantSourceRef]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if refs.isEmpty { Text("No evidence linked.").font(.caption) }
-            ForEach(refs, id: \.self) { ref in
-                if let source = assistant.snapshot?.sources.first(where: { $0.ref == ref }) {
-                    Text(source.text).font(.caption).textSelection(.enabled)
+    /// Where it came from, as small links named after the source; the cited excerpt is the tooltip.
+    /// In a sheet a source the snapshot no longer carries is mentioned; in a row it is skipped.
+    private func evidence(_ refs: [AssistantSourceRef], inSheet: Bool) -> some View {
+        let found = refs.map { ref in (ref, assistant.snapshot?.sources.first { $0.ref == ref }) }
+        return HStack(spacing: 10) {
+            ForEach(found, id: \.0) { ref, source in
+                let name = AssistantSourcesView.name(ref.sourceKind)
+                if let source {
                     if source.sourceKind == "call", let url = URL(string: source.uri), url.isFileURL {
-                        Button("Open selected call document") { assistant.openEvidence(url, documentId: source.externalId) }
+                        Button(inSheet ? "Open call notes" : name) { assistant.openEvidence(url, documentId: source.externalId) }
+                            .buttonStyle(.link).help(source.text)
                     } else if let url = URL(string: source.uri), url.scheme == "https" {
-                        Link("\(ref.sourceKind.capitalized): \(source.uri)", destination: url)
-                            .font(.caption).accessibilityLabel("Open source \(source.uri)")
+                        Link(name, destination: url).help(source.text)
+                    } else {
+                        Text(name).foregroundStyle(.secondary).help(source.text)
                     }
-                } else { Text("Evidence unavailable: \(ref.sourceKind) / \(ref.externalId)").font(.caption) }
+                } else if inSheet {
+                    Text("Source no longer available").foregroundStyle(.secondary)
+                }
             }
         }
+        .font(.caption)
     }
 
     private var chat: some View {
