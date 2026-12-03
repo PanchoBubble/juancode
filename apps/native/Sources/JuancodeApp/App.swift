@@ -611,7 +611,8 @@ struct JuancodeApp: App {
                     .environment(model)
                     .tabItem { Label("Appearance", systemImage: "circle.lefthalf.filled") }
                     .tag("appearance")
-                AssistantConnectionSettings()
+                AssistantConnectionSettings(assistant: oracle.assistant)
+                    .environment(model)
                     .tabItem { Label("Assistant", systemImage: "sparkles") }
                     .tag("assistant")
                 PairingSettingsView()

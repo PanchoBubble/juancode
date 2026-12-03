@@ -4,21 +4,27 @@ import JuancodeCore
 struct AssistantViews: View {
     @Environment(AppModel.self) private var model
     @Bindable var assistant: AssistantModel
+    /// The dock shows the day; Settings shows what the assistant reads and keeps.
+    var inSettings = false
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage("settings.tab") private var settingsTab = "shortcuts"
     @State private var editing: AssistantMemory?
     @State private var editValue = ""
     @AppStorage("assistant.group.projects") private var projectsOpen = false
-    @AppStorage("assistant.group.morning") private var morningOpen = false
-    @AppStorage("assistant.group.memory") private var memoryOpen = false
     @State private var forgetting: AssistantMemory?
     @AppStorage("assistant.sampleData") private var sampleData = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) { surfaceContent }
-                    .frame(maxWidth: 640, alignment: .leading)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .top)
+        Group {
+            if inSettings {
+                VStack(alignment: .leading, spacing: 24) { settingsContent }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) { surfaceContent }
+                        .frame(maxWidth: 640, alignment: .leading)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                }
             }
         }
         .task { if assistant.snapshot == nil { await assistant.load() } }
@@ -162,6 +168,12 @@ struct AssistantViews: View {
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
     }
 
+    @ViewBuilder private var settingsContent: some View {
+        AssistantSourcesView(assistant: assistant)
+        if !assistant.fixtureMode { section("Morning plan") { morningPlan } }
+        section("Memory", count: activeMemories.isEmpty ? nil : activeMemories.count) { memories }
+    }
+
     private func hero(_ title: String, _ text: String, button: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.system(size: 13, weight: .semibold))
@@ -186,7 +198,8 @@ struct AssistantViews: View {
                 hero("Ready when you are", "Your sources are on. Planning takes about a minute.", button: true)
             } else {
                 hero("Turn on a source to get your first plan",
-                     "The assistant reads only what you switch on below. It never sends messages or starts agents.", button: false)
+                     "The assistant reads only what you switch on in Settings. It never sends messages or starts agents.", button: false)
+                Button("Open Assistant settings") { settingsTab = "assistant"; openSettings() }.clickCursor()
             }
         } else if assistant.orderedItems.isEmpty {
             HStack(spacing: 10) {
@@ -212,17 +225,8 @@ struct AssistantViews: View {
             if !otherItems.isEmpty {
                 section("Also on your list") { agenda(otherItems, ranked: false) }
             }
-            AssistantSourcesView(assistant: assistant)
-            VStack(alignment: .leading, spacing: 12) {
-                group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
-                      isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }
-                if !assistant.fixtureMode {
-                    group("Morning plan", summary: morningSchedule.enabled ? "Every day at \(morningTime.formatted(date: .omitted, time: .shortened))" : "Off",
-                          isOpen: $morningOpen) { morningPlan }
-                }
-                group("Memory", summary: activeMemories.isEmpty ? "Nothing yet" : "\(activeMemories.count) thing\(activeMemories.count == 1 ? "" : "s")",
-                      isOpen: $memoryOpen) { memories }
-            }
+            group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
+                  isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }
         }
     }
 

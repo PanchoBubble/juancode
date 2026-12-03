@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AssistantConnectionSettings: View {
+    @Bindable var assistant: AssistantModel
     @State private var selection: Provider?
     @State private var notice: String?
     @AppStorage("assistant.sampleData") private var sampleData = false
@@ -20,25 +21,32 @@ struct AssistantConnectionSettings: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(Provider.allCases) { provider in
-                    Button("Connect \(provider.name)…") { selection = provider }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                AssistantViews(assistant: assistant, inSettings: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Accounts").font(.system(size: 13, weight: .semibold))
+                    HStack {
+                        ForEach(Provider.allCases) { provider in
+                            Button("Connect \(provider.name)…") { selection = provider }
+                        }
+                    }
+                    if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                    Text("Read-only. Juancode never sends or changes anything in these accounts.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                if let notice { Text(notice).foregroundStyle(.secondary) }
-            } header: { Text("Accounts") } footer: {
-                Text("Read-only. Juancode never sends or changes anything in these accounts.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Developer").font(.system(size: 13, weight: .semibold))
+                    Toggle("Use sample data", isOn: $sampleData)
+                    Text("Shows a made-up plan. No accounts are read.").font(.caption).foregroundStyle(.secondary)
+                }
             }
-            Section("Developer") {
-                Toggle("Use sample data", isOn: $sampleData)
-                Text("Shows a made-up plan. No accounts are read.").font(.caption).foregroundStyle(.secondary)
-            }
+            .padding(20)
         }
-        .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(width: 560, height: 560)
         .sheet(item: $selection) { provider in
             SetupSheet(provider: provider) {
-                notice = "\(provider.name) connected. Restart the Oracle sidecar, then turn it on in Oracle → Today → Sources."
+                notice = "\(provider.name) connected. Restart the Oracle sidecar, then turn it on under Sources above."
                 selection = nil
             }
         }
