@@ -79,12 +79,9 @@ struct AssistantViews: View {
     }
 
     @ViewBuilder private var surfaceContent: some View {
-        if assistant.surface == .inbox {
-            if assistant.snapshot != nil { banner }
-            sessionQuestions
-            sessionUpdates
-            if assistant.snapshot != nil { inbox }
-        } else if assistant.snapshot == nil, assistant.error != nil {
+        dayRow
+        needsYou
+        if assistant.snapshot == nil, assistant.error != nil {
             ContentUnavailableView {
                 Label("Can't reach the assistant", systemImage: "bolt.horizontal.circle")
             } description: {
@@ -92,15 +89,11 @@ struct AssistantViews: View {
             } actions: {
                 Button("Try again") { Task { await assistant.load() } }.disabled(assistant.busy)
             }
-            .padding(.top, 48)
+            .padding(.top, 24)
         } else if assistant.snapshot == nil {
-            if assistant.surface == .today { dayRow }
             loadingRows
         } else {
-            switch assistant.surface {
-            case .today: today
-            case .chat, .inbox: EmptyView()
-            }
+            today
         }
     }
 
@@ -149,7 +142,7 @@ struct AssistantViews: View {
             bannerView("exclamationmark.triangle", .red, error, "Try again") { Task { await assistant.load() } }
         } else if ["interrupted", "pending"].contains(assistant.snapshot?.requestState ?? "") {
             bannerView("exclamationmark.triangle", .orange, "The last request was interrupted. Nothing was sent.", "Try again") { Task { await assistant.load() } }
-        } else if assistant.surface == .today, assistant.stale {
+        } else if assistant.stale {
             bannerView("clock.badge.exclamationmark", .orange, "This plan is out of date.", "Update plan") { Task { await assistant.refresh() } }
         } else if sampleData {
             bannerView("testtube.2", .secondary, "Showing sample data. No accounts are read.", "Turn off") { sampleData = false }
@@ -214,9 +207,11 @@ struct AssistantViews: View {
 
     private var today: some View {
         VStack(alignment: .leading, spacing: 20) {
-            dayRow
             banner
             plan
+            if !otherItems.isEmpty {
+                section("Also on your list") { agenda(otherItems, ranked: false) }
+            }
             AssistantSourcesView(assistant: assistant)
             VStack(alignment: .leading, spacing: 12) {
                 group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
@@ -287,56 +282,58 @@ struct AssistantViews: View {
         return "Next: \(day) at \(time). \(wake)"
     }
 
-    private var sessionQuestions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Waiting for you").font(.system(size: 13, weight: .semibold))
-            let questions = model.assistantQuestions
-            let waiting = model.assistantWaitingSessions
-            if questions.isEmpty && waiting.isEmpty {
-                Text("Nothing is waiting for you.").foregroundStyle(.secondary)
+    /// Active items the plan didn't rank, so nothing the assistant found is hidden.
+    private var otherItems: [AssistantItem] {
+        let ranked = Set(assistant.orderedItems.map(\.id))
+        return assistant.activeItems.filter { !ranked.contains($0.id) }
+    }
+
+    private func section<Content: View>(_ title: String, count: Int? = nil,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                if let count { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             }
-            ForEach(questions) { question in
-                AssistantQuestionCard(question: question)
-            }
-            ForEach(waiting, id: \.id) { session in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(session.title).font(.headline)
-                        Text("Waiting for input in the terminal").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Open session") {
-                        if model.isOracleSession(session.id) {
-                            model.revealOracle?(session.id)
-                        } else {
-                            model.revealSession(session.id)
+            content()
+        }
+    }
+
+    /// What sessions need from you: questions to answer, prompts waiting in a terminal,
+    /// and finished work to read. Hidden when there is none.
+    @ViewBuilder private var needsYou: some View {
+        let questions = model.assistantQuestions
+        let waiting = model.assistantWaitingSessions
+        let updates = model.unreadSessionUpdates.filter { $0.sessionUpdate != nil }
+        if !questions.isEmpty || !waiting.isEmpty {
+            section("Needs you", count: questions.count + waiting.count) {
+                ForEach(questions) { AssistantQuestionCard(question: $0) }
+                VStack(spacing: 0) {
+                    ForEach(Array(waiting.enumerated()), id: \.element.id) { index, session in
+                        if index > 0 { Divider() }
+                        sessionRow(session.title, detail: "Waiting for your answer in the terminal",
+                                   symbol: "questionmark.bubble", tint: .orange) {
+                            Button("Open") { open(session.id) }.controlSize(.small).clickCursor()
+                                .accessibilityLabel("Open \(session.title)")
                         }
                     }
-                        .accessibilityLabel("Open \(session.title)")
                 }
             }
         }
-    }
-
-    @ViewBuilder private var sessionUpdates: some View {
-        let updates = model.unreadSessionUpdates
         if !updates.isEmpty {
-            Text("Finished").font(.system(size: 13, weight: .semibold))
-            ForEach(updates) { update in
-                if let detail = update.sessionUpdate {
-                    AssistantSessionUpdateCard(update: update, detail: detail)
+            section("Finished", count: updates.count) {
+                VStack(spacing: 0) {
+                    ForEach(Array(updates.enumerated()), id: \.element.id) { index, update in
+                        if index > 0 { Divider() }
+                        AssistantSessionUpdateRow(update: update, detail: update.sessionUpdate ?? "")
+                    }
                 }
             }
         }
     }
 
-    @ViewBuilder private var inbox: some View {
-        if !assistant.activeItems.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("From the assistant").font(.system(size: 13, weight: .semibold))
-                agenda(assistant.activeItems, ranked: false)
-            }
-        }
+    private func open(_ sessionId: String) {
+        if model.isOracleSession(sessionId) { model.revealOracle?(sessionId) } else { model.revealSession(sessionId) }
     }
 
     /// The plan as a ranked agenda: hairline-separated rows, no card per item.
@@ -472,37 +469,54 @@ struct AssistantViews: View {
     private func run(_ action: AssistantAction) { Task { await assistant.perform(action) } }
 }
 
-private struct AssistantSessionUpdateCard: View {
+private func sessionRow<Actions: View>(_ title: String, detail: String, symbol: String, tint: Color,
+                                       @ViewBuilder actions: () -> Actions) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+        Image(systemName: symbol).foregroundStyle(tint).frame(width: 16).padding(.top, 2)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+        }
+        Spacer(minLength: 8)
+        actions()
+    }
+    .padding(.vertical, 8)
+}
+
+private struct AssistantSessionUpdateRow: View {
     @Environment(AppModel.self) private var model
     let update: ChainHandoff
     let detail: Substring
     @State private var markingRead = false
+    @State private var expanded = false
     @State private var failure: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(model.sessions.first { $0.id == update.source.sessionId }?.title
-                 ?? model.chains[update.chainSlug]?.name ?? "Session update")
-                .font(.headline)
-            Text("No reply needed.").foregroundStyle(.secondary)
-            DisclosureGroup("Details") {
-                Text(String(detail)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let failure { Text(failure).foregroundStyle(.red) }
-            Button("Mark read") {
-                markingRead = true
-                failure = nil
-                Task {
-                    defer { markingRead = false }
-                    do { try await model.markSessionUpdateRead(update) }
-                    catch { failure = error.localizedDescription }
+        VStack(alignment: .leading, spacing: 6) {
+            sessionRow(model.sessions.first { $0.id == update.source.sessionId }?.title
+                       ?? model.chains[update.chainSlug]?.name ?? "Session update",
+                       detail: String(detail), symbol: "checkmark.circle", tint: .green) {
+                HStack(spacing: 6) {
+                    Button { expanded.toggle() } label: { Image(systemName: expanded ? "chevron.up" : "chevron.down") }
+                        .buttonStyle(.borderless).help(expanded ? "Hide details" : "Show details")
+                        .accessibilityLabel(expanded ? "Hide details" : "Show details").clickCursor()
+                    Button("Mark read") {
+                        markingRead = true
+                        failure = nil
+                        Task {
+                            defer { markingRead = false }
+                            do { try await model.markSessionUpdateRead(update) }
+                            catch { failure = error.localizedDescription }
+                        }
+                    }
+                    .controlSize(.small).disabled(markingRead).clickCursor()
                 }
             }
-            .disabled(markingRead)
+            if expanded {
+                Text(String(detail)).font(.system(size: 12)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26).padding(.bottom, 8)
+            }
+            if let failure { Text(failure).font(.caption).foregroundStyle(.red).padding(.leading, 26) }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
     }
 }

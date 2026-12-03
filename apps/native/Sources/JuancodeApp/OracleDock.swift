@@ -129,7 +129,7 @@ struct OracleDock: View {
                 Divider()
                 Picker("View", selection: Bindable(oracle.assistant).surface) {
                     ForEach(AssistantModel.Surface.allCases, id: \.self) { surface in
-                        Text(surface == .inbox && inboxCount > 0 ? "Inbox (\(inboxCount))" : surface.rawValue).tag(surface)
+                        Text(surface == .today && needsYouCount > 0 ? "Today (\(needsYouCount))" : surface.rawValue).tag(surface)
                     }
                 }
                 .pickerStyle(.segmented).labelsHidden().accessibilityLabel("View")
@@ -218,7 +218,7 @@ struct OracleDock: View {
             .clickCursor()
     }
 
-    private var inboxCount: Int { model.assistantQuestions.count + model.unreadSessionUpdates.count }
+    private var needsYouCount: Int { model.assistantQuestions.count + model.unreadSessionUpdates.count }
 
     @ViewBuilder private var content: some View {
         if oracle.assistant.surface != .chat {

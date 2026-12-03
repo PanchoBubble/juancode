@@ -475,7 +475,7 @@ private struct NotificationsBell: View {
             Label("Notifications", systemImage: hasAttention ? "bell.badge.fill" : "bell")
         }
         .hintTarget { showing = true }
-        .help("Notifications and Assistant Inbox")
+        .help("Notifications and what needs you")
         .foregroundStyle(hasAttention ? Color.red : Color.primary)
         .clickCursor()
         .popover(isPresented: $showing, arrowEdge: .bottom) {
@@ -501,7 +501,7 @@ private struct NotificationsBell: View {
                     openAssistantInbox()
                 } label: {
                     HStack {
-                        Label("Assistant Inbox", systemImage: "tray")
+                        Label("Open Today in the Assistant", systemImage: "sparkles")
                         Spacer(minLength: 4)
                         if questionCount > 0 {
                             Text(questionCount == 1 ? "1 question" : "\(questionCount) questions")
@@ -535,7 +535,7 @@ private struct NotificationsBell: View {
 
     private func openAssistantInbox() {
         showing = false
-        oracle.assistant.surface = .inbox
+        oracle.assistant.surface = .today
         oracle.reveal()
     }
 

@@ -106,7 +106,7 @@ import UserNotifications
         await model.reconcileNotifications(using: restored) { reveals += 1 }
         #expect(restored.assistantResponses.isEmpty)
         #expect(model.openedItemId == "fixture-review")
-        #expect(model.surface == .inbox)
+        #expect(model.surface == .today)
         #expect(reveals == 1)
         #expect(model.reviewingItemId == nil)
     }
@@ -141,7 +141,7 @@ import UserNotifications
         #expect(sink.requests.first?.content.categoryIdentifier == "juancode.assistant.brief")
         notifier.receiveAssistant(id: "synthetic-receipt", action: UNNotificationDefaultActionIdentifier)
         await model.reconcileNotifications(using: notifier) {}
-        #expect(model.surface == .inbox)
+        #expect(model.surface == .today)
         #expect(model.openedItemId == nil)
     }
 
@@ -155,7 +155,7 @@ import UserNotifications
         notifier.receiveAssistant(id: "synthetic-receipt", action: "open")
         let model = AssistantModel(service: service)
         await model.reconcileNotifications(using: notifier) {}
-        #expect(model.surface == .inbox)
+        #expect(model.surface == .today)
         #expect(model.openedItemId == nil)
         #expect(model.reviewingItemId == nil)
         #expect(model.activeItems.count == 1)

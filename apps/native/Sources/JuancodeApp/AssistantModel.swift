@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class AssistantModel {
-    enum Surface: String, CaseIterable { case today = "Today", chat = "Chat", inbox = "Inbox" }
+    enum Surface: String, CaseIterable { case today = "Today", chat = "Chat" }
     var surface: Surface = .chat
     private(set) var snapshot: AssistantSnapshot?
     private(set) var busy = false
@@ -137,7 +137,7 @@ import Observation
                 notifier.acknowledgeAssistant(response)
                 notifier.clearAssistant(id: response.id)
                 if response.action == "open" || response.action == "review" {
-                    surface = .inbox
+                    surface = .today
                     openedItemId = nil
                     reviewingItemId = nil
                     if snapshot?.notifications?.contains(where: { $0.id == response.id }) == true,
