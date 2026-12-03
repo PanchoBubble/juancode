@@ -7,7 +7,7 @@ import SwiftUI
 struct RootView: View {
     let core: RemoteCore
     @Binding var selected: String?
-    let unpair: () -> Void
+    let manageDevices: () -> Void
     @State private var panel: Panel?
     @State private var popover: Popover?
     @State private var oracle = false
@@ -46,7 +46,7 @@ struct RootView: View {
         NavigationStack {
             Group {
                 if let id = selected {
-                    SessionView(core: core, sessionId: id, terminalInset: terminalInset, unpair: unpair,
+                    SessionView(core: core, sessionId: id, terminalInset: terminalInset, manageDevices: manageDevices,
                                 openChains: { popover = nil; panel = .chains },
                                 openAssistant: openAssistant, compact: keyboardUp).id(id)
                 } else {
@@ -60,7 +60,7 @@ struct RootView: View {
             .toolbar {
                 // With a session open, SessionView draws its own header around the line.
                 if selected == nil {
-                    ToolbarItem(placement: .topBarLeading) { StatusLine(core: core, sessionId: nil, unpair: unpair) }
+                    ToolbarItem(placement: .topBarLeading) { StatusLine(core: core, sessionId: nil, manageDevices: manageDevices) }
                         .hidingSharedBackground()
                     ToolbarItem(placement: .topBarTrailing) {
                         AssistantHeaderButton(action: openAssistant)
@@ -354,11 +354,11 @@ private extension View {
 }
 
 /// Connection, then the open session's activity, as one coloured line; its menu holds the
-/// connection state, the dock reset and Unpair.
+/// connection state, the dock reset and device picker.
 struct StatusLine: View {
     let core: RemoteCore
     let sessionId: String?
-    let unpair: () -> Void
+    let manageDevices: () -> Void
     @AppStorage("dockX") private var dockX = 0.0
     @AppStorage("dockY") private var dockY = 0.0
 
@@ -380,12 +380,14 @@ struct StatusLine: View {
                     withAnimation(.snappy) { dockX = 0; dockY = 0 }
                 }
             }
-            Button("Unpair", role: .destructive, action: unpair)
+            Text(core.pairing.server.host() ?? core.pairing.server.absoluteString)
+            Button("Devices…", systemImage: "desktopcomputer", action: manageDevices)
         } label: {
             Capsule().fill(color).frame(width: 4, height: 22)
                 .frame(width: 20, height: 44) // a thumb-sized target around a thin line
         }
         .accessibilityLabel(core.connected ? "Connected" : "Disconnected")
+        .accessibilityHint("Opens connection settings and saved devices")
     }
 }
 

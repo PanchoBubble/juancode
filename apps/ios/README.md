@@ -13,7 +13,10 @@ SwiftUI iPhone client for the Mac's `:4280` relay, over Tailscale (see
 | `Views/`      | pairing, drawer, session terminal + key row; new panels go here    |
 
 - Pair: scan the QR in the Mac's Settings → Phone, or paste its `juancode://pair?…` link.
-- `juancode://session/<id>` opens a session.
+- Switch Macs: tap the colored connection line at the top left, then Devices. Tap a saved Mac
+  to connect, or choose Add device and scan or paste its pairing link. Swipe a saved Mac to
+  forget it. Pairings are stored in Keychain.
+- `juancode://session/<id>` opens a session on the selected Mac.
 - Alerts: subscribe the ntfy app to the topic shown in a session's bell menu. The sidecar pushes
   (generic text, click → `juancode://session/<id>`) when a session needs input and the Mac is
   locked or its display asleep, or the session was started/typed into from the phone. The bell
@@ -23,3 +26,10 @@ SwiftUI iPhone client for the Mac's `:4280` relay, over Tailscale (see
 - Build (simulator): `xcodebuild -project Juancode.xcodeproj -scheme Juancode
 -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`.
   On a device, sign with a free Apple ID (Signing & Capabilities → Team).
+
+Pairing persistence regression check (from `apps/ios`):
+
+```sh
+swiftc Juancode/Connection/Pairing.swift Tests/PairingCheck.swift -o /tmp/juancode-pairing-check
+/tmp/juancode-pairing-check
+```

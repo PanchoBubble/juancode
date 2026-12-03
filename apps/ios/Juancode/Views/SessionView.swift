@@ -10,7 +10,7 @@ struct SessionView: View {
     let sessionId: String
     /// Room left for the dock (`RootView.terminalInset`), so it never covers terminal text.
     var terminalInset = EdgeInsets()
-    var unpair: () -> Void = {}
+    var manageDevices: () -> Void = {}
     var openChains: () -> Void = {}
     var openAssistant: () -> Void = {}
     /// Keyboard up: the header drops to one line.
@@ -101,7 +101,7 @@ struct SessionView: View {
     @ViewBuilder private var header: some View {
         let session = core.sessions.first { $0.id == sessionId }
         HStack(spacing: 6) {
-            StatusLine(core: core, sessionId: sessionId, unpair: unpair)
+            StatusLine(core: core, sessionId: sessionId, manageDevices: manageDevices)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session?.displayTitle ?? "")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Tok.text)
