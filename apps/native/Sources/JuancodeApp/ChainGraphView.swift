@@ -498,9 +498,16 @@ struct ChainGraphRoute {
     var end: CGPoint
 
     /// `lane` separates parallel edges between the same two nodes.
-    init(from a: CGRect, to b: CGRect, lane: Int, vertical: Bool = false) {
+    init(from a: CGRect, to b: CGRect, lane: Int, vertical: Bool, sameRowY: CGFloat?) {
         let bend = CGFloat(lane) * 22
-        if vertical, a != b, b.minY >= a.maxY {
+        if let sameRowY {
+            start = CGPoint(x: a.midX, y: a.maxY)
+            end = CGPoint(x: b.midX, y: b.maxY)
+            // A cubic reaches three quarters of its control-point offset at the midpoint.
+            let controlY = start.y + (sameRowY - start.y) * 4 / 3
+            c1 = CGPoint(x: start.x, y: controlY)
+            c2 = CGPoint(x: end.x, y: controlY)
+        } else if vertical, a != b, b.minY >= a.maxY {
             // Down to a later rank: leave the bottom, arrive on the top.
             start = CGPoint(x: a.midX, y: a.maxY)
             end = CGPoint(x: b.midX, y: b.minY)
@@ -556,8 +563,6 @@ struct ChainGraphRoute {
     struct Routed: Identifiable {
         let edge: ChainGraphEdge
         let route: ChainGraphRoute
-        /// Both cards sit in one handoff stack: no stroke, just a chip on the seam.
-        var stacked = false
         var id: String { edge.id }
     }
 
@@ -571,8 +576,9 @@ struct ChainGraphRoute {
             seen[pair] = n + 1
             // 0, 1, -1, 2, -2… so the first edge runs straight.
             let lane = n == 0 ? 0 : (n % 2 == 1 ? (n + 1) / 2 : -(n / 2))
-            return Routed(edge: e, route: ChainGraphRoute(from: a, to: b, lane: lane, vertical: placement.vertical),
-                          stacked: a != b && a.intersects(b))
+            return Routed(edge: e, route: ChainGraphRoute(from: a, to: b, lane: lane,
+                                                          vertical: placement.vertical,
+                                                          sameRowY: placement.sameRowEdgeY[e.id]))
         }
     }
 }
@@ -615,7 +621,7 @@ private struct ChainGraphEdges: View {
     var body: some View {
         let routes = ChainGraphRoute.all(graph, placement)
         Canvas { ctx, _ in
-            for routed in routes where !routed.stacked {
+            for routed in routes {
                 let edge = routed.edge, route = routed.route
                 var path = Path()
                 path.move(to: route.start)
@@ -662,7 +668,7 @@ private struct ChainGraphEdgeLabels: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: edge.icon).font(.system(size: 9, weight: .semibold))
-                    if !routed.stacked { Text(edge.label).lineLimit(1).truncationMode(.tail) }
+                    Text(edge.label).lineLimit(1).truncationMode(.tail)
                 }
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(on ? Color.white : Color.primary)
@@ -687,10 +693,7 @@ private struct ChainGraphEdgeLabels: View {
             }
             // Last: `.position` fills the whole canvas, so anything after it (clickCursor's
             // contentShape) would make each label swallow clicks meant for the cards.
-            // A stacked handoff's chip sits on the seam where the newer card starts.
-            .position(routed.stacked ? CGPoint(x: placement.nodes[edge.to]?.minX ?? route.mid.x,
-                                               y: placement.nodes[edge.to]?.minY ?? route.mid.y)
-                                     : route.mid)
+            .position(route.mid)
         }
         .frame(width: placement.size.width, height: placement.size.height, alignment: .topLeading)
     }

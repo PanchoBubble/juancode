@@ -308,14 +308,10 @@ public struct ChainGraphMetrics: Equatable, Sendable {
     public var groupHeader: CGFloat
     public var groupGap: CGFloat
 
-    /// How much of each earlier card shows when a handoff run stacks (the ↓ layout).
-    public var stackPeek: CGFloat
-
     public init(card: CGSize = CGSize(width: 228, height: 96), columnGap: CGFloat = 112,
                 rowGap: CGFloat = 28, groupPadding: CGFloat = 16, groupHeader: CGFloat = 26,
-                groupGap: CGFloat = 22, stackPeek: CGFloat = 40) {
+                groupGap: CGFloat = 22) {
         self.card = card
-        self.stackPeek = stackPeek
         self.columnGap = columnGap
         self.rowGap = rowGap
         self.groupPadding = groupPadding
@@ -333,6 +329,8 @@ public struct ChainGraphPlacement: Equatable, Sendable {
     }
 
     public var nodes: [ChainGraphNodeID: CGRect]
+    /// Midpoint y for edges routed beneath a row, keyed by edge ID.
+    public var sameRowEdgeY: [String: CGFloat]
     public var boxes: [Box]
     public var size: CGSize
     /// Groups flow top to bottom (ranks are rows) instead of left to right.
@@ -344,6 +342,7 @@ public struct ChainGraphPlacement: Equatable, Sendable {
     public static func place(_ graph: ChainGraph, metrics m: ChainGraphMetrics,
                              width: CGFloat, vertical: Bool = false) -> ChainGraphPlacement {
         var nodes: [ChainGraphNodeID: CGRect] = [:]
+        var sameRowEdgeY: [String: CGFloat] = [:]
         var boxes: [Box] = []
         var y: CGFloat = 0
         var maxX: CGFloat = 0
@@ -351,39 +350,37 @@ public struct ChainGraphPlacement: Equatable, Sendable {
         let stepY = m.card.height + m.rowGap
 
         for (gi, group) in graph.groups.enumerated() where vertical {
-            // A card a handoff passed straight on from the card before it stacks over that
-            // card, leaving a `stackPeek` strip, so a goal's run of owners stays narrow.
-            let handedOn = Set(group.edges.compactMap { e -> String? in
-                if case .handoff = e.kind { return "\(e.from.key)>\(e.to.key)" }
-                return nil
+            let rowForNode = Dictionary(uniqueKeysWithValues: group.columns.enumerated().flatMap { row, cards in
+                cards.map { ($0, row) }
             })
-            let xs = group.columns.map { rank -> (offsets: [CGFloat], width: CGFloat) in
-                var offsets: [CGFloat] = []
-                var x: CGFloat = 0
-                for (i, n) in rank.enumerated() {
-                    if i > 0 {
-                        x += handedOn.contains("\(rank[i - 1].key)>\(n.key)")
-                            ? m.stackPeek : m.card.width + m.rowGap
-                    }
-                    offsets.append(x)
+            var edgesByRow: [Int: [ChainGraphEdge]] = [:]
+            for edge in group.edges where edge.from != edge.to {
+                if let row = rowForNode[edge.from], row == rowForNode[edge.to] {
+                    edgesByRow[row, default: []].append(edge)
                 }
-                return (offsets, rank.isEmpty ? 0 : x + m.card.width)
             }
-            let innerW = xs.map(\.width).max() ?? m.card.width
-            let top = y + m.groupHeader + m.groupPadding
-            let stepRank = m.card.height + m.columnGap
+            let step = m.card.width + m.rowGap
+            let innerW = CGFloat(group.columns.map(\.count).max() ?? 1) * step - m.rowGap
+            var top = y + m.groupHeader + m.groupPadding
+            let laneSpacing: CGFloat = 24
             for (ri, rank) in group.columns.enumerated() {
                 // Narrower ranks centre against the widest one.
-                let offset = (innerW - xs[ri].width) / 2
+                let offset = (innerW - (CGFloat(rank.count) * step - m.rowGap)) / 2
                 for (si, n) in rank.enumerated() {
-                    nodes[n] = CGRect(x: m.groupPadding + offset + xs[ri].offsets[si],
-                                      y: top + CGFloat(ri) * stepRank,
+                    nodes[n] = CGRect(x: m.groupPadding + offset + CGFloat(si) * step,
+                                      y: top,
                                       width: m.card.width, height: m.card.height)
                 }
+                top += m.card.height
+                let edges = edgesByRow[ri] ?? []
+                for (lane, edge) in edges.enumerated() {
+                    sameRowEdgeY[edge.id] = top + laneSpacing * CGFloat(lane + 1)
+                }
+                top += laneSpacing * CGFloat(edges.count)
+                top += ri == group.columns.count - 1 ? m.groupPadding : m.columnGap
             }
-            let ranks = CGFloat(group.columns.count)
             let w = 2 * m.groupPadding + innerW
-            let h = m.groupHeader + 2 * m.groupPadding + ranks * m.card.height + max(ranks - 1, 0) * m.columnGap
+            let h = top - y
             boxes.append(Box(group: gi, frame: CGRect(x: 0, y: y, width: w, height: h)))
             maxX = max(maxX, w)
             y += h + m.groupGap
@@ -433,7 +430,7 @@ public struct ChainGraphPlacement: Equatable, Sendable {
             maxX = max(maxX, w)
             y += h + m.groupGap
         }
-        return ChainGraphPlacement(nodes: nodes, boxes: boxes,
+        return ChainGraphPlacement(nodes: nodes, sameRowEdgeY: sameRowEdgeY, boxes: boxes,
                                    size: CGSize(width: maxX, height: max(y - m.groupGap, 0)),
                                    vertical: vertical)
     }

@@ -111,12 +111,38 @@ import Testing
         ], links: [dispatch], handoffsShareRank: true)
         // a → b → c read sideways in that order despite join order; d drops a row.
         #expect(graph.groups[0].columns == [[ref(a), ref(b), ref(c)], [ref(d)]])
-        // The run stacks: each newer card overlaps the last, leaving a strip of it.
         let m = ChainGraphMetrics()
         let place = ChainGraphPlacement.place(graph, metrics: m, width: 1000, vertical: true)
         let fa = place.nodes[ref(a)]!, fb = place.nodes[ref(b)]!, fc = place.nodes[ref(c)]!
-        #expect(fb.minX - fa.minX == m.stackPeek && fc.minX - fb.minX == m.stackPeek)
-        #expect(fa.minY == fc.minY && place.nodes[ref(d)]!.minY > fa.maxY)
+        #expect(fa.maxX < fb.minX && fb.maxX < fc.minX)
+        #expect(fa.minY == fc.minY)
+        let firstLane = place.sameRowEdgeY["handoff:h1"]!
+        let secondLane = place.sameRowEdgeY["handoff:h2"]!
+        #expect(fa.maxY < firstLane && firstLane < secondLane)
+        #expect(secondLane < place.nodes[ref(d)]!.minY)
+    }
+
+    @Test func dispatchFanOutLeavesRoomForSiblingCardsAndReturnHandoffs() {
+        let parent = session("parent"), a = session("a"), b = session("b"), c = session("c")
+        let chain = Chain(slug: "c", members: [parent, a, b, c])
+        let graph = ChainGraph.build(chain: chain, handoffs: [
+            handoff("h1", .session("a"), .human, chain: "c"),
+            handoff("h2", .session("b"), .human, chain: "c"),
+            handoff("h3", .session("c"), .human, chain: "c"),
+        ], links: [a, b, c].map {
+            ChainGraphLink(from: parent.memberRef, to: $0.memberRef, kind: .dispatched)
+        }, handoffsShareRank: true)
+        let place = ChainGraphPlacement.place(graph, metrics: ChainGraphMetrics(), width: 1000, vertical: true)
+        let row = graph.groups[0].columns[1].map { place.nodes[$0]! }
+        #expect(row.count == 4)
+        for (left, right) in zip(row, row.dropFirst()) {
+            #expect(left.maxX < right.minX && left.minY == right.minY)
+        }
+        let lanes = Set(place.sameRowEdgeY.values)
+        #expect(lanes.count == 3)
+        for y in lanes {
+            #expect(y > row[0].maxY && y < place.boxes[0].frame.maxY)
+        }
     }
 
     @Test func placementKeepsCardsApartAndWrapsUnconnectedToTheWidth() {
