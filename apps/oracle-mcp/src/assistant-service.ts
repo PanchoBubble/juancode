@@ -203,7 +203,7 @@ export class AssistantService {
         if (request.signal.aborted) cancel();
         const work = (async () => {
           await this.poll(request.signal, true);
-          await this.memory.runPending(10);
+          await this.extractMemory();
           return this.plan.generate(request);
         })().finally(() => request.signal.removeEventListener("abort", cancel));
         this.briefing = work;
@@ -358,7 +358,7 @@ export class AssistantService {
       void this.serial(async () => {
         this.operation = new AbortController();
         await this.poll(this.lifetime.signal);
-        if (this.enabled("chat", "owner")) await this.memory.runPending(10);
+        if (this.enabled("chat", "owner")) await this.extractMemory();
         await this.scheduler.tick();
         await this.briefing?.catch(() => undefined);
       })
@@ -381,6 +381,16 @@ export class AssistantService {
     }
     await this.queue.catch(() => undefined);
   }
+  /** Memory is best-effort for the day plan: one rejected extraction (rolled back, retried
+   *  later) must not stop the brief, or a single bad claim blocks every refresh. */
+  private async extractMemory() {
+    try {
+      await this.memory.runPending(10);
+    } catch (error) {
+      console.error("assistant memory extraction failed; planning without it:", error);
+    }
+  }
+
   private async poll(signal: AbortSignal, force = false) {
     const deadline = AbortSignal.any([
       signal,
@@ -587,7 +597,7 @@ export class AssistantService {
           await this.memory.runPending(10);
         } else if (action.type === "refresh") {
           await this.poll(this.operation.signal, true);
-          await this.memory.runPending(10);
+          await this.extractMemory();
           await this.plan.refresh({
             occurrenceId: `refresh-${digest(action.key)}`,
             assistantId: this.assistantId,

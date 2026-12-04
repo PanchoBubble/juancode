@@ -197,6 +197,44 @@ describe("owner-local assistant composition", () => {
     expect(reopened.snapshot().memories[0]?.value).toBe(text);
   });
 
+  it("still plans the day when memory extraction rejects a claim", async () => {
+    const store = storeAt();
+    const base = generator(store);
+    const s = setup(store, {
+      sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [source] })],
+      generate: async (request, schema, options) =>
+        (request as { task: string }).task.startsWith("Extract")
+          ? schema.parse({
+              version: 1,
+              claims: [
+                {
+                  kind: "preference",
+                  subject: "Maya Chen",
+                  predicate: "review_order",
+                  value: text,
+                  scope: "anything",
+                  confidence: 0.9,
+                  quote: text,
+                },
+              ],
+            })
+          : base(request, schema, options),
+    });
+    await enable(s);
+    await s.mutate({
+      version: 1,
+      key: "fixture-slack",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    const plan = await s.mutate(refresh());
+    expect(plan.brief).toBeDefined();
+    expect(plan.memories).toEqual([]);
+  });
+
   it("round trips correction, forget, snooze/done/dismiss, schedule and idempotency conflict without resurrection", async () => {
     const s = setup();
     await enable(s);
