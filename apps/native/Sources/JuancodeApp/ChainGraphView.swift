@@ -12,7 +12,9 @@ import JuancodeDesktop
 // another. `ChainGraph` in JuancodeCore decides the nodes, edges, groups and places;
 // this file draws them and routes clicks to the chain view's member tabs.
 
-/// The overview's graph mode. `query` dims the members a search does not match.
+/// The overview's graph mode: an unbounded canvas. Drag or scroll pans, ⌘/⌃-scroll and
+/// pinch zoom around the pointer, Center fits the graph, and the mini map jumps.
+/// `query` dims the members a search does not match.
 struct ChainGraphView: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
@@ -20,13 +22,19 @@ struct ChainGraphView: View {
 
     @AppStorage("chainGraph.zoom") private var zoom: Double = 1
     @AppStorage("chainGraph.vertical") private var vertical = false
+    @AppStorage("chainGraph.minimap") private var showMinimap = true
     @State private var selectedEdge: String?
     @State private var focusedNode: ChainGraphNodeID?
     @FocusState private var canvasFocused: Bool
     @State private var panZoom = ChainGraphPanZoom()
+    /// Where the graph's top-left corner sits in the viewport, in points.
+    @State private var pan: CGSize = .zero
+    @State private var viewport: CGSize = .zero
+    @State private var dragStart: CGSize?
+    @State private var pinchStart: Double?
 
     static let metrics = ChainGraphMetrics()
-    private static let zoomRange: ClosedRange<Double> = 0.5...1.5
+    private static let zoomRange: ClosedRange<Double> = 0.25...2
 
     var body: some View {
         let graph = ChainGraph.build(chain: chain,
@@ -39,18 +47,15 @@ struct ChainGraphView: View {
                               uniquingKeysWith: { a, _ in a })
         let names = ChainGraphNames(model: model, rows: rows)
         GeometryReader { geo in
-            let canvasWidth = geo.size.width
+            // Laid out once for the window's width; zoom scales it instead of reflowing it.
             let placement = ChainGraphPlacement.place(graph, metrics: Self.metrics,
-                                                      width: max(canvasWidth / zoom - 24, Self.metrics.card.width),
+                                                      width: max(geo.size.width - 48, Self.metrics.card.width),
                                                       vertical: vertical)
-            ScrollViewReader { proxy in
-                VStack(spacing: 0) {
-                    toolbar(graph, legend: canvasWidth >= 760,
-                            fit: (canvasWidth - 24) / max(placement.size.width, 1),
-                            head: head.flatMap { placement.nodes[$0] == nil ? nil : $0 }, proxy: proxy)
-                    Divider()
-                    canvas(graph, placement: placement, rows: rows, names: names, head: head)
-                }
+            VStack(spacing: 0) {
+                toolbar(graph, legend: geo.size.width >= 760, placement: placement,
+                        head: head.flatMap { placement.nodes[$0] == nil ? nil : $0 })
+                Divider()
+                canvas(graph, placement: placement, rows: rows, names: names, head: head)
             }
         }
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.appPanel))
@@ -64,18 +69,18 @@ struct ChainGraphView: View {
 
     // MARK: - Chrome
 
-    private func toolbar(_ graph: ChainGraph, legend: Bool, fit: Double,
-                         head: ChainGraphNodeID?, proxy: ScrollViewProxy) -> some View {
+    private func toolbar(_ graph: ChainGraph, legend: Bool, placement: ChainGraphPlacement,
+                         head: ChainGraphNodeID?) -> some View {
         HStack(spacing: 10) {
             if let head {
                 Button {
                     focusedNode = head
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(head, anchor: .center) }
+                    center(on: placement.nodes[head])
                 } label: {
                     Label("Head", systemImage: "crown.fill").font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderless)
-                .help("Scroll to the chain's current orchestrator")
+                .help("Move to the chain's current orchestrator")
                 .clickCursor()
             }
             Text(summary(graph))
@@ -86,7 +91,15 @@ struct ChainGraphView: View {
             Spacer(minLength: 6)
             if legend { ChainGraphLegend() }
             HStack(spacing: 2) {
-                Button { setZoom(zoom - 0.1) } label: { Image(systemName: "minus.magnifyingglass") }
+                Button { fit(placement, in: viewport) } label: { Image(systemName: "scope") }
+                    .help("Center the graph and fit it in view (C)")
+                    .accessibilityLabel("Center graph")
+                Button { showMinimap.toggle() } label: {
+                    Image(systemName: showMinimap ? "map.fill" : "map")
+                }
+                .help(showMinimap ? "Hide the mini map (M)" : "Show the mini map (M)")
+                .accessibilityLabel(showMinimap ? "Hide mini map" : "Show mini map")
+                Button { setZoom(zoom / 1.2) } label: { Image(systemName: "minus.magnifyingglass") }
                     .help("Zoom out (−)")
                     .accessibilityLabel("Zoom out")
                     .disabled(zoom <= Self.zoomRange.lowerBound)
@@ -95,15 +108,10 @@ struct ChainGraphView: View {
                 }
                 .help("Reset zoom (0)")
                 .accessibilityLabel("Reset zoom, now \(Int((zoom * 100).rounded())) percent")
-                Button { setZoom(zoom + 0.1) } label: { Image(systemName: "plus.magnifyingglass") }
+                Button { setZoom(zoom * 1.2) } label: { Image(systemName: "plus.magnifyingglass") }
                     .help("Zoom in (+)")
                     .accessibilityLabel("Zoom in")
                     .disabled(zoom >= Self.zoomRange.upperBound)
-                Button { setZoom(min(fit, 1)) } label: {
-                    Image(systemName: "arrow.left.and.right.square")
-                }
-                .help("Fit the graph to the window's width")
-                .accessibilityLabel("Fit to width")
             }
             .buttonStyle(.borderless)
             .clickCursor()
@@ -134,9 +142,43 @@ struct ChainGraphView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func setZoom(_ value: Double) {
-        let clamped = min(max(value, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
-        withAnimation(.easeOut(duration: 0.12)) { zoom = (clamped * 10).rounded() / 10 }
+    // MARK: - Viewport
+
+    /// Zooms keeping `anchor` (a viewport point; its centre when nil) fixed on screen.
+    private func setZoom(_ value: Double, at anchor: CGPoint? = nil) {
+        let next = min(max(value, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        let a = anchor ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let k = next / zoom
+        withAnimation(anchor == nil ? .easeOut(duration: 0.12) : nil) {
+            pan = CGSize(width: a.x - (a.x - pan.width) * k, height: a.y - (a.y - pan.height) * k)
+            zoom = next
+        }
+    }
+
+    /// Scales the whole graph into view (never past 100%) and centres it.
+    private func fit(_ placement: ChainGraphPlacement, in size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let content = placement.size
+        let z = min(max(min((size.width - 48) / max(content.width, 1),
+                            (size.height - 48) / max(content.height, 1), 1),
+                        Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        withAnimation(.easeOut(duration: 0.2)) {
+            zoom = z
+            pan = CGSize(width: (size.width - content.width * z) / 2,
+                         height: (size.height - content.height * z) / 2)
+        }
+    }
+
+    /// Moves a graph point (unscaled) to the middle of the viewport.
+    private func center(on point: CGPoint, animated: Bool = true) {
+        withAnimation(animated ? .easeOut(duration: 0.2) : nil) {
+            pan = CGSize(width: viewport.width / 2 - point.x * zoom,
+                         height: viewport.height / 2 - point.y * zoom)
+        }
+    }
+
+    private func center(on frame: CGRect?) {
+        if let frame { center(on: CGPoint(x: frame.midX, y: frame.midY)) }
     }
 
     // MARK: - Canvas
@@ -145,61 +187,94 @@ struct ChainGraphView: View {
                         rows: [ChainMemberRef: ChainDetailRow], names: ChainGraphNames,
                         head: ChainGraphNodeID?) -> some View {
         let order = graph.groups.flatMap(\.nodes) + graph.unconnected
-        let scale = CGFloat(zoom)
-        return ScrollViewReader { proxy in
-            ScrollView([.horizontal, .vertical]) {
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array(placement.boxes.enumerated()), id: \.offset) { _, box in
-                        ChainGraphGroupBox(box: box, graph: graph)
-                    }
-                    ChainGraphEdges(graph: graph, placement: placement, selected: selectedEdge)
-                    ForEach(order, id: \.self) { node in
-                        if let frame = placement.nodes[node] {
-                            ChainGraphNodeCard(node: node, row: rowFor(node, rows), names: names,
-                                               relationships: graph.edges.filter { $0.from == node || $0.to == node }.count,
-                                               dimmed: !matches(node, rows),
-                                               focused: canvasFocused && focusedNode == node,
-                                               isHead: node == head)
-                                .frame(width: frame.width, height: frame.height)
-                                .offset(x: frame.minX, y: frame.minY)
-                                .id(node)
-                        }
-                    }
-                    ChainGraphEdgeLabels(graph: graph, placement: placement, names: names,
-                                         selected: $selectedEdge)
+        return GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(placement.boxes.enumerated()), id: \.offset) { _, box in
+                    ChainGraphGroupBox(box: box, graph: graph)
                 }
-                .frame(width: placement.size.width, height: placement.size.height, alignment: .topLeading)
-                .scaleEffect(scale, anchor: .topLeading)
-                .frame(width: placement.size.width * scale, height: placement.size.height * scale,
-                       alignment: .topLeading)
-                .padding(12)
+                ChainGraphEdges(graph: graph, placement: placement, selected: selectedEdge)
+                ForEach(order, id: \.self) { node in
+                    if let frame = placement.nodes[node] {
+                        ChainGraphNodeCard(node: node, row: rowFor(node, rows), names: names,
+                                           relationships: graph.edges.filter { $0.from == node || $0.to == node }.count,
+                                           dimmed: !matches(node, rows),
+                                           focused: canvasFocused && focusedNode == node,
+                                           isHead: node == head)
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
+                ChainGraphEdgeLabels(graph: graph, placement: placement, names: names,
+                                     selected: $selectedEdge)
             }
-            // A canvas smaller than the viewport sits at the top-left, not centred.
-            .defaultScrollAnchor(.topLeading)
-            .background(ChainGraphGrid())
-            .onHover { panZoom.hovering = $0 }
-            .onAppear { panZoom.install(zoomBy: { setZoom(zoom + $0) }) }
+            .frame(width: placement.size.width, height: placement.size.height, alignment: .topLeading)
+            .scaleEffect(zoom, anchor: .topLeading)
+            .offset(pan)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .background(ChainGraphGrid(pan: pan, zoom: zoom))
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    let start = dragStart ?? pan
+                    dragStart = start
+                    pan = CGSize(width: start.width + value.translation.width,
+                                 height: start.height + value.translation.height)
+                }
+                .onEnded { _ in dragStart = nil })
+            .simultaneousGesture(MagnifyGesture()
+                .onChanged { value in
+                    let start = pinchStart ?? zoom
+                    pinchStart = start
+                    setZoom(start * value.magnification, at: value.startLocation)
+                }
+                .onEnded { _ in pinchStart = nil })
+            .overlay(alignment: .bottomTrailing) {
+                if showMinimap {
+                    ChainGraphMinimap(placement: placement, viewport: geo.size, pan: pan, zoom: zoom) {
+                        center(on: $0, animated: false)
+                    }
+                    .padding(10)
+                }
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case let .active(point): panZoom.pointer = point
+                case .ended: panZoom.pointer = nil
+                }
+            }
+            .onAppear {
+                panZoom.install(pan: { dx, dy in pan.width += dx; pan.height += dy },
+                                zoomBy: { factor, at in setZoom(zoom * factor, at: at) })
+            }
             .onDisappear { panZoom.remove() }
+            .onChange(of: geo.size, initial: true) { _, size in
+                if viewport == .zero { fit(placement, in: size) }
+                viewport = size
+            }
+            // A new chain, or the first sight of this one, starts centred.
+            .onChange(of: chain.slug, initial: true) { _, _ in fit(placement, in: geo.size) }
             .focusable()
             .focused($canvasFocused)
             .focusEffectDisabled()
-            .onKeyPress(.rightArrow) { move(1, in: order, proxy: proxy) }
-            .onKeyPress(.downArrow) { move(1, in: order, proxy: proxy) }
-            .onKeyPress(.leftArrow) { move(-1, in: order, proxy: proxy) }
-            .onKeyPress(.upArrow) { move(-1, in: order, proxy: proxy) }
+            .onKeyPress(.rightArrow) { move(1, in: order, placement: placement) }
+            .onKeyPress(.downArrow) { move(1, in: order, placement: placement) }
+            .onKeyPress(.leftArrow) { move(-1, in: order, placement: placement) }
+            .onKeyPress(.upArrow) { move(-1, in: order, placement: placement) }
             .onKeyPress(.return) { open(focusedNode) }
-            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0")) { press in
+            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0cm")) { press in
                 switch press.characters {
-                case "+", "=": setZoom(zoom + 0.1)
-                case "-": setZoom(zoom - 0.1)
+                case "+", "=": setZoom(zoom * 1.2)
+                case "-": setZoom(zoom / 1.2)
+                case "c": fit(placement, in: geo.size)
+                case "m": showMinimap.toggle()
                 default: setZoom(1)
                 }
                 return .handled
             }
-            .gesture(MagnifyGesture().onEnded { value in setZoom(zoom * value.magnification) })
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Chain graph for \(chain.name)")
-            .accessibilityHint("Arrow keys move between cards, Return opens the focused card. Command-scroll zooms, space-drag pans")
+            .accessibilityHint("Arrow keys move between cards, Return opens the focused card. Drag or scroll pans, Command-scroll zooms, C centers the graph")
         }
     }
 
@@ -214,12 +289,12 @@ struct ChainGraphView: View {
         return ChainDetail.matches(row, query: query)
     }
 
-    private func move(_ by: Int, in order: [ChainGraphNodeID], proxy: ScrollViewProxy) -> KeyPress.Result {
+    private func move(_ by: Int, in order: [ChainGraphNodeID], placement: ChainGraphPlacement) -> KeyPress.Result {
         guard !order.isEmpty else { return .ignored }
         let i = focusedNode.flatMap { order.firstIndex(of: $0) }
         let next = i.map { ($0 + by + order.count) % order.count } ?? (by >= 0 ? 0 : order.count - 1)
         focusedNode = order[next]
-        withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(order[next], anchor: .center) }
+        center(on: placement.nodes[order[next]])
         return .handled
     }
 
@@ -723,16 +798,21 @@ private struct ChainGraphEdgeLabels: View {
     }
 }
 
+/// A dot grid that moves and scales with the canvas, so the plane reads as endless.
 private struct ChainGraphGrid: View {
+    let pan: CGSize
+    let zoom: Double
+
     var body: some View {
         Canvas { ctx, size in
-            let step: CGFloat = 18
+            let step = 18 * zoom
+            let dot = max(0.8, 1.2 * zoom)
             var dots = Path()
-            var y: CGFloat = 0
+            var y = pan.height.truncatingRemainder(dividingBy: step) - step
             while y < size.height {
-                var x: CGFloat = 0
+                var x = pan.width.truncatingRemainder(dividingBy: step) - step
                 while x < size.width {
-                    dots.addEllipse(in: CGRect(x: x, y: y, width: 1.2, height: 1.2))
+                    dots.addEllipse(in: CGRect(x: x, y: y, width: dot, height: dot))
                     x += step
                 }
                 y += step
@@ -741,6 +821,49 @@ private struct ChainGraphGrid: View {
         }
         .background(Color.appSurface)
         .accessibilityHidden(true)
+    }
+}
+
+/// The whole graph in miniature with the visible area outlined; click or drag to move there.
+private struct ChainGraphMinimap: View {
+    let placement: ChainGraphPlacement
+    let viewport: CGSize
+    let pan: CGSize
+    let zoom: Double
+    let jump: (CGPoint) -> Void
+
+    var body: some View {
+        let content = placement.size
+        let k = min(160 / max(content.width, 1), 110 / max(content.height, 1))
+        let scaled = { (r: CGRect) in CGRect(x: r.minX * k, y: r.minY * k, width: r.width * k, height: r.height * k) }
+        Canvas { ctx, size in
+            for box in placement.boxes {
+                ctx.stroke(Path(roundedRect: scaled(box.frame), cornerRadius: 2),
+                           with: .color(Color.secondary.opacity(0.35)), lineWidth: 0.5)
+            }
+            for frame in placement.nodes.values {
+                ctx.fill(Path(roundedRect: scaled(frame), cornerRadius: 1.5),
+                         with: .color(Color.secondary.opacity(0.55)))
+            }
+            let visible = CGRect(x: -pan.width / zoom, y: -pan.height / zoom,
+                                 width: viewport.width / zoom, height: viewport.height / zoom)
+            let outline = scaled(visible).intersection(CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1))
+            if !outline.isNull {
+                ctx.fill(Path(outline), with: .color(Color.accentColor.opacity(0.08)))
+                ctx.stroke(Path(outline), with: .color(Color.accentColor), lineWidth: 1)
+            }
+        }
+        .frame(width: content.width * k, height: content.height * k)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+            jump(CGPoint(x: value.location.x / k, y: value.location.y / k))
+        })
+        .padding(6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.appDivider))
+        .clickCursor()
+        .help("Mini map: click or drag to move around")
+        .accessibilityLabel("Mini map")
     }
 }
 
@@ -864,95 +987,42 @@ private struct ChainRelationshipDetail: View {
     }
 }
 
-/// ⌘/⌃-scroll zooms and space-drag pans the graph while the pointer is over it. AppKit
-/// event monitors, because SwiftUI has no modifier-aware scroll or held-key drag.
+/// Scroll pans and ⌘/⌃-scroll zooms the graph while the pointer is over it. An AppKit
+/// event monitor, because SwiftUI has no modifier-aware scroll.
 @MainActor
 final class ChainGraphPanZoom {
-    var hovering = false
-    private var monitors: [Any] = []
-    private var spaceDown = false
-    private var lastDrag: NSPoint?
+    /// The pointer in the canvas's coordinates, nil when it is elsewhere. Not observed, so
+    /// pointer moves do not redraw the graph.
+    var pointer: CGPoint?
+    private var monitor: Any?
 
-    func install(zoomBy: @escaping @MainActor (Double) -> Void) {
+    func install(pan: @escaping @MainActor (CGFloat, CGFloat) -> Void,
+                 zoomBy: @escaping @MainActor (Double, CGPoint?) -> Void) {
         remove()
-        let mask: NSEvent.EventTypeMask = [.scrollWheel, .keyDown, .keyUp, .leftMouseDown,
-                                           .leftMouseDragged, .leftMouseUp]
-        monitors.append(NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self else { return event }
             // Monitors run on the main thread; the event never leaves it.
             nonisolated(unsafe) let ev = event
-            return MainActor.assumeIsolated { self.handle(ev, zoomBy: zoomBy) } ? nil : event
-        } as Any)
+            return MainActor.assumeIsolated { self.handle(ev, pan: pan, zoomBy: zoomBy) } ? nil : event
+        }
     }
 
     func remove() {
-        monitors.forEach(NSEvent.removeMonitor)
-        monitors = []
-        if spaceDown { releaseSpace() }
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        pointer = nil
     }
 
-    private func releaseSpace() {
-        spaceDown = false
-        lastDrag = nil
-        NSCursor.pop()
-    }
-
-    private func handle(_ event: NSEvent, zoomBy: (Double) -> Void) -> Bool {
-        // A latched space can miss its keyUp (app switch, focus change); left latched, it
-        // swallowed every click in the window. Trust the key's real state instead.
-        if spaceDown, event.type != .keyUp, !CGEventSource.keyState(.combinedSessionState, key: 49) {
-            releaseSpace()
+    private func handle(_ event: NSEvent, pan: (CGFloat, CGFloat) -> Void,
+                        zoomBy: (Double, CGPoint?) -> Void) -> Bool {
+        guard let pointer else { return false }
+        let line: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+        if !event.modifierFlags.intersection([.command, .control]).isEmpty {
+            let dy = Double(event.scrollingDeltaY * line)
+            if dy != 0 { zoomBy(exp(dy / 300), pointer) }
+        } else {
+            pan(event.scrollingDeltaX * line, event.scrollingDeltaY * line)
         }
-        switch event.type {
-        case .scrollWheel:
-            guard hovering, !event.modifierFlags.intersection([.command, .control]).isEmpty else { return false }
-            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 200 : event.scrollingDeltaY / 20
-            if dy != 0 { zoomBy(Double(dy)) }
-            return true
-        case .keyDown where event.keyCode == 49:
-            // Space types normally in a text field.
-            guard hovering || spaceDown, !(event.window?.firstResponder is NSText) else { return false }
-            if !spaceDown { spaceDown = true; NSCursor.openHand.push() }
-            return true
-        case .keyUp where event.keyCode == 49:
-            guard spaceDown else { return false }
-            releaseSpace()
-            return true
-        case .leftMouseDown where spaceDown && hovering:
-            lastDrag = NSEvent.mouseLocation
-            return true
-        case .leftMouseDragged where spaceDown:
-            let now = NSEvent.mouseLocation
-            if let last = lastDrag, let scroll = scrollView(under: event) {
-                let clip = scroll.contentView
-                var origin = clip.bounds.origin
-                origin.x -= now.x - last.x
-                // Screen y grows up; a flipped clip view's grows down.
-                origin.y += (clip.isFlipped ? 1 : -1) * (now.y - last.y)
-                let doc = scroll.documentView?.frame.size ?? .zero
-                origin.x = min(max(origin.x, 0), max(doc.width - clip.bounds.width, 0))
-                origin.y = min(max(origin.y, 0), max(doc.height - clip.bounds.height, 0))
-                clip.scroll(to: origin)
-                scroll.reflectScrolledClipView(clip)
-            }
-            lastDrag = now
-            return true
-        case .leftMouseUp where spaceDown:
-            lastDrag = nil
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func scrollView(under event: NSEvent) -> NSScrollView? {
-        guard let content = event.window?.contentView else { return nil }
-        let hit = content.hitTest(content.convert(event.locationInWindow, from: nil))
-        var view = hit
-        while let v = view {
-            if let s = v as? NSScrollView { return s }
-            view = v.superview
-        }
-        return nil
+        return true
     }
 }
