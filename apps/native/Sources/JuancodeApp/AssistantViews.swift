@@ -21,9 +21,8 @@ struct AssistantViews: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) { surfaceContent }
-                        .frame(maxWidth: 640, alignment: .leading)
                         .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .top)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
         }
@@ -86,20 +85,28 @@ struct AssistantViews: View {
 
     @ViewBuilder private var surfaceContent: some View {
         dayRow
-        needsYou
-        if assistant.snapshot == nil, assistant.error != nil {
-            ContentUnavailableView {
-                Label("Can't reach the assistant", systemImage: "bolt.horizontal.circle")
-            } description: {
-                Text("It runs in the Oracle sidecar, which isn't answering. Start it with pnpm dev:oracle. This view retries by itself.")
-            } actions: {
-                Button("Try again") { Task { await assistant.load() } }.disabled(assistant.busy)
+        Group {
+            if assistant.snapshot == nil, assistant.error != nil {
+                ContentUnavailableView {
+                    Label("Can't reach the assistant", systemImage: "bolt.horizontal.circle")
+                } description: {
+                    Text("It runs in the Oracle sidecar, which isn't answering. Start it with pnpm dev:oracle. This view retries by itself.")
+                } actions: {
+                    Button("Try again") { Task { await assistant.load() } }.disabled(assistant.busy)
+                }
+            } else if assistant.snapshot == nil {
+                loadingRows
+            } else {
+                banner
+                if assistant.snapshot?.brief == nil { noPlan }
             }
-            .padding(.top, 24)
-        } else if assistant.snapshot == nil {
-            loadingRows
-        } else {
-            today
+        }
+        .frame(maxWidth: 640, alignment: .leading)
+        board
+        if assistant.snapshot != nil {
+            group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
+                  isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }
+                .frame(maxWidth: 640, alignment: .leading)
         }
     }
 
@@ -192,41 +199,13 @@ struct AssistantViews: View {
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
     }
 
-    @ViewBuilder private var plan: some View {
-        if assistant.snapshot?.brief == nil {
-            if assistant.anySourceOn {
-                hero("Ready when you are", "Your sources are on. Planning takes about a minute.", button: true)
-            } else {
-                hero("Turn on a source to get your first plan",
-                     "The assistant reads only what you switch on in Settings. It never sends messages or starts agents.", button: false)
-                Button("Open Assistant settings") { settingsTab = "assistant"; openSettings() }.clickCursor()
-            }
-        } else if assistant.orderedItems.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.circle").font(.title3).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Nothing needs you right now").font(.system(size: 13))
-                    if let generated = AssistantModel.date(assistant.snapshot?.brief?.generatedAt) {
-                        Text("Updated \(generated.formatted(date: .omitted, time: .shortened)).")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
+    @ViewBuilder private var noPlan: some View {
+        if assistant.anySourceOn {
+            hero("Ready when you are", "Your sources are on. Planning takes about a minute.", button: true)
         } else {
-            agenda(assistant.orderedItems, ranked: true)
-                .disabled(assistant.refreshing)
-        }
-    }
-
-    private var today: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            banner
-            plan
-            if !otherItems.isEmpty {
-                section("Also on your list") { agenda(otherItems, ranked: false) }
-            }
-            group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
-                  isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }
+            hero("Turn on a source to get your first plan",
+                 "The assistant reads only what you switch on in Settings. It never sends messages or starts agents.", button: false)
+            Button("Open Assistant settings") { settingsTab = "assistant"; openSettings() }.clickCursor()
         }
     }
 
@@ -286,12 +265,6 @@ struct AssistantViews: View {
         return "Next: \(day) at \(time). \(wake)"
     }
 
-    /// Active items the plan didn't rank, so nothing the assistant found is hidden.
-    private var otherItems: [AssistantItem] {
-        let ranked = Set(assistant.orderedItems.map(\.id))
-        return assistant.activeItems.filter { !ranked.contains($0.id) }
-    }
-
     private func section<Content: View>(_ title: String, count: Int? = nil,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -303,36 +276,90 @@ struct AssistantViews: View {
         }
     }
 
-    /// What sessions need from you: questions to answer, prompts waiting in a terminal,
-    /// and finished work to read. Hidden when there is none.
-    @ViewBuilder private var needsYou: some View {
+    /// The day as a board: every question, waiting terminal, finished update and
+    /// assistant item is one card in one column. Items move to Done with their Done
+    /// button or by dragging onto the Done column.
+    @ViewBuilder private var board: some View {
         let questions = model.assistantQuestions
         let waiting = model.assistantWaitingSessions
         let updates = model.unreadSessionUpdates.filter { $0.sessionUpdate != nil }
-        if !questions.isEmpty || !waiting.isEmpty {
-            section("Needs you", count: questions.count + waiting.count) {
-                ForEach(questions) { AssistantQuestionCard(question: $0) }
-                VStack(spacing: 0) {
-                    ForEach(Array(waiting.enumerated()), id: \.element.id) { index, session in
-                        if index > 0 { Divider() }
-                        sessionRow(session.title, detail: "Waiting for your answer in the terminal",
-                                   symbol: "questionmark.bubble", tint: .orange) {
-                            Button("Open") { open(session.id) }.controlSize(.small).clickCursor()
-                                .accessibilityLabel("Open \(session.title)")
+        let items = TodayColumn.columns(items: assistant.snapshot?.items ?? [],
+                                        ranked: assistant.snapshot?.brief?.itemIds ?? [],
+                                        seenOpen: assistant.seenOpen)
+        let total = questions.count + waiting.count + updates.count + items.values.reduce(0) { $0 + $1.count }
+        if total == 0, assistant.snapshot?.brief != nil {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle").font(.title3).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nothing needs you right now").font(.system(size: 13))
+                    if let generated = AssistantModel.date(assistant.snapshot?.brief?.generatedAt) {
+                        Text("Updated \(generated.formatted(date: .omitted, time: .shortened)).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } else if total > 0 {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 10) {
+                    column(.needsYou, count: questions.count + waiting.count + (items[.needsYou]?.count ?? 0)) {
+                        ForEach(questions) { AssistantQuestionCard(question: $0).padding(10).cardBackground() }
+                        ForEach(waiting, id: \.id) { session in
+                            sessionRow(session.title, detail: "Waiting for your answer in the terminal",
+                                       symbol: "questionmark.bubble", tint: .orange) {
+                                Button("Open") { open(session.id) }.controlSize(.small).clickCursor()
+                                    .accessibilityLabel("Open \(session.title)")
+                            }
+                            .padding(.horizontal, 10).cardBackground()
                         }
+                        cards(items[.needsYou])
+                    }
+                    column(.todo, count: items[.todo]?.count ?? 0) { cards(items[.todo]) }
+                    column(.working, count: items[.working]?.count ?? 0) { cards(items[.working]) }
+                    column(.done, count: updates.count + (items[.done]?.count ?? 0)) {
+                        ForEach(updates) { update in
+                            AssistantSessionUpdateRow(update: update, detail: update.sessionUpdate ?? "")
+                                .padding(.horizontal, 10).cardBackground()
+                        }
+                        cards(items[.done])
+                    }
+                    .dropDestination(for: String.self) { ids, _ in
+                        let open = Set(assistant.activeItems.map(\.id))
+                        for id in ids where open.contains(id) { run(.done(itemId: id)) }
+                        return ids.contains(where: open.contains)
                     }
                 }
+                .padding(.bottom, 4)
             }
+            .disabled(assistant.refreshing)
         }
-        if !updates.isEmpty {
-            section("Finished", count: updates.count) {
-                VStack(spacing: 0) {
-                    ForEach(Array(updates.enumerated()), id: \.element.id) { index, update in
-                        if index > 0 { Divider() }
-                        AssistantSessionUpdateRow(update: update, detail: update.sessionUpdate ?? "")
-                    }
-                }
+    }
+
+    private func column<Content: View>(_ column: TodayColumn, count: Int,
+                                       @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(column.title).font(.system(size: 12, weight: .semibold))
+                Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 2)
+            content()
+            if count == 0 { Text("Nothing here").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 2) }
+        }
+        .padding(8)
+        .frame(width: 300, alignment: .topLeading)
+        .frame(minHeight: 120, alignment: .top)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func cards(_ items: [AssistantItem]?) -> some View {
+        ForEach(items ?? []) { item in
+            let finished = ["completed", "failed"].contains(item.state)
+            card(item)
+                .padding(10)
+                .cardBackground(tint: item.state == "failed" ? .red : nil)
+                .opacity(finished || item.state == "snoozed" ? 0.6 : 1)
+                .draggable(item.id)
         }
     }
 
@@ -340,37 +367,21 @@ struct AssistantViews: View {
         if model.isOracleSession(sessionId) { model.revealOracle?(sessionId) } else { model.revealSession(sessionId) }
     }
 
-    /// The plan as a ranked agenda: hairline-separated rows, no card per item.
-    /// The rank is real information: `brief.itemIds` is a priority order.
-    private func agenda(_ items: [AssistantItem], ranked: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                if index > 0 { Rectangle().fill(Color.appHairline(0.08)).frame(height: 1) }
-                row(item, rank: ranked ? index + 1 : nil)
+    private func card(_ item: AssistantItem) -> some View {
+        let finished = ["completed", "failed"].contains(item.state)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button { run(.open(itemId: item.id)) } label: {
+                Text(item.whyNow).font(.system(size: 13)).lineLimit(5)
+                    .strikethrough(item.state == "completed")
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .buttonStyle(.plain).clickCursor()
+            .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(item.whyNow)")
+            meta(item)
+            evidence(item.sourceRefs, inSheet: false)
+            if !finished { actions(item) }
         }
-    }
-
-    private func row(_ item: AssistantItem, rank: Int?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let rank {
-                Text("\(rank)").font(.title3.monospacedDigit()).foregroundStyle(.tertiary)
-                    .frame(minWidth: 18, alignment: .trailing)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Button { run(.open(itemId: item.id)) } label: {
-                    Text(item.whyNow).font(.system(size: 13)).lineLimit(4)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain).clickCursor()
-                .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(item.whyNow)")
-                meta(item)
-                evidence(item.sourceRefs, inSheet: false)
-            }
-            actions(item).fixedSize()
-        }
-        .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
     }
 
@@ -378,6 +389,8 @@ struct AssistantViews: View {
     private func meta(_ item: AssistantItem) -> some View {
         let due = AssistantModel.date(item.dueAt)
         let when: Text? = item.state == "snoozed" ? Text("Snoozed")
+            : item.state == "failed" ? Text("Failed").foregroundColor(.red)
+            : item.state == "completed" ? Text("Done")
             : due.map { Text("Due \($0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened))")
                 .foregroundColor($0 < .now ? .orange : nil) }
         return HStack(spacing: 10) {
@@ -522,5 +535,12 @@ private struct AssistantSessionUpdateRow: View {
             }
             if let failure { Text(failure).font(.caption).foregroundStyle(.red).padding(.leading, 26) }
         }
+    }
+}
+
+private extension View {
+    func cardBackground(tint: Color? = nil) -> some View {
+        background(RoundedRectangle(cornerRadius: 8).fill(Color.appPanelElevated))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke((tint ?? .primary).opacity(tint == nil ? 0.08 : 0.4)))
     }
 }

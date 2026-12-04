@@ -493,6 +493,11 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             model.beadsBack()
             return true
         }
+        if model.showingToday, keyCode == 53,
+           mods.intersection([.command, .shift, .control, .option]).isEmpty {
+            model.showingToday = false
+            return true
+        }
         if model.showingGitHub, keyCode == 53,
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
             model.showingGitHub = false

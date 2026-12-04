@@ -38,6 +38,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case toggleFileTree
     case githubView
     case beadsView
+    case todayView
     case toggleProjects
     case findInTerminal
     case terminalZoomIn
@@ -84,6 +85,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .toggleFileTree: return "Toggle File Tree"
         case .githubView: return "GitHub"
         case .beadsView: return "Beads"
+        case .todayView: return "Today"
         case .toggleProjects: return "Toggle Projects Panel"
         case .findInTerminal: return "Find in Terminal"
         case .terminalZoomIn: return "Increase Terminal Font"
@@ -144,6 +146,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         // ⌘⇧G toggles the GitHub view — all open PRs per project (juancode-2t6).
         case .githubView: return KeyBinding(key: "g", command: true, shift: true)
         case .beadsView: return KeyBinding(key: "")
+        case .todayView: return KeyBinding(key: "")
         case .toggleProjects: return KeyBinding(key: "s", control: true)
         // ⌘F reveals sidebar search; ⌥⌘F finds text in the current terminal.
         case .findInTerminal: return KeyBinding(key: "f", command: true, option: true)
@@ -457,6 +460,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .toggleFileTree: model.toggleFileTreePanel()
     case .githubView: model.toggleGitHubView()
     case .beadsView: model.toggleBeadsView()
+    case .todayView: model.toggleTodayView()
     case .toggleProjects: model.toggleProjectsSidebar()
     case .findInTerminal: model.showFindBar()
     case .terminalZoomIn: TerminalZoom.shared.zoomIn()

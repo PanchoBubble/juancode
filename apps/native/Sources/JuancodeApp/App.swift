@@ -397,7 +397,7 @@ struct JuancodeApp: App {
                     performShortcut(.navigateBack, model: model, oracle: oracle)
                 }
                 .appShortcut(.navigateBack, shortcuts)
-                .disabled(!model.canGoBack && !model.showingGitHub && !model.showingBeads && !model.showingFindBar
+                .disabled(!model.canGoBack && !model.showingGitHub && !model.showingBeads && !model.showingToday && !model.showingFindBar
                           && !model.showingDiffReview && model.chainView == nil
                           && model.editing == nil && !oracle.expanded)
                 Button("Forward") {
@@ -546,6 +546,10 @@ struct JuancodeApp: App {
                     performShortcut(.beadsView, model: model, oracle: oracle)
                 }
                 .appShortcut(.beadsView, shortcuts)
+                Button("Today") {
+                    performShortcut(.todayView, model: model, oracle: oracle)
+                }
+                .appShortcut(.todayView, shortcuts)
                 // ⌘F reveals and focuses the sidebar's "Filter sessions…" field from
                 // anywhere so you can start a find without reaching for the mouse.
                 Button("Find Sessions") {

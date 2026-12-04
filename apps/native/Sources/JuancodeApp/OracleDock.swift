@@ -93,7 +93,7 @@ struct OracleDock: View {
             oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
             while !Task.isCancelled {
                 await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
-                    RightRailPrefs.setOpen("today", true)
+                    model.openToday()
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 do { try await Task.sleep(for: .seconds(15)) } catch { break }

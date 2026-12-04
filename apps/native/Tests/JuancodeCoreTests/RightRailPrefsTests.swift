@@ -27,7 +27,7 @@ import Testing
                                     selected: "prs", pinned: "tickets"))
         #expect(s.view == .overview)
         #expect(s.queue == "prs")
-        #expect(s.order == ["tickets", "prs", "oracle", "chains", "today"])
+        #expect(s.order == ["tickets", "prs", "oracle", "chains"])
     }
 
     @Test func accordionWithWorktreeOpenStaysOnWorktreeAndRemembersTheQueue() {
@@ -66,7 +66,7 @@ import Testing
     @Test func garbageHealsToAValidDestination() {
         let s = P.state(P.Stored(view: "files", queue: "diff", order: "x,prs,prs", schema: 3))
         #expect(s.view == .worktree)
-        #expect(s.order == ["prs", "oracle", "tickets", "chains", "today"])
+        #expect(s.order == ["prs", "oracle", "tickets", "chains"])
         #expect(s.queue == "prs")
     }
 
@@ -159,7 +159,7 @@ import Testing
         let empty = P.Stack(order: ["tickets", "garbage", "tickets"], visible: [])
         P.storeStack(empty, in: d)
         #expect(P.stack(in: d).shown.isEmpty)
-        #expect(P.stack(in: d).order == ["tickets", "worktree", "oracle", "prs", "chains", "today"])
+        #expect(P.stack(in: d).order == ["tickets", "worktree", "oracle", "prs", "chains"])
         #expect(empty.moving("garbage", before: "oracle") == empty)
         #expect(empty.setting("garbage", shown: true) == empty)
     }

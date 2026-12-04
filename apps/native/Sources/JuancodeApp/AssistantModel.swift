@@ -2,7 +2,16 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class AssistantModel {
-    private(set) var snapshot: AssistantSnapshot?
+    private(set) var snapshot: AssistantSnapshot? {
+        didSet {
+            for item in snapshot?.items ?? [] where !["completed", "failed", "dismissed"].contains(item.state) {
+                seenOpen.insert(item.id)
+            }
+        }
+    }
+    /// Items seen open since launch, so the Today board's Done column keeps the ones
+    /// finished today (by you, an agent or the phone) without a stored completion time.
+    @ObservationIgnored private(set) var seenOpen: Set<String> = []
     private(set) var busy = false
     var error: String?
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.

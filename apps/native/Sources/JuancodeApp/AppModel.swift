@@ -165,6 +165,7 @@ final class AppModel {
             // landing path routes through this setter (juancode-2t6).
             showingGitHub = false
             showingBeads = false
+            showingToday = false
             // Any session navigation dismisses the review, including selecting the
             // session already underneath a PR review.
             showingDiffReview = false
@@ -376,7 +377,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingGitHub { showingBeads = false; showingDiffReview = false }
+            if showingGitHub { showingBeads = false; showingDiffReview = false; showingToday = false }
         }
     }
     /// The app-wide Beads view (BeadsView.swift): the same kind of overlay as the
@@ -385,7 +386,16 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingBeads { showingGitHub = false; showingDiffReview = false }
+            if showingBeads { showingGitHub = false; showingDiffReview = false; showingToday = false }
+        }
+    }
+    /// The Today board (TodayView.swift): the same kind of overlay as Beads, and
+    /// never with another one (juancode-kpnx).
+    var showingToday = false {
+        willSet { beginNavigationChange() }
+        didSet {
+            defer { endNavigationChange() }
+            if showingToday { showingGitHub = false; showingBeads = false; showingDiffReview = false }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -396,7 +406,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingDiffReview { showingGitHub = false; showingBeads = false }
+            if showingDiffReview { showingGitHub = false; showingBeads = false; showingToday = false }
             else { diffReviewPrId = nil }
         }
     }
@@ -1168,6 +1178,7 @@ final class AppModel {
         var oracle: Bool
         var beadsProject: String?
         var beadsTicket: String?
+        var today = false
     }
 
     private var navigationDestination: NavigationDestination {
@@ -1179,7 +1190,8 @@ final class AppModel {
                               reviewId: showingDiffReview ? diffReviewPrId : nil,
                               chain: chainView, oracle: oracleDockExpanded,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
-                              beadsTicket: showingBeads ? beadsBoard.ticket : nil)
+                              beadsTicket: showingBeads ? beadsBoard.ticket : nil,
+                              today: showingToday)
     }
 
     private var navHistory = NavigationHistory<NavigationDestination>()
@@ -1201,7 +1213,7 @@ final class AppModel {
         guard !navigatingHistory, let previous = navigationBeforeChange,
               previous != navigationDestination else { return }
         // The empty startup window is not a destination to revisit.
-        guard previous.session != nil || previous.github || previous.beads
+        guard previous.session != nil || previous.github || previous.beads || previous.today
                 || previous.review || previous.chain != nil || previous.oracle else { return }
         navHistory.record(leaving: previous)
     }
@@ -1235,6 +1247,7 @@ final class AppModel {
         githubScope = target.githubScope
         showingGitHub = target.github
         showingBeads = target.beads
+        showingToday = target.today
         beadsBoard.project = target.beadsProject
         beadsBoard.ticket = target.beadsTicket
         diffReviewPrId = target.reviewId
@@ -5989,6 +6002,7 @@ final class AppModel {
         // badge on a PR or beads row, it would otherwise open out of sight.
         showingGitHub = false
         showingBeads = false
+        showingToday = false
         let returnTo = chainView?.returnTo ?? selection
         UserDefaults.standard.set(ChainOverviewMode.graph.rawValue, forKey: ChainOverviewMode.storageKey)
         chainView = ChainViewState(slug: slug, returnTo: returnTo)

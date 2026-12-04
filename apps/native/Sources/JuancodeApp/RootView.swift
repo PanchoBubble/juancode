@@ -501,7 +501,7 @@ private struct NotificationsBell: View {
                     openAssistantInbox()
                 } label: {
                     HStack {
-                        Label("Open Today in the Assistant", systemImage: "sparkles")
+                        Label("Open Today", systemImage: "sun.max")
                         Spacer(minLength: 4)
                         if questionCount > 0 {
                             Text(questionCount == 1 ? "1 question" : "\(questionCount) questions")
@@ -535,7 +535,7 @@ private struct NotificationsBell: View {
 
     private func openAssistantInbox() {
         showing = false
-        RightRailPrefs.setOpen("today", true)
+        model.openToday()
     }
 
     private var rows: some View {
@@ -631,6 +631,11 @@ private struct ToolsMenu: View {
                 toolButton("repeat", "Recurring Tasks",
                            trailing: model.recurringTasks.isEmpty ? nil : "\(model.recurringTasks.count)") {
                     model.showingRecurringTasks = true
+                }
+                toolButton("sun.max", "Today",
+                           tint: model.todayNeedsYouCount > 0 ? .orange : nil,
+                           trailing: model.todayNeedsYouCount == 0 ? nil : "\(model.todayNeedsYouCount)") {
+                    model.openToday()
                 }
                 toolButton("checklist", "Beads",
                            trailing: model.openBeadsCount == 0 ? nil : "\(model.openBeadsCount)") {
@@ -1404,7 +1409,7 @@ struct SidebarView: View {
             List(selection: Binding(
                 // Also nil while a multi-selection is up, so a ⇧-click on the row that is
                 // already selected still reaches the setter.
-                get: { model.showingGitHub || model.showingBeads || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
+                get: { model.showingGitHub || model.showingBeads || model.showingToday || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
                 set: { newValue in
                     guard let newValue else { return }
                     // ⇧-click selects the row for a bulk action instead of opening it.
@@ -3449,6 +3454,10 @@ struct DetailView: View {
             }
             if model.showingBeads {
                 BeadsView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if model.showingToday {
+                TodayView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // The diff review (juancode-a5j) reviews whichever session is showing and

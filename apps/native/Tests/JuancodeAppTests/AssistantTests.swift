@@ -159,3 +159,24 @@ import Testing
         return FixtureAssistantClient.seed
     }
 }
+
+@Suite struct TodayBoardTests {
+    private func item(_ id: String, _ state: String, kind: String = "reminder") -> AssistantItem {
+        AssistantItem(id: id, assistantId: "a", kind: kind, state: state, sourceRefs: [], whyNow: id)
+    }
+
+    @Test func itemsLandInOneColumnByStateRankedThenSnoozedLast() {
+        let items = [
+            item("snoozed", "snoozed"), item("unranked", "proposed"), item("ranked", "accepted"),
+            item("review", "proposed", kind: "dispatch"), item("running", "dispatched", kind: "dispatch"),
+            item("doneToday", "completed"), item("failedSeen", "failed"), item("doneLongAgo", "completed"),
+            item("gone", "dismissed"),
+        ]
+        let c = TodayColumn.columns(items: items, ranked: ["ranked", "doneToday"], seenOpen: ["failedSeen"])
+        #expect(c[.todo]?.map(\.id) == ["ranked", "unranked", "snoozed"])
+        #expect(c[.needsYou]?.map(\.id) == ["review"])
+        #expect(c[.working]?.map(\.id) == ["running"])
+        #expect(c[.done]?.map(\.id) == ["doneToday", "failedSeen"])
+        #expect(c.values.joined().count == 7) // dismissed and old completions are off the board
+    }
+}
