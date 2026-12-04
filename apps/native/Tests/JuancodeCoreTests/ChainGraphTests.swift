@@ -75,6 +75,36 @@ import Testing
         #expect(graph.unconnected.isEmpty)
     }
 
+    @Test func onlyQuestionsDrawToTheHuman() {
+        let a = session("a")
+        let chain = Chain(slug: "board-access", members: [a])
+        var note = handoff("n", .session("a"), .human)
+        note.summary = "Result of session a (idle) for o, which is no longer running (exited or asleep), so no agent received it:\ndone"
+        var question = handoff("q", .session("a"), .human)
+        question.summary = "❓ ship it?"
+        let graph = ChainGraph.build(chain: chain, handoffs: [note, question])
+        #expect(graph.edges.map(\.id) == ["handoff:q"])
+    }
+
+    @Test func headFollowsTheOrchestratorsRolloversNotWorkHandedDown() {
+        let orch = ChainMember(kind: .session, ref: "o1", role: "orchestrator")
+        let impl = ChainMember(kind: .session, ref: "i", role: "implementer")
+        let chain = Chain(slug: "c", members: [orch, impl, session("o2")])
+        let head = ChainGraph.head(chain: chain, handoffs: [
+            handoff("h1", .session("o1"), .session("i"), chain: "c", at: 1),
+            handoff("h2", .session("o1"), .session("o2"), chain: "c", at: 2),
+            handoff("h3", .session("o2"), .session("o3"), chain: "c", at: 3),
+            handoff("loop", .session("o3"), .session("o1"), chain: "c", at: 4),
+        ])
+        // The cycle back to o1 stops the walk at o3, a successor not (yet) in the chain.
+        #expect(head == .outsideSession("o3"))
+        #expect(ChainGraph.head(chain: chain, handoffs: [
+            handoff("h1", .session("o1"), .session("i"), chain: "c"),
+            handoff("h2", .session("o1"), .session("o2"), chain: "c", at: 2),
+        ]) == .member(ChainMemberRef(kind: .session, ref: "o2")))
+        #expect(ChainGraph.head(chain: Chain(slug: "c", members: [impl]), handoffs: []) == nil)
+    }
+
     @Test func trackingLinksNeedBothEndsInTheChain() {
         let s = session("s"), pr = ChainMember(kind: .trackedPr, ref: "/r#1")
         let chain = Chain(slug: "c", members: [s, pr])

@@ -169,7 +169,9 @@ public struct ChainGraph: Equatable, Sendable {
         var edges: [ChainGraphEdge] = []
         let mine = handoffs.filter { $0.chainSlug == chain.slug }
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-        for h in mine {
+        // To the human, only questions draw: "Result of session …" notifications would
+        // bundle into an unreadable fan from every orchestrator to "You".
+        for h in mine where h.target != .human || h.isQuestion {
             let from = node(h.source), to = node(h.target)
             edges.append(ChainGraphEdge(id: "handoff:\(h.id)", from: from, to: to, kind: .handoff(h)))
             if let issue = h.beadsIssue {
@@ -230,6 +232,29 @@ public struct ChainGraph: Equatable, Sendable {
         }
         let unconnected = order.indices.filter { !touched.contains($0) }.map { order[$0] }
         return ChainGraph(groups: groups, unconnected: unconnected)
+    }
+
+    /// The chain's live head: its orchestrator member, followed along session → session
+    /// handoffs (context rollovers) to the latest successor. Nil when no member is the
+    /// orchestrator.
+    public static func head(chain: Chain, handoffs: [ChainHandoff]) -> ChainGraphNodeID? {
+        guard let start = chain.members.first(where: { $0.kind == .session && $0.role == "orchestrator" })?.ref
+        else { return nil }
+        // A rollover's successor joins unroled; a handoff to an implementer or tester is
+        // work passed down, not the head moving.
+        let role = Dictionary(chain.members.filter { $0.kind == .session }.map { ($0.ref, $0.role) },
+                              uniquingKeysWith: { a, _ in a })
+        func headCandidate(_ id: String) -> Bool { (role[id] ?? nil).map { $0 == "orchestrator" } ?? true }
+        let next = Dictionary(handoffs.filter { $0.chainSlug == chain.slug && $0.source.sessionId != nil
+                                                && $0.target.sessionId.map(headCandidate) == true }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+            .compactMap { h in h.target.sessionId.map { (h.source.sessionId!, $0) } },
+            uniquingKeysWith: { _, latest in latest })
+        var current = start
+        var seen: Set<String> = [start]
+        while let n = next[current], seen.insert(n).inserted { current = n }
+        let ref = ChainMemberRef(kind: .session, ref: current)
+        return chain.contains(ref) ? .member(ref) : .outsideSession(current)
     }
 
     /// Longest-path columns over the group's edges, ignoring self-loops and any edge
