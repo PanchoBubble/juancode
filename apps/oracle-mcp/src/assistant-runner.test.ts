@@ -55,11 +55,11 @@ function fakeCli(body = "") {
 import fs from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
-  console.log('2.1.335 (Claude Code)');
+  console.log('2.1.336 (Claude Code)');
   process.exit(0);
 }
 const emit = e => console.log(JSON.stringify(e));
-const init = {type:'system',subtype:'init',tools:[],permissionMode:'dontAsk',claude_code_version:'2.1.335'};
+const init = {type:'system',subtype:'init',tools:[],permissionMode:'dontAsk',claude_code_version:'2.1.336'};
 const result = {type:'result',subtype:'success',is_error:false,result:JSON.stringify(${JSON.stringify(answer)}),permission_denials:[]};
 let input = '';
 process.stdin.setEncoding('utf8');
@@ -127,8 +127,14 @@ describe("constrained assistant generation", () => {
   it("accepts command metadata and rate notifications without exposing action capabilities", async () => {
     fakeCli(`emit(init);
       emit({type:'system',subtype:'commands_changed',commands:[]});
+      emit({type:'system',subtype:'thinking_tokens',tokens:12});
       emit({type:'rate_limit_event',rate_limit_info:{status:'allowed'}});
       emit(result);`);
+    expect(await generateAssistant(request, output)).toEqual(answer);
+  });
+
+  it("accepts schema-valid JSON wrapped in one code fence", async () => {
+    fakeCli("emit(init); result.result = '```json\\n' + result.result + '\\n```'; emit(result);");
     expect(await generateAssistant(request, output)).toEqual(answer);
   });
 

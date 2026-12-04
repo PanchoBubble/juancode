@@ -654,7 +654,9 @@ export class AssistantService {
           });
         this.store.putServiceState(key, { digest: hash, state: "done" });
         return { ...this.snapshot(), requestState: "done" };
-      } catch {
+      } catch (error) {
+        // The client only gets a generic 409; keep the cause where the owner can find it.
+        console.error(`assistant ${action.type} failed:`, error);
         if (this.store.serviceState(key, receiptSchema))
           this.store.putServiceState(key, { digest: hash, state: "interrupted" });
         throw new Error("Assistant request failed; reload for persisted state and recovery");

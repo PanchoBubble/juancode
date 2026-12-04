@@ -38,6 +38,7 @@ struct RootView: View {
                     ChainQuestionsBadge()
                     RunningSessionsBadge()
                     NotificationsBell()
+                    TodayToolbarButton()
                     ToolsMenu()
                     PanelNavigationDot()
                 }
@@ -631,11 +632,6 @@ private struct ToolsMenu: View {
                 toolButton("repeat", "Recurring Tasks",
                            trailing: model.recurringTasks.isEmpty ? nil : "\(model.recurringTasks.count)") {
                     model.showingRecurringTasks = true
-                }
-                toolButton("sun.max", "Today",
-                           tint: model.todayNeedsYouCount > 0 ? .orange : nil,
-                           trailing: model.todayNeedsYouCount == 0 ? nil : "\(model.todayNeedsYouCount)") {
-                    model.openToday()
                 }
                 toolButton("checklist", "Beads",
                            trailing: model.openBeadsCount == 0 ? nil : "\(model.openBeadsCount)") {

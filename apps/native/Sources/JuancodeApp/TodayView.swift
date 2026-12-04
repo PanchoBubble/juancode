@@ -31,6 +31,20 @@ struct TodayView: View {
     }
 }
 
+/// Today's own toolbar icon, beside the bell; orange when something needs you.
+struct TodayToolbarButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button { model.toggleTodayView() } label: {
+            Label("Today", systemImage: model.showingToday ? "sun.max.fill" : "sun.max")
+        }
+        .help(model.todayNeedsYouCount > 0 ? "Today: \(model.todayNeedsYouCount) need you (⇧⌘A)" : "Today (⇧⌘A)")
+        .foregroundStyle(model.todayNeedsYouCount > 0 ? Color.orange : Color.primary)
+        .clickCursor()
+    }
+}
+
 extension AppModel {
     func openToday() {
         showingToday = true
