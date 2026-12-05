@@ -7,6 +7,7 @@ import { AssistantPlan } from "./assistant-plan.ts";
 import { AssistantScheduler } from "./assistant-scheduler.ts";
 import { threadKey } from "./assistant-memory.ts";
 import {
+  ASSISTANT_RUN_LIMITS,
   createFakeAssistantGenerator,
   type generateAssistant,
   type AssistantGenerationRequest,
@@ -257,36 +258,46 @@ it("preserves denied/partial/missing/empty coverage and excludes denied evidence
   expect(result.brief.coverage.find((c) => c.sourceKind === "call")?.coveredFrom).toBeNull();
 });
 
-it.each(["citation", "memory", "action", "duplicate", "work"])(
-  "rejects invalid %s output and preserves last brief as stale",
+it.each(["citation", "work", "duplicate", "memory"])(
+  "drops a %s the evidence does not back instead of failing the brief",
   async (kind) => {
     const f = fixture();
-    const previous = await f.plan().refresh(request());
     const output = structuredClone(f.output);
     const suggestion = output.suggestions[0]!;
-    if (kind === "citation") suggestion.evidenceIds[0]!.externalId = "fabricated";
-    if (kind === "memory") suggestion.memoryIds = ["other-owner-memory"];
-    if (kind === "action") Object.assign(suggestion, { dispatch: { command: "send something" } });
-    if (kind === "duplicate") output.suggestions.push(suggestion);
+    if (kind === "citation")
+      suggestion.evidenceIds = [{ ...suggestion.evidenceIds[0]!, externalId: "fabricated" }];
     if (kind === "work") suggestion.workRef = "invented-work";
-    await expect(
-      f.plan(createFakeAssistantGenerator(output)).refresh(request(3)),
-    ).rejects.toThrow();
-    expect(f.store.getBrief("day-3")).toBeUndefined();
-    const retained = f.store.getBrief(previous.brief.id)!;
-    expect(retained.itemIds).toEqual(previous.brief.itemIds);
-    expect(
-      retained.coverage
-        .filter((c) => c.sourceKind !== "calendar")
-        .every((c) => c.status === "stale"),
-    ).toBe(true);
-    expect(retained.coverage).toContainEqual(
-      expect.objectContaining({ sourceKind: "calendar", status: "unavailable" }),
-    );
-    expect(f.store.items("owner")).toHaveLength(1);
+    if (kind === "duplicate") output.suggestions.push(suggestion);
+    if (kind === "memory") suggestion.memoryIds = ["other-owner-memory"];
+    const result = await f.plan(createFakeAssistantGenerator(output)).refresh(request());
+    expect(result.brief.itemIds).toHaveLength(["citation", "work"].includes(kind) ? 0 : 1);
     expect(f.store.actions("owner")).toEqual([]);
   },
 );
+
+it.each(["action"])("rejects invalid %s output and preserves last brief as stale", async (kind) => {
+  const f = fixture();
+  const previous = await f.plan().refresh(request());
+  const output = structuredClone(f.output);
+  const suggestion = output.suggestions[0]!;
+  if (kind === "citation") suggestion.evidenceIds[0]!.externalId = "fabricated";
+  if (kind === "memory") suggestion.memoryIds = ["other-owner-memory"];
+  if (kind === "action") Object.assign(suggestion, { dispatch: { command: "send something" } });
+  if (kind === "duplicate") output.suggestions.push(suggestion);
+  if (kind === "work") suggestion.workRef = "invented-work";
+  await expect(f.plan(createFakeAssistantGenerator(output)).refresh(request(3))).rejects.toThrow();
+  expect(f.store.getBrief("day-3")).toBeUndefined();
+  const retained = f.store.getBrief(previous.brief.id)!;
+  expect(retained.itemIds).toEqual(previous.brief.itemIds);
+  expect(
+    retained.coverage.filter((c) => c.sourceKind !== "calendar").every((c) => c.status === "stale"),
+  ).toBe(true);
+  expect(retained.coverage).toContainEqual(
+    expect.objectContaining({ sourceKind: "calendar", status: "unavailable" }),
+  );
+  expect(f.store.items("owner")).toHaveLength(1);
+  expect(f.store.actions("owner")).toEqual([]);
+});
 
 it("correction and forget invalidate derived text and alter the next bounded plan without original text reappearing", async () => {
   const f = fixture();
@@ -448,12 +459,32 @@ it("bounds long excerpts and memories, reports omissions, and never includes sup
     return fake(req, schema, opts);
   };
   const result = await f.plan(generate).refresh(request());
-  expect(Buffer.byteLength(captured!.task)).toBeLessThanOrEqual(4096);
+  expect(Buffer.byteLength(captured!.task)).toBeLessThanOrEqual(ASSISTANT_RUN_LIMITS.taskBytes);
   expect(Buffer.byteLength(JSON.stringify(captured))).toBeLessThanOrEqual(32768);
   expect(captured!.evidence.every((s) => s.text.length <= 800)).toBe(true);
   expect(captured!.evidence.find((s) => s.sourceKind === "gmail")?.revision).toBe("r2");
   expect(captured!.task).not.toContain("PRIVATE OVERSIZED");
   expect(result.items![0]!.whyNow).toContain("bounded context omits");
+});
+
+it("still sends evidence and the memories citing it when memories alone would fill the budget", async () => {
+  const f = fixture();
+  for (let i = 0; i < 200; i++)
+    f.store.putMemory({
+      ...f.memory,
+      id: `filler-${String(i).padStart(3, "0")}`,
+      value: "v".repeat(400),
+    });
+  let captured: AssistantGenerationRequest | undefined;
+  const fake = createFakeAssistantGenerator(f.output);
+  await f
+    .plan(async (req, schema, opts) => {
+      captured = req as AssistantGenerationRequest;
+      return fake(req, schema, opts);
+    })
+    .refresh(request());
+  expect(captured!.evidence.length).toBeGreaterThan(0);
+  expect(captured!.task).toContain('"id":"filler-000"');
 });
 
 it("preserves model ordering across distinct canonical work references and caps the result at five", async () => {
@@ -674,8 +705,7 @@ it.each(["forgotten", "revoked", "invalid-citation"] as const)(
         ...f.options,
         generate: createFakeAssistantGenerator(output),
       });
-      await expect(plan.refresh(request(3))).rejects.toThrow("Invalid plan citation");
-      expect(reopened.getBrief("day-3")).toBeUndefined();
+      expect((await plan.refresh(request(3))).brief.itemIds).not.toContain(id);
       expect(reopened.getItem(id)).toMatchObject({ state: "dismissed", whyNow: "" });
       const empty = new AssistantPlan(reopened, {
         ...f.options,

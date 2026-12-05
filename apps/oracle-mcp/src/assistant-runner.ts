@@ -9,6 +9,8 @@ import { sourceRecordSchema } from "./assistant-types.ts";
 
 export const ASSISTANT_RUN_LIMITS = {
   requestBytes: 32_768,
+  // Plan context (instructions, memories, thread scopes) rides in the task.
+  taskBytes: 16_384,
   outputBytes: 65_536,
   processBytes: 262_144,
   timeoutMs: 60_000,
@@ -17,7 +19,7 @@ export const ASSISTANT_RUN_LIMITS = {
 const requestSchema = z
   .object({
     version: z.literal(1),
-    task: z.string().min(1).max(4096),
+    task: z.string().min(1).max(ASSISTANT_RUN_LIMITS.taskBytes),
     evidence: z.array(sourceRecordSchema).max(128),
   })
   .strict();
