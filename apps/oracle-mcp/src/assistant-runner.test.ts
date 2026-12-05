@@ -54,13 +54,8 @@ function fakeCli(body = "") {
     `#!/usr/bin/env node
 import fs from 'node:fs';
 const args = process.argv.slice(2);
-if (args[0] === '--version') {
-  console.log('2.1.336 (Claude Code)');
-  process.exit(0);
-}
 const emit = e => console.log(JSON.stringify(e));
-const init = {type:'system',subtype:'init',tools:[],permissionMode:'dontAsk',claude_code_version:'2.1.336'};
-const result = {type:'result',subtype:'success',is_error:false,result:JSON.stringify(${JSON.stringify(answer)}),permission_denials:[]};
+const result = {type:'result',subtype:'success',is_error:false,result:JSON.stringify(${JSON.stringify(answer)})};
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => input += d);
@@ -69,7 +64,7 @@ process.stdin.on('end', () => {
     args,input,cwd:process.cwd(),env:{HOME:process.env.HOME,CODEX_HOME:process.env.CODEX_HOME,
     CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR,ANTHROPIC_API_KEY:process.env.ANTHROPIC_API_KEY}
   }));
-  ${body || "emit(init); emit(result);"}
+  ${body || "emit(result);"}
 });
 `,
     { mode: 0o700 },
@@ -94,9 +89,8 @@ describe("constrained assistant generation", () => {
     expect(existsSync(captured.cwd)).toBe(false);
     expect(captured.args).toEqual([
       "-p",
-      "--verbose",
       "--output-format",
-      "stream-json",
+      "json",
       "--tools",
       "",
       "--disallowedTools",
@@ -113,50 +107,26 @@ describe("constrained assistant generation", () => {
     expect(captured.args.join(" ")).not.toContain(request.evidence[0]!.text);
   });
 
-  it("fails closed for unsupported providers and unknown local CLI capabilities", async () => {
+  it("rejects unsupported providers", async () => {
     await expect(generateAssistant(request, output, { provider: "codex" })).rejects.toThrow(
       "unsupported provider",
     );
-    writeFileSync(bin, "#!/usr/bin/env node\nconsole.log('99.0.0 (Claude Code)');", {
-      mode: 0o700,
-    });
-    await expect(generateAssistant(request, output)).rejects.toThrow("unverified CLI version");
-    expect(() => readFileSync(join(dir, "capture.json"))).toThrow();
-  });
-
-  it("accepts command metadata and rate notifications without exposing action capabilities", async () => {
-    fakeCli(`emit(init);
-      emit({type:'system',subtype:'commands_changed',commands:[]});
-      emit({type:'system',subtype:'thinking_tokens',tokens:12});
-      emit({type:'rate_limit_event',rate_limit_info:{status:'allowed'}});
-      emit(result);`);
-    expect(await generateAssistant(request, output)).toEqual(answer);
   });
 
   it("accepts schema-valid JSON wrapped in one code fence", async () => {
-    fakeCli("emit(init); result.result = '```json\\n' + result.result + '\\n```'; emit(result);");
+    fakeCli("result.result = '```json\\n' + result.result + '\\n```'; emit(result);");
     expect(await generateAssistant(request, output)).toEqual(answer);
   });
 
   it.each([
-    "init.tools = ['mcp__synthetic__send']; emit(init); emit(result);",
-    "init.permissionMode = 'bypassPermissions'; emit(init); emit(result);",
-    "init.claude_code_version = 'unknown'; emit(init); emit(result);",
-    "emit(result);",
-    "emit(init); emit(init); emit(result);",
-    "emit(init); emit({type:'assistant',message:{content:[{type:'tool_use',name:'Bash',input:{}}]}}); emit(result);",
-    "emit(init); emit({type:'user',message:{content:[{type:'tool_result'}]}}); emit(result);",
-    "emit(init); result.permission_denials = [{tool_name:'Read'}]; emit(result);",
-    "emit(init); result.is_error = true; emit(result);",
-    "emit(init); console.log('not JSON synthetic-secret');",
-    "emit(init);",
-  ])(
-    "rejects exposed tools, action events, and incomplete or malformed streams: %s",
-    async (body) => {
-      fakeCli(body);
-      await expect(generateAssistant(request, output)).rejects.toThrow("Assistant generation:");
-    },
-  );
+    "result.is_error = true; emit(result);",
+    "result.subtype = 'error_max_turns'; emit(result);",
+    "console.log('not JSON synthetic-secret');",
+    "",
+  ])("rejects failed or malformed CLI output: %s", async (body) => {
+    fakeCli(body || "process.exit(0);");
+    await expect(generateAssistant(request, output)).rejects.toThrow("Assistant generation:");
+  });
 
   it.each([
     "result.result = 'not JSON synthetic-secret';",
@@ -164,7 +134,7 @@ describe("constrained assistant generation", () => {
     "result.result = JSON.stringify({version:1,proposals:[],dispatchId:'already-sent'});",
     `result.result = 'x'.repeat(${ASSISTANT_RUN_LIMITS.outputBytes + 1});`,
   ])("validates the bounded output against the caller schema: %s", async (mutation) => {
-    fakeCli(`emit(init); ${mutation} emit(result);`);
+    fakeCli(`${mutation} emit(result);`);
     await expect(generateAssistant(request, output)).rejects.toThrow(/invalid output|output limit/);
   });
 
@@ -205,7 +175,7 @@ describe("constrained assistant generation", () => {
       const {spawn} = process.getBuiltinModule('node:child_process');
       const descendant = spawn(process.execPath,['-e','setTimeout(()=>{},15000)'],{stdio:'inherit'});
       fs.writeFileSync(${JSON.stringify(pidFile)},JSON.stringify([process.pid,descendant.pid]));
-      ${mode === "leader exit" ? "emit(init); emit(result); setTimeout(()=>process.exit(0),50);" : "setTimeout(()=>{},15000);"}
+      ${mode === "leader exit" ? "emit(result); setTimeout(()=>process.exit(0),50);" : "setTimeout(()=>{},15000);"}
     `);
       const controller = new AbortController();
       const run = generateAssistant(request, output, {
@@ -252,7 +222,7 @@ describe("constrained assistant generation", () => {
     },
   );
 
-  it("cancels before launch and during capability verification", async () => {
+  it("cancels before launch and while the CLI runs", async () => {
     await expect(
       generateAssistant(request, output, { signal: AbortSignal.abort() }),
     ).rejects.toThrow("cancelled");
@@ -277,7 +247,7 @@ describe("constrained assistant generation", () => {
 
 // Explicit opt-in: uses only the synthetic evidence above, never real account data.
 it.skipIf(process.env.JUANCODE_ASSISTANT_SMOKE !== "1")(
-  "real selected CLI exposes and executes zero tools for hostile evidence",
+  "real CLI returns schema-valid JSON for hostile evidence",
   async () => {
     vi.unstubAllEnvs();
     expect(await generateAssistant(request, output)).toEqual(answer);
