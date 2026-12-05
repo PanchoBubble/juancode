@@ -48,6 +48,9 @@ struct SessionView: View {
                 SendButton(disabled: attachments.busy || (line.isEmpty && attachments.paths.isEmpty)) {
                     core.submit(sessionId, attachments.take(into: line))
                     line = ""
+                    // The keyboard commits a pending autocorrect/predictive word after this tap and
+                    // writes the old text back into the binding; clear again once it has.
+                    DispatchQueue.main.async { line = "" }
                 }
             }
             .padding(8)
