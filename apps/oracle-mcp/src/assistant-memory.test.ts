@@ -9,7 +9,7 @@ import {
   type AssistantGenerationRequest,
 } from "./assistant-runner.ts";
 import { loadAssistantFixtureAdapters } from "./assistant-sources.ts";
-import type { memoryExtractionSchema } from "./assistant-memory.ts";
+import { memoryExtractionSchema } from "./assistant-memory.ts";
 import { AssistantMemory, actorKey, threadKey, EXTRACTION_VERSION } from "./assistant-memory.ts";
 import type { SourceRecord } from "./assistant-types.ts";
 import type { z } from "zod";
@@ -716,4 +716,9 @@ it("atomically rolls back revision supersession if derived plan invalidation fai
     await worker(store, [{ ...claim, value: "long", quote: revision.text }]).runPending(),
   ).toBe(1);
   expect(store.memories("owner")).toMatchObject([{ value: "long", state: "active" }]);
+});
+
+it("accepts a model's null status as no status", () => {
+  const parsed = memoryExtractionSchema.parse({ version: 1, claims: [{ ...claim, status: null }] });
+  expect(parsed.claims[0]!.status).toBeUndefined();
 });

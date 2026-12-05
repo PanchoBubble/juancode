@@ -30,7 +30,11 @@ export const memoryExtractionSchema = z
             scope: field,
             confidence: z.number().min(0).max(1),
             quote: field,
-            status: z.enum(["pending", "completed", "cancelled"]).optional(),
+            // Models send null for "no status" on non-commitments.
+            status: z
+              .enum(["pending", "completed", "cancelled"])
+              .nullish()
+              .transform((v) => v ?? undefined),
           })
           .strict(),
       )
