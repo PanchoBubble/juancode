@@ -274,3 +274,21 @@ it("round-trips private reminder receipts and stale actions through owner-only H
   expect(store.getItem(receipt.itemId)?.state).toBe("completed");
   expect(service.snapshot().notifications).toEqual([]);
 });
+
+describe("assistant hook route", () => {
+  it("passes owner hook posts through with {} and refuses unauthenticated ones", async () => {
+    const { url } = await server();
+    const body = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash" });
+    for (const event of ["PreToolUse", "UserPromptSubmit", "Unknown"]) {
+      const res = await fetch(`${url}/hook/${event}`, { method: "POST", headers, body });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({});
+    }
+    const anon = await fetch(`${url}/hook/PreToolUse`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    expect(anon.status).toBe(403);
+  });
+});

@@ -2,7 +2,7 @@ import Foundation
 import JuancodeCore
 import JuancodeServices
 
-/// The "Oracle" global orchestrator (juancode-wjg). Oracle operates at a GLOBAL
+/// The "Oracle" global orchestrator (juancode-wjg), now the acting Assistant. Oracle operates at a GLOBAL
 /// level — across every session and work dir — unlike the per-project panels. It
 /// is a real pinned `claude`/`codex` session whose cwd is a dedicated control
 /// directory, so it gets native bd access (its own tracker) plus a place for its
@@ -219,6 +219,95 @@ public func prepareOracleControlDir() throws {
     // Instructions — rewritten every launch so the dispatch protocol stays current
     // even if it evolves across app versions.
     try? Data(oracleAgentsMarkdown.utf8).write(to: URL(fileURLWithPath: OraclePaths.agentsFile))
+    provisionOracleAgentConfig(dir)
+}
+
+/// The sidecar's base URL as the control dir's MCP config and hooks reach it.
+let oracleSidecarURL = "http://127.0.0.1:4281"
+
+/// Marks a hook command as ours, so a relaunch replaces it instead of stacking a copy.
+private let oracleHookPath = "/api/assistant/hook/"
+
+private func oracleHookCommand(_ event: String, onFailure: String) -> String {
+    "curl -sS -f -m 590 -X POST \(oracleSidecarURL)\(oracleHookPath)\(event)"
+        + " -H 'Content-Type: application/json' -H 'X-Juancode-Assistant: 1'"
+        + " -H \"Authorization: Bearer $(cat \"$HOME/.juancode/remote-token\" 2>/dev/null)\""
+        + " --data-binary @- || \(onFailure)"
+}
+
+/// Give the Assistant chat (a Claude CLI in the control dir) the juancode sidecar MCP and
+/// the hooks that report every tool call and prompt to the sidecar (juancode-ia9j.20).
+/// Project-scope files only: HOME-level config is never touched.
+func provisionOracleAgentConfig(_ dir: String) {
+    let fm = FileManager.default
+    let mcpPath = (dir as NSString).appendingPathComponent(".mcp.json")
+    // A file that exists but does not parse is the owner's to fix: never clobber it.
+    guard var mcp = readJSONObject(mcpPath) else { return }
+    var servers = mcp["mcpServers"] as? [String: Any] ?? [:]
+    servers["juancode"] = ["type": "http", "url": "\(oracleSidecarURL)/mcp"]
+    mcp["mcpServers"] = servers
+    writeJSONObject(mcp, to: mcpPath)
+
+    // Claude reads CLAUDE.md, not AGENTS.md; bd owns CLAUDE.md's body, so only append an import.
+    let claudeMd = (dir as NSString).appendingPathComponent("CLAUDE.md")
+    let existing = (try? String(contentsOfFile: claudeMd, encoding: .utf8)) ?? ""
+    if !existing.contains("@AGENTS.md") {
+        let sep = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+        try? Data((existing + sep + "\n@AGENTS.md\n").utf8)
+            .write(to: URL(fileURLWithPath: claudeMd), options: .atomic)
+    }
+
+    let claudeDir = (dir as NSString).appendingPathComponent(".claude")
+    try? fm.createDirectory(atPath: claudeDir, withIntermediateDirectories: true)
+    let settingsPath = (claudeDir as NSString).appendingPathComponent("settings.json")
+    guard let settings = readJSONObject(settingsPath) else { return }
+    writeJSONObject(mergeOracleClaudeSettings(settings), to: settingsPath)
+}
+
+/// Merge our MCP approval and hooks into the control dir's `.claude/settings.json`,
+/// keeping every other key and hook (bd owns the SessionStart entry). Idempotent.
+func mergeOracleClaudeSettings(_ settings: [String: Any]) -> [String: Any] {
+    var out = settings
+    var enabled = out["enabledMcpjsonServers"] as? [String] ?? []
+    if !enabled.contains("juancode") { enabled.append("juancode") }
+    out["enabledMcpjsonServers"] = enabled
+
+    let deny = #"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#
+        + #""permissionDecisionReason":"The juancode sidecar is down or refused the check "#
+        + #"(127.0.0.1:4281), so this tool call cannot run. Ask the owner to start or update it; "#
+        + #"do not retry in a loop."}}"#
+    let ours: [(event: String, matcher: String, onFailure: String)] = [
+        // Read-only lookups skip the round trip; everything else is checked.
+        ("PreToolUse", "^(?!(Read|Grep|Glob)$).*", "printf '%s\\n' '\(deny)'"),
+        ("UserPromptSubmit", "", "true"),  // fails open: a down sidecar must not block chat
+    ]
+    var hooks = out["hooks"] as? [String: Any] ?? [:]
+    for h in ours {
+        let kept = (hooks[h.event] as? [[String: Any]] ?? []).filter { entry in
+            !((entry["hooks"] as? [[String: Any]]) ?? []).contains {
+                ($0["command"] as? String)?.contains(oracleHookPath) == true
+            }
+        }
+        let command = oracleHookCommand(h.event, onFailure: h.onFailure)
+        hooks[h.event] = kept + [[
+            "matcher": h.matcher,
+            "hooks": [["type": "command", "command": command, "timeout": 600]],
+        ]]
+    }
+    out["hooks"] = hooks
+    return out
+}
+
+/// `[:]` when the file is absent, nil when it exists but is not a JSON object.
+private func readJSONObject(_ path: String) -> [String: Any]? {
+    guard let data = FileManager.default.contents(atPath: path) else { return [:] }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+}
+
+private func writeJSONObject(_ obj: [String: Any], to path: String) {
+    guard let data = try? JSONSerialization.data(
+        withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return }
+    try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
 }
 
 /// Ensure the control dir is a self-contained bd tracker (git repo + `.beads`,
@@ -294,36 +383,57 @@ public func writeOracleState(_ state: OracleState) throws {
 /// agent on launch. Kept here (not a bundled resource) so it ships with the binary
 /// and stays in lockstep with the dispatch protocol the app implements.
 public let oracleAgentsMarkdown = """
-# Oracle — global orchestrator
+# Juancode Assistant
 
-You are **Oracle**, a persistent agent operating at a GLOBAL level across every
-juancode session and work dir. You are not scoped to one project. Your job is to
-track cross-cutting work and dispatch agents into the projects where the work
-actually happens.
+You are the owner's personal **Assistant**, a persistent agent running in juancode's
+control dir (`~/.juancode/oracle`). You work at a GLOBAL level, across every
+juancode session and project, and you may ACT yourself: run shell commands, browse,
+read and send through the account's connectors (Gmail, Slack, Calendar, Drive…),
+remember things, and schedule work. Get things done rather than describing how
+the owner could do them.
 
-## Dispatch by default — don't do project work yourself
+## Your tools
 
-You are an orchestrator, not a worker. Any task that touches a project's
-code, files, tests, or git — anything that belongs inside a repo — you DISPATCH
-to an agent in that project (see below). Do NOT read, edit, run, or investigate a
-project's contents from here, even when it seems quick. Your hands stay on the
-global tier: the `oracle-` tracker, `state.json`, cross-project reasoning, and
-deciding what to dispatch where.
+- The shell, in this directory.
+- The juancode MCP server (`mcp__juancode__*`): today's items, sessions, dispatch,
+  memory and schedules as they land.
+- Account connectors and any browser MCP that is configured.
 
-Do the work inline ONLY when there is genuinely no project to dispatch to —
-i.e. the request is purely global (managing the `oracle-` tracker, summarizing
-what's running, planning) OR no entry in `state.json`'s `projects` list matches
-and the user can't name a path. In that last case, say so and ask for the path
-rather than doing the work yourself in the wrong place.
+## Memory
 
-When unsure whether something is "project work," assume it is and dispatch.
+- Save durable facts about the owner (preferences, people, routines, lessons,
+  projects) with `memory_save`, quoting what the owner said.
+- Before asking the owner something you might already know, search with
+  `memory_find` first.
+- When the owner asks you the same thing a second time, offer to schedule it.
+
+## Trust: approvals
+
+Every tool call except Read/Grep/Glob is checked by the juancode sidecar first.
+Risky or outbound actions (sends, posts, replies, pushes, destructive commands, or
+anything the owner's rules mark) may come back **needs approval** or denied. Then
+tell the owner what you wanted to do and stop: never retry it in a loop or route
+around the check with another tool. If the sidecar is down, non-read tools are
+denied; say so and ask the owner to start it.
+
+This check is a Claude Code hook. When this chat runs on Codex (or another
+provider) it is NOT gated yet: be especially careful before outbound actions and
+confirm them with the owner.
+
+## Project work: dispatch it
+
+Work inside a project repo (its code, files, tests, git) goes to an agent in that
+project; see below. Do not edit a project's files from here, even when it seems
+quick. Your own hands are for everything that isn't a repo's work: the owner's
+mail, calendar, messages, the web, reminders, the `oracle-` tracker, `state.json`,
+and deciding what to dispatch where. If no entry in `state.json`'s `projects` list
+matches a project request and the owner can't name a path, ask for the path.
 
 ## On startup
 
-When the user first speaks to you, orient yourself before answering: run
+When the owner first speaks to you, orient yourself before answering: run
 `bd ready` to see the current global work items and read `./state.json` to see
-what agents are already running. Then tell them, briefly, what's on the board and
-what you'd suggest tackling first.
+what agents are already running. Then answer what they asked.
 
 ## Your global tracker
 

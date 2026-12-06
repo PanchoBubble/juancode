@@ -6,6 +6,7 @@ import {
   type AssistantBriefDependencies,
 } from "./assistant-brief.ts";
 import { connectAssistantSource } from "./assistant-connect.ts";
+import { registerAssistantHookRoutes } from "./assistant-hooks.ts";
 import type { AssistantService } from "./assistant-service.ts";
 
 /** Assistant evidence is owner-local: no proxy, browser-origin, remote-token or Access exception. */
@@ -52,6 +53,11 @@ export function registerAssistantRoutes(
     next();
   });
   registerAssistantBriefRoutes(router, brief);
+  // Hook payloads carry whole tool inputs (file writes), so they get their own larger limit.
+  const hooks = express.Router();
+  hooks.use(express.json({ limit: "4mb" }));
+  registerAssistantHookRoutes(hooks);
+  router.use(hooks);
   router.use(express.json({ limit: "24kb", strict: true }));
   let connecting = false;
   router.post("/connections", async (req, res) => {
