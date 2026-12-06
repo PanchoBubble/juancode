@@ -107,6 +107,26 @@ struct AssistantNotificationReceipt: Codable, Identifiable {
     var deliverable: Bool?
 }
 
+/// A tool call the trust gate is holding for the owner (pending only in the snapshot).
+struct AssistantApproval: Codable, Identifiable, Equatable {
+    var id: String
+    var tool: String
+    var summary: String
+    var sessionId: String?
+    var state: String
+    var createdAt: String
+}
+
+/// One row of the gate's activity log: what the Assistant called and why it was allowed or denied.
+struct AssistantActivityEntry: Codable, Hashable {
+    var at: String
+    var sessionId: String?
+    var tool: String
+    var summary: String
+    var decision: String
+    var why: String
+}
+
 struct AssistantSnapshot: Codable {
     var version = 1
     var assistantId: String
@@ -123,6 +143,7 @@ struct AssistantSnapshot: Codable {
     var requestState: String?
     var schedules: [AssistantScheduleStatus]?
     var notifications: [AssistantNotificationReceipt]?
+    var approvals: [AssistantApproval]?
 }
 
 enum AssistantAction: Equatable {
@@ -147,6 +168,15 @@ enum AssistantAction: Equatable {
 @MainActor protocol AssistantService {
     func load() async throws -> AssistantSnapshot
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot
+    /// decision: approve | always | deny. Throws when the approval is no longer pending.
+    func resolveApproval(id: String, decision: String) async throws
+    func activity() async throws -> [AssistantActivityEntry]
+}
+
+/// The fixture has no trust gate.
+extension AssistantService {
+    func resolveApproval(id: String, decision: String) async throws { throw AssistantFailure.invalidAction }
+    func activity() async throws -> [AssistantActivityEntry] { [] }
 }
 
 /// A separate local fixture namespace; never reaches Oracle execution or live accounts.
@@ -308,6 +338,16 @@ enum AssistantFailure: LocalizedError {
             }
         }
         return result
+    }
+    func resolveApproval(id: String, decision: String) async throws {
+        struct Resolved: Decodable { let state: String }
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { throw AssistantFailure.invalidAction }
+        let _: Resolved = try await request(path: "approvals/\(id)", body: JSONSerialization.data(withJSONObject: ["decision": decision]))
+    }
+    func activity() async throws -> [AssistantActivityEntry] {
+        struct Log: Decodable { let activity: [AssistantActivityEntry] }
+        let log: Log = try await request(path: "activity", query: [URLQueryItem(name: "limit", value: "50")])
+        return log.activity
     }
     struct MobileDevices: Decodable {
         struct Device: Decodable, Identifiable {

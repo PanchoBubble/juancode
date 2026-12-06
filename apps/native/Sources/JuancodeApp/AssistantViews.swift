@@ -286,7 +286,8 @@ struct AssistantViews: View {
         let items = TodayColumn.columns(items: assistant.snapshot?.items ?? [],
                                         ranked: assistant.snapshot?.brief?.itemIds ?? [],
                                         seenOpen: assistant.seenOpen)
-        let total = questions.count + waiting.count + updates.count + items.values.reduce(0) { $0 + $1.count }
+        let approvals = assistant.approvals
+        let total = approvals.count + questions.count + waiting.count + updates.count + items.values.reduce(0) { $0 + $1.count }
         if total == 0, assistant.snapshot?.brief != nil {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle").font(.title3).foregroundStyle(.secondary)
@@ -301,7 +302,8 @@ struct AssistantViews: View {
         } else if total > 0 {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 10) {
-                    column(.needsYou, count: questions.count + waiting.count + (items[.needsYou]?.count ?? 0)) {
+                    column(.needsYou, count: approvals.count + questions.count + waiting.count + (items[.needsYou]?.count ?? 0)) {
+                        ForEach(approvals) { approvalCard($0).padding(10).cardBackground(tint: .orange) }
                         ForEach(questions) { AssistantQuestionCard(question: $0).padding(10).cardBackground() }
                         ForEach(waiting, id: \.id) { session in
                             sessionRow(session.title, detail: "Waiting for your answer in the terminal",
@@ -361,6 +363,29 @@ struct AssistantViews: View {
                 .opacity(finished || item.state == "snoozed" ? 0.6 : 1)
                 .draggable(item.id)
         }
+    }
+
+    /// A tool call the trust gate holds until you answer; the agent waits on it (about 9 minutes).
+    private func approvalCard(_ approval: AssistantApproval) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(approval.summary).font(.system(size: 12, design: .monospaced)).lineLimit(4)
+                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 10) {
+                Text("Approval")
+                Text(approval.tool)
+                if let at = AssistantModel.date(approval.createdAt) { Text(at.formatted(date: .omitted, time: .shortened)) }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Button("Approve") { Task { await assistant.answer(approval, decision: "approve") } }
+                    .help("Allow this exact call once")
+                Button("Always allow") { Task { await assistant.answer(approval, decision: "always") } }
+                    .help("Allow it and add a rule for these exact arguments")
+                Button("Deny", role: .destructive) { Task { await assistant.answer(approval, decision: "deny") } }
+            }
+            .controlSize(.small).disabled(assistant.answering.contains(approval.id)).clickCursor()
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private func open(_ sessionId: String) {
@@ -546,5 +571,44 @@ private extension View {
     func cardBackground(tint: Color? = nil) -> some View {
         background(RoundedRectangle(cornerRadius: 8).fill(Color.appPanelElevated))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke((tint ?? .primary).opacity(tint == nil ? 0.08 : 0.4)))
+    }
+}
+
+/// The trust gate's activity log, newest first: what the Assistant called and why it was allowed or denied.
+struct AssistantActivityView: View {
+    var assistant: AssistantModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Activity").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button { Task { await assistant.loadActivity() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless).help("Reload").accessibilityLabel("Reload").clickCursor()
+            }
+            if let error = assistant.activityError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else if assistant.activity.isEmpty {
+                Text("No tool calls yet.").font(.caption).foregroundStyle(.secondary)
+            }
+            List(Array(assistant.activity.enumerated()), id: \.offset) { _, entry in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(AssistantModel.date(entry.at)?.formatted(date: .omitted, time: .shortened) ?? entry.at)
+                            .monospacedDigit().foregroundStyle(.secondary)
+                        Text(entry.decision == "allow" ? "Allowed" : "Denied")
+                            .foregroundStyle(entry.decision == "allow" ? Color.secondary : Color.red)
+                        Text(entry.tool).lineLimit(1)
+                    }
+                    .font(.caption)
+                    Text(entry.summary).font(.system(size: 11, design: .monospaced)).lineLimit(2).textSelection(.enabled)
+                    Text(entry.why).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .listStyle(.plain)
+        }
+        .padding(12)
+        .frame(width: 440, height: 420)
+        .task { await assistant.loadActivity() }
     }
 }

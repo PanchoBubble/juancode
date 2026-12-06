@@ -152,6 +152,43 @@ import Observation
         ].compactMap { $0 }.joined(separator: "\n")
     }
 
+    /// Pending trust-gate approvals; they ride on the snapshot, so the 15 s poll carries them.
+    var approvals: [AssistantApproval] { snapshot?.approvals ?? [] }
+    private(set) var answering: Set<String> = []
+    private(set) var activity: [AssistantActivityEntry] = []
+    private(set) var activityError: String?
+    static let approvalToastPrefix = "assistant-approval."
+    @ObservationIgnored private var toasted: Set<String> = []
+
+    /// Approve / Always allow / Deny. Not `perform`: its busy guard would drop the click during a poll.
+    func answer(_ approval: AssistantApproval, decision: String) async {
+        guard answering.insert(approval.id).inserted else { return }
+        defer { answering.remove(approval.id) }
+        do {
+            try await service.resolveApproval(id: approval.id, decision: decision)
+            error = nil
+        } catch { self.error = "That approval already expired or was answered." }
+        if let fresh = try? await service.load() { snapshot = fresh }
+    }
+
+    func loadActivity() async {
+        do { activity = try await service.activity(); activityError = nil }
+        catch { activityError = "Couldn't load the activity log." }
+    }
+
+    /// One toast per new approval; the toast goes away once it is answered or expires.
+    func toastApprovals(using notifier: AgentNotifier) {
+        let pending = Set(approvals.map(\.id))
+        for approval in approvals where toasted.insert(approval.id).inserted {
+            notifier.post(sessionId: Self.approvalToastPrefix + approval.id, title: "Assistant needs your approval",
+                          subtitle: approval.tool, body: approval.summary, critical: true)
+        }
+        for id in toasted.subtracting(pending) {
+            notifier.clear(sessionId: Self.approvalToastPrefix + id)
+            toasted.remove(id)
+        }
+    }
+
     /// Called on launch/reconnect and periodically while the native surface is mounted.
     /// Reads and receipt actions only: never refreshes a plan or invokes a model.
     func reconcileNotifications(using notifier: AgentNotifier, reveal: () -> Void) async {
@@ -160,6 +197,7 @@ import Observation
         defer { busy = false }
         do {
             snapshot = try await service.load()
+            toastApprovals(using: notifier)
             for response in notifier.assistantResponses {
                 let receipt = snapshot?.notifications?.first { $0.id == response.id }
                 snapshot = try await service.perform(.notification(id: response.id, action: response.action, until: response.until))

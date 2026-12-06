@@ -112,7 +112,7 @@ import {
 } from "./native-events.ts";
 import { registerAttentionTools } from "./attention-tools.ts";
 import { registerTodayTools } from "./today-tools.ts";
-import { registerActivityTool } from "./assistant-gate.ts";
+import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
 import { registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
@@ -781,7 +781,7 @@ setNudgeHandler(async (itemId, action) => {
 });
 registerMobileAssistantRoutes(app, assistantService, pairingToken);
 app.use(remoteAuth(pairingToken));
-registerAssistantRoutes(app, assistantService, pairingToken);
+registerAssistantRoutes(app, assistantService, pairingToken, undefined, trustGate);
 app.use(express.json());
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => {

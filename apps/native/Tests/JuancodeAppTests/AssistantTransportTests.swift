@@ -96,6 +96,25 @@ import Testing
         #expect(defaults.dictionaryRepresentation().keys.allSatisfy { !$0.hasPrefix("assistant.request.v1.") })
     }
 
+    @Test func snapshotCarriesPendingApprovalsAndApproveRoutesTheDecision() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(FixtureAssistantClient.seed)) as? [String: Any])
+        body["approvals"] = [["id": "0b6c2f3e-1111-4a2b-9c3d-000000000001", "hash": "h", "tool": "Bash",
+                              "summary": "Bash command: git push", "sessionId": NSNull(), "state": "pending",
+                              "createdAt": "2026-12-06T10:00:00.000Z", "resolvedAt": NSNull()]]
+        body["state"] = "approved" // the same stub body answers POST /approvals/:id
+        let log = AssistantRequestLog(data: try JSONSerialization.data(withJSONObject: body))
+        let transport = client(log, defaults: defaults)
+        let approval = try #require(try await transport.load().approvals?.first)
+        #expect(approval.tool == "Bash" && approval.summary == "Bash command: git push" && approval.sessionId == nil)
+        try await transport.resolveApproval(id: approval.id, decision: "approve")
+        let post = try #require(log.requests().last)
+        #expect(post.httpMethod == "POST" && post.url?.path == "/api/assistant/approvals/\(approval.id)")
+        #expect(try decodeBody(post)["decision"] as? String == "approve")
+    }
+
     @Test func refusesNonlocalTransportBeforeAccessingOwnerToken() async throws {
         let transport = NativeAssistantClient(baseURL: URL(string: "https://example.test")!, token: { Issue.record("Must not read credentials for nonlocal URL"); return "synthetic" })
         await #expect(throws: AssistantFailure.self) { _ = try await transport.load() }

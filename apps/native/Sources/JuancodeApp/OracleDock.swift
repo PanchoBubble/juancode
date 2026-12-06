@@ -23,6 +23,7 @@ struct OracleDock: View {
     /// shown. Shared with `RootView` (which mounts the rail) via the same @AppStorage
     /// key so the header toggle and the rail stay in lock-step.
     @AppStorage("oracle.sessionRail.shown") private var sessionRailShown = true
+    @State private var showingActivity = false
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
     private static let minWidth: Double = 460
 
@@ -171,6 +172,10 @@ struct OracleDock: View {
                             .map { "\n" + $0 } ?? ""))
             }
             Spacer()
+            headerButton("list.bullet.rectangle", help: "Activity: the Assistant's recent tool calls") {
+                showingActivity.toggle()
+            }
+            .popover(isPresented: $showingActivity) { AssistantActivityView(assistant: oracle.assistant) }
             headerButton("square.and.pencil", help: "New chat") {
                 oracle.newOracle()
             }

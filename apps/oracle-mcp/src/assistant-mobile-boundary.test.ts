@@ -28,7 +28,7 @@ async function host() {
     "registerGithubWebhook(app)",
     "registerMobileAssistantRoutes(app, assistantService, pairingToken)",
     "app.use(remoteAuth(pairingToken))",
-    "registerAssistantRoutes(app, assistantService, pairingToken)",
+    "registerAssistantRoutes(app, assistantService, pairingToken",
     "app.use(express.json())",
     'app.post("/mcp",',
   ].map((text) => source.indexOf(text));

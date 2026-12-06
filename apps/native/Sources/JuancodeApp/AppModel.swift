@@ -721,7 +721,11 @@ final class AppModel {
         // activate the app and select that pane (or open the Oracle dock for its
         // sidebar-hidden sessions). Same landing path as the ⌘K jump palette.
         agentNotifier.onSelect = { [weak self] id in
-            Task { @MainActor in self?.revealSession(id) }
+            Task { @MainActor in
+                // An approval toast opens Today, where its card is.
+                if id.hasPrefix(AssistantModel.approvalToastPrefix) { NSApp.activate(ignoringOtherApps: true); self?.openToday() }
+                else { self?.revealSession(id) }
+            }
         }
         agentNotifier.start()
         // The desktop's own pause becomes THE pause for this launch: a `pauseAll`

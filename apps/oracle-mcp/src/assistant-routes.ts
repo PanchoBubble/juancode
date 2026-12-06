@@ -6,7 +6,7 @@ import {
   type AssistantBriefDependencies,
 } from "./assistant-brief.ts";
 import { connectAssistantSource } from "./assistant-connect.ts";
-import { registerAssistantGateRoutes } from "./assistant-gate.ts";
+import { registerAssistantGateRoutes, type TrustGate } from "./assistant-gate.ts";
 import { assistantHookHandlers, registerAssistantHookRoutes } from "./assistant-hooks.ts";
 import type { AssistantService } from "./assistant-service.ts";
 
@@ -41,7 +41,11 @@ export function registerAssistantRoutes(
   service: AssistantService,
   token: string,
   brief?: AssistantBriefDependencies,
+  /** When given, every snapshot carries the gate's pending approvals (the Mac's approval cards). */
+  gate?: () => TrustGate,
 ) {
+  const withApprovals = (snapshot: object) =>
+    gate ? { ...snapshot, approvals: gate().approvals("pending") } : snapshot;
   const router = express.Router();
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -58,7 +62,7 @@ export function registerAssistantRoutes(
   const hooks = express.Router();
   hooks.use(express.json({ limit: "4mb" }));
   registerAssistantHookRoutes(hooks, assistantHookHandlers(service));
-  registerAssistantGateRoutes(hooks);
+  registerAssistantGateRoutes(hooks, gate);
   router.use(hooks);
   router.use(express.json({ limit: "24kb", strict: true }));
   let connecting = false;
@@ -84,7 +88,7 @@ export function registerAssistantRoutes(
     }
   });
   router.get("/snapshot", (_req, res) => {
-    res.json(service.snapshot());
+    res.json(withApprovals(service.snapshot()));
   });
   router.post("/mutate", async (req, res) => {
     const controller = new AbortController();
@@ -93,7 +97,7 @@ export function registerAssistantRoutes(
     };
     res.once("close", cancel);
     try {
-      res.json(await service.mutate(req.body, controller.signal));
+      res.json(withApprovals(await service.mutate(req.body, controller.signal)));
     } catch (error) {
       res
         .status(error instanceof ZodError ? 400 : 409)
