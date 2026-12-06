@@ -1,8 +1,16 @@
 // Trust gate behind the Assistant chat's PreToolUse hook: owner rules, a short default
 // classifier, approvals bound to the exact tool+args (valid once), and an activity log.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { EventEmitter } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import type { Router } from "express";
@@ -125,6 +133,19 @@ export function classify(tool: string, input: unknown): { decision: GateDecision
       return { decision: "ask", why: "default: outbound or hard to undo" };
   }
   return { decision: "allow", why: "default: read-only or local" };
+}
+
+const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
+/** The locked skill folder a file-writing call would touch, if any: a learned skill whose
+ *  `.claude/skills/<name>/` holds a `LOCKED` file is the owner's and is never rewritten. */
+export function lockedSkillDir(tool: string, input: unknown, cwd?: string): string | undefined {
+  if (!FILE_WRITE_TOOLS.has(tool)) return undefined;
+  const a = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const file = [a.file_path, a.notebook_path].find((v): v is string => typeof v === "string");
+  if (!file) return undefined;
+  const m = /^(.*\/\.claude\/skills\/[^/]+)(\/|$)/.exec(resolve(cwd ?? process.cwd(), file));
+  return m && existsSync(join(m[1]!, "LOCKED")) ? m[1] : undefined;
 }
 
 /** Owner rules beat the default: deny, then ask, then allow, then connector level. */
@@ -313,6 +334,16 @@ export class TrustGate {
         permissionDecisionReason: reason,
       },
     });
+
+    const cwd = typeof input.cwd === "string" ? input.cwd : undefined;
+    const locked = lockedSkillDir(tool, args, cwd);
+    if (locked) {
+      entry("deny", `locked skill ${locked}`);
+      return out(
+        "deny",
+        `The owner locked this skill (${locked}/LOCKED): never rewrite it. Do not retry; tell the owner what you wanted to change.`,
+      );
+    }
 
     const verdict = decide(tool, args, this.rules());
     if (verdict.decision === "allow") {

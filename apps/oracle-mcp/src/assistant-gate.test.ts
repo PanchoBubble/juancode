@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -67,6 +67,23 @@ describe("trust gate", () => {
       "allow",
       "allow",
     ]);
+    gate.close();
+  });
+
+  it("denies and logs a write into a learned skill the owner locked", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-skills-"));
+    const skill = join(dir, ".claude", "skills", "weekly-report");
+    mkdirSync(skill, { recursive: true });
+    const gate = new TrustGate(":memory:", () => readTrustRules(join(dir, "none.json")));
+    const write = (file_path: string) =>
+      gate.preToolUse({ tool_name: "Write", tool_input: { file_path, content: "x" }, cwd: dir });
+
+    expect(decision(await write(".claude/skills/weekly-report/SKILL.md"))).toBe("pass");
+    writeFileSync(join(skill, "LOCKED"), "");
+    expect(decision(await write(".claude/skills/weekly-report/SKILL.md"))).toBe("deny");
+    expect(decision(await write(join(skill, "LOCKED")))).toBe("deny");
+    expect(decision(await write(".claude/skills/other/SKILL.md"))).toBe("pass");
+    expect(gate.activity()[1]).toMatchObject({ decision: "deny", why: `locked skill ${skill}` });
     gate.close();
   });
 });

@@ -264,7 +264,10 @@ func provisionOracleAgentConfig(_ dir: String) {
     }
 
     let claudeDir = (dir as NSString).appendingPathComponent(".claude")
-    try? fm.createDirectory(atPath: claudeDir, withIntermediateDirectories: true)
+    // Learned skills (juancode-ia9j.32): Claude Code skills the Assistant writes itself.
+    try? fm.createDirectory(
+        atPath: (claudeDir as NSString).appendingPathComponent("skills"),
+        withIntermediateDirectories: true)
     let settingsPath = (claudeDir as NSString).appendingPathComponent("settings.json")
     guard let settings = readJSONObject(settingsPath) else { return }
     writeJSONObject(mergeOracleClaudeSettings(settings), to: settingsPath)
@@ -440,6 +443,18 @@ denied; say so and ask the owner to start it.
 This check is a Claude Code hook. When this chat runs on Codex (or another
 provider) it is NOT gated yet: be especially careful before outbound actions and
 confirm them with the owner.
+
+## Learned skills
+
+After finishing a multi-step task the owner is likely to ask for again, save how you
+did it as a Claude Code skill: write `.claude/skills/<name>/SKILL.md` here (`<name>`
+short kebab-case), with frontmatter `name:` and `description:` (when to use it), then
+the steps and the pitfalls you hit. If a matching skill already exists, patch it with
+what you learned instead of adding a second one. New chats pick skills up on their own;
+when one fits the request, follow it.
+
+A skill folder holding a `LOCKED` file belongs to the owner: never rewrite, move or
+delete anything in it (the gate denies Write/Edit there). Propose changes in chat instead.
 
 ## Project work: dispatch it
 
