@@ -980,6 +980,8 @@ it("triages only new source records in one model call and nudges the needs-owner
   await s.triageNew();
   expect(triage.mock.calls).toEqual([[3]]);
   expect(notify).not.toHaveBeenCalled();
+  // The backoff survives a restart: it lives in service state, not in the service.
+  expect(store.serviceState("triageFailure", z.object({ tries: z.number() }))?.tries).toBe(1);
   clock += 61_000;
   await s.triageNew();
   expect(triage.mock.calls).toEqual([[3], [3]]);
@@ -996,4 +998,38 @@ it("triages only new source records in one model call and nudges the needs-owner
   await s.triageNew();
   expect(triage).toHaveBeenCalledTimes(2);
   expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the 200 newest untriaged records and counts the dropped ones for the next brief", async () => {
+  const store = storeAt();
+  const records = Array.from({ length: 205 }, (_, i) => ({
+    ...source,
+    externalId: `m${i}`,
+    threadId: `t${i}`,
+    authorId: "someone",
+    ownerAuthored: false,
+    text: `message ${i}`,
+  }));
+  const s = setup(store, {
+    sources: () => [
+      {
+        ...createFixtureSourceAdapter({ version: 1, coverage, records }),
+        includesRecord: () => true,
+      },
+    ],
+  });
+  await enable(s);
+  await s.mutate({
+    version: 1,
+    key: "slack-consent",
+    type: "source",
+    sourceKind: "slack",
+    accountId: "synthetic",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  await s.mutate(refresh("r1"));
+  expect(store.serviceState("triagePending", z.array(z.string()))).toHaveLength(200);
+  expect(store.serviceState("triageDropped", z.number())).toBe(5);
 });

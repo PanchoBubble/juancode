@@ -124,7 +124,10 @@ const accountKey = (kind: string, account: string) => `source:${JSON.stringify([
 const TRIAGE_PENDING = "triagePending";
 const TRIAGE_FYI = "triageFyi";
 const keysSchema = z.array(z.string());
-// shortcut: a backlog past this many untriaged records drops the oldest; fine for 15-minute polls.
+const TRIAGE_FAILURE = "triageFailure";
+const TRIAGE_DROPPED = "triageDropped";
+const failureSchema = z.object({ tries: z.number(), retryAt: z.number() });
+// A backlog past this many untriaged records drops the oldest; the count is kept and surfaces as one fyi line.
 const TRIAGE_BACKLOG = 200;
 // A failed batch stays pending and is retried after 1, 2, 4... minutes (capped at 30); after this many tries it is dropped so one poison batch cannot block the queue.
 const TRIAGE_MAX_TRIES = 5;
@@ -156,8 +159,6 @@ export class AssistantService {
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private ticking = false;
-  // In memory on purpose: a restart simply retries once.
-  private triageFailure = { tries: 0, retryAt: 0 };
   private briefing?: Promise<unknown>;
   private sourceFactory: ((store: AssistantStore) => AssistantAdapter[]) | undefined;
   private disconnected = new Set<string>();
@@ -234,7 +235,15 @@ export class AssistantService {
       },
       generate,
       now: this.now,
-      fyi: () => this.store.serviceState(TRIAGE_FYI, keysSchema) ?? [],
+      fyi: () => {
+        const dropped = this.store.serviceState(TRIAGE_DROPPED, z.number()) ?? 0;
+        return [
+          ...(this.store.serviceState(TRIAGE_FYI, keysSchema) ?? []),
+          ...(dropped
+            ? [`triage: ${dropped} older mail/Slack/calendar items were not triaged (backlog full)`]
+            : []),
+        ];
+      },
     });
     this.scheduler = new AssistantScheduler(
       store,
@@ -250,6 +259,7 @@ export class AssistantService {
           const result = await this.plan.generate(request);
           // Folded into this brief; a failed brief keeps them for the next one.
           this.store.putServiceState(TRIAGE_FYI, []);
+          this.store.putServiceState(TRIAGE_DROPPED, 0);
           return result;
         })().finally(() => request.signal.removeEventListener("abort", cancel));
         this.briefing = work;
@@ -454,7 +464,11 @@ export class AssistantService {
   async triageNew(): Promise<void> {
     const pending = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
     if (!pending.length || !this.enabled("chat", "owner")) return;
-    if (Date.parse(this.now()) < this.triageFailure.retryAt) return;
+    const failure = this.store.serviceState(TRIAGE_FAILURE, failureSchema) ?? {
+      tries: 0,
+      retryAt: 0,
+    };
+    if (Date.parse(this.now()) < failure.retryAt) return;
     const records = pending
       .slice(0, TRIAGE_BATCH)
       .map((key) => {
@@ -483,21 +497,24 @@ export class AssistantService {
       }
       this.store.putServiceState(TRIAGE_FYI, fyi.slice(-20));
     } catch (error) {
-      const tries = this.triageFailure.tries + 1;
+      const tries = failure.tries + 1;
       failed = tries < TRIAGE_MAX_TRIES;
-      this.triageFailure = failed
-        ? {
-            tries,
-            retryAt: Date.parse(this.now()) + Math.min(60_000 * 2 ** (tries - 1), 1_800_000),
-          }
-        : { tries: 0, retryAt: 0 };
+      this.store.putServiceState(
+        TRIAGE_FAILURE,
+        failed
+          ? {
+              tries,
+              retryAt: Date.parse(this.now()) + Math.min(60_000 * 2 ** (tries - 1), 1_800_000),
+            }
+          : { tries: 0, retryAt: 0 },
+      );
       console.error(
         failed ? "assistant triage failed; will retry:" : "assistant triage failed; batch dropped:",
         error instanceof Error ? error.message : error,
       );
     }
     if (failed) return;
-    this.triageFailure = { tries: 0, retryAt: 0 };
+    this.store.putServiceState(TRIAGE_FAILURE, { tries: 0, retryAt: 0 });
     const now = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
     const done = new Set(pending.slice(0, TRIAGE_BATCH).filter((k) => !unsent.has(k)));
     this.store.putServiceState(
@@ -586,13 +603,21 @@ export class AssistantService {
               coverage: page.coverage,
               cursor: page.nextCursor ?? "",
             });
-            if (fresh.length)
-              this.store.putServiceState(
-                TRIAGE_PENDING,
-                [...(this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? []), ...fresh].slice(
-                  -TRIAGE_BACKLOG,
-                ),
-              );
+            if (fresh.length) {
+              const all = [
+                ...(this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? []),
+                ...fresh,
+              ];
+              const dropped = Math.max(0, all.length - TRIAGE_BACKLOG);
+              if (dropped) {
+                console.warn(`assistant triage backlog full; dropped ${dropped} oldest items`);
+                this.store.putServiceState(
+                  TRIAGE_DROPPED,
+                  (this.store.serviceState(TRIAGE_DROPPED, z.number()) ?? 0) + dropped,
+                );
+              }
+              this.store.putServiceState(TRIAGE_PENDING, all.slice(-TRIAGE_BACKLOG));
+            }
           });
           if (
             !page.nextCursor ||
