@@ -118,6 +118,10 @@ export const itemSchema = z
     ]),
     sourceRefs: z.array(sourceRefSchema),
     whyNow: z.string(),
+    /** notify_owner cards: headline, detail and link. Older rows carry everything in whyNow. */
+    title: z.string().optional(),
+    body: z.string().optional(),
+    link: z.string().optional(),
     dueAt: instant.nullable(),
     dispatchId: id.optional(),
     /** Set by 'Do it'; a card nobody picks up within ACCEPT_TIMEOUT_MS goes back to proposed. */

@@ -95,7 +95,8 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard await assistantAllowed() else { return "inbox" }
         let content = UNMutableNotificationContent()
         content.title = "Juancode assistant"
-        content.body = "You have an update in your assistant inbox."
+        // A notify_owner nudge shows its agent-written headline; briefs stay generic.
+        content.body = receipt.title ?? "You have an update in your assistant inbox."
         content.categoryIdentifier = receipt.itemId == nil ? "juancode.assistant.brief" : "juancode.assistant"
         content.interruptionLevel = .active
         content.userInfo = ["assistantReceiptId": receipt.id]

@@ -67,7 +67,9 @@ struct AssistantViews: View {
                 Text(assistant.reviewingItemId != nil ? "Review agent task" : item.map { Self.kindLabel($0.kind) } ?? "Item")
                     .font(.title3.weight(.semibold))
                 if let item {
-                    Text(item.whyNow).textSelection(.enabled).help(item.id)
+                    Text(item.headline).textSelection(.enabled).help(item.id)
+                    if let body = item.body { Text(body).textSelection(.enabled) }
+                    if let link = item.link, let url = URL(string: link), url.scheme?.hasPrefix("http") == true { Link(link, destination: url) }
                     meta(item)
                     evidence(item.sourceRefs, inSheet: true)
                     if item.kind == "dispatch" {
@@ -250,10 +252,41 @@ struct AssistantViews: View {
                                                   set: { saveSchedule(enabled: morningSchedule.enabled, time: $0) }),
                        displayedComponents: .hourAndMinute)
             Text(morningCaption).font(.caption).foregroundStyle(.secondary)
+            quietHoursControls
             Button("Turn on notifications…") { assistant.enableNotifications?() }
-            Text("Notifications never show the contents of your messages.").font(.caption).foregroundStyle(.secondary)
+            Text("Plan notifications never show the contents of your messages; Assistant nudges show their headline.").font(.caption).foregroundStyle(.secondary)
         }
         .disabled(assistant.busy)
+    }
+
+    /// Global quiet hours: notify_owner pings and banners wait until they end (urgent ones don't).
+    @ViewBuilder private var quietHoursControls: some View {
+        let hours = assistant.snapshot?.quietHours
+        Toggle("Quiet hours", isOn: Binding(get: { hours != nil }, set: { on in
+            run(.quietHours(on ? AssistantQuietHours(start: "22:00", end: "08:00", timezone: TimeZone.current.identifier) : nil))
+        }))
+        .toggleStyle(.switch).controlSize(.small)
+        if let hours {
+            HStack {
+                DatePicker("From", selection: quietTime(hours, \.start), displayedComponents: .hourAndMinute)
+                DatePicker("To", selection: quietTime(hours, \.end), displayedComponents: .hourAndMinute)
+            }
+        }
+    }
+
+    private func quietTime(_ hours: AssistantQuietHours, _ field: WritableKeyPath<AssistantQuietHours, String>) -> Binding<Date> {
+        let format = DateFormatter()
+        format.dateFormat = "HH:mm"
+        format.locale = Locale(identifier: "en_US_POSIX")
+        return Binding(get: {
+            let parts = hours[keyPath: field].split(separator: ":").compactMap { Int($0) }
+            return Calendar.current.date(bySettingHour: parts.first ?? 0, minute: parts.last ?? 0, second: 0, of: .now) ?? .now
+        }, set: { date in
+            var next = hours
+            next[keyPath: field] = format.string(from: date)
+            next.timezone = TimeZone.current.identifier
+            run(.quietHours(next))
+        })
     }
 
     private var morningCaption: String {
@@ -405,13 +438,19 @@ struct AssistantViews: View {
         let finished = ["completed", "failed"].contains(item.state)
         return VStack(alignment: .leading, spacing: 6) {
             Button { run(.open(itemId: item.id)) } label: {
-                Text(item.whyNow).font(.system(size: 13)).lineLimit(5)
-                    .strikethrough(item.state == "completed")
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.headline).font(.system(size: 13, weight: item.title == nil ? .regular : .semibold)).lineLimit(5)
+                    if let body = item.body { Text(body).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3) }
+                }
+                .strikethrough(item.state == "completed")
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain).clickCursor()
-            .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(item.whyNow)")
+            .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(item.headline)")
+            if let link = item.link, let url = URL(string: link), url.scheme?.hasPrefix("http") == true {
+                Link(link, destination: url).font(.caption).lineLimit(1).truncationMode(.middle)
+            }
             meta(item)
             evidence(item.sourceRefs, inSheet: false)
             if !finished { actions(item) }

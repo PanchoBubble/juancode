@@ -3,27 +3,21 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import type { AssistantService } from "./assistant-service.ts";
-import { inQuietHours } from "./assistant-scheduler.ts";
+import {
+  MATTERS_KEY,
+  mattersSchema,
+  ownerQuietNow,
+  type MatterState,
+} from "./assistant-notifications.ts";
 import { nudgeKeyboard, sendOwnerText } from "./telegram.ts";
 import { ok, tool } from "./tool-result.ts";
 
 const HOUR = 3_600_000;
 export const NOTIFY_COOLDOWN_MS = 6 * HOUR;
 const FLUSH_MS = 60_000;
-
-const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-/** The one global quiet-hours setting (service state key `quietHours`). */
-const quietSettingSchema = z.object({ start: hhmm, end: hhmm, timezone: z.string() }).strict();
-const matterStateSchema = z.object({
-  hash: z.string(),
-  lastNudgeAt: z.number().nullable(),
-  /** A nudge held back by quiet hours or a failed send; delivered by flush(). */
-  pending: z.string().nullable(),
-});
-type MatterState = z.infer<typeof matterStateSchema>;
-// shortcut: every matter lives in one service-state row and is never pruned; move to a table if it grows past a few thousand.
-const MATTERS_KEY = "notifyMatters";
-const mattersSchema = z.record(z.string(), matterStateSchema);
+/** A closed card's matter is forgotten this long after its last nudge. */
+const MATTER_TTL_MS = 30 * 24 * HOUR;
+const CLOSED = new Set(["dismissed", "completed", "failed"]);
 
 export interface NotifyInput {
   matterKey: string;
@@ -47,11 +41,7 @@ export class OwnerNotifier {
   ) {}
 
   private quietNow(): boolean {
-    const global = this.store.serviceState("quietHours", quietSettingSchema);
-    if (global) return inQuietHours(global, global.timezone, this.clock());
-    // Until a global setting exists, the brief schedule's quiet hours stand in for it.
-    const schedule = this.store.schedules(this.assistantId).find((s) => s.quietHours);
-    return !!schedule && inQuietHours(schedule.quietHours, schedule.timezone, this.clock());
+    return ownerQuietNow(this.store, this.assistantId, this.clock());
   }
 
   private matters() {
@@ -79,7 +69,10 @@ export class OwnerNotifier {
       // Materially new news reopens a closed card; a repeat leaves the owner's choice alone.
       state: old && !isNew ? old.state : "proposed",
       sourceRefs: [],
-      whyNow: text,
+      whyNow: input.title,
+      title: input.title,
+      body: input.body,
+      link: input.link,
       dueAt: null,
     });
     const state: MatterState = {
@@ -87,6 +80,9 @@ export class OwnerNotifier {
       lastNudgeAt: prev?.lastNudgeAt ?? null,
       // A held-back nudge carries the newest text when it finally goes out.
       pending: nudge || prev?.pending ? text : null,
+      banner: nudge
+        ? { id: `${itemId}:${hash.slice(0, 12)}`, high: input.urgency === "high" }
+        : (prev?.banner ?? null),
     };
     this.putMatter(itemId, state);
     if (!state.pending) return `Card ${itemId} updated silently`;
@@ -110,9 +106,23 @@ export class OwnerNotifier {
 
   /** Delivers held-back nudges once quiet hours are over. */
   async flush(): Promise<void> {
+    this.prune();
     if (this.quietNow()) return;
     for (const [itemId, state] of Object.entries(this.matters()))
       if (state.pending) await this.deliver(itemId, state);
+  }
+
+  /** Forgets matters whose card is gone, or closed with no nudge for MATTER_TTL_MS. */
+  prune(): void {
+    const matters = this.matters();
+    const now = this.clock();
+    const kept = Object.entries(matters).filter(([itemId, m]) => {
+      if (m.pending) return true;
+      const item = this.store.getItem(itemId);
+      return !!item && !(CLOSED.has(item.state) && now - (m.lastNudgeAt ?? 0) > MATTER_TTL_MS);
+    });
+    if (kept.length < Object.keys(matters).length)
+      this.store.putServiceState(MATTERS_KEY, Object.fromEntries(kept));
   }
 }
 
@@ -135,7 +145,7 @@ export function registerNotifyOwnerTool(server: McpServer, service: AssistantSer
     {
       title: "Notify the owner",
       description:
-        "Tell the owner about something that needs their attention. Creates or updates ONE Today card per matterKey and pings them (Telegram) at most once per matter: repeats with the same body only update the card, a materially new body pings again after a 6h cooldown. Quiet hours defer the ping; urgency high bypasses them. Reuse a stable matterKey (e.g. 'pr:owner/repo#12', 'mail:thread-id').",
+        "Tell the owner about something that needs their attention. Creates or updates ONE Today card per matterKey and pings them (Telegram and a Mac banner) at most once per matter: repeats with the same body only update the card, a materially new body pings again after a 6h cooldown. Quiet hours defer the ping; urgency high bypasses them. Reuse a stable matterKey (e.g. 'pr:owner/repo#12', 'mail:thread-id').",
       inputSchema: {
         matterKey: z.string().min(1).max(256),
         title: z.string().min(1).max(200),

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
-import type { AssistantScheduler } from "./assistant-scheduler.ts";
+import { inQuietHours, type AssistantScheduler } from "./assistant-scheduler.ts";
 
 export const notificationActionSchema = z.enum([
   "submitted",
@@ -19,6 +19,34 @@ const receiptSchema = z.object({
   revision: z.string(),
   state: z.enum(["pending", "submitted", "inbox"]),
 });
+
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+/** The one global quiet-hours setting (service state key `quietHours`). */
+export const QUIET_HOURS_KEY = "quietHours";
+export const quietHoursSchema = z.object({ start: hhmm, end: hhmm, timezone: z.string() }).strict();
+export type QuietHours = z.infer<typeof quietHoursSchema>;
+
+/** Global quiet hours; until they are set, the brief schedule's quiet hours stand in. */
+export function ownerQuietNow(store: AssistantStore, assistantId: string, now: number): boolean {
+  const global = store.serviceState(QUIET_HOURS_KEY, quietHoursSchema.nullable());
+  if (global) return inQuietHours(global, global.timezone, now);
+  const schedule = store.schedules(assistantId).find((s) => s.quietHours);
+  return !!schedule && inQuietHours(schedule.quietHours, schedule.timezone, now);
+}
+
+/** notify_owner bookkeeping, one entry per matter card (keyed by item id). */
+export const MATTERS_KEY = "notifyMatters";
+export const matterStateSchema = z.object({
+  hash: z.string(),
+  lastNudgeAt: z.number().nullable(),
+  /** A Telegram nudge held back by quiet hours or a failed send; delivered by flush(). */
+  pending: z.string().nullable(),
+  /** The native banner for the latest nudge; `high` bypasses quiet hours. */
+  banner: z.object({ id: z.string(), high: z.boolean() }).nullable().optional(),
+});
+export type MatterState = z.infer<typeof matterStateSchema>;
+export const mattersSchema = z.record(z.string(), matterStateSchema);
+
 const revision = (item: unknown) => createHash("sha256").update(JSON.stringify(item)).digest("hex");
 
 /** The scheduler commits item + outbox first; receipt is committed before any native send.
@@ -27,12 +55,16 @@ export class AssistantNotifications {
   constructor(
     private store: AssistantStore,
     private scheduler: AssistantScheduler,
+    private assistantId = "owner",
+    private clock: () => number = Date.now,
   ) {}
 
-  pending() {
+  pending(): Array<
+    z.infer<typeof receiptSchema> & { deliverable: boolean; title?: string; body?: string }
+  > {
     const deliverable = new Set(this.scheduler.deliverableOutbox().map((entry) => entry.id));
-    return this.store.transaction(() =>
-      this.scheduler
+    return this.store.transaction(() => [
+      ...this.scheduler
         .deliverableOutbox(true)
         .map((entry) => {
           const occurrence = this.store.getOccurrence(entry.occurrenceId)!;
@@ -56,7 +88,34 @@ export class AssistantNotifications {
           return { ...receipt, deliverable: deliverable.has(receipt.id) };
         })
         .filter((entry) => entry !== undefined),
-    );
+      ...this.matterBanners(),
+    ]);
+  }
+
+  /** notify_owner nudges: the same receipt lifecycle, with the card's own title and body. */
+  private matterBanners() {
+    const quiet = ownerQuietNow(this.store, this.assistantId, this.clock());
+    const matters = this.store.serviceState(MATTERS_KEY, mattersSchema) ?? {};
+    return Object.entries(matters).flatMap(([itemId, matter]) => {
+      const item = matter.banner && this.store.getItem(itemId);
+      if (!matter.banner || !item) return [];
+      const key = `notification:${matter.banner.id}`;
+      let receipt = this.store.serviceState(key, receiptSchema);
+      if (!receipt) {
+        if (item.state !== "proposed") return []; // Closed before any banner went out.
+        receipt = { id: matter.banner.id, itemId, revision: revision(item), state: "pending" };
+        this.store.putServiceState(key, receipt);
+      }
+      if (receipt.revision !== revision(item)) return [];
+      return [
+        {
+          ...receipt,
+          deliverable: matter.banner.high || !quiet,
+          title: item.title,
+          body: item.body,
+        },
+      ];
+    });
   }
 
   act(id: string, action: NotificationAction, apply: (itemId: string) => void) {

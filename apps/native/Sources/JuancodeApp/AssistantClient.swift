@@ -50,6 +50,11 @@ struct AssistantItem: Codable, Identifiable {
     var whyNow: String
     var dueAt: String?
     var dispatchId: String?
+    /// notify_owner cards carry these; older rows have only whyNow.
+    var title: String?
+    var body: String?
+    var link: String?
+    var headline: String { title ?? whyNow }
 }
 
 struct AssistantMemory: Codable, Identifiable {
@@ -105,6 +110,16 @@ struct AssistantNotificationReceipt: Codable, Identifiable {
     var revision: String
     var state: String
     var deliverable: Bool?
+    /// Set for notify_owner nudges; brief banners stay generic.
+    var title: String?
+    var body: String?
+}
+
+/// The global quiet hours (notify_owner pings and banners wait them out). "HH:mm" local to timezone.
+struct AssistantQuietHours: Codable, Equatable {
+    var start: String
+    var end: String
+    var timezone: String
 }
 
 /// A tool call the trust gate is holding for the owner (pending only in the snapshot).
@@ -143,6 +158,7 @@ struct AssistantSnapshot: Codable {
     var requestState: String?
     var schedules: [AssistantScheduleStatus]?
     var notifications: [AssistantNotificationReceipt]?
+    var quietHours: AssistantQuietHours?
     var approvals: [AssistantApproval]?
 }
 
@@ -151,6 +167,8 @@ enum AssistantAction: Equatable {
     case refresh(timezone: String)
     case source(kind: String, accountId: String, enabled: Bool, purge: Bool)
     case schedule(timezone: String, enabled: Bool, hour: Int, minute: Int)
+    /// nil turns the global quiet hours off.
+    case quietHours(AssistantQuietHours?)
     case importCall(path: String, documentId: String, format: String)
     case reconcile(conversationId: String, turnId: String)
     case open(itemId: String)
@@ -194,7 +212,7 @@ extension AssistantService {
         var snapshot = try await load()
         switch action {
         case .refresh: return snapshot
-        case .notification, .source, .schedule, .importCall, .reconcile: throw AssistantFailure.invalidAction
+        case .notification, .source, .schedule, .quietHours, .importCall, .reconcile: throw AssistantFailure.invalidAction
         case let .message(conversationId, text):
             guard conversationId == snapshot.conversationId, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AssistantFailure.invalidAction
@@ -308,6 +326,8 @@ enum AssistantFailure: LocalizedError {
         case let .schedule(zone, enabled, hour, minute):
             guard (0...23).contains(hour), (0...59).contains(minute) else { throw AssistantFailure.invalidAction }
             payload.merge(["type": "schedule", "disclosure": "analysis-v1", "schedule": ["version": 1, "id": "owner-morning-brief", "assistantId": "owner", "kind": "brief", "timezone": zone, "expression": "\(minute) \(hour) * * *", "enabled": enabled]]) { _, new in new }
+        case let .quietHours(hours):
+            payload.merge(["type": "quietHours", "quietHours": hours.map { ["start": $0.start, "end": $0.end, "timezone": $0.timezone] as Any } ?? NSNull()]) { _, new in new }
         case let .importCall(path, id, format): payload.merge(["type": "importCall", "selectedPath": path, "documentId": id, "format": format, "disclosure": "analysis-v1"]) { _, new in new }
         case let .reconcile(id, turn): payload.merge(["type": "reconcile", "conversationId": id, "turnId": turn]) { _, new in new }
         default:

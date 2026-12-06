@@ -481,7 +481,7 @@ export class AssistantStore {
     for (const item of this.items(assistantId)) this.invalidateItem(item);
   }
   private invalidateItem(item: AssistantItem): void {
-    const invalidated = { ...item, whyNow: "" };
+    const invalidated = { ...item, whyNow: "", title: undefined, body: undefined, link: undefined };
     if (!item.dispatchId && ["proposed", "accepted", "snoozed"].includes(item.state)) {
       invalidated.invalidatedState = item.state as "proposed" | "accepted" | "snoozed";
       invalidated.state = "dismissed";

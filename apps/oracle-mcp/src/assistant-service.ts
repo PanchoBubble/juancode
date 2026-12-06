@@ -4,7 +4,12 @@ import type { AssistantStore } from "./assistant-store.ts";
 import { AssistantMemory } from "./assistant-memory.ts";
 import { AssistantContext } from "./assistant-context.ts";
 import { AssistantPlan } from "./assistant-plan.ts";
-import { AssistantNotifications, notificationActionSchema } from "./assistant-notifications.ts";
+import {
+  AssistantNotifications,
+  notificationActionSchema,
+  QUIET_HOURS_KEY,
+  quietHoursSchema,
+} from "./assistant-notifications.ts";
 import { AssistantScheduler, type CheckRunner } from "./assistant-scheduler.ts";
 import { generateAssistant } from "./assistant-runner.ts";
 import { matterLine, triageRecords, TRIAGE_BATCH } from "./assistant-triage.ts";
@@ -78,6 +83,14 @@ export const assistantMutationSchema = z.discriminatedUnion("type", [
     .object({ ...base, type: z.literal("schedule"), schedule: scheduleSchema, disclosure: consent })
     .strict(),
   z.object({ ...base, type: z.literal("reconcile"), conversationId: id, turnId: id }).strict(),
+  z
+    .object({
+      ...base,
+      type: z.literal("quietHours"),
+      // null clears the global setting (the brief schedule's quiet hours apply again).
+      quietHours: quietHoursSchema.extend({ timezone: timezoneSchema }).nullable(),
+    })
+    .strict(),
   z
     .object({
       ...base,
@@ -245,7 +258,9 @@ export class AssistantService {
       () => new Date(this.now()),
       options.checks,
     );
-    this.notifications = new AssistantNotifications(store, this.scheduler);
+    this.notifications = new AssistantNotifications(store, this.scheduler, this.assistantId, () =>
+      Date.parse(this.now()),
+    );
     for (const adapter of options.sources?.(store) ?? []) this.register(adapter);
     for (const kind of sourceKindSchema.options) {
       if (kind === "calendar") continue;
@@ -372,6 +387,7 @@ export class AssistantService {
       messages: this.store.messages(this.conversationId),
       schedules: this.scheduler.inspect(),
       notifications: this.notifications.pending(),
+      quietHours: this.store.serviceState(QUIET_HOURS_KEY, quietHoursSchema.nullable()) ?? null,
       recovery: this.store.generationState(this.conversationId).turnId,
       settings: coverage.map((c) => ({
         sourceKind: c.sourceKind,
@@ -899,6 +915,9 @@ export class AssistantService {
         break;
       case "schedule":
         this.scheduler.configure(action.schedule);
+        break;
+      case "quietHours":
+        this.store.putServiceState(QUIET_HOURS_KEY, action.quietHours);
         break;
       case "item":
         this.applyItemAction(action);
