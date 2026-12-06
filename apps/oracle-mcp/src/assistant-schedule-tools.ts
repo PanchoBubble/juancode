@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { detectorSchema } from "./assistant-detect.ts";
 import type { AssistantService } from "./assistant-service.ts";
 import type { CheckRunner, CheckRunRequest } from "./assistant-scheduler.ts";
 import type { AssistantSchedule } from "./assistant-types.ts";
@@ -20,6 +21,11 @@ export function checkPrompt(r: CheckRunRequest): string {
   return [
     `Background check "${r.title}" (Assistant schedule ${r.scheduleId}${r.late ? ", running late after the Mac was asleep" : ""}). Nobody is watching this session, so do not ask questions.`,
     r.prompt,
+    ...(r.change
+      ? [
+          `Its change detector saw this change since the last run (- removed, + added lines, bounded):\n${r.change}`,
+        ]
+      : []),
     `When done: if there is something the owner needs to know or act on, report it with the juancode notify_owner tool (matterKey "check:${r.scheduleId}" unless a more specific key fits). Otherwise finish silently, without notifying.`,
   ].join("\n\n");
 }
@@ -78,6 +84,11 @@ const fields = {
     .object({ start: hhmm, end: hhmm })
     .optional()
     .describe("Local HH:MM window when this check must not start"),
+  detector: detectorSchema
+    .optional()
+    .describe(
+      "Cheap change detector run before the model at each due time: url (GET, compare the body or what `regex` matches), command (shell, compare stdout, 30s timeout) or source (gmail|slack|calendar sync cursor). The first due time records a baseline; after that, no change = no run and no notification, a change = a run that gets the diff. Fails 3 times in a row = the owner is told and the check pauses.",
+    ),
 };
 
 function view(
@@ -92,7 +103,13 @@ function view(
     ...(rest.dueAt ? { expression: undefined } : {}),
     nextRun: s.nextRun,
     lastRun: last
-      ? { dueAt: last.dueAt, state: last.state, dispatchId: last.dispatchId, error: last.error }
+      ? {
+          dueAt: last.dueAt,
+          state: last.state,
+          detector: last.detector,
+          dispatchId: last.dispatchId,
+          error: last.error,
+        }
       : null,
   };
 }
@@ -115,7 +132,7 @@ export function registerScheduleTools(server: McpServer, service: AssistantServi
     {
       title: "Create a scheduled check",
       description:
-        "Schedule a background check: when due, a separate agent run (fresh context, cheap model) does `prompt` and calls notify_owner only if the owner needs to know; a quiet run leaves no card. Give `cron` for a recurring check or `at` for a one-shot. Survives restarts; runs missed while the Mac slept coalesce into one late run; a run is skipped while the previous one is still going.",
+        "Schedule a background check: when due, a separate agent run (fresh context, cheap model) does `prompt` and calls notify_owner only if the owner needs to know; a quiet run leaves no card. Give `cron` for a recurring check or `at` for a one-shot. Survives restarts; runs missed while the Mac slept coalesce into one late run; a run is skipped while the previous one is still going. Always give a `detector` when the thing checked can be observed cheaply (a page, a command's output, new mail/Slack/calendar records): then nothing runs until it changes.",
       inputSchema: fields,
     },
     tool(async (input) => {
@@ -134,6 +151,7 @@ export function registerScheduleTools(server: McpServer, service: AssistantServi
         ...(input.at ? { dueAt: new Date(input.at).toISOString() } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.quietHours ? { quietHours: input.quietHours } : {}),
+        ...(input.detector ? { detector: input.detector } : {}),
       });
     }),
   );
@@ -164,7 +182,7 @@ export function registerScheduleTools(server: McpServer, service: AssistantServi
     {
       title: "Update a scheduled check",
       description:
-        "Change a check's prompt, title, timing, model or quiet hours, or pause/resume it with `enabled`. Only the fields given change.",
+        "Change a check's prompt, title, timing, model, quiet hours or detector, or pause/resume it with `enabled`. Only the fields given change.",
       inputSchema: { id: z.string().min(1), enabled: z.boolean().optional(), ...fields },
     },
     tool(async ({ id, cron, at, ...patch }) => {

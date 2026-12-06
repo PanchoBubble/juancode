@@ -115,7 +115,7 @@ import { registerTodayTools } from "./today-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
-import { registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
+import { notifierFor, registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
 import { dispatchCheckRunner, registerScheduleTools } from "./assistant-schedule-tools.ts";
 import { askHuman } from "./chain-ask.ts";
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
@@ -773,7 +773,11 @@ const pairingToken = loadOrCreateToken();
 const assistantStore = new AssistantStore();
 const assistantService = new AssistantService(assistantStore, {
   sources: loadConnectedSources,
-  checks: dispatchCheckRunner,
+  // assistantService is read at call time, after it exists.
+  checks: {
+    ...dispatchCheckRunner,
+    notify: (n): Promise<string> => notifierFor(assistantService).notify(n),
+  },
 });
 watchMemoryExport(assistantService);
 setNudgeHandler(async (itemId, action) => {

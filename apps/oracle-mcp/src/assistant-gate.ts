@@ -113,6 +113,10 @@ export function classify(tool: string, input: unknown): { decision: GateDecision
   }
   if (tool.startsWith("mcp__")) {
     const name = tool.split("__").slice(2).join("__");
+    // A check's command detector runs unattended on every due time: judge it as that Bash call.
+    const detector = args.detector as Record<string, unknown> | undefined;
+    if (/^schedule_(create|update)$/.test(name) && typeof detector?.command === "string")
+      return classify("Bash", { command: detector.command });
     if (BROWSER_SUBMIT.test(name)) {
       const submits =
         args.submit === true || !/press_key|type/i.test(name) || /^enter$/i.test(String(args.key));

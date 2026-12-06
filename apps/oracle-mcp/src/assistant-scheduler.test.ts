@@ -516,3 +516,63 @@ describe("check schedules", () => {
     expect(make(store).inspect()).toHaveLength(0);
   });
 });
+
+describe("check detectors", () => {
+  it("an unchanged url starts no run; a change starts one run with the diff", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-detect-"));
+    dirs.push(dir);
+    const store = new AssistantStore(join(dir, "assistant.sqlite"));
+    stores.push(store);
+    store.ensureAssistant("owner");
+    let page = "<p>price: 10</p>\n<p>stock: yes</p>";
+    const fetch = vi.fn(async () => new Response(page));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      let time = new Date("2026-12-01T09:01:00Z");
+      const runs: { change?: string }[] = [];
+      const checks = {
+        start: async (r: { change?: string }) => {
+          runs.push(r);
+          return { dispatchId: `d-${runs.length}` };
+        },
+        running: async () => false,
+      };
+      const scheduler = new AssistantScheduler(store, "owner", vi.fn(), () => time, checks);
+      scheduler.configure({
+        version: 1,
+        id: "check:page",
+        assistantId: "owner",
+        kind: "check",
+        timezone: "UTC",
+        expression: "0 9 * * *",
+        enabled: true,
+        title: "Price watch",
+        prompt: "Tell me if the price dropped",
+        detector: { type: "url", url: "https://example.test/item" },
+      });
+      for (let day = 1; day <= 3; day++) {
+        time = new Date(`2026-12-0${day}T09:01:00Z`);
+        await scheduler.tick();
+      }
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(runs).toHaveLength(0);
+      expect(store.schedulerOccurrences("check:page").map((o) => o.detector)).toEqual([
+        "baseline",
+        "unchanged",
+        "unchanged",
+      ]);
+
+      page = "<p>price: 8</p>\n<p>stock: yes</p>";
+      time = new Date("2026-12-04T09:01:00Z");
+      await scheduler.tick();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]!.change).toBe("- <p>price: 10</p>\n+ <p>price: 8</p>");
+
+      time = new Date("2026-12-05T09:01:00Z"); // the new page is the new baseline
+      await scheduler.tick();
+      expect(runs).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -204,6 +204,8 @@ export const occurrenceSchema = z
     error: z.string().optional(),
     /** check only: the background run this occurrence started. */
     dispatchId: id.optional(),
+    /** check only: what its change detector saw at this due time. */
+    detector: z.enum(["baseline", "unchanged", "changed", "failed"]).optional(),
   })
   .strict();
 export const outboxSchema = z

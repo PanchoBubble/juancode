@@ -118,7 +118,7 @@ export class OwnerNotifier {
 
 const notifiers = new WeakMap<AssistantService, OwnerNotifier>();
 /** One notifier and one flush timer per service, however many MCP servers register the tool. */
-function notifierFor(service: AssistantService): OwnerNotifier {
+export function notifierFor(service: AssistantService): OwnerNotifier {
   let notifier = notifiers.get(service);
   if (!notifier) {
     const created = new OwnerNotifier(service.store, service.assistantId);

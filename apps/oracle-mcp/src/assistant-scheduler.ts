@@ -2,6 +2,17 @@ import { createHash } from "node:crypto";
 import type { AssistantStore } from "./assistant-store.ts";
 import { cronMatches, parseCron } from "./cron.ts";
 import {
+  boundedDiff,
+  DETECTOR_FAILURE_LIMIT,
+  detectorSchema,
+  detectorStateKey,
+  detectorStateSchema,
+  digest,
+  observe,
+  snapshotOf,
+  type DetectorState,
+} from "./assistant-detect.ts";
+import {
   scheduleSchema,
   type AssistantSchedule,
   type Occurrence,
@@ -156,13 +167,21 @@ export interface CheckRunRequest {
   prompt: string;
   model?: string;
   late: boolean;
+  /** Set when the check's detector saw a change: bounded removed/added lines. */
+  change?: string;
 }
+type CheckOutcome =
+  | { dispatchId: string }
+  | { skipped: string; detector?: "failed" }
+  | { quiet: "baseline" | "unchanged" };
 /** Starts background check runs; injected so tests and the scheduler never open a WS themselves. */
 export interface CheckRunner {
   /** Start one run. `skipped` (e.g. the triggers kill switch) completes the occurrence without a run. */
   start(request: CheckRunRequest): Promise<{ dispatchId: string } | { skipped: string }>;
   /** Is the run behind this dispatch id still going? */
   running(dispatchId: string): Promise<boolean>;
+  /** Tells the owner a check's detector keeps failing (notify_owner's path). */
+  notify?(input: { matterKey: string; title: string; body: string }): Promise<unknown>;
 }
 
 /** Explicitly configured only. Caller invokes tick on launch/wake/timer; this module starts no timer or host. */
@@ -354,7 +373,11 @@ export class AssistantScheduler {
           return;
         }
         if (check && "skipped" in check) {
-          this.store.schedulerStop({ ...occurrence, error: check.skipped }, "missed");
+          const o = { ...occurrence, error: check.skipped };
+          this.store.schedulerStop(
+            check.detector ? { ...o, detector: check.detector } : o,
+            "missed",
+          );
           return;
         }
         // A started check is past the point of no return; quiet hours only gate unstarted work.
@@ -386,6 +409,7 @@ export class AssistantScheduler {
           });
         this.store.schedulerUpdate({
           ...this.store.getOccurrence(occurrence.id)!,
+          ...(check && "quiet" in check ? { detector: check.quiet } : {}),
           state: "completed",
           late: this.clock().getTime() >= Date.parse(occurrence.dueAt) + MINUTE,
         });
@@ -409,7 +433,7 @@ export class AssistantScheduler {
   private async runCheck(
     schedule: AssistantSchedule,
     occurrence: Occurrence,
-  ): Promise<{ dispatchId: string } | { skipped: string }> {
+  ): Promise<CheckOutcome> {
     const current = this.store.getOccurrence(occurrence.id)!;
     if (current.dispatchId) return { dispatchId: current.dispatchId };
     if (!this.checks) throw new Error("No check runner configured");
@@ -419,6 +443,12 @@ export class AssistantScheduler {
       .at(-1);
     if (previous?.dispatchId && (await this.checks.running(previous.dispatchId)))
       return { skipped: "Previous run of this check is still running" };
+    let seen: { state: DetectorState; change: string } | undefined;
+    if (schedule.detector) {
+      const detected = await this.detect(schedule);
+      if (!("state" in detected)) return detected;
+      seen = detected;
+    }
     const started = await this.checks.start({
       occurrenceId: occurrence.id,
       scheduleId: schedule.id,
@@ -426,13 +456,62 @@ export class AssistantScheduler {
       prompt: schedule.prompt!,
       ...(schedule.model ? { model: schedule.model } : {}),
       late: occurrence.late ?? false,
+      ...(seen ? { change: seen.change } : {}),
     });
     if ("dispatchId" in started)
-      this.store.schedulerUpdate({
-        ...this.store.getOccurrence(occurrence.id)!,
-        dispatchId: started.dispatchId,
+      this.store.transaction(() => {
+        this.store.schedulerUpdate({
+          ...this.store.getOccurrence(occurrence.id)!,
+          dispatchId: started.dispatchId,
+          ...(seen ? { detector: "changed" as const } : {}),
+        });
+        // The new baseline lands only with a started run, so a skipped run sees the change again.
+        if (seen) this.store.putServiceState(detectorStateKey(schedule.id), seen.state);
       });
     return started;
+  }
+
+  /** Run the detector: quiet when nothing changed, the new state + diff when it did. */
+  private async detect(
+    schedule: AssistantSchedule,
+  ): Promise<CheckOutcome | { state: DetectorState; change: string }> {
+    const key = detectorStateKey(schedule.id);
+    const parsed = detectorSchema.safeParse(schedule.detector);
+    // Parsed config keeps the schema's key order, so it compares stably.
+    const config = JSON.stringify(parsed.data ?? schedule.detector);
+    const old = this.store.serviceState(key, detectorStateSchema);
+    const prior = old?.config === config ? old : undefined;
+    let text: string;
+    try {
+      if (!parsed.success) throw new Error(`Invalid detector: ${parsed.error.message}`);
+      text = await observe(parsed.data, this.store);
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      const failures = (prior?.failures ?? 0) + 1;
+      this.store.putServiceState(key, { ...prior, config, failures });
+      if (failures >= DETECTOR_FAILURE_LIMIT) {
+        this.store.putSchedule({ ...schedule, enabled: false });
+        await this.checks
+          ?.notify?.({
+            matterKey: `check:${schedule.id}`,
+            title: `Check paused: ${schedule.title}`,
+            body: `Its change detector failed ${failures} times in a row, so the check is paused. Last error: ${error}`,
+          })
+          .catch(() => {});
+      }
+      return { skipped: `Detector failed: ${error}`, detector: "failed" };
+    }
+    const state: DetectorState = {
+      config,
+      hash: digest(text),
+      snapshot: snapshotOf(text),
+      failures: 0,
+    };
+    if (prior?.hash === state.hash || !prior?.hash) {
+      this.store.putServiceState(key, state);
+      return { quiet: prior?.hash ? "unchanged" : "baseline" };
+    }
+    return { state, change: boundedDiff(prior.snapshot ?? "", state.snapshot!) };
   }
 
   inspect() {

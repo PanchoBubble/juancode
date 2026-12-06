@@ -329,6 +329,13 @@ export class AssistantStore {
       .get(JSON.stringify([sourceKind, accountId, scope]));
     return row ? String(row.cursor) : undefined;
   }
+  /** Every saved cursor of one source kind, across accounts and scopes. */
+  sourceCursors(sourceKind: Coverage["sourceKind"]): { id: string; cursor: string }[] {
+    return this.db
+      .prepare("SELECT id, cursor FROM source_checkpoints WHERE id LIKE ? ORDER BY id")
+      .all(`${JSON.stringify([sourceKind]).slice(0, -1)},%`)
+      .map((r) => ({ id: String(r.id), cursor: String(r.cursor) }));
+  }
   private evidence(
     table: "memory_evidence" | "item_evidence",
     id: string,
@@ -965,6 +972,7 @@ export class AssistantStore {
       this.db.prepare(`DELETE FROM jobs WHERE kind='occurrence' AND target_id IN (${occ})`).run(id);
       this.db.prepare("DELETE FROM occurrences WHERE schedule_id=?").run(id);
       this.db.prepare("DELETE FROM schedules WHERE id=?").run(id);
+      this.db.prepare("DELETE FROM assistant_service_state WHERE key=?").run(`detector:${id}`);
       return true;
     });
   }
