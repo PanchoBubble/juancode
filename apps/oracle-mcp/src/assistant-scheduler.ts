@@ -71,7 +71,7 @@ function wallDue(wall: Date, zone: string) {
   return dueAt && { key: `${date}T${pad(wall.getHours())}:${pad(wall.getMinutes())}`, dueAt };
 }
 const CHECK_LOOKBACK_MIN = 8 * 1440;
-const CHECK_LOOKAHEAD_MIN = 32 * 1440;
+const CHECK_LOOKAHEAD_MIN = 367 * 1440; // a yearly cron (not Feb 29) has a nextRun
 export const CHECK_MIN_INTERVAL_MIN = 15;
 /** The most recent (back = true) or next cron minute of a check, as {key, dueAt}. */
 function cronOccurrence(expression: string, zone: string, now: number, back: boolean) {

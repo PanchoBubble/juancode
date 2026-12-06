@@ -517,6 +517,35 @@ describe("check schedules", () => {
   });
 });
 
+describe("check nextRun lookahead", () => {
+  it("a yearly cron has a next run", () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-check-"));
+    dirs.push(dir);
+    const store = new AssistantStore(join(dir, "assistant.sqlite"));
+    stores.push(store);
+    store.ensureAssistant("owner");
+    const s = new AssistantScheduler(
+      store,
+      "owner",
+      vi.fn(),
+      () => new Date("2026-12-06T09:05:00Z"),
+      { start: async () => ({ skipped: "n/a" }), running: async () => false },
+    );
+    s.configure({
+      version: 1,
+      id: "check:tax",
+      assistantId: "owner",
+      kind: "check",
+      timezone: "UTC",
+      expression: "0 9 15 3 *",
+      enabled: true,
+      title: "Tax deadline",
+      prompt: "x",
+    });
+    expect(s.inspect()[0]!.nextRun).toBe("2027-03-15T09:00:00.000Z");
+  });
+});
+
 describe("check detectors", () => {
   it("an unchanged url starts no run; a change starts one run with the diff", async () => {
     const dir = mkdtempSync(join(tmpdir(), "assistant-detect-"));

@@ -552,7 +552,8 @@ async function runDispatch(
       await appendDispatch(opts, dispatchId);
       // Remember the id so the results relay can confirm on Telegram when the
       // queued dispatch actually starts (or report why it didn't).
-      markQueuedDispatch(dispatchId);
+      // A run that opted out of alerts (Assistant checks) must also stay quiet when it starts late.
+      if (opts.subscribe !== false) markQueuedDispatch(dispatchId);
       await record("queued", null, null);
       // "queued" used to be reported as `started:false, sessionId:null` and nothing
       // else, which reads as "nothing happened" — that misreading is what put two

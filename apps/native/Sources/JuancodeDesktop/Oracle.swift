@@ -309,9 +309,14 @@ func provisionOracleAgentConfig(_ dir: String) {
 /// `~/.juancode/assistant-browser`), so logins survive restarts and the owner's Chrome profile
 /// is never touched. Pinned so a relaunch never picks up an unreviewed release.
 /// `--idle-timeout` closes the headed Chrome after 5 idle minutes; the next tool call relaunches it.
-func oraclePlaywrightServer(_ controlDir: String) -> [String: Any] {
+func oraclePlaywrightServer(_ controlDir: String, profileName: String? = nil) -> [String: Any] {
+    // Background checks (the assistant-work dir) get their own profile: Chrome locks a profile
+    // dir, so sharing the chat's would make a check that browses fail while the chat has it open.
+    let name = profileName
+        ?? ((controlDir as NSString).lastPathComponent == "assistant-work"
+            ? "assistant-work-browser" : "assistant-browser")
     let profile = ((controlDir as NSString).deletingLastPathComponent as NSString)
-        .appendingPathComponent("assistant-browser")
+        .appendingPathComponent(name)
     return [
         "command": "npx",
         "args": [
@@ -326,7 +331,11 @@ func oraclePlaywrightServers(_ controlDir: String) -> [[String: Any]] {
     let now = oraclePlaywrightServer(controlDir)
     var old = now
     old["args"] = Array((now["args"] as? [String] ?? []).dropLast(2))  // before .37: no idle flag
-    return [now, old]
+    // Before .41 the check work dir shared the chat's profile.
+    let shared = oraclePlaywrightServer(controlDir, profileName: "assistant-browser")
+    var sharedOld = shared
+    sharedOld["args"] = Array((shared["args"] as? [String] ?? []).dropLast(2))
+    return [now, old, shared, sharedOld]
 }
 
 /// Merge our MCP approval and hooks into the control dir's `.claude/settings.json`,
