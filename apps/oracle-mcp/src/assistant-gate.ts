@@ -718,6 +718,27 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
     const limit = Number(req.query.limit);
     res.json({ activity: gate().activity(Number.isFinite(limit) && limit > 0 ? limit : 50) });
   });
+  // SSE push for the Mac: one `gate` event per approval opened or resolved, so it reloads its
+  // snapshot now instead of on the next poll. Ids only; the snapshot carries the details.
+  router.get("/gate-events", (_req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+    });
+    res.write(": open\n\n");
+    const send = (ev: GateEvent) => {
+      const id = ev.type === "pending" ? ev.approval.id : ev.id;
+      res.write(`event: gate\ndata: ${JSON.stringify({ type: ev.type, id })}\n\n`);
+    };
+    gateEvents.on("event", send);
+    // Under the client's idle timeout, so a quiet stream is not mistaken for a dead one.
+    const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
+    res.on("close", () => {
+      clearInterval(ping);
+      gateEvents.off("event", send);
+    });
+  });
 }
 
 export function registerActivityTool(server: McpServer, gate: () => TrustGate = trustGate) {

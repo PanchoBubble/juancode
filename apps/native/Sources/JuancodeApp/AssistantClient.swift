@@ -189,12 +189,15 @@ enum AssistantAction: Equatable {
     /// decision: approve | always | deny. Throws when the approval is no longer pending.
     func resolveApproval(id: String, decision: String) async throws
     func activity() async throws -> [AssistantActivityEntry]
+    /// Calls `onEvent` once per trust-gate approval opened or resolved, until the stream ends.
+    func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws
 }
 
 /// The fixture has no trust gate.
 extension AssistantService {
     func resolveApproval(id: String, decision: String) async throws { throw AssistantFailure.invalidAction }
     func activity() async throws -> [AssistantActivityEntry] { [] }
+    func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws {}
 }
 
 /// A separate local fixture namespace; never reaches Oracle execution or live accounts.
@@ -396,7 +399,23 @@ enum AssistantFailure: LocalizedError {
         let result: Revoked = try await request(path: "mobile-devices/revoke", body: JSONSerialization.data(withJSONObject: ["deviceId": deviceId]))
         guard result.revoked else { throw AssistantFailure.invalidAction }
     }
+    func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws {
+        var request = try ownerRequest(path: "gate-events")
+        request.timeoutInterval = 60 // the sidecar pings every 25 s
+        let (bytes, response) = try await session.bytes(for: request, delegate: AssistantNoRedirect())
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
+        for try await line in bytes.lines where line == "event: gate" { await onEvent() }
+    }
     func request<T: Decodable>(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> T {
+        var request = try ownerRequest(path: path, body: body, query: query)
+        request.timeoutInterval = 180
+        let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+    private func ownerRequest(path: String, body: Data? = nil, query: [URLQueryItem] = []) throws -> URLRequest {
         guard baseURL.scheme == "http", ["127.0.0.1", "localhost", "[::1]"].contains(baseURL.host),
               baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil else { throw AssistantFailure.invalidAction }
         var components = URLComponents(url: baseURL.appendingPathComponent("api/assistant/\(path)"), resolvingAgainstBaseURL: false)!
@@ -405,16 +424,12 @@ enum AssistantFailure: LocalizedError {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body
-        request.timeoutInterval = 180
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Juancode-Assistant")
         let ownerToken = try token()
         guard !ownerToken.isEmpty else { throw AssistantFailure.invalidAction }
         request.setValue("Bearer \(ownerToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-              response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
-        return try JSONDecoder().decode(T.self, from: data)
+        return request
     }
 }
 

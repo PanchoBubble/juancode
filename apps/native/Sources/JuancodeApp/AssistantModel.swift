@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import JuancodeCore
 
 @MainActor @Observable final class AssistantModel {
     private(set) var snapshot: AssistantSnapshot? {
@@ -156,7 +157,8 @@ import Observation
         ].compactMap { $0 }.joined(separator: "\n")
     }
 
-    /// Pending trust-gate approvals; they ride on the snapshot, so the 15 s poll carries them.
+    /// Pending trust-gate approvals; they ride on the snapshot. `followGateEvents` reloads it the
+    /// moment one opens or resolves; the 15 s poll is the fallback.
     var approvals: [AssistantApproval] { snapshot?.approvals ?? [] }
     private(set) var answering: Set<String> = []
     private(set) var activity: [AssistantActivityEntry] = []
@@ -175,6 +177,21 @@ import Observation
             error = nil
         } catch { self.error = "That approval already expired or was answered." }
         if let fresh = try? await service.load() { snapshot = fresh }
+    }
+
+    /// Hold the sidecar's gate-event stream open for the life of the calling task, reconnecting
+    /// after a drop. Not `load()`: its busy guard would drop an event that lands during a poll.
+    func followGateEvents(using notifier: AgentNotifier) async {
+        while !Task.isCancelled {
+            if !fixtureMode {
+                try? await service.followGateEvents { [weak self] in
+                    guard let self, !self.fixtureMode, let fresh = try? await self.service.load() else { return }
+                    self.snapshot = fresh
+                    self.toastApprovals(using: notifier)
+                }
+            }
+            await Nap.duration(.seconds(5))
+        }
     }
 
     func loadActivity() async {

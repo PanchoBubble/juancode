@@ -2,7 +2,15 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classify, readTrustRules, RulesFileBroken, TrustGate } from "./assistant-gate.ts";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import {
+  classify,
+  readTrustRules,
+  registerAssistantGateRoutes,
+  RulesFileBroken,
+  TrustGate,
+} from "./assistant-gate.ts";
 
 const decision = (out: unknown) =>
   (out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
@@ -214,5 +222,36 @@ describe("locked skills and Bash: route-arounds (juancode-f09d)", () => {
     for (const [command, want] of rows)
       expect([command, await verdict(command)]).toEqual([command, want]);
     gate.close();
+  });
+
+  it("pushes a gate event over /gate-events when an approval opens", async () => {
+    const gate = new TrustGate(":memory:", () => readTrustRules("/nonexistent"), 5_000);
+    const app = express();
+    const router = express.Router();
+    registerAssistantGateRoutes(router, () => gate);
+    app.use(router);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    const ac = new AbortController();
+    try {
+      const { port } = server.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${port}/gate-events`, { signal: ac.signal });
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+      expect((await reader.read()).value).toContain(": open");
+      const call = gate.preToolUse({
+        tool_name: "mcp__claude_ai_Slack__slack_send_message",
+        tool_input: { channel_id: "C1", text: "hi" },
+      });
+      const chunk = (await reader.read()).value!;
+      const id = gate.approvals("pending")[0]!.id;
+      expect(chunk).toBe(`event: gate\ndata: ${JSON.stringify({ type: "pending", id })}\n\n`);
+      gate.resolve(id, "deny");
+      await call;
+    } finally {
+      ac.abort();
+      server.closeAllConnections();
+      server.close();
+      gate.close();
+    }
   });
 });

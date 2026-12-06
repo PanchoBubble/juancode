@@ -93,13 +93,15 @@ struct OracleDock: View {
         .task {
             oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
             oracle.assistant.handToAgent = { oracle.receiveAsk($0) }
+            async let pushed: Void = oracle.assistant.followGateEvents(using: model.agentNotifier)
             while !Task.isCancelled {
                 await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
                     model.openToday()
                     NSApp.activate(ignoringOtherApps: true)
                 }
-                do { try await Task.sleep(for: .seconds(15)) } catch { break }
+                await Nap.duration(.seconds(15))
             }
+            await pushed
         }
         // An open dock is always focused on its terminal, whatever surfaced it —
         // a keyboard toggle, a rail tap, a remote ask from the sidecar, or the agent
