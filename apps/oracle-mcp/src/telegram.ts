@@ -65,6 +65,7 @@ import {
   type TriggerOrigin,
 } from "./dispatch-registry.ts";
 import { resolveObserverChatIds } from "./observer-trigger.ts";
+import { approvalRefs, type ApprovalRefs } from "./assistant-approval-refs.ts";
 import { gateEvents, trustGate, type Approval, type GateEvent } from "./assistant-gate.ts";
 import { deliverReply, listSessions, queueMessages, sendKeys, type ChatReply } from "./oracle.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
@@ -400,6 +401,8 @@ export interface TelegramDeps {
   /** Answer a trust-gate approval (assistant-gate.ts resolve, the same call the HTTP route
    *  makes). Undefined = not pending any more (expired or already answered). */
   approve?: (id: string, decision: "approve" | "always" | "deny") => Approval["state"] | undefined;
+  /** The tool and exact args of an approval, for the Details button. */
+  approvalArgs?: (id: string) => { tool: string; args: string } | undefined;
   /** Act on a notify_owner Today card from its nudge buttons. */
   nudge?: (itemId: string, action: "done" | "dismiss") => Promise<void>;
   /** Replace a sent message's text and drop its buttons. Best-effort. */
@@ -451,6 +454,7 @@ function defaultDeps(token: string): TelegramDeps {
     chains: defaultChainDeps(),
     attention: () => attention.items,
     approve: (id, decision) => trustGate().resolve(id, decision),
+    approvalArgs: (id) => approvalRefs().approval(id),
     nudge: async (itemId, action) => {
       if (!nudgeHandler) throw new Error("Assistant not running");
       await nudgeHandler(itemId, action);
@@ -1067,6 +1071,7 @@ export function approvalKeyboard(id: string): InlineButton[][] {
       { text: "♾ Always", data: `a:A:${id}` },
       { text: "❌ Deny", data: `a:n:${id}` },
     ],
+    [{ text: "🔎 Details", data: `a:i:${id}` }],
   ];
 }
 
@@ -1091,8 +1096,20 @@ export function approvalText(ev: Extract<GateEvent, { type: "pending" }>): strin
     .join("\n");
 }
 
+/** The full call for the Details button, cut to fit one Telegram message. */
+export function approvalDetails(tool: string, args: string): string {
+  let pretty = args;
+  try {
+    pretty = JSON.stringify(JSON.parse(args), null, 2);
+  } catch {
+    // keep the raw text
+  }
+  const max = TELEGRAM_MAX_CHARS - 200;
+  return `🔎 ${tool}\n${pretty.length > max ? `${pretty.slice(0, max)}\n…(truncated)` : pretty}`;
+}
+
 async function handleAssistantCallback(
-  cb: { callbackId: string },
+  cb: { callbackId: string; chatId: number },
   op: "a" | "n",
   rest: string,
   deps: TelegramDeps,
@@ -1101,7 +1118,12 @@ async function handleAssistantCallback(
   const code = rest.slice(0, sep);
   const id = rest.slice(sep + 1);
   try {
-    if (op === "a") {
+    if (op === "a" && code === "i") {
+      const row = deps.approvalArgs?.(id);
+      if (!row) return await deps.answerCallback(cb.callbackId, "No details for that approval.");
+      await deps.send(cb.chatId, approvalDetails(row.tool, row.args));
+      await deps.answerCallback(cb.callbackId);
+    } else if (op === "a") {
       const decision = APPROVAL_OPS[code as keyof typeof APPROVAL_OPS];
       if (!decision || !id || !deps.approve) return await deps.answerCallback(cb.callbackId);
       const state = deps.approve(id, decision);
@@ -1131,6 +1153,7 @@ export async function notifyGateEvent(
   ev: GateEvent,
   deps: TelegramDeps,
   sent: SentApprovals,
+  store?: ApprovalRefs,
 ): Promise<void> {
   if (ev.type === "pending") {
     const text = approvalText(ev);
@@ -1143,7 +1166,13 @@ export async function notifyGateEvent(
           console.error("telegram approval send failed:", e instanceof Error ? e.message : e);
           return null;
         });
-      if (messageId !== null) refs.push({ chatId, messageId, text });
+      if (messageId === null) continue;
+      refs.push({ chatId, messageId, text });
+      try {
+        store?.save(ev.approval.id, { chatId, messageId, text });
+      } catch (e) {
+        console.error("telegram approval ref save failed:", e instanceof Error ? e.message : e);
+      }
     }
     return;
   }
@@ -1151,8 +1180,24 @@ export async function notifyGateEvent(
   const refs = sent.get(ev.id);
   if (!refs) return;
   sent.delete(ev.id);
+  store?.remove(ev.id);
   for (const r of refs)
     await deps.edit?.(r.chatId, r.messageId, `${r.text}\n\n${OUTCOME[ev.state] ?? ev.state}`);
+}
+
+/** After a restart the gate has expired every approval nobody was waiting on, silently: write
+ *  the outcome over each prompt we still hold a ref for, which also drops its buttons. */
+export async function reconcileApprovalPrompts(deps: TelegramDeps, store: ApprovalRefs) {
+  for (const { approvalId, ref } of store.all()) {
+    const state = store.approval(approvalId)?.state ?? "expired"; // pruned = long over
+    if (state === "pending") continue;
+    store.remove(approvalId);
+    await deps.edit?.(
+      ref.chatId,
+      ref.messageId,
+      `${ref.text}\n\n${OUTCOME[state as Approval["state"]] ?? state}`,
+    );
+  }
 }
 
 // ── Reply-to-notification → session injection ────────────────────────────────
@@ -1670,8 +1715,15 @@ export function startTelegramBridge(
     );
   });
   const sentApprovals: SentApprovals = new Map();
+  const refsStore = deps ? undefined : approvalRefs(); // injected deps = a test: no real DB
+  if (refsStore) {
+    trustGate(); // opening the gate expires what a dead process left pending
+    void reconcileApprovalPrompts(resolved, refsStore).catch((e) =>
+      console.error("telegram approval reconcile failed:", e instanceof Error ? e.message : e),
+    );
+  }
   subscribeGate((ev) => {
-    void notifyGateEvent(ev, resolved, sentApprovals).catch((e) =>
+    void notifyGateEvent(ev, resolved, sentApprovals, refsStore).catch((e) =>
       console.error("telegram approval notify failed:", e instanceof Error ? e.message : e),
     );
   });

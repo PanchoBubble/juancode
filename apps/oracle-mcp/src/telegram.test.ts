@@ -5,6 +5,7 @@ import {
   keyPadRow,
   isAllowed,
   notifyGateEvent,
+  reconcileApprovalPrompts,
   newBridgeState,
   notifyOracleText,
   notifySessionEvent,
@@ -29,6 +30,7 @@ import type { ChatReply } from "./oracle.ts";
 import { fakeChainDeps } from "./chains-fake.ts";
 import { parseStuckEvent } from "./native-events.ts";
 import { gateEvents, TrustGate, type GateEvent } from "./assistant-gate.ts";
+import { ApprovalRefs } from "./assistant-approval-refs.ts";
 
 describe("readTelegramConfig", () => {
   it("returns null without a token", () => {
@@ -1598,5 +1600,53 @@ describe("approval buttons", () => {
     expect(deps.answerCallback).toHaveBeenLastCalledWith("cb", expect.stringContaining("expired"));
     gateEvents.removeAllListeners();
     gate.close();
+  });
+});
+
+describe("approval prompts across a sidecar restart", () => {
+  it("edits the old prompt after a restart, and Details shows the full args", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "approval-refs-"));
+    const path = join(dir, "assistant.sqlite");
+    const noRules = () => ({ deny: [], ask: [], allow: [], connectors: {} });
+    const gate1 = new TrustGate(path, noRules, 50);
+    const store = new ApprovalRefs(path);
+    const edits: string[] = [];
+    const deps = makeDeps({
+      ownerChats: async () => [100],
+      edit: async (_c, _m, text) => void edits.push(text),
+      approvalArgs: (id) => store.approval(id),
+    });
+    const pending = new Promise<GateEvent>((resolve) =>
+      gateEvents.once("event", (ev) => resolve(ev)),
+    );
+    const command = `git push origin main # ${"x".repeat(5000)}`;
+    void gate1.preToolUse({ tool_name: "Bash", tool_input: { command } });
+    const ev = (await pending) as Extract<GateEvent, { type: "pending" }>;
+    await notifyGateEvent(ev, deps, new Map(), store);
+    gate1.close(); // the sidecar dies with the prompt still on the phone
+
+    new TrustGate(path, noRules).close(); // the next sidecar's gate expires it, silently
+    await reconcileApprovalPrompts(deps, store);
+    expect(edits).toEqual([expect.stringContaining("⌛ Expired")]);
+    expect(store.all()).toEqual([]);
+
+    await handleUpdate(
+      {
+        update_id: 1,
+        callback_query: {
+          id: "cb",
+          from: { id: 5 },
+          message: { chat: { id: 100 } },
+          data: `a:i:${ev.approval.id}`,
+        },
+      },
+      new Set([5]),
+      deps,
+    );
+    const details = vi.mocked(deps.send).mock.calls.at(-1)![1];
+    expect(details).toContain("git push origin main");
+    expect(details.length).toBeLessThanOrEqual(4096);
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 });
