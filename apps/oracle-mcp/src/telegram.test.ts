@@ -4,6 +4,7 @@ import {
   handleUpdate,
   keyPadRow,
   isAllowed,
+  notifyGateEvent,
   newBridgeState,
   notifyOracleText,
   notifySessionEvent,
@@ -27,6 +28,7 @@ import type { SessionSummary } from "./telegram-format.ts";
 import type { ChatReply } from "./oracle.ts";
 import { fakeChainDeps } from "./chains-fake.ts";
 import { parseStuckEvent } from "./native-events.ts";
+import { gateEvents, TrustGate, type GateEvent } from "./assistant-gate.ts";
 
 describe("readTelegramConfig", () => {
   it("returns null without a token", () => {
@@ -1545,5 +1547,56 @@ describe("/chains", () => {
     const deps = makeDeps({ chains: fakeChainDeps({ book }) });
     await handleUpdate(msg("/chains"), allowed, deps, newBridgeState());
     expect(deps.chat).not.toHaveBeenCalled();
+  });
+});
+
+// ── Trust-gate approvals from the phone (juancode-ia9j.23) ───────────────────
+
+describe("approval buttons", () => {
+  it("pings the owner, Approve releases the waiting call, a second tap does nothing", async () => {
+    const gate = new TrustGate(":memory:", () => ({
+      deny: [],
+      ask: [],
+      allow: [],
+      connectors: {},
+    }));
+    const edits: string[] = [];
+    const deps = makeDeps({
+      ownerChats: async () => [100],
+      approve: (id, d) => gate.resolve(id, d),
+      edit: async (_c, _m, text) => void edits.push(text),
+    });
+    const sent = new Map();
+    const pending = new Promise<Extract<GateEvent, { type: "pending" }>>((resolve) => {
+      const l = (ev: GateEvent) => {
+        void notifyGateEvent(ev, deps, sent);
+        if (ev.type === "pending") resolve(ev);
+      };
+      gateEvents.on("event", l);
+    });
+
+    const call = gate.preToolUse({ tool_name: "Bash", tool_input: { command: "git push" } });
+    const { approval } = await pending;
+    await new Promise((r) => setImmediate(r)); // the prompt is sent long before any tap
+    const keyboard = vi.mocked(deps.send).mock.calls[0]![2]!.keyboard!;
+    expect(keyboard[0]!.map((b) => b.data)).toEqual([
+      `a:y:${approval.id}`,
+      `a:A:${approval.id}`,
+      `a:n:${approval.id}`,
+    ]);
+    const tap = (data: string): TgUpdate => ({
+      update_id: 1,
+      callback_query: { id: "cb", from: { id: 5 }, message: { chat: { id: 100 } }, data },
+    });
+
+    await handleUpdate(tap(keyboard[0]![0]!.data), new Set([5]), deps);
+    const out = (await call) as { hookSpecificOutput: { permissionDecision: string } };
+    expect(out.hookSpecificOutput.permissionDecision).toBe("allow");
+    expect(edits).toEqual([expect.stringContaining("✅ Approved")]);
+
+    await handleUpdate(tap(keyboard[0]![2]!.data), new Set([5]), deps);
+    expect(deps.answerCallback).toHaveBeenLastCalledWith("cb", expect.stringContaining("expired"));
+    gateEvents.removeAllListeners();
+    gate.close();
   });
 });

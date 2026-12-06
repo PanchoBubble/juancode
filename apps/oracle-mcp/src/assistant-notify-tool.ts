@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import type { AssistantService } from "./assistant-service.ts";
 import { inQuietHours } from "./assistant-scheduler.ts";
-import { sendOwnerText } from "./telegram.ts";
+import { nudgeKeyboard, sendOwnerText } from "./telegram.ts";
 import { ok, tool } from "./tool-result.ts";
 
 const HOUR = 3_600_000;
@@ -40,7 +40,8 @@ export class OwnerNotifier {
   constructor(
     private store: AssistantStore,
     private assistantId: string,
-    private send: (text: string) => Promise<unknown> = sendOwnerText,
+    private send: (text: string, itemId: string) => Promise<unknown> = (text, itemId) =>
+      sendOwnerText(text, undefined, nudgeKeyboard(itemId)),
     private clock: () => number = Date.now,
     private cooldownMs = NOTIFY_COOLDOWN_MS,
   ) {}
@@ -98,7 +99,7 @@ export class OwnerNotifier {
 
   private async deliver(itemId: string, state: MatterState): Promise<boolean> {
     try {
-      await this.send(state.pending!);
+      await this.send(state.pending!, itemId);
     } catch (e) {
       console.error("notify_owner send failed:", e instanceof Error ? e.message : e);
       return false;

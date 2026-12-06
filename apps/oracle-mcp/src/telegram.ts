@@ -65,6 +65,7 @@ import {
   type TriggerOrigin,
 } from "./dispatch-registry.ts";
 import { resolveObserverChatIds } from "./observer-trigger.ts";
+import { gateEvents, trustGate, type Approval, type GateEvent } from "./assistant-gate.ts";
 import { deliverReply, listSessions, queueMessages, sendKeys, type ChatReply } from "./oracle.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
 import {
@@ -396,6 +397,22 @@ export interface TelegramDeps {
   /** The daemon's chain book (chains.ts), read-only from the phone. */
   chains: ChainDeps;
   attention?: () => AttentionItem[] | null;
+  /** Answer a trust-gate approval (assistant-gate.ts resolve, the same call the HTTP route
+   *  makes). Undefined = not pending any more (expired or already answered). */
+  approve?: (id: string, decision: "approve" | "always" | "deny") => Approval["state"] | undefined;
+  /** Act on a notify_owner Today card from its nudge buttons. */
+  nudge?: (itemId: string, action: "done" | "dismiss") => Promise<void>;
+  /** Replace a sent message's text and drop its buttons. Best-effort. */
+  edit?: (chatId: number, messageId: number, text: string) => Promise<void>;
+  /** The owner's chats for approval prompts (same fan-out as sendOwnerText). */
+  ownerChats?: () => Promise<number[]>;
+}
+
+type NudgeHandler = (itemId: string, action: "done" | "dismiss") => Promise<void>;
+let nudgeHandler: NudgeHandler | null = null;
+/** index.ts wires this to the Assistant service so nudge buttons can close their card. */
+export function setNudgeHandler(fn: NudgeHandler) {
+  nudgeHandler = fn;
 }
 
 /** The real collaborators, wired to the shared Oracle backend + durable stores. */
@@ -433,6 +450,13 @@ function defaultDeps(token: string): TelegramDeps {
     },
     chains: defaultChainDeps(),
     attention: () => attention.items,
+    approve: (id, decision) => trustGate().resolve(id, decision),
+    nudge: async (itemId, action) => {
+      if (!nudgeHandler) throw new Error("Assistant not running");
+      await nudgeHandler(itemId, action);
+    },
+    edit: (chatId, messageId, text) => editMessageText(token, chatId, messageId, text),
+    ownerChats: resolveObserverChatIds,
   };
 }
 
@@ -978,6 +1002,10 @@ async function handleCallback(
   const op = sep === -1 ? cb.data : cb.data.slice(0, sep);
   const rest = sep === -1 ? "" : cb.data.slice(sep + 1);
   // `k:<key>:<sessionId>` carries a key between the op and the id; `o:` / `u:` do not.
+  if (op === "a" || op === "n") {
+    await handleAssistantCallback(cb, op, rest, deps);
+    return;
+  }
   const keySep = op === "k" ? rest.indexOf(":") : -1;
   const keyName = keySep === -1 ? "" : rest.slice(0, keySep);
   const sessionId = op === "k" ? rest.slice(keySep + 1) : rest;
@@ -1018,6 +1046,113 @@ async function handleCallback(
   } catch (e) {
     await deps.answerCallback(cb.callbackId, `Failed: ${e instanceof Error ? e.message : e}`);
   }
+}
+
+// ── Assistant approvals and nudges (juancode-ia9j.23) ────────────────────────
+
+const APPROVAL_OPS = { y: "approve", A: "always", n: "deny" } as const;
+const NUDGE_OPS = { d: "done", x: "dismiss" } as const;
+const OUTCOME: Partial<Record<Approval["state"], string>> = {
+  approved: "✅ Approved",
+  used: "✅ Approved",
+  denied: "❌ Denied",
+  expired: "⌛ Expired, not run",
+};
+
+/** `a:<y|A|n>:<approvalId>`: a uuid keeps it inside the 64-byte callback_data limit. */
+export function approvalKeyboard(id: string): InlineButton[][] {
+  return [
+    [
+      { text: "✅ Approve", data: `a:y:${id}` },
+      { text: "♾ Always", data: `a:A:${id}` },
+      { text: "❌ Deny", data: `a:n:${id}` },
+    ],
+  ];
+}
+
+/** `n:<d|x>:<itemId>`: Done / Dismiss on the notify_owner Today card. */
+export function nudgeKeyboard(itemId: string): InlineButton[][] {
+  return [
+    [
+      { text: "✓ Done", data: `n:d:${itemId}` },
+      { text: "✕ Dismiss", data: `n:x:${itemId}` },
+    ],
+  ];
+}
+
+export function approvalText(ev: Extract<GateEvent, { type: "pending" }>): string {
+  return [
+    "🔐 The Assistant wants to:",
+    ev.approval.summary,
+    ev.reason ? `Why: ${ev.reason}` : null,
+    `Asked because: ${ev.why}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function handleAssistantCallback(
+  cb: { callbackId: string },
+  op: "a" | "n",
+  rest: string,
+  deps: TelegramDeps,
+): Promise<void> {
+  const sep = rest.indexOf(":");
+  const code = rest.slice(0, sep);
+  const id = rest.slice(sep + 1);
+  try {
+    if (op === "a") {
+      const decision = APPROVAL_OPS[code as keyof typeof APPROVAL_OPS];
+      if (!decision || !id || !deps.approve) return await deps.answerCallback(cb.callbackId);
+      const state = deps.approve(id, decision);
+      await deps.answerCallback(
+        cb.callbackId,
+        state
+          ? `${OUTCOME[state]}${decision === "always" ? " (rule added)" : ""}`
+          : "That approval expired or was already answered.",
+      );
+    } else {
+      const action = NUDGE_OPS[code as keyof typeof NUDGE_OPS];
+      if (!action || !id || !deps.nudge) return await deps.answerCallback(cb.callbackId);
+      await deps.nudge(id, action);
+      await deps.answerCallback(cb.callbackId, action === "done" ? "✓ Marked done" : "✕ Dismissed");
+    }
+  } catch (e) {
+    await deps.answerCallback(cb.callbackId, `Failed: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+/** Approval prompts sent per approval id, so the outcome can be written over them. */
+type SentApprovals = Map<string, { chatId: number; messageId: number; text: string }[]>;
+
+/** Pending → one message with buttons to each owner chat; resolved → edit them all,
+ *  whichever surface (phone, Mac, timeout) answered. */
+export async function notifyGateEvent(
+  ev: GateEvent,
+  deps: TelegramDeps,
+  sent: SentApprovals,
+): Promise<void> {
+  if (ev.type === "pending") {
+    const text = approvalText(ev);
+    const refs: { chatId: number; messageId: number; text: string }[] = [];
+    sent.set(ev.approval.id, refs);
+    for (const chatId of (await deps.ownerChats?.()) ?? []) {
+      const messageId = await deps
+        .send(chatId, text, { keyboard: approvalKeyboard(ev.approval.id) })
+        .catch((e) => {
+          console.error("telegram approval send failed:", e instanceof Error ? e.message : e);
+          return null;
+        });
+      if (messageId !== null) refs.push({ chatId, messageId, text });
+    }
+    return;
+  }
+  // Only pending → X emits, so each approval is edited once (approved's later `used` is silent).
+  const refs = sent.get(ev.id);
+  if (!refs) return;
+  sent.delete(ev.id);
+  for (const r of refs)
+    await deps.edit?.(r.chatId, r.messageId, `${r.text}\n\n${OUTCOME[ev.state] ?? ev.state}`);
 }
 
 // ── Reply-to-notification → session injection ────────────────────────────────
@@ -1413,6 +1548,28 @@ async function setMessageReaction(
 
 /** Best-effort acknowledgement of an inline-keyboard press. `text` shows as a small
  *  toast on the phone. Swallows failures — an unacked spinner times out on its own. */
+/** Best-effort text edit; omitting reply_markup removes the inline keyboard. */
+async function editMessageText(
+  token: string,
+  chatId: number,
+  messageId: number,
+  text: string,
+): Promise<void> {
+  try {
+    const res = await fetch(`${apiBase(token)}/editMessageText`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      console.warn(`telegram editMessageText ${res.status}: ${detail.slice(0, 200)}`);
+    }
+  } catch (e) {
+    console.warn("telegram editMessageText failed:", e instanceof Error ? e.message : e);
+  }
+}
+
 async function answerCallbackQuery(
   token: string,
   callbackId: string,
@@ -1487,6 +1644,7 @@ export function startTelegramBridge(
   subscribe: (listener: (ev: SessionActivityEvent) => void) => void = onSessionEvent,
   subscribeStuck: (listener: (ev: SessionStuckEvent) => void) => void = onSessionStuck,
   subscribeUsage: (listener: (s: SessionUsageSample) => void) => void = onSessionUsage,
+  subscribeGate: (listener: (ev: GateEvent) => void) => void = (l) => gateEvents.on("event", l),
 ): AbortController | null {
   if (!config) {
     console.log("telegram bridge disabled (set TELEGRAM_BOT_TOKEN to enable)");
@@ -1509,6 +1667,12 @@ export function startTelegramBridge(
   subscribeStuck((ev) => {
     void notifyStuckEvent(ev, resolved, state).catch((e) =>
       console.error("telegram stuck notify failed:", e instanceof Error ? e.message : e),
+    );
+  });
+  const sentApprovals: SentApprovals = new Map();
+  subscribeGate((ev) => {
+    void notifyGateEvent(ev, resolved, sentApprovals).catch((e) =>
+      console.error("telegram approval notify failed:", e instanceof Error ? e.message : e),
     );
   });
   subscribeUsage((sample) => {
@@ -1560,11 +1724,14 @@ export function startDispatchResultRelay(
 export async function sendOwnerText(
   text: string,
   config: TelegramConfig | null = readTelegramConfig(),
+  keyboard?: InlineButton[][],
 ): Promise<number[]> {
   if (!config) return [];
   const reached: number[] = [];
   for (const chatId of await resolveObserverChatIds()) {
-    for (const chunk of chunkMessage(text)) await sendMessage(config.token, chatId, chunk);
+    const chunks = chunkMessage(text);
+    for (const [i, chunk] of chunks.entries())
+      await sendMessage(config.token, chatId, chunk, i === chunks.length - 1 ? { keyboard } : {});
     reached.push(chatId);
   }
   return reached;

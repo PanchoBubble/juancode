@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { EventEmitter } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import type { Router } from "express";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -174,6 +175,14 @@ export interface ActivityEntry {
   why: string;
 }
 
+/** What remote surfaces (Telegram) need: a new pending approval, and how one ended. */
+export type GateEvent =
+  | { type: "pending"; approval: Approval; why: string; reason: string | null }
+  | { type: "resolved"; id: string; state: Approval["state"] };
+
+/** Module-level so a listener (the Telegram bridge) can subscribe without opening the DB. */
+export const gateEvents = new EventEmitter<{ event: [GateEvent] }>();
+
 export const APPROVAL_WAIT_MS = 570_000; // under the hook's curl -m 590
 const NOT_APPROVED = "owner has not approved; do not retry, tell the owner";
 
@@ -245,13 +254,15 @@ export class TrustGate {
   }
 
   private setState(id: string, from: Approval["state"], to: Approval["state"]): boolean {
-    return (
+    const changed =
       Number(
         this.db
           .prepare("UPDATE trust_approvals SET state=?, resolved_at=? WHERE id=? AND state=?")
           .run(to, new Date().toISOString(), id, from).changes,
-      ) === 1
-    );
+      ) === 1;
+    if (changed && from === "pending")
+      gateEvents.emit("event", { type: "resolved", id, state: to });
+    return changed;
   }
 
   /** Owner's answer. `always` also appends an exact-args allow rule to the rules file. */
@@ -323,6 +334,14 @@ export class TrustGate {
           "INSERT INTO trust_approvals (id, hash, tool, args, summary, session_id, state, created_at) VALUES (?,?,?,?,?,?,'pending',?)",
         )
         .run(id, hash, tool, canonical(args), summary, sessionId, new Date().toISOString());
+      const a = args as Record<string, unknown>;
+      const approval = this.approvals("pending").find((x) => x.id === id)!;
+      gateEvents.emit("event", {
+        type: "pending",
+        approval,
+        why: verdict.why,
+        reason: typeof a.description === "string" ? a.description : null,
+      });
     }
     const state = await this.wait(id, signal);
     if (state === "approved" && this.setState(id, "approved", "used")) {

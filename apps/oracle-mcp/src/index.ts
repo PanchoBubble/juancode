@@ -124,7 +124,12 @@ import { registerChainTools } from "./chain-tools.ts";
 import { startAutoHandoff } from "./auto-handoff.ts";
 import { HandoffRefused, handoffReady, handOffSession, handoffSummary } from "./session-handoff.ts";
 import { fail, ok, tool } from "./tool-result.ts";
-import { notifyOracleText, startDispatchResultRelay, startTelegramBridge } from "./telegram.ts";
+import {
+  notifyOracleText,
+  setNudgeHandler,
+  startDispatchResultRelay,
+  startTelegramBridge,
+} from "./telegram.ts";
 
 /** Where phone-composer uploads land. The Oracle's `claude -p` runs on this same
  *  machine, so a temp-dir path is directly readable once inlined into the message. */
@@ -771,6 +776,9 @@ const assistantService = new AssistantService(assistantStore, {
   checks: dispatchCheckRunner,
 });
 watchMemoryExport(assistantService);
+setNudgeHandler(async (itemId, action) => {
+  await assistantService.mutate({ version: 1, key: randomUUID(), type: "item", itemId, action });
+});
 registerMobileAssistantRoutes(app, assistantService, pairingToken);
 app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken);
