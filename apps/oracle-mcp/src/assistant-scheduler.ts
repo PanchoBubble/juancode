@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AssistantStore } from "./assistant-store.ts";
-import { parseCron } from "./cron.ts";
+import { cronMatches, parseCron } from "./cron.ts";
 import {
   scheduleSchema,
   type AssistantSchedule,
@@ -47,6 +47,47 @@ function dailyTime(expression: string): string {
     throw new Error("Assistant briefs require a daily hour/minute cron expression");
   return `${String([...fields.hour][0]).padStart(2, "0")}:${String([...fields.minute][0]).padStart(2, "0")}`;
 }
+const pad = (n: number) => String(n).padStart(2, "0");
+/** A process-local Date carrying `zone`'s wall clock at `at`, for cronMatches. */
+function wallClock(at: number, zone: string): Date {
+  const { date, time } = local(at, zone);
+  return new Date(`${date}T${time}:00`);
+}
+/** The UTC instant of a wall minute in `zone` (a DST gap moves it to the first valid minute). */
+function wallDue(wall: Date, zone: string) {
+  const date = `${wall.getFullYear()}-${pad(wall.getMonth() + 1)}-${pad(wall.getDate())}`;
+  const dueAt = assistantDailyDue(date, zone, `${wall.getMinutes()} ${wall.getHours()} * * *`);
+  return dueAt && { key: `${date}T${pad(wall.getHours())}:${pad(wall.getMinutes())}`, dueAt };
+}
+const CHECK_LOOKBACK_MIN = 8 * 1440;
+const CHECK_LOOKAHEAD_MIN = 32 * 1440;
+export const CHECK_MIN_INTERVAL_MIN = 15;
+/** The most recent (back = true) or next cron minute of a check, as {key, dueAt}. */
+function cronOccurrence(expression: string, zone: string, now: number, back: boolean) {
+  const fields = parseCron(expression);
+  const step = back ? -MINUTE : MINUTE;
+  let wall = wallClock(now, zone);
+  if (!back) wall = new Date(wall.getTime() + MINUTE);
+  for (let i = 0; i < (back ? CHECK_LOOKBACK_MIN : CHECK_LOOKAHEAD_MIN); i++) {
+    if (cronMatches(fields, wall)) {
+      const due = wallDue(wall, zone);
+      if (due && (back ? Date.parse(due.dueAt) <= now : Date.parse(due.dueAt) > now)) return due;
+    }
+    wall = new Date(wall.getTime() + step);
+  }
+}
+/** Throws unless a check's cron fires at least CHECK_MIN_INTERVAL_MIN apart over a week. */
+function checkInterval(expression: string, now: number) {
+  const fields = parseCron(expression);
+  let last: number | undefined;
+  for (let i = 0, at = now; i < 8 * 1440; i++, at += MINUTE) {
+    if (!cronMatches(fields, new Date(at))) continue;
+    if (last !== undefined && at - last < CHECK_MIN_INTERVAL_MIN * MINUTE)
+      throw new Error(`Checks run at most every ${CHECK_MIN_INTERVAL_MIN} minutes`);
+    last = at;
+  }
+}
+
 /** First fold instant; a missing wall minute advances to the first valid minute that day. */
 export function assistantDailyDue(
   date: string,
@@ -107,6 +148,23 @@ export type GenerateScheduledBrief = (
   request: ScheduledBriefRequest,
 ) => Promise<{ brief: Brief; items?: AssistantItem[] }>;
 
+export interface CheckRunRequest {
+  /** Stable per occurrence: the dispatch idempotency key. */
+  occurrenceId: string;
+  scheduleId: string;
+  title: string;
+  prompt: string;
+  model?: string;
+  late: boolean;
+}
+/** Starts background check runs; injected so tests and the scheduler never open a WS themselves. */
+export interface CheckRunner {
+  /** Start one run. `skipped` (e.g. the triggers kill switch) completes the occurrence without a run. */
+  start(request: CheckRunRequest): Promise<{ dispatchId: string } | { skipped: string }>;
+  /** Is the run behind this dispatch id still going? */
+  running(dispatchId: string): Promise<boolean>;
+}
+
 /** Explicitly configured only. Caller invokes tick on launch/wake/timer; this module starts no timer or host. */
 export class AssistantScheduler {
   constructor(
@@ -114,6 +172,7 @@ export class AssistantScheduler {
     private assistantId: string,
     private generate: GenerateScheduledBrief,
     private clock: () => Date = () => new Date(),
+    private checks?: CheckRunner,
   ) {}
 
   configure(
@@ -124,7 +183,11 @@ export class AssistantScheduler {
     if (schedule.assistantId !== this.assistantId) throw new Error("Wrong assistant");
     if (schedule.dueAt) schedule.dueAt = new Date(schedule.dueAt).toISOString();
     if (schedule.kind === "brief") dailyTime(schedule.expression);
-    else if (
+    else if (schedule.kind === "check") {
+      if (!schedule.title || !schedule.prompt) throw new Error("A check needs a title and prompt");
+      // dueAt makes a one-shot check; otherwise expression is its cron.
+      if (!schedule.dueAt) checkInterval(schedule.expression, this.clock().getTime());
+    } else if (
       !schedule.dueAt ||
       !schedule.itemId ||
       this.store.getItem(schedule.itemId)?.assistantId !== this.assistantId ||
@@ -183,6 +246,13 @@ export class AssistantScheduler {
     }
     return !occurrence || occurrence.timezone === schedule.timezone;
   }
+  /** The occurrence a schedule owes at `now`: missed ones coalesce into this one. */
+  private due(schedule: AssistantSchedule, now: number) {
+    if (schedule.kind === "brief") return this.latest(schedule, now);
+    if (schedule.dueAt) return { key: schedule.dueAt, dueAt: schedule.dueAt };
+    if (schedule.kind === "check")
+      return cronOccurrence(schedule.expression, schedule.timezone, now, true);
+  }
   private latest(schedule: AssistantSchedule, now: number) {
     const today = local(now, schedule.timezone).date;
     for (let offset = 0; offset >= -2; offset--) {
@@ -197,12 +267,7 @@ export class AssistantScheduler {
         this.store.schedulerDeliveries(this.assistantId).map((e) => e.occurrenceId),
       );
       for (const schedule of this.store.schedules(this.assistantId)) {
-        const latest =
-          schedule.kind === "brief"
-            ? this.latest(schedule, now)
-            : schedule.dueAt
-              ? { key: schedule.dueAt, dueAt: schedule.dueAt }
-              : undefined;
+        const latest = this.due(schedule, now);
         for (const o of this.store.schedulerOccurrences(schedule.id)) {
           if (!this.eligible(schedule, o)) this.store.schedulerStop(o, "cancelled");
           else if (latest && o.key !== latest.key && (!terminal(o) || queued.has(o.id)))
@@ -273,6 +338,8 @@ export class AssistantScheduler {
           clearTimeout(timeout);
         }
       }
+      const check =
+        schedule.kind === "check" ? await this.runCheck(schedule, occurrence) : undefined;
       this.store.completeJob(job.id, job.token, this.clock().toISOString(), () => {
         const current = this.store.schedules(this.assistantId).find((s) => s.id === schedule.id)!;
         if (!this.eligible(current, occurrence)) {
@@ -286,7 +353,13 @@ export class AssistantScheduler {
           this.store.schedulerStop(occurrence, "missed");
           return;
         }
-        if (this.quiet(current, this.clock().getTime())) throw new Error("Quiet hours");
+        if (check && "skipped" in check) {
+          this.store.schedulerStop({ ...occurrence, error: check.skipped }, "missed");
+          return;
+        }
+        // A started check is past the point of no return; quiet hours only gate unstarted work.
+        if (current.kind !== "check" && this.quiet(current, this.clock().getTime()))
+          throw new Error("Quiet hours");
         if (result) {
           if (
             result.brief.id !== occurrence.id ||
@@ -301,15 +374,18 @@ export class AssistantScheduler {
           }
           this.store.putBrief(result.brief);
         }
-        this.store.putOutbox({
-          version: 1,
-          id: occurrence.id,
-          occurrenceId: occurrence.id,
-          key: occurrence.id,
-          text: schedule.kind === "brief" ? "Your morning brief is ready." : "You have a reminder.",
-        });
+        // A check reports through notify_owner itself; a quiet run leaves nothing behind.
+        if (schedule.kind !== "check")
+          this.store.putOutbox({
+            version: 1,
+            id: occurrence.id,
+            occurrenceId: occurrence.id,
+            key: occurrence.id,
+            text:
+              schedule.kind === "brief" ? "Your morning brief is ready." : "You have a reminder.",
+          });
         this.store.schedulerUpdate({
-          ...occurrence,
+          ...this.store.getOccurrence(occurrence.id)!,
           state: "completed",
           late: this.clock().getTime() >= Date.parse(occurrence.dueAt) + MINUTE,
         });
@@ -329,6 +405,36 @@ export class AssistantScheduler {
     }
   }
 
+  /** Start the check's run once per occurrence; a retry reuses the run it already started. */
+  private async runCheck(
+    schedule: AssistantSchedule,
+    occurrence: Occurrence,
+  ): Promise<{ dispatchId: string } | { skipped: string }> {
+    const current = this.store.getOccurrence(occurrence.id)!;
+    if (current.dispatchId) return { dispatchId: current.dispatchId };
+    if (!this.checks) throw new Error("No check runner configured");
+    const previous = this.store
+      .schedulerOccurrences(schedule.id)
+      .filter((o) => o.id !== occurrence.id && o.dispatchId)
+      .at(-1);
+    if (previous?.dispatchId && (await this.checks.running(previous.dispatchId)))
+      return { skipped: "Previous run of this check is still running" };
+    const started = await this.checks.start({
+      occurrenceId: occurrence.id,
+      scheduleId: schedule.id,
+      title: schedule.title!,
+      prompt: schedule.prompt!,
+      ...(schedule.model ? { model: schedule.model } : {}),
+      late: occurrence.late ?? false,
+    });
+    if ("dispatchId" in started)
+      this.store.schedulerUpdate({
+        ...this.store.getOccurrence(occurrence.id)!,
+        dispatchId: started.dispatchId,
+      });
+    return started;
+  }
+
   inspect() {
     const now = this.clock().getTime();
     return this.store.schedules(this.assistantId).map((schedule) => {
@@ -337,11 +443,17 @@ export class AssistantScheduler {
         .map((o) => ({ ...o, job: this.store.schedulerJobStatus(o.id) }));
       let nextRun: string | null = null;
       if (this.eligible(schedule)) {
-        if (schedule.kind === "reminder")
+        if (schedule.kind !== "brief" && schedule.dueAt)
           nextRun = occurrences.some((o) => o.key === schedule.dueAt && terminal(o))
             ? null
-            : schedule.dueAt!;
-        else {
+            : schedule.dueAt;
+        else if (schedule.kind === "check") {
+          const latest = this.due(schedule, now);
+          nextRun =
+            latest && !occurrences.some((o) => o.key === latest.key && terminal(o))
+              ? latest.dueAt
+              : (cronOccurrence(schedule.expression, schedule.timezone, now, false)?.dueAt ?? null);
+        } else {
           const latest = this.latest(schedule, now);
           if (latest && !occurrences.some((o) => o.key === latest.key && terminal(o)))
             nextRun = latest.dueAt;

@@ -167,12 +167,18 @@ export const scheduleSchema = z
     version,
     id,
     assistantId: id,
-    kind: z.enum(["brief", "reminder"]),
+    kind: z.enum(["brief", "reminder", "check"]),
     timezone: timezoneSchema,
     expression: id,
     enabled: z.boolean(),
     dueAt: instant.optional(),
     itemId: id.optional(),
+    /** check only: what the background run is told to look at, and its label. */
+    title: z.string().min(1).max(200).optional(),
+    prompt: z.string().min(1).max(8000).optional(),
+    model: z.string().min(1).max(100).optional(),
+    /** check only: cheap change detector (juancode-ia9j.30); unset = always run. */
+    detector: z.record(z.string(), z.unknown()).optional(),
     quietHours: z
       .object({
         start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
@@ -196,6 +202,8 @@ export const occurrenceSchema = z
     attempts: z.number().int().nonnegative().optional(),
     late: z.boolean().optional(),
     error: z.string().optional(),
+    /** check only: the background run this occurrence started. */
+    dispatchId: id.optional(),
   })
   .strict();
 export const outboxSchema = z

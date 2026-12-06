@@ -116,7 +116,7 @@ export function classify(tool: string, input: unknown): { decision: GateDecision
       const submits =
         args.submit === true || !/press_key|type/i.test(name) || /^enter$/i.test(String(args.key));
       if (submits) return { decision: "ask", why: "default: browser submit" };
-    } else if (SEND_TOOL.test(name) && !DRAFT_TOOL.test(name))
+    } else if (SEND_TOOL.test(name) && !DRAFT_TOOL.test(name) && !/^schedule_/.test(name))
       return { decision: "ask", why: "default: outbound or hard to undo" };
   }
   return { decision: "allow", why: "default: read-only or local" };

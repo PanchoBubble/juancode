@@ -953,6 +953,21 @@ export class AssistantStore {
       )
       .run(schedule.id, schedule.assistantId, JSON.stringify(schedule));
   }
+  /** Removes a schedule with its occurrences, their queued jobs and outbox rows. */
+  deleteSchedule(assistantId: string, id: string): boolean {
+    return this.transaction(() => {
+      const old = this.read("SELECT body FROM schedules WHERE id=?", scheduleSchema, id);
+      if (!old || old.assistantId !== assistantId) return false;
+      const occ = "SELECT id FROM occurrences WHERE schedule_id=?";
+      const box = `SELECT id FROM outbox WHERE occurrence_id IN (${occ})`;
+      this.db.prepare(`DELETE FROM jobs WHERE kind='outbox' AND target_id IN (${box})`).run(id);
+      this.db.prepare(`DELETE FROM outbox WHERE occurrence_id IN (${occ})`).run(id);
+      this.db.prepare(`DELETE FROM jobs WHERE kind='occurrence' AND target_id IN (${occ})`).run(id);
+      this.db.prepare("DELETE FROM occurrences WHERE schedule_id=?").run(id);
+      this.db.prepare("DELETE FROM schedules WHERE id=?").run(id);
+      return true;
+    });
+  }
   schedules(assistantId: string): AssistantSchedule[] {
     return this.list(
       "SELECT body FROM schedules WHERE assistant_id=? ORDER BY rowid",

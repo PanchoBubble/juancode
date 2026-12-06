@@ -38,6 +38,11 @@ public enum OraclePaths {
     }
     private static let defaultControlDir =
         (NSHomeDirectory() as NSString).appendingPathComponent(".juancode/oracle")
+    /// Sibling of the control dir where the Assistant's background checks run: a session
+    /// rooted in the control dir itself would be taken for the owner's Assistant chat.
+    public static var assistantWorkDir: String {
+        join((controlDir as NSString).deletingLastPathComponent, "assistant-work")
+    }
     public static var beadsDir: String { join(controlDir, ".beads") }
     public static var gitDir: String { join(controlDir, ".git") }
     public static var agentsFile: String { join(controlDir, "AGENTS.md") }

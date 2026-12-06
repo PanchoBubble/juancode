@@ -5,7 +5,7 @@ import { AssistantMemory } from "./assistant-memory.ts";
 import { AssistantContext } from "./assistant-context.ts";
 import { AssistantPlan } from "./assistant-plan.ts";
 import { AssistantNotifications, notificationActionSchema } from "./assistant-notifications.ts";
-import { AssistantScheduler } from "./assistant-scheduler.ts";
+import { AssistantScheduler, type CheckRunner } from "./assistant-scheduler.ts";
 import { generateAssistant } from "./assistant-runner.ts";
 import { createAuthorizedCallSource } from "./assistant-call-source.ts";
 import type { ReadOnlySourceAdapter } from "./assistant-sources.ts";
@@ -137,6 +137,8 @@ export class AssistantService {
       threadScopes?: Readonly<Record<string, string>>;
       generate?: typeof generateAssistant;
       now?: () => string;
+      /** Starts background check runs; without it a due check fails and retries. */
+      checks?: CheckRunner;
     } = {},
   ) {
     this.threadScopes = {
@@ -210,6 +212,7 @@ export class AssistantService {
         return work;
       },
       () => new Date(this.now()),
+      options.checks,
     );
     this.notifications = new AssistantNotifications(store, this.scheduler);
     for (const adapter of options.sources?.(store) ?? []) this.register(adapter);

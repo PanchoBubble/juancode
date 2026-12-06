@@ -451,3 +451,68 @@ describe("assistant durable scheduler (synthetic only)", () => {
     expect(f.scheduler.deliverableOutbox()).toHaveLength(1);
   });
 });
+
+describe("check schedules", () => {
+  it("a due check starts one run, survives restart, skips overlap, stops when deleted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-check-"));
+    dirs.push(dir);
+    const file = join(dir, "assistant.sqlite");
+    const open = () => {
+      const s = new AssistantStore(file);
+      stores.push(s);
+      return s;
+    };
+    let store = open();
+    store.ensureAssistant("owner");
+    let time = new Date("2026-12-02T09:05:00Z"); // a Wednesday
+    const started: string[] = [];
+    let running = false;
+    const checks = {
+      start: async (r: { occurrenceId: string }) => {
+        started.push(r.occurrenceId);
+        return { dispatchId: `d-${started.length}` };
+      },
+      running: async () => running,
+    };
+    const make = (s: AssistantStore) =>
+      new AssistantScheduler(s, "owner", vi.fn(), () => time, checks);
+    const check: AssistantSchedule = {
+      version: 1,
+      id: "check:pr",
+      assistantId: "owner",
+      kind: "check",
+      timezone: "UTC",
+      expression: "0 9 * * 1-5",
+      enabled: true,
+      title: "PR review",
+      prompt: "Look at my open PRs",
+    };
+    expect(() => make(store).configure({ ...check, expression: "*/5 * * * *" })).toThrow(
+      /15 minutes/,
+    );
+    make(store).configure(check);
+    await make(store).tick();
+    await make(store).tick();
+    expect(started).toHaveLength(1);
+    expect(store.schedulerDeliveries("owner")).toHaveLength(0); // a check leaves no card itself
+
+    stores.splice(stores.indexOf(store), 1);
+    store.close();
+    store = open(); // sidecar restart
+    await make(store).tick();
+    expect(started).toHaveLength(1);
+    expect(make(store).inspect()[0]!.nextRun).toBe("2026-12-03T09:00:00.000Z");
+
+    running = true; // yesterday's run is still going
+    time = new Date("2026-12-03T09:01:00Z");
+    await make(store).tick();
+    expect(started).toHaveLength(1);
+
+    store.deleteSchedule("owner", check.id);
+    running = false;
+    time = new Date("2026-12-04T09:01:00Z");
+    await make(store).tick();
+    expect(started).toHaveLength(1);
+    expect(make(store).inspect()).toHaveLength(0);
+  });
+});

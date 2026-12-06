@@ -220,6 +220,11 @@ public func prepareOracleControlDir() throws {
     // even if it evolves across app versions.
     try? Data(oracleAgentsMarkdown.utf8).write(to: URL(fileURLWithPath: OraclePaths.agentsFile))
     provisionOracleAgentConfig(dir)
+    // Background checks (juancode-ia9j.29) get the same MCP and hooks in their own dir.
+    if (try? fm.createDirectory(
+        atPath: OraclePaths.assistantWorkDir, withIntermediateDirectories: true)) != nil {
+        provisionOracleAgentConfig(OraclePaths.assistantWorkDir)
+    }
 }
 
 /// The sidecar's base URL as the control dir's MCP config and hooks reach it.

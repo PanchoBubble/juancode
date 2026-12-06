@@ -116,6 +116,7 @@ import { registerActivityTool } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
 import { registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
+import { dispatchCheckRunner, registerScheduleTools } from "./assistant-schedule-tools.ts";
 import { askHuman } from "./chain-ask.ts";
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
 import { isRole, ROLES } from "./roles.ts";
@@ -726,6 +727,7 @@ function buildServer(): McpServer {
   registerTodayTools(server, assistantService);
   registerMemoryTools(server, assistantService);
   registerNotifyOwnerTool(server, assistantService);
+  registerScheduleTools(server, assistantService);
   registerActivityTool(server);
 
   return server;
@@ -764,7 +766,10 @@ registerGithubWebhook(app);
 // After the webhook (HMAC-verified on its own), before every other route.
 const pairingToken = loadOrCreateToken();
 const assistantStore = new AssistantStore();
-const assistantService = new AssistantService(assistantStore, { sources: loadConnectedSources });
+const assistantService = new AssistantService(assistantStore, {
+  sources: loadConnectedSources,
+  checks: dispatchCheckRunner,
+});
 watchMemoryExport(assistantService);
 registerMobileAssistantRoutes(app, assistantService, pairingToken);
 app.use(remoteAuth(pairingToken));
