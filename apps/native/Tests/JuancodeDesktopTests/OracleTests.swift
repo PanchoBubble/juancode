@@ -259,4 +259,26 @@ final class OracleTests: XCTestCase {
         XCTAssertTrue(raw.contains("/abs/path/repo"))
         XCTAssertFalse(raw.contains("\\/"))
     }
+
+    /// juancode-ia9j.36: PreToolUse stays closed and names the cause when the sidecar is gone.
+    func testPreToolUseHookDeniesWithReasonWhenSidecarUnreachable() throws {
+        let command = oraclePreToolUseCommand()
+            .replacingOccurrences(of: oracleSidecarURL, with: "http://127.0.0.1:1")
+        let sh = Process()
+        sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+        sh.arguments = ["-c", command]
+        let stdin = Pipe(), stdout = Pipe()
+        sh.standardInput = stdin
+        sh.standardOutput = stdout
+        sh.standardError = FileHandle.nullDevice
+        try sh.run()
+        stdin.fileHandleForWriting.write(Data("{}".utf8))
+        try stdin.fileHandleForWriting.close()
+        let out = stdout.fileHandleForReading.readDataToEndOfFile()
+        sh.waitUntilExit()
+        let decision = try XCTUnwrap(
+            (try JSONSerialization.jsonObject(with: out) as? [String: Any])?["hookSpecificOutput"] as? [String: Any])
+        XCTAssertEqual(decision["permissionDecision"] as? String, "deny")
+        XCTAssertTrue((decision["permissionDecisionReason"] as? String)?.contains("HTTP 000") == true)
+    }
 }

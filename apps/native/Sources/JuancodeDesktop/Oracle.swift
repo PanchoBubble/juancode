@@ -233,11 +233,34 @@ let oracleSidecarURL = "http://127.0.0.1:4281"
 /// Marks a hook command as ours, so a relaunch replaces it instead of stacking a copy.
 private let oracleHookPath = "/api/assistant/hook/"
 
-private func oracleHookCommand(_ event: String, onFailure: String) -> String {
-    "curl -sS -f -m 590 -X POST \(oracleSidecarURL)\(oracleHookPath)\(event)"
+private func oracleHookRequest(_ flags: String, _ event: String) -> String {
+    "curl \(flags) -m 590 -X POST \(oracleSidecarURL)\(oracleHookPath)\(event)"
         + " -H 'Content-Type: application/json' -H 'X-Juancode-Assistant: 1'"
         + " -H \"Authorization: Bearer $(cat \"$HOME/.juancode/remote-token\" 2>/dev/null)\""
-        + " --data-binary @- || \(onFailure)"
+        + " --data-binary @-"
+}
+
+private func oracleHookCommand(_ event: String, onFailure: String) -> String {
+    "\(oracleHookRequest("-sS -f", event)) || \(onFailure)"
+}
+
+/// PreToolUse fails closed and says why (juancode-ia9j.36): curl prints the HTTP status
+/// (000 when the sidecar is unreachable), so an outdated sidecar (404: no hook route yet) and
+/// a token mismatch (403) are told apart from one that is down.
+func oraclePreToolUseCommand() -> String {
+    let json = #"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#
+        + #""permissionDecisionReason":"%s"}}"#
+    let tail = " Ask the owner to fix it; do not retry in a loop."
+    let outdated = "The juancode sidecar is outdated (HTTP 404: no assistant hook route), "
+        + "so this tool call cannot run. Restart the sidecar." + tail
+    let refused = "The juancode sidecar refused the check (HTTP 403: token mismatch), "
+        + "so this tool call cannot run. Check ~/.juancode/remote-token." + tail
+    let down = "The juancode sidecar is down or failing (127.0.0.1:4281, HTTP $c), "
+        + "so this tool call cannot run. Start it." + tail
+    return "out=$(\(oracleHookRequest("-s", "PreToolUse")) -w '%{http_code}'); c=${out#${out%???}}; "
+        + "case $c in 2??) printf '%s\\n' \"${out%???}\";; "
+        + "404) r='\(outdated)';; 403) r='\(refused)';; *) r=\"\(down)\";; esac; "
+        + "[ -z \"$r\" ] || printf '\(json)\\n' \"$r\""
 }
 
 /// Give the Assistant chat (a Claude CLI in the control dir) the juancode sidecar MCP and
@@ -294,13 +317,9 @@ func mergeOracleClaudeSettings(_ settings: [String: Any]) -> [String: Any] {
     for name in ["juancode", "playwright"] where !enabled.contains(name) { enabled.append(name) }
     out["enabledMcpjsonServers"] = enabled
 
-    let deny = #"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#
-        + #""permissionDecisionReason":"The juancode sidecar is down or refused the check "#
-        + #"(127.0.0.1:4281), so this tool call cannot run. Ask the owner to start or update it; "#
-        + #"do not retry in a loop."}}"#
     let ours: [(event: String, matcher: String, onFailure: String)] = [
         // Read-only lookups skip the round trip; everything else is checked.
-        ("PreToolUse", "^(?!(Read|Grep|Glob)$).*", "printf '%s\\n' '\(deny)'"),
+        ("PreToolUse", "^(?!(Read|Grep|Glob)$).*", ""),  // oraclePreToolUseCommand denies itself
         ("UserPromptSubmit", "", "true"),  // fails open: a down sidecar must not block chat
     ]
     var hooks = out["hooks"] as? [String: Any] ?? [:]
@@ -310,7 +329,8 @@ func mergeOracleClaudeSettings(_ settings: [String: Any]) -> [String: Any] {
                 ($0["command"] as? String)?.contains(oracleHookPath) == true
             }
         }
-        let command = oracleHookCommand(h.event, onFailure: h.onFailure)
+        let command = h.event == "PreToolUse"
+            ? oraclePreToolUseCommand() : oracleHookCommand(h.event, onFailure: h.onFailure)
         hooks[h.event] = kept + [[
             "matcher": h.matcher,
             "hooks": [["type": "command", "command": command, "timeout": 600]],
