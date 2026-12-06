@@ -373,9 +373,18 @@ struct AssistantViews: View {
             HStack(spacing: 10) {
                 Text("Approval")
                 Text(approval.tool)
-                if let at = AssistantModel.date(approval.createdAt) { Text(at.formatted(date: .omitted, time: .shortened)) }
+                if let at = AssistantModel.date(approval.createdAt) {
+                    Text(at.formatted(date: .omitted, time: .shortened))
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let left = Int(at.addingTimeInterval(AssistantModel.approvalWait).timeIntervalSince(context.date))
+                        Text(left > 0 ? "\(left / 60):\(String(format: "%02d", left % 60)) left" : "expiring")
+                            .monospacedDigit().foregroundStyle(left < 60 ? .orange : .secondary)
+                    }
+                }
             }
             .font(.caption).foregroundStyle(.secondary)
+            Text("Always allow adds a rule: \(approval.tool) with exactly these arguments, without asking again.")
+                .font(.caption2).foregroundStyle(.tertiary)
             HStack(spacing: 4) {
                 Button("Approve") { Task { await assistant.answer(approval, decision: "approve") } }
                     .help("Allow this exact call once")
@@ -609,6 +618,12 @@ struct AssistantActivityView: View {
         }
         .padding(12)
         .frame(width: 440, height: 420)
-        .task { await assistant.loadActivity() }
+        // Live while open: the task is cancelled when the popover closes.
+        .task {
+            while !Task.isCancelled {
+                await assistant.loadActivity()
+                await Nap.ms(3000)
+            }
+        }
     }
 }

@@ -157,6 +157,8 @@ import Observation
     private(set) var answering: Set<String> = []
     private(set) var activity: [AssistantActivityEntry] = []
     private(set) var activityError: String?
+    /// The gate's APPROVAL_WAIT_MS (assistant-gate.ts); the agent's call is denied after this.
+    static let approvalWait: TimeInterval = 570
     static let approvalToastPrefix = "assistant-approval."
     @ObservationIgnored private var toasted: Set<String> = []
 

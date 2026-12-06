@@ -34,13 +34,16 @@ struct TodayView: View {
 /// Today's own toolbar icon, beside the bell; orange when something needs you.
 struct TodayToolbarButton: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
 
     var body: some View {
+        // Pending trust-gate approvals live on AssistantModel, which AppModel cannot see.
+        let needsYou = model.todayNeedsYouCount + oracle.assistant.approvals.count
         Button { model.toggleTodayView() } label: {
             Label("Today", systemImage: model.showingToday ? "sun.max.fill" : "sun.max")
         }
-        .help(model.todayNeedsYouCount > 0 ? "Today: \(model.todayNeedsYouCount) need you (⇧⌘A)" : "Today (⇧⌘A)")
-        .foregroundStyle(model.todayNeedsYouCount > 0 ? Color.orange : Color.primary)
+        .help(needsYou > 0 ? "Today: \(needsYou) need you (⇧⌘A)" : "Today (⇧⌘A)")
+        .foregroundStyle(needsYou > 0 ? Color.orange : Color.primary)
         .clickCursor()
     }
 }
