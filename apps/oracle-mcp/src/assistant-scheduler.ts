@@ -78,6 +78,19 @@ export function assistantDailyDue(
   return undefined;
 }
 
+/** Local wall-clock window [start, end); a window that wraps midnight is supported. */
+export function inQuietHours(
+  hours: AssistantSchedule["quietHours"],
+  timezone: string,
+  at: number,
+): boolean {
+  if (!hours || hours.start === hours.end) return false;
+  const time = local(at, timezone).time;
+  return hours.start < hours.end
+    ? time >= hours.start && time < hours.end
+    : time >= hours.start || time < hours.end;
+}
+
 export interface ScheduledBriefRequest {
   /** Stable Brief.id and idempotency key. Reconcile an existing result using this ID on retry. */
   occurrenceId: string;
@@ -154,12 +167,7 @@ export class AssistantScheduler {
   }
 
   private quiet(schedule: AssistantSchedule, at: number) {
-    const hours = schedule.quietHours;
-    if (!hours || hours.start === hours.end) return false;
-    const time = local(at, schedule.timezone).time;
-    return hours.start < hours.end
-      ? time >= hours.start && time < hours.end
-      : time >= hours.start || time < hours.end;
+    return inQuietHours(schedule.quietHours, schedule.timezone, at);
   }
   private eligible(schedule: AssistantSchedule, occurrence?: Occurrence) {
     if (!schedule.enabled) return false;

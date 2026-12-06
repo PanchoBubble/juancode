@@ -1555,6 +1555,21 @@ export function startDispatchResultRelay(
   });
 }
 
+/** Plain informational text to the owner's chats (same fan-out as the dispatch relay).
+ *  Resolves to the chats it reached; empty without a bot token. */
+export async function sendOwnerText(
+  text: string,
+  config: TelegramConfig | null = readTelegramConfig(),
+): Promise<number[]> {
+  if (!config) return [];
+  const reached: number[] = [];
+  for (const chatId of await resolveObserverChatIds()) {
+    for (const chunk of chunkMessage(text)) await sendMessage(config.token, chatId, chunk);
+    reached.push(chatId);
+  }
+  return reached;
+}
+
 export interface NotifyOracleResult {
   /** Chats the notification was fanned out to (resolveObserverChatIds — same set
    *  an Oracle/MCP-initiated observe targets). Empty when no bot token is set. */
