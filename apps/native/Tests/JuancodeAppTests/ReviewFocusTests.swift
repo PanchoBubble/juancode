@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 @testable import JuancodeApp
+import JuancodeCore
 
 @Suite @MainActor struct ReviewFocusTests {
     @Test func coveredReviewCannotReclaimTerminalFocus() {

@@ -136,9 +136,9 @@ final class CoreBackendTests: XCTestCase {
         let core = FakeCore(capabilities: ["inputAck", "resizeAck", "screen", "adoptExternal",
                                            "sessionMeta", "gridOwner", "isolateWorktree"])
         XCTAssertEqual(core.missingCapabilities,
-                       [.queue, .trackedPrs, .trackPrInSession, .prWebhook, .editor,
+                       [.queue, .programStatus, .trackedPrs, .trackPrInSession, .prWebhook, .editor,
                         .terminal, .restartFresh, .spawnModel, .spawnPreset, .heavyQueue,
-                        .changes, .github])
+                        .changes, .github, .attention, .chains, .chainHandoffs])
         for capability in core.missingCapabilities {
             XCTAssertNotNil(core.unavailableReason(capability), capability.rawValue)
             XCTAssertFalse(core.supports(capability), capability.rawValue)
@@ -155,10 +155,10 @@ final class CoreBackendTests: XCTestCase {
     func testAMinimalCoreGatesEverythingElse() {
         let core = FakeCore(capabilities: ["inputAck", "resizeAck", "screen"])
         XCTAssertEqual(core.missingCapabilities,
-                       [.queue, .trackedPrs, .trackPrInSession, .prWebhook, .editor,
+                       [.queue, .programStatus, .trackedPrs, .trackPrInSession, .prWebhook, .editor,
                         .terminal, .adoptExternal, .sessionMeta, .gridOwner,
                         .restartFresh, .spawnModel, .spawnPreset, .isolateWorktree,
-                        .heavyQueue, .changes, .github])
+                        .heavyQueue, .changes, .github, .attention, .chains, .chainHandoffs])
     }
 
     /// The bug this closes, and the only reason the `changes` surface is spelled as
@@ -265,9 +265,11 @@ final class AnsweringCore: CoreClient, @unchecked Sendable {
     // Everything else is the stand-in's, which traps.
     func create(provider: ProviderId, cwd: String, cols: Int, rows: Int, opts: SpawnOptions,
                 worktree: SessionWorktree?, dispatchId: String?, initialInput: String?,
+                fromSessionId: String?, role: String?,
                 onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
         try inner.create(provider: provider, cwd: cwd, cols: cols, rows: rows, opts: opts,
                          worktree: worktree, dispatchId: dispatchId, initialInput: initialInput,
+                         fromSessionId: fromSessionId, role: role,
                          onSeedFailure: onSeedFailure)
     }
     func createEditorSession(parent: SessionMeta, file: String?, line: Int?, cols: Int,
@@ -376,6 +378,7 @@ final class FakeCore: CoreClient, @unchecked Sendable {
 
     func create(provider: ProviderId, cwd: String, cols: Int, rows: Int, opts: SpawnOptions,
                 worktree: SessionWorktree?, dispatchId: String?, initialInput: String?,
+                fromSessionId: String?, role: String?,
                 onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession { unreached() }
     func createEditorSession(parent: SessionMeta, file: String?, line: Int?, cols: Int,
                              rows: Int) throws -> any LiveSession { unreached() }

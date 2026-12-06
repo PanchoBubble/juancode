@@ -49,7 +49,6 @@ import UserNotifications
         service.fail = true
         let model = AssistantModel(service: service)
         model.draft = "Owner typing"
-        model.surface = .chat
         await model.reconcileNotifications(using: sink.notifier(defaults)) { Issue.record("Delivery stole focus") }
         let request = try #require(sink.requests.first)
         #expect(request.identifier == "juancode.assistant.synthetic-receipt")
@@ -65,7 +64,6 @@ import UserNotifications
         #expect(sink.requests.count == 1)
         #expect(service.value.notifications?.first?.state == "submitted")
         #expect(model.draft == "Owner typing")
-        #expect(model.surface == .chat)
     }
 
     @Test func deniedAndSuppressedDeliveryKeepInboxAndErrorsRetry() async throws {
@@ -106,7 +104,6 @@ import UserNotifications
         await model.reconcileNotifications(using: restored) { reveals += 1 }
         #expect(restored.assistantResponses.isEmpty)
         #expect(model.openedItemId == "fixture-review")
-        #expect(model.surface == .today)
         #expect(reveals == 1)
         #expect(model.reviewingItemId == nil)
     }
@@ -140,8 +137,9 @@ import UserNotifications
         await model.reconcileNotifications(using: notifier) {}
         #expect(sink.requests.first?.content.categoryIdentifier == "juancode.assistant.brief")
         notifier.receiveAssistant(id: "synthetic-receipt", action: UNNotificationDefaultActionIdentifier)
-        await model.reconcileNotifications(using: notifier) {}
-        #expect(model.surface == .today)
+        var reveals = 0
+        await model.reconcileNotifications(using: notifier) { reveals += 1 }
+        #expect(reveals == 1)
         #expect(model.openedItemId == nil)
     }
 
@@ -154,8 +152,9 @@ import UserNotifications
         let notifier = sink.notifier(defaults)
         notifier.receiveAssistant(id: "synthetic-receipt", action: "open")
         let model = AssistantModel(service: service)
-        await model.reconcileNotifications(using: notifier) {}
-        #expect(model.surface == .today)
+        var reveals = 0
+        await model.reconcileNotifications(using: notifier) { reveals += 1 }
+        #expect(reveals == 1)
         #expect(model.openedItemId == nil)
         #expect(model.reviewingItemId == nil)
         #expect(model.activeItems.count == 1)
