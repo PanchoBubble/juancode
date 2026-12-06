@@ -425,6 +425,7 @@ struct AssistantViews: View {
         let when: Text? = item.state == "snoozed" ? Text("Snoozed")
             : item.state == "failed" ? Text("Failed").foregroundColor(.red)
             : item.state == "completed" ? Text("Done")
+            : item.state == "accepted" ? Text("Sent to Assistant")
             : due.map { Text("Due \($0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened))")
                 .foregroundColor($0 < .now ? .orange : nil) }
         return HStack(spacing: 10) {
@@ -451,6 +452,7 @@ struct AssistantViews: View {
             } else {
                 if ["proposed", "snoozed"].contains(item.state) {
                     Button("Do it") { Task { await assistant.doIt(item) } }
+                        .disabled(assistant.starting.contains(item.id))
                         .help("Hand this to the Assistant chat").accessibilityLabel("Have the Assistant do it")
                 }
                 Button("Done") { run(.done(itemId: item.id)) }.accessibilityLabel("Mark done")

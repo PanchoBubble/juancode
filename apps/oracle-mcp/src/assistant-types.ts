@@ -120,6 +120,8 @@ export const itemSchema = z
     whyNow: z.string(),
     dueAt: instant.nullable(),
     dispatchId: id.optional(),
+    /** Set by 'Do it'; a card nobody picks up within ACCEPT_TIMEOUT_MS goes back to proposed. */
+    acceptedAt: instant.optional(),
     invalidatedState: z.enum(["proposed", "accepted", "snoozed"]).optional(),
   })
   .strict();

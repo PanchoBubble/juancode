@@ -104,6 +104,8 @@ const receiptSchema = z.object({
   digest: z.string(),
   state: z.enum(["pending", "done", "interrupted"]),
 });
+/** How long a Do-it card may sit accepted before it returns to To do. */
+const ACCEPT_TIMEOUT_MS = 30 * 60_000;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const accountKey = (kind: string, account: string) => `source:${JSON.stringify([kind, account])}`;
 const TRIAGE_PENDING = "triagePending";
@@ -326,6 +328,13 @@ export class AssistantService {
     };
   }
   snapshot() {
+    for (const item of this.store.items(this.assistantId))
+      if (
+        item.state === "accepted" &&
+        item.acceptedAt &&
+        Date.parse(this.now()) - Date.parse(item.acceptedAt) > ACCEPT_TIMEOUT_MS
+      )
+        this.store.putItem({ ...item, state: "proposed", acceptedAt: undefined });
     const rows = this.store.coverage();
     if (!rows.some((row) => row.sourceKind === "calendar"))
       rows.push(this.unconfiguredCoverage("calendar"));
@@ -832,6 +841,7 @@ export class AssistantService {
     this.validate(action);
     const item = this.store.getItem(action.itemId)!;
     if (["completed", "dismissed", "failed"].includes(item.state)) return;
+    if (action.action === "start" && item.state === "accepted") return; // already handed over
     const schedule = this.store
       .schedules(this.assistantId)
       .find((s) => s.itemId === item.id && s.kind === "reminder");
@@ -853,6 +863,7 @@ export class AssistantService {
                 ? "accepted" // handed to the Assistant chat ('Do it'): in progress
                 : "dismissed",
         dueAt: action.until ?? item.dueAt,
+        acceptedAt: action.action === "start" ? this.now() : undefined,
       });
   }
   private apply(action: AssistantMutation) {

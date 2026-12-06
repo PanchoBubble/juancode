@@ -131,16 +131,20 @@ import Observation
     @ObservationIgnored var enableNotifications: (() -> Void)?
     /// Sends a prompt to the Assistant chat session (OracleModel.receiveAsk).
     @ObservationIgnored var handToAgent: ((String) -> Void)?
-    @ObservationIgnored private var handedOff: Set<String> = []
+    /// Cards whose 'Do it' request is in flight; the button is disabled meanwhile.
+    private(set) var starting: Set<String> = []
 
-    /// Today card 'Do it': hand the card to the Assistant chat and mark it in progress.
-    /// Once per card per launch, so a double click sends one prompt.
+    /// Today card 'Do it': mark the card accepted (stored by the sidecar, so it survives a
+    /// relaunch and hides the button), and only then hand it to the Assistant chat. A failed
+    /// mark sends nothing; a card nobody picks up returns to To do on the sidecar's timeout.
     func doIt(_ item: AssistantItem) async {
-        guard let handToAgent, handedOff.insert(item.id).inserted else { return }
-        handToAgent(Self.doItPrompt(item))
+        guard let handToAgent, ["proposed", "snoozed"].contains(item.state),
+              starting.insert(item.id).inserted else { return }
+        defer { starting.remove(item.id) }
         // Not `perform`: its busy guard would silently skip the mark during a reload.
         do { snapshot = try await service.perform(.start(itemId: item.id)); error = nil }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = error.localizedDescription; return }
+        handToAgent(Self.doItPrompt(item))
     }
 
     static func doItPrompt(_ item: AssistantItem) -> String {
