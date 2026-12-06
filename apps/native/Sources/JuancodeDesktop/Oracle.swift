@@ -273,7 +273,15 @@ func provisionOracleAgentConfig(_ dir: String) {
     guard var mcp = readJSONObject(mcpPath) else { return }
     var servers = mcp["mcpServers"] as? [String: Any] ?? [:]
     servers["juancode"] = ["type": "http", "url": "\(oracleSidecarURL)/mcp"]
-    servers["playwright"] = oraclePlaywrightServer(dir)
+    // Write the browser entry only when it is missing or still a shape we generated, so an
+    // owner edit (extra flags, another browser) survives a relaunch (juancode-ia9j.37).
+    if let current = servers["playwright"] as? [String: Any],
+        !oraclePlaywrightServers(dir).contains(where: { NSDictionary(dictionary: $0).isEqual(to: current) })
+    {
+        // owner-edited: leave it
+    } else {
+        servers["playwright"] = oraclePlaywrightServer(dir)
+    }
     mcp["mcpServers"] = servers
     writeJSONObject(mcp, to: mcpPath)
 
@@ -300,13 +308,25 @@ func provisionOracleAgentConfig(_ dir: String) {
 /// Chrome, headed, with its own persistent profile beside the control dir (default
 /// `~/.juancode/assistant-browser`), so logins survive restarts and the owner's Chrome profile
 /// is never touched. Pinned so a relaunch never picks up an unreviewed release.
+/// `--idle-timeout` closes the headed Chrome after 5 idle minutes; the next tool call relaunches it.
 func oraclePlaywrightServer(_ controlDir: String) -> [String: Any] {
     let profile = ((controlDir as NSString).deletingLastPathComponent as NSString)
         .appendingPathComponent("assistant-browser")
     return [
         "command": "npx",
-        "args": ["-y", "@playwright/mcp@0.0.86", "--browser", "chrome", "--user-data-dir", profile],
+        "args": [
+            "-y", "@playwright/mcp@0.0.86", "--browser", "chrome", "--user-data-dir", profile,
+            "--idle-timeout", "300000",
+        ],
     ]
+}
+
+/// Every entry an earlier build generated plus today's: only these are ours to overwrite.
+func oraclePlaywrightServers(_ controlDir: String) -> [[String: Any]] {
+    let now = oraclePlaywrightServer(controlDir)
+    var old = now
+    old["args"] = Array((now["args"] as? [String] ?? []).dropLast(2))  // before .37: no idle flag
+    return [now, old]
 }
 
 /// Merge our MCP approval and hooks into the control dir's `.claude/settings.json`,
