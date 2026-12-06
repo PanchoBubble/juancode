@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readTrustRules, TrustGate } from "./assistant-gate.ts";
+import { classify, readTrustRules, RulesFileBroken, TrustGate } from "./assistant-gate.ts";
 
 const decision = (out: unknown) =>
   (out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
@@ -85,6 +85,46 @@ describe("trust gate", () => {
     expect(decision(await write(".claude/skills/other/SKILL.md"))).toBe("pass");
     expect(gate.activity()[1]).toMatchObject({ decision: "deny", why: `locked skill ${skill}` });
     gate.close();
+  });
+});
+
+describe("trust gate polish", () => {
+  it("reports bad rules, refuses an always-rule onto a broken file, prunes, skips read verbs", async () => {
+    const rules = join(mkdtempSync(join(tmpdir(), "assistant-rules-")), "assistant-rules.json");
+    writeFileSync(rules, JSON.stringify({ allow: ["Bash", { id: "x" }], connectors: { s: "rw" } }));
+    const read = readTrustRules(rules);
+    expect(read.allow).toHaveLength(1);
+    expect(read.problems).toHaveLength(2);
+
+    const gate = new TrustGate(
+      ":memory:",
+      () => readTrustRules(rules),
+      5_000,
+      () => rules,
+    );
+    writeFileSync(rules, "{ broken");
+    expect(readTrustRules(rules).problems[0]).toMatch(/not valid JSON/);
+    const call = gate.preToolUse({
+      tool_name: "mcp__claude_ai_Slack__slack_send_message",
+      tool_input: { channel_id: "C1", text: "hi" },
+    });
+    for (let i = 0; i < 100 && gate.approvals("pending").length === 0; i++)
+      await new Promise((r) => setTimeout(r, 5));
+    const [ask] = gate.approvals("pending");
+    expect(() => gate.resolve(ask!.id, "always")).toThrow(RulesFileBroken);
+    expect(readFileSync(rules, "utf8")).toBe("{ broken");
+    expect(gate.approvals("pending")).toHaveLength(1); // still answerable once
+    gate.resolve(ask!.id, "approve");
+    expect(decision(await call)).toBe("allow");
+
+    gate.prune(Date.now() + 91 * 86_400_000);
+    expect(gate.activity()).toHaveLength(0);
+    expect(gate.approvals()).toHaveLength(0);
+    gate.close();
+
+    for (const t of ["mcp__x__get_post", "mcp__x__list_shared_drives", "mcp__s__slack_read_thread"])
+      expect([t, classify(t, {}).decision]).toEqual([t, "allow"]);
+    expect(classify("mcp__x__create_post", {}).decision).toBe("ask");
   });
 });
 

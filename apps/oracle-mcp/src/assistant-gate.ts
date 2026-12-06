@@ -40,29 +40,76 @@ export interface TrustRules {
   /** MCP server name (the `<server>` in `mcp__<server>__tool`) → its send level.
    *  `read` denies send-type calls; `read+send` lets them through without asking. */
   connectors: Record<string, "read" | "read+send">;
+  /** What the loader dropped and why, so a typo is visible instead of silently ignored. */
+  problems?: string[];
 }
 
 export const rulesFile = () => join(oracleDir(), "assistant-rules.json");
 
-/** Re-read on every call. Missing or broken file = defaults only. */
-export function readTrustRules(file = rulesFile()): TrustRules {
-  const rules: TrustRules = { deny: [], ask: [], allow: [], connectors: {} };
+/** The rules file as JSON, or why it can't be used. A missing file is fine (`{}`). */
+function readRulesDoc(file: string): { doc: Record<string, unknown> } | { problem: string } {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { doc: {} };
+    return { problem: `cannot read ${file}: ${(e as Error).message}` };
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
+    raw = JSON.parse(text);
+  } catch (e) {
+    return { problem: `${file} is not valid JSON: ${(e as Error).message}` };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return { problem: `${file} is not a JSON object` };
+  return { doc: raw as Record<string, unknown> };
+}
+
+/** Re-read on every call. Missing file = defaults only; anything unusable is dropped and
+ *  explained in `problems` (a broken file means defaults only, with the reason). */
+export function readTrustRules(file = rulesFile()): TrustRules & { problems: string[] } {
+  const rules: TrustRules & { problems: string[] } = {
+    deny: [],
+    ask: [],
+    allow: [],
+    connectors: {},
+    problems: [],
+  };
+  const read = readRulesDoc(file);
+  if ("problem" in read) {
+    rules.problems.push(`${read.problem} — using defaults only`);
     return rules;
   }
-  if (!raw || typeof raw !== "object") return rules;
-  const r = raw as Record<string, unknown>;
-  for (const k of ["deny", "ask", "allow"] as const)
-    if (Array.isArray(r[k]))
-      rules[k] = (r[k] as unknown[])
-        .map((x) => (typeof x === "string" ? { tool: x } : x))
-        .filter((x): x is TrustRule => !!x && typeof (x as TrustRule).tool === "string");
-  if (r.connectors && typeof r.connectors === "object")
+  const r = read.doc;
+  for (const k of ["deny", "ask", "allow"] as const) {
+    if (r[k] === undefined) continue;
+    if (!Array.isArray(r[k])) {
+      rules.problems.push(`"${k}" must be an array — ignored`);
+      continue;
+    }
+    (r[k] as unknown[]).forEach((x, i) => {
+      const rule = (typeof x === "string" ? { tool: x } : x) as TrustRule | null;
+      const where = `${k}[${i}]${rule && typeof rule.id === "string" ? ` (${rule.id})` : ""}`;
+      if (!rule || typeof rule !== "object" || typeof rule.tool !== "string")
+        return rules.problems.push(`${where} needs a string \`tool\` — ignored`);
+      if (rule.match !== undefined) {
+        try {
+          new RegExp(String(rule.match));
+        } catch (e) {
+          // Kept: a broken regex matches nothing (see ruleMatches), but say so.
+          rules.problems.push(`${where} has a bad \`match\` regex: ${(e as Error).message}`);
+        }
+      }
+      rules[k].push(rule);
+    });
+  }
+  if (r.connectors !== undefined && (!r.connectors || typeof r.connectors !== "object"))
+    rules.problems.push(`"connectors" must be an object — ignored`);
+  else if (r.connectors)
     for (const [name, level] of Object.entries(r.connectors))
       if (level === "read" || level === "read+send") rules.connectors[name] = level;
+      else rules.problems.push(`connectors["${name}"] must be "read" or "read+send" — ignored`);
   return rules;
 }
 
@@ -99,6 +146,10 @@ function ruleMatches(rule: TrustRule, tool: string, input: unknown): boolean {
 }
 
 // The whole default policy. Anything not listed is read-only or local work and passes.
+// A read verb first (optionally after one app prefix: `slack_read_…`) is never a send, so
+// `get_post`, `list_shared_drives` or `get_share_link` don't ask.
+const READ_TOOL =
+  /^([a-z0-9]+_)?(get|list|search|read|fetch|find|query|describe|view|show|count|download)(_|$)/i;
 const SEND_TOOL = /(^|_)(send|reply|forward|post|schedule_message|share|trash|delete)(_|$)/i;
 const DRAFT_TOOL = /draft/i;
 const BROWSER_SUBMIT = /browser.*(submit|fill_form|press_key|type)/i;
@@ -131,7 +182,12 @@ export function classify(tool: string, input: unknown): { decision: GateDecision
       const submits =
         args.submit === true || !/press_key|type/i.test(name) || /^enter$/i.test(String(args.key));
       if (submits) return { decision: "ask", why: "default: browser submit" };
-    } else if (SEND_TOOL.test(name) && !DRAFT_TOOL.test(name) && !/^schedule_/.test(name))
+    } else if (
+      SEND_TOOL.test(name) &&
+      !DRAFT_TOOL.test(name) &&
+      !READ_TOOL.test(name) &&
+      !/^schedule_/.test(name)
+    )
       return { decision: "ask", why: "default: outbound or hard to undo" };
   }
   return { decision: "allow", why: "default: read-only or local" };
@@ -297,10 +353,12 @@ export type GateEvent =
 export const gateEvents = new EventEmitter<{ event: [GateEvent] }>();
 
 export const APPROVAL_WAIT_MS = 570_000; // under the hook's curl -m 590
+const RETENTION_MS = 90 * 86_400_000;
 const NOT_APPROVED = "owner has not approved; do not retry, tell the owner";
 
 export class TrustGate {
   private db: DatabaseSync;
+  private prunedAt = 0;
   private waiters = new Map<string, Set<(state: Approval["state"]) => void>>();
 
   constructor(
@@ -332,6 +390,20 @@ export class TrustGate {
         "UPDATE trust_approvals SET state='expired', resolved_at=? WHERE state IN ('pending','approved')",
       )
       .run(new Date().toISOString());
+    this.prune();
+  }
+
+  /** Drop activity and finished approvals older than 90 days; at most once a day. */
+  prune(now = Date.now()) {
+    if (now - this.prunedAt < 86_400_000) return;
+    this.prunedAt = now;
+    const cutoff = new Date(now - RETENTION_MS).toISOString();
+    this.db.prepare("DELETE FROM trust_activity WHERE at < ?").run(cutoff);
+    this.db
+      .prepare(
+        "DELETE FROM trust_approvals WHERE created_at < ? AND state NOT IN ('pending','approved')",
+      )
+      .run(cutoff);
   }
 
   close() {
@@ -344,6 +416,7 @@ export class TrustGate {
         "INSERT INTO trust_activity (at, session_id, tool, summary, decision, why) VALUES (?,?,?,?,?,?)",
       )
       .run(e.at, e.sessionId, e.tool, e.summary, e.decision, e.why);
+    this.prune();
   }
 
   activity(limit = 50): ActivityEntry[] {
@@ -378,30 +451,30 @@ export class TrustGate {
     return changed;
   }
 
-  /** Owner's answer. `always` also appends an exact-args allow rule to the rules file. */
+  /** Owner's answer. `always` also appends an exact-args allow rule to the rules file; if
+   *  that file is broken it throws `RulesFileBroken` and leaves the approval pending. */
   resolve(id: string, decision: "approve" | "always" | "deny"): Approval["state"] | undefined {
     const row = this.db
       .prepare("SELECT tool, args FROM trust_approvals WHERE id=? AND state='pending'")
       .get(id) as { tool: string; args: string } | undefined;
     if (!row) return undefined;
     const to = decision === "deny" ? "denied" : "approved";
-    if (!this.setState(id, "pending", to)) return undefined;
+    // Write the rule first: a refusal must not have approved the call already.
     if (decision === "always") this.appendAllowRule(row.tool, JSON.parse(row.args), id);
+    if (!this.setState(id, "pending", to)) return undefined;
     for (const wake of this.waiters.get(id) ?? []) wake(to);
     return to;
   }
 
   private appendAllowRule(tool: string, args: unknown, approvalId: string) {
     const file = this.rulesPath();
-    let doc: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-        doc = parsed as Record<string, unknown>;
-    } catch {
-      // missing file: start one; a broken one is replaced only by its keys we can't read
-    }
-    const allow = Array.isArray(doc.allow) ? doc.allow : [];
+    // Never rewrite a file we can't fully read: that would drop the owner's other rules.
+    const read = readRulesDoc(file);
+    if ("problem" in read) throw new RulesFileBroken(read.problem);
+    const doc = read.doc;
+    if (doc.allow !== undefined && !Array.isArray(doc.allow))
+      throw new RulesFileBroken(`"allow" in ${file} is not an array`);
+    const allow = (doc.allow as unknown[] | undefined) ?? [];
     doc.allow = [...allow, { id: `always-${approvalId.slice(0, 8)}`, tool, args }];
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
@@ -502,6 +575,12 @@ export class TrustGate {
   }
 }
 
+export class RulesFileBroken extends Error {
+  constructor(problem: string) {
+    super(`Not adding an always-rule: ${problem}. Fix the file, or approve once.`);
+  }
+}
+
 let shared: TrustGate | undefined;
 /** The sidecar's gate, opened on first use so importing this module touches no disk. */
 export const trustGate = () => (shared ??= new TrustGate());
@@ -518,12 +597,23 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
       res.status(400).json({ error: "decision must be approve, always or deny" });
       return;
     }
-    const state = gate().resolve(req.params.id, decision);
+    let state: Approval["state"] | undefined;
+    try {
+      state = gate().resolve(req.params.id, decision);
+    } catch (e) {
+      if (!(e instanceof RulesFileBroken)) throw e;
+      res.status(409).json({ error: e.message });
+      return;
+    }
     if (!state) {
       res.status(409).json({ error: "No pending approval with that id (expired or answered)" });
       return;
     }
     res.json({ id: req.params.id, state });
+  });
+  // The owner rules as the gate reads them now, with anything it dropped in `problems`.
+  router.get("/rules", (_req, res) => {
+    res.json({ file: rulesFile(), ...readTrustRules() });
   });
   router.get("/activity", (req, res) => {
     const limit = Number(req.query.limit);
