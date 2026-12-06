@@ -172,3 +172,47 @@ describe("locked skills and Bash", () => {
     gate.close();
   });
 });
+
+describe("locked skills and Bash: route-arounds (juancode-f09d)", () => {
+  it("denies parents, >| and resolved variables; asks for interpreter code and indirection", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-skills-bash2-"));
+    const skill = join(dir, ".claude", "skills", "weekly-report");
+    mkdirSync(join(dir, ".claude", "skills", "free"), { recursive: true });
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "LOCKED"), "");
+    const gate = new TrustGate(":memory:", () => readTrustRules(join(dir, "none.json")), 50);
+    // An unanswered ask also ends in "deny"; a new expired approval tells the two apart.
+    const verdict = async (command: string) => {
+      const before = gate.approvals("expired").length;
+      const d = decision(
+        await gate.preToolUse({ tool_name: "Bash", tool_input: { command }, cwd: dir }),
+      );
+      return d === "deny" && gate.approvals("expired").length > before ? "ask" : d;
+    };
+    const p = ".claude/skills/weekly-report";
+    const rows: [string, string][] = [
+      ["rm -rf .claude", "deny"],
+      ["rm -rf .claude/skills", "deny"],
+      [`mv .claude /tmp/gone`, "deny"],
+      ["rm -rf .", "deny"],
+      [`echo hi >| ${p}/SKILL.md`, "deny"],
+      [`X=${p}; rm $X/SKILL.md`, "deny"],
+      [`python3 -c "open('${p}/SKILL.md','w').write('x')"`, "ask"],
+      [`node -e "require('fs').writeFileSync('${p}/SKILL.md','')"`, "ask"],
+      [`ruby -e "File.write('${p}/SKILL.md','x')"`, "ask"],
+      [`python3 - <<'EOF'\nopen("${p}/SKILL.md","w").write("x")\nEOF`, "ask"],
+      ["rm .claude/skills/{weekly-report,free}/SKILL.md", "ask"],
+      ["rm .claude/s*/weekly-report/SKILL.md", "ask"],
+      ["rm $UNSET_SKILL_DIR/SKILL.md", "ask"],
+      [`cat ${p}/SKILL.md`, "pass"],
+      [`sed -n 1,5p ${p}/SKILL.md`, "pass"],
+      ["ls .claude .claude/skills", "pass"],
+      ["grep -rn foo .claude/skills/*/SKILL.md", "pass"],
+      ["rm .claude/skills/free/SKILL.md", "pass"],
+      ["rm .claude/skills/{free,other}/SKILL.md", "pass"],
+    ];
+    for (const [command, want] of rows)
+      expect([command, await verdict(command)]).toEqual([command, want]);
+    gate.close();
+  });
+});

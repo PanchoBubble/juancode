@@ -244,41 +244,140 @@ function lockedPathIn(word: string, cwd: string): string | undefined {
   return hit ? join(root, hit) : undefined;
 }
 
+// Words the shell would rewrite before running: `$X`, `$(…)`, backticks, globs, braces.
+const UNKNOWN = "\0"; // an expansion we cannot know (unset var, command substitution)
+const SKILL_SUBSTR = /[^\s'"`;|&<>(),=]*\.claude\/skills(?:\/[^\s'"`;|&<>(),]*)?/g;
+const unquote = (w: string) => w.replace(/^["']|["']$/g, "");
+
+function expand(word: string, vars: Map<string, string>): string {
+  return word
+    .replace(/\$\([^)]*\)?|`[^`]*`?/g, UNKNOWN)
+    .replace(
+      /\$\{(\w+)[^}]*\}|\$(\w+|[@*#?$!-])/g,
+      (_, a?: string, b?: string) => vars.get(a ?? b!) ?? process.env[a ?? b!] ?? UNKNOWN,
+    )
+    .replace(/^~(?=\/|$)/, homedir());
+}
+
+/** Locked skill dirs under the control dir, $HOME, and any `.claude` the path names. */
+function lockedDirs(cwd: string, abs?: string): string[] {
+  const roots = new Set([join(cwd, ".claude", "skills"), join(homedir(), ".claude", "skills")]);
+  const up = /^(.*\/\.claude)(\/|$)/.exec(cwd);
+  if (up) roots.add(join(up[1]!, "skills"));
+  if (abs)
+    roots.add(basename(abs) === ".claude" ? join(abs, "skills") : join(abs, ".claude", "skills"));
+  return [...roots].flatMap((root) => {
+    try {
+      return readdirSync(root)
+        .filter((n) => existsSync(join(root, n, "LOCKED")))
+        .map((n) => join(root, n));
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** A literal path that is an ancestor of a locked skill (`rm -rf .claude`, `rm -rf .`). */
+function lockedBelow(path: string, cwd: string): string | undefined {
+  const abs = resolve(cwd, path);
+  return lockedDirs(cwd, abs).find((d) => d.startsWith(abs === "/" ? "/" : `${abs}/`));
+}
+
+function globComponent(c: string): RegExp | undefined {
+  const re = c
+    .replace(/[.+^$()|\\]/g, "\\$&")
+    .replace(/\?/g, ".")
+    .replace(/\*/g, ".*")
+    .replace(/\[!/g, "[^")
+    .replace(/\{([^{}]*,[^{}]*)\}/g, (_, b: string) => `(?:${b.split(",").join("|")})`)
+    .replaceAll(UNKNOWN, ".*");
+  try {
+    return new RegExp(`^${re}$`);
+  } catch {
+    return undefined; // unparseable: assume it could match
+  }
+}
+
+/** The locked skill a word with globs/braces/unknown expansions could resolve to (or above,
+ *  when `ancestor`). Component-wise, so it errs toward a match. */
+function patternHit(x: string, cwd: string, ancestor: boolean): string | undefined {
+  const p = (/^[/\0]/.test(x) ? x : `${cwd}/${x}`).replace(/\{[^{}]*\/[^{}]*\}/g, UNKNOWN);
+  const comps = p.split("/").filter((c) => c !== "" && c !== ".");
+  for (const dir of lockedDirs(cwd)) {
+    const want = dir.split("/").filter(Boolean);
+    let i = 0;
+    for (; i < comps.length && i < want.length; i++) {
+      if (comps[i]!.startsWith(UNKNOWN) || comps[i] === "..") return dir;
+      if (globComponent(comps[i]!)?.test(want[i]!) === false) break;
+    }
+    if (i === want.length || (ancestor && i === comps.length)) return dir;
+  }
+  return undefined;
+}
+
 /** What a Bash command does to a locked learned skill: undefined when it names none or only
- *  reads it, "deny" for rm/mv/cp onto/sed -i/tee/redirects into it, "ask" when unsure. */
+ *  reads it, "deny" for rm/mv/cp onto/sed -i/tee/redirects into it (or rm/mv of a parent),
+ *  "ask" when unsure: an interpreter whose code names it, or a glob/brace/variable that could
+ *  resolve into it. Parsing is lexical (no shell), so it errs to "ask", never to allow. */
 export function lockedSkillBash(
   command: string,
   cwd: string = process.cwd(),
 ): { decision: "deny" | "ask"; dir: string; why: string } | undefined {
   let mentioned: string | undefined;
   let unsure = false;
-  for (const seg of command.split(/&&|\|\||[;|\n]/)) {
-    // Redirect targets: `> f`, `>> f`, `2> f`, `&> f` (not `2>&1`).
-    for (const r of seg.matchAll(/(?:\d|&)?>>?(?!&)\s*("[^"]*"|'[^']*'|[^\s;|&<>]+)/g)) {
-      const target = r[1]!.replace(/^["']|["']$/g, "");
-      const dir = lockedPathIn(target, cwd);
-      if (dir) return { decision: "deny", dir, why: "redirect into it" };
+  const vars = new Map<string, string>();
+  for (const m of command.matchAll(
+    /(?:^|[\s;&|(])(?:export\s+|local\s+|declare\s+)?([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]*)/g,
+  ))
+    vars.set(m[1]!, expand(unquote(m[2]!), vars));
+  // sure: names a locked skill literally; otherwise it only could (glob, brace, $X).
+  const hitOf = (word: string, ancestor: boolean) => {
+    const x = expand(word, vars);
+    if (!x.includes(UNKNOWN)) {
+      const dir =
+        lockedPathIn(x, cwd) ??
+        [...x.matchAll(SKILL_SUBSTR)].map((m) => lockedPathIn(m[0], cwd)).find(Boolean) ??
+        (ancestor && !x.startsWith("-") ? lockedBelow(x, cwd) : undefined);
+      if (dir) return { dir, sure: true };
+    }
+    if (!/[\0*?[{]/.test(x)) return undefined;
+    const dir = patternHit(x, cwd, ancestor);
+    return dir ? { dir, sure: false } : undefined;
+  };
+  for (const seg of command.split(/&&|\|\||(?<!>)\||[;\n]/)) {
+    // Redirect targets: `> f`, `>> f`, `>| f`, `2> f`, `&> f` (not `2>&1`).
+    for (const r of seg.matchAll(/(?:\d|&)?>[>|]?(?!&)\s*("[^"]*"|'[^']*'|[^\s;|&<>]+)/g)) {
+      const target = unquote(r[1]!);
+      const hit = hitOf(target, false);
+      if (hit?.sure) return { decision: "deny", dir: hit.dir, why: "redirect into it" };
+      if (hit) mentioned ??= hit.dir;
       if (target !== "/dev/null") unsure = true;
     }
-    const words = (seg.replace(/(?:\d|&)?>>?&?\s*\S+/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) ?? [])
-      .flatMap((w) => w.replace(/^["']|["']$/g, "").split(/\s+/)) // `bash -c "rm …"` still names it
+    const words = (seg.replace(/(?:\d|&)?>[>|]?&?\s*\S+/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) ?? [])
+      .flatMap((w) => unquote(w).split(/\s+/)) // `bash -c "rm …"` still names it
       .filter(Boolean);
     while (words.length && (WRAPPERS.has(words[0]!) || /^\w+=/.test(words[0]!))) words.shift();
     if (!words.length) continue;
     const cmd = basename(words[0]!);
     const args = words.slice(1);
-    const hits = args.map((w) => lockedPathIn(w, cwd));
-    const dir = hits.find(Boolean);
-    if (dir) mentioned ??= dir;
+    // The first word itself (a heredoc line of python, a script inside the skill) only asks.
+    const self = hitOf(words[0]!, false);
+    if (self) mentioned ??= self.dir;
+    const ancestor = BASH_WRITES.has(cmd) && cmd !== "mkdir" && cmd !== "touch";
+    const hits = args.map((w) => hitOf(w, ancestor));
+    const dir = hits.find((h) => h?.sure)?.dir;
+    mentioned ??= hits.find(Boolean)?.dir;
     if (!dir) {
-      if (!BASH_READS.has(cmd)) unsure = true;
+      if (!BASH_READS.has(cmd) || self) unsure = true;
       continue;
     }
     if (BASH_WRITES.has(cmd)) return { decision: "deny", dir, why: cmd };
     const operands = args.filter((w) => !w.startsWith("-"));
     if (BASH_COPIES.has(cmd)) {
       const dest = args.includes("-t") ? args[args.indexOf("-t") + 1] : operands.at(-1);
-      if (dest && lockedPathIn(dest, cwd)) return { decision: "deny", dir, why: `${cmd} onto it` };
+      const onto = dest ? hitOf(dest, false) : undefined;
+      if (onto?.sure) return { decision: "deny", dir, why: `${cmd} onto it` };
+      if (onto) unsure = true;
       continue; // copying out of a locked skill is a read
     }
     if (IN_PLACE.has(cmd) && args.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w)))
