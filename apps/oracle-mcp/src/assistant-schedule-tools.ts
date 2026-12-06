@@ -87,7 +87,7 @@ const fields = {
   detector: detectorSchema
     .optional()
     .describe(
-      "Cheap change detector run before the model at each due time: url (GET, compare the body or what `regex` matches), command (shell, compare stdout, 30s timeout) or source (gmail|slack|calendar sync cursor). The first due time records a baseline; after that, no change = no run and no notification, a change = a run that gets the diff. Fails 3 times in a row = the owner is told and the check pauses.",
+      "Cheap change detector run before the model at each due time: url (GET, compare the body or what `regex` matches), command (shell, compare stdout, 30s timeout) or source (gmail|slack|calendar sync cursor). The baseline is captured when the check is saved (or at the first due time if that fetch failed); an HTML page is compared as visible text; after that, no change = no run and no notification, a change = a run that gets the diff. Fails 3 times in a row = the owner is told and the check pauses.",
     ),
 };
 
@@ -121,8 +121,9 @@ export function registerScheduleTools(server: McpServer, service: AssistantServi
     if (!s || s.kind !== "check") throw new Error(`No check schedule ${id}`);
     return s;
   };
-  const save = (s: AssistantSchedule) => {
+  const save = async (s: AssistantSchedule) => {
     scheduler.configure(s);
+    if (s.detector) await scheduler.captureBaseline(s);
     const entry = scheduler.inspect().find((x) => x.schedule.id === s.id)!;
     return ok(JSON.stringify(view(service, entry), null, 2));
   };
@@ -183,15 +184,24 @@ export function registerScheduleTools(server: McpServer, service: AssistantServi
       title: "Update a scheduled check",
       description:
         "Change a check's prompt, title, timing, model, quiet hours or detector, or pause/resume it with `enabled`. Only the fields given change.",
-      inputSchema: { id: z.string().min(1), enabled: z.boolean().optional(), ...fields },
+      inputSchema: {
+        id: z.string().min(1),
+        enabled: z.boolean().optional(),
+        clearDetector: z
+          .boolean()
+          .optional()
+          .describe("Remove the detector: the check runs at every due time"),
+        ...fields,
+      },
     },
-    tool(async ({ id, cron, at, ...patch }) => {
+    tool(async ({ id, cron, at, clearDetector, ...patch }) => {
       if (cron && at) throw new Error("Give at most one of cron or at");
       const old = find(id);
       const next: AssistantSchedule = {
         ...old,
         ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
       };
+      if (clearDetector) delete next.detector;
       if (cron) {
         next.expression = cron;
         delete next.dueAt;

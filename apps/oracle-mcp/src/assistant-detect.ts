@@ -67,8 +67,44 @@ export async function observe(detector: Detector, store: AssistantStore): Promis
       .map((c) => `${c.id} ${c.cursor}`)
       .join("\n");
   const body = await fetchText(detector.url);
-  if (!detector.regex) return body;
+  // The regex runs on the raw body (it may target attributes); without one an HTML page is diffed as visible text.
+  if (!detector.regex) return /<(!doctype|html|body)\b/i.test(body) ? visibleText(body) : body;
   return [...body.matchAll(new RegExp(detector.regex, "g"))].map((m) => m[1] ?? m[0]).join("\n");
+}
+
+const ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+/** HTML to its visible text, one line per block element. shortcut: regex tag stripping, no real parser; fine for change detection. */
+export function visibleText(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|noscript|template|svg|head)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(
+      /<\/?(p|div|br|li|ul|ol|tr|table|section|article|header|footer|nav|main|h[1-6]|pre|blockquote|hr)\b[^>]*>/gi,
+      "\n",
+    )
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+      const code =
+        e[0] === "#"
+          ? Number.parseInt(
+              e.slice(e[1]?.toLowerCase() === "x" ? 2 : 1),
+              e[1]?.toLowerCase() === "x" ? 16 : 10,
+            )
+          : NaN;
+      return Number.isNaN(code) ? (ENTITIES[e.toLowerCase()] ?? m) : String.fromCodePoint(code);
+    })
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");

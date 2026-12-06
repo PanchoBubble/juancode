@@ -524,7 +524,8 @@ describe("check detectors", () => {
     const store = new AssistantStore(join(dir, "assistant.sqlite"));
     stores.push(store);
     store.ensureAssistant("owner");
-    let page = "<p>price: 10</p>\n<p>stock: yes</p>";
+    let page =
+      "<html><head><script>var t=1</script></head><body><p>price:  10</p><p>stock: yes</p></body></html>";
     const fetch = vi.fn(async () => new Response(page));
     vi.stubGlobal("fetch", fetch);
     try {
@@ -538,8 +539,8 @@ describe("check detectors", () => {
         running: async () => false,
       };
       const scheduler = new AssistantScheduler(store, "owner", vi.fn(), () => time, checks);
-      scheduler.configure({
-        version: 1,
+      const page_check: AssistantSchedule = {
+        version: 1 as const,
         id: "check:page",
         assistantId: "owner",
         kind: "check",
@@ -548,25 +549,27 @@ describe("check detectors", () => {
         enabled: true,
         title: "Price watch",
         prompt: "Tell me if the price dropped",
-        detector: { type: "url", url: "https://example.test/item" },
-      });
+        detector: { type: "url" as const, url: "https://example.test/item" },
+      };
+      scheduler.configure(page_check);
+      await scheduler.captureBaseline(page_check); // baseline at create: the first due time already diffs
       for (let day = 1; day <= 3; day++) {
         time = new Date(`2026-12-0${day}T09:01:00Z`);
         await scheduler.tick();
       }
-      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(fetch).toHaveBeenCalledTimes(4);
       expect(runs).toHaveLength(0);
       expect(store.schedulerOccurrences("check:page").map((o) => o.detector)).toEqual([
-        "baseline",
+        "unchanged",
         "unchanged",
         "unchanged",
       ]);
 
-      page = "<p>price: 8</p>\n<p>stock: yes</p>";
+      page = "<html><body><p>price: 8</p><p>stock: yes</p></body></html>";
       time = new Date("2026-12-04T09:01:00Z");
       await scheduler.tick();
       expect(runs).toHaveLength(1);
-      expect(runs[0]!.change).toBe("- <p>price: 10</p>\n+ <p>price: 8</p>");
+      expect(runs[0]!.change).toBe("- price: 10\n+ price: 8");
 
       time = new Date("2026-12-05T09:01:00Z"); // the new page is the new baseline
       await scheduler.tick();

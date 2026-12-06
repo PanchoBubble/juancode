@@ -471,6 +471,27 @@ export class AssistantScheduler {
     return started;
   }
 
+  /** Record the baseline now (schedule_create/update) so the first due time can already diff. Best effort. */
+  async captureBaseline(schedule: AssistantSchedule): Promise<void> {
+    const parsed = detectorSchema.safeParse(schedule.detector);
+    if (!parsed.success) return;
+    const config = JSON.stringify(parsed.data);
+    const key = detectorStateKey(schedule.id);
+    const old = this.store.serviceState(key, detectorStateSchema);
+    if (old?.config === config && old.hash) return;
+    try {
+      const text = await observe(parsed.data, this.store);
+      this.store.putServiceState(key, {
+        config,
+        hash: digest(text),
+        snapshot: snapshotOf(text),
+        failures: 0,
+      });
+    } catch {
+      // the first due time records the failure or the baseline
+    }
+  }
+
   /** Run the detector: quiet when nothing changed, the new state + diff when it did. */
   private async detect(
     schedule: AssistantSchedule,
