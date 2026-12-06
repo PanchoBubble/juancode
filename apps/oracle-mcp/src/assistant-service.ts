@@ -7,7 +7,7 @@ import { AssistantPlan } from "./assistant-plan.ts";
 import { AssistantNotifications, notificationActionSchema } from "./assistant-notifications.ts";
 import { AssistantScheduler, type CheckRunner } from "./assistant-scheduler.ts";
 import { generateAssistant } from "./assistant-runner.ts";
-import { triageRecords, TRIAGE_BATCH } from "./assistant-triage.ts";
+import { matterLine, triageRecords, TRIAGE_BATCH } from "./assistant-triage.ts";
 import { createAuthorizedCallSource } from "./assistant-call-source.ts";
 import type { ReadOnlySourceAdapter } from "./assistant-sources.ts";
 import { SourcePageSchema } from "./assistant-sources.ts";
@@ -111,6 +111,8 @@ const TRIAGE_FYI = "triageFyi";
 const keysSchema = z.array(z.string());
 // shortcut: a backlog past this many untriaged records drops the oldest; fine for 15-minute polls.
 const TRIAGE_BACKLOG = 200;
+// A failed batch stays pending and is retried after 1, 2, 4... minutes (capped at 30); after this many tries it is dropped so one poison batch cannot block the queue.
+const TRIAGE_MAX_TRIES = 5;
 /** Owner nudge sink (notify_owner): one card and at most one ping per matterKey. */
 export type OwnerNotify = (input: {
   matterKey: string;
@@ -139,6 +141,8 @@ export class AssistantService {
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private ticking = false;
+  // In memory on purpose: a restart simply retries once.
+  private triageFailure = { tries: 0, retryAt: 0 };
   private briefing?: Promise<unknown>;
   private sourceFactory: ((store: AssistantStore) => AssistantAdapter[]) | undefined;
   private disconnected = new Set<string>();
@@ -425,6 +429,7 @@ export class AssistantService {
   async triageNew(): Promise<void> {
     const pending = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
     if (!pending.length || !this.enabled("chat", "owner")) return;
+    if (Date.parse(this.now()) < this.triageFailure.retryAt) return;
     const records = pending
       .slice(0, TRIAGE_BATCH)
       .map((key) => {
@@ -434,6 +439,7 @@ export class AssistantService {
       })
       .filter((r): r is SourceRecord => !!r && !this.store.isSuppressed(r));
     let unsent = new Set<string>();
+    let failed = false;
     try {
       const result = await triageRecords(records, this.generate);
       // Records cut by the request budget stay pending for the next pass.
@@ -446,18 +452,27 @@ export class AssistantService {
           await this.notify?.({
             matterKey: `${record.sourceKind}:${record.accountId}:${record.threadId}`,
             title: `${record.sourceKind === "gmail" ? "Mail" : record.sourceKind === "slack" ? "Slack" : "Calendar"} needs you`,
-            body: v.why,
+            body: `${matterLine(record)}\n${v.why}`,
             link: record.uri,
           });
       }
       this.store.putServiceState(TRIAGE_FYI, fyi.slice(-20));
     } catch (error) {
-      // shortcut: a failed batch is dropped, not retried, so a bad model answer cannot loop every minute.
+      const tries = this.triageFailure.tries + 1;
+      failed = tries < TRIAGE_MAX_TRIES;
+      this.triageFailure = failed
+        ? {
+            tries,
+            retryAt: Date.parse(this.now()) + Math.min(60_000 * 2 ** (tries - 1), 1_800_000),
+          }
+        : { tries: 0, retryAt: 0 };
       console.error(
-        "assistant triage failed; batch skipped:",
+        failed ? "assistant triage failed; will retry:" : "assistant triage failed; batch dropped:",
         error instanceof Error ? error.message : error,
       );
     }
+    if (failed) return;
+    this.triageFailure = { tries: 0, retryAt: 0 };
     const now = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
     const done = new Set(pending.slice(0, TRIAGE_BATCH).filter((k) => !unsent.has(k)));
     this.store.putServiceState(

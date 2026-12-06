@@ -925,6 +925,8 @@ it("triages only new source records in one model call and nudges the needs-owner
   const base = generator(store);
   const triage = vi.fn();
   const notify = vi.fn(async () => "ok");
+  let clock = Date.parse(time);
+  let failFirst = true;
   const records = ["t1", "t2", "t3"].map((threadId, i) => ({
     ...source,
     externalId: `m${i}`,
@@ -935,11 +937,16 @@ it("triages only new source records in one model call and nudges the needs-owner
   }));
   const s = setup(store, {
     notify,
+    now: () => new Date(clock).toISOString(),
     generate: async (request, schema, options) => {
       const r = request as { task: string; evidence: SourceRecord[] };
       if (r.task.startsWith("Extract")) return schema.parse({ version: 1, claims: [] });
       if (!r.task.startsWith("Triage")) return base(request, schema, options);
       triage(r.evidence.length);
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("model down");
+      }
       return schema.parse({
         version: 1,
         threads: [
@@ -967,19 +974,26 @@ it("triages only new source records in one model call and nudges the needs-owner
     disclosure: "analysis-v1",
   });
   await s.mutate(refresh("r1"));
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  await s.triageNew();
+  // A failed batch stays pending and backs off: no per-minute model loop.
   await s.triageNew();
   expect(triage.mock.calls).toEqual([[3]]);
+  expect(notify).not.toHaveBeenCalled();
+  clock += 61_000;
+  await s.triageNew();
+  expect(triage.mock.calls).toEqual([[3], [3]]);
   expect(notify).toHaveBeenCalledTimes(1);
   expect(notify).toHaveBeenCalledWith(
     expect.objectContaining({
       matterKey: "slack:synthetic:t1",
-      body: "Asks you to approve the budget",
+      body: expect.stringContaining("someone: message 0\nAsks you to approve the budget"),
     }),
   );
   expect(store.serviceState("triageFyi", z.array(z.string()))).toEqual(["slack: Build is green"]);
   // The same records come back on the next poll: nothing new, no model call.
   await s.mutate(refresh("r2"));
   await s.triageNew();
-  expect(triage).toHaveBeenCalledTimes(1);
+  expect(triage).toHaveBeenCalledTimes(2);
   expect(notify).toHaveBeenCalledTimes(1);
 });

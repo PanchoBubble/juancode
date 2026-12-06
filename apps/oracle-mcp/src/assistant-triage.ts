@@ -43,3 +43,9 @@ export async function triageRecords(
   const known = new Set(evidence.map((r) => r.threadId));
   return { sent: evidence.length, verdicts: result.threads.filter((t) => known.has(t.threadId)) };
 }
+
+/** "who: first line" for a nudge; records carry no subject field, so the first line of text (mail snippet, Slack message) stands in. */
+export function matterLine(record: SourceRecord): string {
+  const first = record.text.trim().split("\n", 1)[0]!.slice(0, 80);
+  return first ? `${record.authorId}: ${first}` : record.authorId;
+}
