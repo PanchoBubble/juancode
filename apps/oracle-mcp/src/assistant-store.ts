@@ -165,6 +165,9 @@ export class AssistantStore {
     this.db.close();
   }
 
+  /** Called after each outermost commit (the MEMORY.md export listens here). */
+  onCommit?: () => void;
+
   /** Synchronous callbacks only: no network/model work while holding the write lock. */
   transaction<T>(fn: () => T): T {
     const level = this.depth++;
@@ -175,6 +178,7 @@ export class AssistantStore {
         if (result && typeof (result as { then?: unknown }).then === "function")
           throw new Error("Assistant transactions must be synchronous");
         this.db.exec(level === 0 ? "COMMIT" : `RELEASE assistant_${level}`);
+        if (level === 0) this.onCommit?.();
         return result;
       } catch (error) {
         this.db.exec(

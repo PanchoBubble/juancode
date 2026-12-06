@@ -1,5 +1,7 @@
 import type { Router } from "express";
 import { trustGate } from "./assistant-gate.ts";
+import { recallForPrompt } from "./assistant-recall.ts";
+import type { AssistantService } from "./assistant-service.ts";
 
 /** The JSON Claude Code pipes to a hook command (only the fields handlers read are typed). */
 export type AssistantHookInput = Record<string, unknown> & {
@@ -14,14 +16,17 @@ export type AssistantHookInput = Record<string, unknown> & {
 export type AssistantHookHandler = (input: AssistantHookInput, signal: AbortSignal) => unknown;
 
 /** One line per event; later tickets (trust gate, memory recall) add theirs here. */
-export const assistantHookHandlers: Partial<Record<string, AssistantHookHandler>> = {
+export const assistantHookHandlers = (
+  service?: AssistantService,
+): Partial<Record<string, AssistantHookHandler>> => ({
   PreToolUse: (input, signal) => trustGate().preToolUse(input, signal),
-};
+  UserPromptSubmit: (input) => (service ? recallForPrompt(service, input.prompt) : {}),
+});
 
 /** POST /hook/:event, mounted inside the owner-local assistant router. */
 export function registerAssistantHookRoutes(
   router: Router,
-  handlers: Partial<Record<string, AssistantHookHandler>> = assistantHookHandlers,
+  handlers: Partial<Record<string, AssistantHookHandler>> = assistantHookHandlers(),
 ) {
   router.post("/hook/:event", async (req, res) => {
     const handler = Object.hasOwn(handlers, req.params.event)
