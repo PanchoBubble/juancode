@@ -160,6 +160,8 @@ struct AssistantSnapshot: Codable {
     var notifications: [AssistantNotificationReceipt]?
     var quietHours: AssistantQuietHours?
     var approvals: [AssistantApproval]?
+    /// Triage fyi lines (and the dropped-backlog line) since the last brief.
+    var fyi: [String]?
 }
 
 enum AssistantAction: Equatable {

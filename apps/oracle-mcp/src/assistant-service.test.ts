@@ -993,6 +993,7 @@ it("triages only new source records in one model call and nudges the needs-owner
     }),
   );
   expect(store.serviceState("triageFyi", z.array(z.string()))).toEqual(["slack: Build is green"]);
+  expect(s.snapshot().fyi).toEqual(["slack: Build is green"]);
   // The same records come back on the next poll: nothing new, no model call.
   await s.mutate(refresh("r2"));
   await s.triageNew();

@@ -105,6 +105,15 @@ struct AssistantViews: View {
         }
         .frame(maxWidth: 640, alignment: .leading)
         board
+        if let fyi = assistant.snapshot?.fyi, !fyi.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("FYI").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(Array(fyi.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: 640, alignment: .leading)
+        }
         if assistant.snapshot != nil {
             group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
                   isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }

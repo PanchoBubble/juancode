@@ -235,15 +235,7 @@ export class AssistantService {
       },
       generate,
       now: this.now,
-      fyi: () => {
-        const dropped = this.store.serviceState(TRIAGE_DROPPED, z.number()) ?? 0;
-        return [
-          ...(this.store.serviceState(TRIAGE_FYI, keysSchema) ?? []),
-          ...(dropped
-            ? [`triage: ${dropped} older mail/Slack/calendar items were not triaged (backlog full)`]
-            : []),
-        ];
-      },
+      fyi: () => this.triageFyi(),
     });
     this.scheduler = new AssistantScheduler(
       store,
@@ -352,6 +344,16 @@ export class AssistantService {
         : "No approved source/account/transport configured",
     };
   }
+  /** Triage fyi lines plus the dropped-backlog line: read by the brief seed and by Today. */
+  private triageFyi() {
+    const dropped = this.store.serviceState(TRIAGE_DROPPED, z.number()) ?? 0;
+    return [
+      ...(this.store.serviceState(TRIAGE_FYI, keysSchema) ?? []),
+      ...(dropped
+        ? [`triage: ${dropped} older mail/Slack/calendar items were not triaged (backlog full)`]
+        : []),
+    ];
+  }
   snapshot() {
     for (const item of this.store.items(this.assistantId))
       if (
@@ -383,6 +385,7 @@ export class AssistantService {
       coverage,
       disclosure: ASSISTANT_DISCLOSURE,
       mode: "connected",
+      fyi: this.triageFyi(),
       items: this.store.items(this.assistantId),
       memories: this.store.memories(this.assistantId),
       // Only cited minimal evidence is exposed; list/status never returns the source corpus.
