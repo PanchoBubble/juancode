@@ -56,6 +56,8 @@ export class AssistantPlan {
       includesRecord?: (source: SourceRecord) => boolean;
       generate?: typeof generateAssistant;
       now?: () => string;
+      /** Triage "fyi" lines (untrusted, model-written) folded into the next brief. */
+      fyi?: () => string[];
     },
   ) {}
 
@@ -187,6 +189,9 @@ export class AssistantPlan {
       omittedMemories: snapshot.memories.length,
       omittedEvidence: snapshot.sources.length,
       cappedEvidence: 0,
+      ...(this.options.fyi?.().length
+        ? { fyiSinceLastBrief: this.options.fyi().slice(0, 20) }
+        : {}),
     };
     const task = () => INSTRUCTIONS + JSON.stringify(seed);
     const LIMIT = ASSISTANT_RUN_LIMITS.taskBytes;

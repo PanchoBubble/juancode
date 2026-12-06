@@ -7,6 +7,7 @@ import { AssistantPlan } from "./assistant-plan.ts";
 import { AssistantNotifications, notificationActionSchema } from "./assistant-notifications.ts";
 import { AssistantScheduler, type CheckRunner } from "./assistant-scheduler.ts";
 import { generateAssistant } from "./assistant-runner.ts";
+import { triageRecords, TRIAGE_BATCH } from "./assistant-triage.ts";
 import { createAuthorizedCallSource } from "./assistant-call-source.ts";
 import type { ReadOnlySourceAdapter } from "./assistant-sources.ts";
 import { SourcePageSchema } from "./assistant-sources.ts";
@@ -15,7 +16,9 @@ import {
   scheduleSchema,
   timezoneSchema,
   sourceKey,
+  sourceRefSchema,
   type Coverage,
+  type SourceRecord,
 } from "./assistant-types.ts";
 
 const id = z.string().trim().min(1).max(128);
@@ -103,6 +106,18 @@ const receiptSchema = z.object({
 });
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const accountKey = (kind: string, account: string) => `source:${JSON.stringify([kind, account])}`;
+const TRIAGE_PENDING = "triagePending";
+const TRIAGE_FYI = "triageFyi";
+const keysSchema = z.array(z.string());
+// shortcut: a backlog past this many untriaged records drops the oldest; fine for 15-minute polls.
+const TRIAGE_BACKLOG = 200;
+/** Owner nudge sink (notify_owner): one card and at most one ping per matterKey. */
+export type OwnerNotify = (input: {
+  matterKey: string;
+  title: string;
+  body: string;
+  link?: string;
+}) => Promise<unknown>;
 
 /** One owner-local composition. Adapters/identity maps are trusted host configuration, never model output. */
 export class AssistantService {
@@ -129,6 +144,8 @@ export class AssistantService {
   private disconnected = new Set<string>();
   private closed = false;
   private now: () => string;
+  private generate: typeof generateAssistant;
+  private notify: OwnerNotify | undefined;
   constructor(
     readonly store: AssistantStore,
     options: {
@@ -139,6 +156,8 @@ export class AssistantService {
       now?: () => string;
       /** Starts background check runs; without it a due check fails and retries. */
       checks?: CheckRunner;
+      /** Where triage sends needs-owner threads; without it triage only records fyi lines. */
+      notify?: OwnerNotify;
     } = {},
   ) {
     this.threadScopes = {
@@ -166,6 +185,8 @@ export class AssistantService {
         },
       );
     };
+    this.generate = generate;
+    this.notify = options.notify;
     this.memory = new AssistantMemory(store, {
       assistantId: this.assistantId,
       ...options,
@@ -194,6 +215,7 @@ export class AssistantService {
       },
       generate,
       now: this.now,
+      fyi: () => this.store.serviceState(TRIAGE_FYI, keysSchema) ?? [],
     });
     this.scheduler = new AssistantScheduler(
       store,
@@ -206,7 +228,10 @@ export class AssistantService {
         const work = (async () => {
           await this.poll(request.signal, true);
           await this.extractMemory();
-          return this.plan.generate(request);
+          const result = await this.plan.generate(request);
+          // Folded into this brief; a failed brief keeps them for the next one.
+          this.store.putServiceState(TRIAGE_FYI, []);
+          return result;
         })().finally(() => request.signal.removeEventListener("abort", cancel));
         this.briefing = work;
         return work;
@@ -362,6 +387,7 @@ export class AssistantService {
         this.operation = new AbortController();
         await this.poll(this.lifetime.signal);
         if (this.enabled("chat", "owner")) await this.extractMemory();
+        await this.triageNew();
         await this.scheduler.tick();
         await this.briefing?.catch(() => undefined);
       })
@@ -392,6 +418,52 @@ export class AssistantService {
     } catch (error) {
       console.error("assistant memory extraction failed; planning without it:", error);
     }
+  }
+
+  /** Small-model triage of records first seen since the last pass: needs-owner nudges once
+   *  per thread (notify_owner dedupes by matterKey), fyi waits for the next brief. */
+  async triageNew(): Promise<void> {
+    const pending = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
+    if (!pending.length || !this.enabled("chat", "owner")) return;
+    const records = pending
+      .slice(0, TRIAGE_BATCH)
+      .map((key) => {
+        const [sourceKind, accountId, externalId, revision] = JSON.parse(key) as unknown[];
+        const ref = sourceRefSchema.safeParse({ sourceKind, accountId, externalId, revision });
+        return ref.success ? this.store.getSource(ref.data) : undefined;
+      })
+      .filter((r): r is SourceRecord => !!r && !this.store.isSuppressed(r));
+    let unsent = new Set<string>();
+    try {
+      const result = await triageRecords(records, this.generate);
+      // Records cut by the request budget stay pending for the next pass.
+      unsent = new Set(records.slice(result.sent).map(sourceKey));
+      const fyi = this.store.serviceState(TRIAGE_FYI, keysSchema) ?? [];
+      for (const v of result.verdicts) {
+        const record = records.find((r) => r.threadId === v.threadId)!;
+        if (v.verdict === "fyi") fyi.push(`${record.sourceKind}: ${v.why}`.slice(0, 300));
+        if (v.verdict === "needs-owner")
+          await this.notify?.({
+            matterKey: `${record.sourceKind}:${record.accountId}:${record.threadId}`,
+            title: `${record.sourceKind === "gmail" ? "Mail" : record.sourceKind === "slack" ? "Slack" : "Calendar"} needs you`,
+            body: v.why,
+            link: record.uri,
+          });
+      }
+      this.store.putServiceState(TRIAGE_FYI, fyi.slice(-20));
+    } catch (error) {
+      // shortcut: a failed batch is dropped, not retried, so a bad model answer cannot loop every minute.
+      console.error(
+        "assistant triage failed; batch skipped:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+    const now = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
+    const done = new Set(pending.slice(0, TRIAGE_BATCH).filter((k) => !unsent.has(k)));
+    this.store.putServiceState(
+      TRIAGE_PENDING,
+      now.filter((k) => !done.has(k)),
+    );
   }
 
   private async poll(signal: AbortSignal, force = false) {
@@ -459,11 +531,28 @@ export class AssistantService {
               });
               page.coverage.reason = `${page.coverage.reason ?? "Provider cooldown"}; next eligible poll ${new Date(nextPollAt).toISOString()}${page.retryAt === undefined ? " (conservative 24-hour fallback; exact deadline unavailable)" : ""}`;
             }
+            // Only text the owner did not write, first seen at this revision, is triaged.
+            const fresh = page.records
+              .filter(
+                (r) =>
+                  ["gmail", "slack", "calendar"].includes(r.sourceKind) &&
+                  !r.deleted &&
+                  !r.ownerAuthored &&
+                  !this.store.getSource(r),
+              )
+              .map(sourceKey);
             this.store.ingest({
               sources: page.records,
               coverage: page.coverage,
               cursor: page.nextCursor ?? "",
             });
+            if (fresh.length)
+              this.store.putServiceState(
+                TRIAGE_PENDING,
+                [...(this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? []), ...fresh].slice(
+                  -TRIAGE_BACKLOG,
+                ),
+              );
           });
           if (
             !page.nextCursor ||

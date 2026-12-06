@@ -919,3 +919,67 @@ it.each(["gmail", "slack"] as const)(
     expect(transport).toHaveBeenCalledTimes(2);
   },
 );
+
+it("triages only new source records in one model call and nudges the needs-owner thread once", async () => {
+  const store = storeAt();
+  const base = generator(store);
+  const triage = vi.fn();
+  const notify = vi.fn(async () => "ok");
+  const records = ["t1", "t2", "t3"].map((threadId, i) => ({
+    ...source,
+    externalId: `m${i}`,
+    threadId,
+    authorId: "someone",
+    ownerAuthored: false,
+    text: `message ${i}`,
+  }));
+  const s = setup(store, {
+    notify,
+    generate: async (request, schema, options) => {
+      const r = request as { task: string; evidence: SourceRecord[] };
+      if (r.task.startsWith("Extract")) return schema.parse({ version: 1, claims: [] });
+      if (!r.task.startsWith("Triage")) return base(request, schema, options);
+      triage(r.evidence.length);
+      return schema.parse({
+        version: 1,
+        threads: [
+          { threadId: "t1", verdict: "needs-owner", why: "Asks you to approve the budget" },
+          { threadId: "t2", verdict: "fyi", why: "Build is green" },
+          { threadId: "t3", verdict: "ignore", why: "Newsletter" },
+        ],
+      });
+    },
+    sources: () => [
+      {
+        ...createFixtureSourceAdapter({ version: 1, coverage, records }),
+        includesRecord: () => true,
+      },
+    ],
+  });
+  await enable(s);
+  await s.mutate({
+    version: 1,
+    key: "slack-consent",
+    type: "source",
+    sourceKind: "slack",
+    accountId: "synthetic",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+  await s.mutate(refresh("r1"));
+  await s.triageNew();
+  expect(triage.mock.calls).toEqual([[3]]);
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      matterKey: "slack:synthetic:t1",
+      body: "Asks you to approve the budget",
+    }),
+  );
+  expect(store.serviceState("triageFyi", z.array(z.string()))).toEqual(["slack: Build is green"]);
+  // The same records come back on the next poll: nothing new, no model call.
+  await s.mutate(refresh("r2"));
+  await s.triageNew();
+  expect(triage).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledTimes(1);
+});

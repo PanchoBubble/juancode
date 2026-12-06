@@ -778,6 +778,7 @@ const assistantService = new AssistantService(assistantStore, {
     ...dispatchCheckRunner,
     notify: (n): Promise<string> => notifierFor(assistantService).notify(n),
   },
+  notify: (n): Promise<string> => notifierFor(assistantService).notify(n),
 });
 watchMemoryExport(assistantService);
 setNudgeHandler(async (itemId, action) => {
