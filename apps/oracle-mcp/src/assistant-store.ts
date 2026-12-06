@@ -506,7 +506,12 @@ export class AssistantStore {
       .get(this.memoryKey(memory));
   }
   /** Explicit owner restoration; old evidence text and completed jobs stay erased. */
-  restoreMemory(input: Memory, observedAt: string): Memory {
+  restoreMemory(
+    input: Memory,
+    observedAt: string,
+    ownerOverride = true,
+    source?: SourceRecord,
+  ): Memory {
     const memory = memorySchema.parse(input);
     return this.transaction(() => {
       this.db.prepare("DELETE FROM forgotten_keys WHERE id=?").run(this.memoryKey(memory));
@@ -520,7 +525,14 @@ export class AssistantStore {
       if (!old || old.state !== "forgotten" || old.assistantId !== memory.assistantId)
         throw new Error("Memory is not forgotten or belongs to another assistant");
       this.db.prepare("DELETE FROM memories WHERE id=?").run(memory.id);
-      this.putMemory({ ...memory, state: "active", ownerOverride: false });
+      if (source) this.putSource(source); // evidence row, now that its suppression is lifted
+      this.putMemory({
+        ...memory,
+        ownerOverride: false,
+        state: ownerOverride ? "active" : memory.state,
+      });
+      // The agent's own restore stays updatable; only an explicit owner restore freezes the slot.
+      if (!ownerOverride) return this.getMemory(memory.id)!;
       return this.correctMemory(memory.id, memory.value, observedAt);
     });
   }

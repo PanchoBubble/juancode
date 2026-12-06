@@ -59,12 +59,16 @@ export function memorySave(
     status,
     ...(quote ? { quote } : {}),
   };
-  if (service.store.memorySuppressed(memory))
-    throw new Error("The owner asked to forget this; not saved");
+  // Forgotten stays forgotten unless the owner states it again (quote) — then restore the slot.
+  const restored = service.store.memorySuppressed(memory);
+  if (restored && !input.quote)
+    throw new Error(
+      "The owner asked to forget this; save it again only with their new words as quote",
+    );
   // Evidence needs a source row; empty text gives passive extraction nothing to re-derive.
-  service.store.putSource({
+  const source = {
     ...memory.sourceRefs[0]!,
-    version: 1,
+    version: 1 as const,
     threadId: "agent-memory",
     authorId: "agent",
     occurredAt: now,
@@ -72,8 +76,12 @@ export function memorySave(
     uri: `juancode://assistant/memory/${id}`,
     text: "",
     ownerAuthored: !!quote,
-  });
-  service.store.putMemory(memory);
+  };
+  if (restored) service.store.restoreMemory(memory, now, false, source);
+  else {
+    service.store.putSource(source);
+    service.store.putMemory(memory);
+  }
   return view(memory);
 }
 

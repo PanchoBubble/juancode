@@ -226,6 +226,7 @@ export class AssistantMemory {
       ownerOverride: false,
       provenance: candidateProvenance(source, claim),
     };
+    candidate.status = candidate.state === "active" ? "observed" : "tentative";
     candidate.id = `memory-${digest([candidate.assistantId, candidate.kind, tuple(candidate), candidate.value, claim.status])}`;
     if (this.store.memorySuppressed(candidate)) {
       this.store.suppressSource(source);

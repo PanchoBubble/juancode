@@ -27,3 +27,20 @@ test("agent memory: save upserts, a new lookup finds it, forget sticks", async (
   expect(() => memorySave(service, fact)).toThrow(/forget/);
   expect(memoryList(service)).toEqual([]);
 });
+
+test("agent memory: a forgotten memory comes back only when the owner states it again, and stays editable", () => {
+  const store = new AssistantStore(":memory:");
+  const service = new AssistantService(store, {});
+  cleanup = async () => {
+    await service.stop();
+    store.close();
+  };
+  const fact = { area: "people" as const, subject: "Ana", value: "my sister" };
+  const { id } = memorySave(service, { ...fact, quote: "Ana is my sister" });
+  memoryForget(service, id);
+  expect(() => memorySave(service, fact)).toThrow(/quote/);
+  const back = memorySave(service, { ...fact, quote: "actually remember Ana is my sister" });
+  expect(back).toMatchObject({ id, status: "stated", value: "my sister" });
+  expect(memorySave(service, { ...fact, value: "my older sister" }).value).toBe("my older sister");
+  expect(memoryFind(service, { query: "ana" })).toHaveLength(1);
+});
