@@ -677,6 +677,7 @@ export class AssistantStore {
                 scope: "forgotten",
                 provenance: [],
                 ownerOverride: true,
+                quote: undefined,
               }),
               memory.id,
             );

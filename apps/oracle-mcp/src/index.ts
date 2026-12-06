@@ -112,6 +112,7 @@ import {
 } from "./native-events.ts";
 import { registerAttentionTools } from "./attention-tools.ts";
 import { registerTodayTools } from "./today-tools.ts";
+import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { askHuman } from "./chain-ask.ts";
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
 import { isRole, ROLES } from "./roles.ts";
@@ -720,6 +721,7 @@ function buildServer(): McpServer {
   registerChainTools(server);
   registerAttentionTools(server);
   registerTodayTools(server, assistantService);
+  registerMemoryTools(server, assistantService);
 
   return server;
 }

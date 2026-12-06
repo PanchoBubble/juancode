@@ -56,6 +56,15 @@ export const coverageSchema = z
     reason: z.string().nullable(),
   })
   .strict();
+export const memoryAreaSchema = z.enum([
+  "about",
+  "preferences",
+  "people",
+  "routines",
+  "lessons",
+  "projects",
+]);
+export const memoryStatusSchema = z.enum(["tentative", "observed", "stated", "archived"]);
 export const memorySchema = z
   .object({
     version,
@@ -71,6 +80,10 @@ export const memorySchema = z
     observedAt: instant,
     state: z.enum(["active", "uncertain", "superseded", "forgotten"]),
     ownerOverride: z.boolean(),
+    // Agent-memory fields; absent on passive rows, read as observed (uncertain -> tentative).
+    area: memoryAreaSchema.optional(),
+    status: memoryStatusSchema.optional(),
+    quote: z.string().optional(),
     provenance: z
       .array(
         z
