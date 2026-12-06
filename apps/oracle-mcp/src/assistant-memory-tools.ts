@@ -85,18 +85,31 @@ export function memorySave(
   return view(memory);
 }
 
-/** Token match over live memories, best first. */
+/** Lowercase words with simple plural stemming, so "flights" and "flight" meet and "art" never meets "party". */
+export const stemWords = (text: string) =>
+  (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((w) =>
+    w.length <= 3
+      ? w
+      : w
+          .replace(/ies$/, "y")
+          .replace(/([sxz]|[cs]h)es$/, "$1")
+          .replace(/([^s])s$/, "$1"),
+  );
+
+/** Whole-word match over live memories, best first; subject/area hits outweigh value/quote hits. */
 export function memoryFind(
   service: AssistantService,
-  input: { query: string; area?: Area; limit?: number },
+  input: { query: string; area?: Area; limit?: number; minScore?: number },
 ) {
-  const tokens = input.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const tokens = [...new Set(stemWords(input.query))];
   return live(service, input.area)
     .map((m) => {
-      const text = [m.area, m.subject, m.value, m.quote].join(" ").toLowerCase();
-      return { m, score: tokens.filter((t) => text.includes(t)).length };
+      const head = new Set(stemWords(`${m.area ?? ""} ${m.subject}`));
+      const body = new Set(stemWords(`${m.value} ${m.quote}`));
+      const score = tokens.reduce((n, t) => n + (head.has(t) ? 3 : body.has(t) ? 1 : 0), 0);
+      return { m, score };
     })
-    .filter((r) => r.score > 0)
+    .filter((r) => r.score > 0 && r.score >= (input.minScore ?? 1))
     .sort((a, b) => b.score - a.score)
     .slice(0, input.limit ?? 10)
     .map((r) => view(r.m));

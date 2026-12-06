@@ -42,3 +42,41 @@ test("recall: a related prompt gets the memory, an unrelated one nothing; MEMORY
   exportMemoryMd(service, file);
   expect(readFileSync(file, "utf8")).not.toContain("morning");
 });
+
+test("recall: whole words only (art is not party), plurals match, subject hits outrank value hits", async () => {
+  const store = new AssistantStore(":memory:");
+  const service = new AssistantService(store, {});
+  cleanup = async () => {
+    await service.stop();
+    store.close();
+  };
+  memorySave(service, {
+    area: "about",
+    subject: "birthday",
+    value: "likes a big party",
+    quote: "big party",
+  });
+  memorySave(service, {
+    area: "preferences",
+    subject: "flights",
+    value: "window seat",
+    quote: "window seat",
+  });
+  memorySave(service, {
+    area: "about",
+    subject: "seat",
+    value: "booked a flight once",
+    quote: "booked a flight once",
+  });
+
+  expect(recallForPrompt(service, "show me some art")).toEqual({});
+  const ctx = (
+    recallForPrompt(service, "which flight?") as {
+      hookSpecificOutput: { additionalContext: string };
+    }
+  ).hookSpecificOutput.additionalContext;
+  expect(ctx.indexOf("window seat")).toBeGreaterThan(0);
+  expect(ctx.indexOf("window seat")).toBeLessThan(ctx.indexOf("booked a flight"));
+  // a long prompt with only a value-level hit is not relevant enough
+  expect(recallForPrompt(service, "plan the party menu decorations schedule guests")).toEqual({});
+});
