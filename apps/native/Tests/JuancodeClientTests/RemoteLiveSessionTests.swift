@@ -213,6 +213,26 @@ final class RemoteLiveSessionTests: XCTestCase {
         XCTAssertEqual(transport.resizes.count, 2)
     }
 
+    /// The CLI asks `ESC[c` after every resize; our renderer's answer must not take the grid
+    /// back from the phone that just resized it. Real keys still do.
+    func testTerminalRepliesDoNotClaimAnotherClientsGrid() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        _ = session.resizeLocal(cols: 100, rows: 30)
+        session.apply(gridOwner: "phone", cols: 60, rows: 43)
+        for reply in ["\u{1b}[?62;22c", "\u{1b}[>1;10;0c", "\u{1b}[?1u", "\u{1b}[?2004;2$y", "\u{1b}[0n",
+                      "\u{1b}]11;rgb:0000/0000/0000\u{1b}\\", "\u{1b}P>|ghostty\u{1b}\\", "\u{1b}[I",
+                      "\u{1b}[?62;22c\u{1b}[?1u"] {
+            session.write(reply)
+        }
+        XCTAssertEqual(transport.inputs, [])
+        XCTAssertEqual(transport.resizes.count, 1)
+
+        for key in ["\u{1b}[A", "\u{1b}[97;5u", "c"] { session.write(key) }
+        XCTAssertEqual(transport.inputs, ["\u{1b}[A", "\u{1b}[97;5u", "c"])
+        XCTAssertEqual(transport.resizes.map(\.take), [false, true, true, true])
+    }
+
     // MARK: - Degraded members
 
     /// `submit` is the shape of the core's paste engine without its substance: a

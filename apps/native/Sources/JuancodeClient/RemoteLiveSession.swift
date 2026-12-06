@@ -121,9 +121,13 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         // keystroke lands in a TUI laid out for this pane (juancode-3aq8.26).
         let (foreign, grid) = lock.withLock { (deniedGrid, requested) }
         if foreign {
-            // Renderers also write cursor reports during a redraw. macOS F3 can use the same
-            // sequence as a report from row 1, columns 2–8, so keep forwarding that key range.
-            if text.wholeMatch(of: /\x1b\[(?:\?[0-9]+;[0-9]+(?:;[0-9]+)?|(?:[2-9]|[0-9]{2,});[0-9]+|1;(?:[019]|[0-9]{2,}))R/) != nil { return }
+            // Our renderer answers the CLI's queries on its own (cursor and device reports, DA,
+            // DECRPM, kitty flags, OSC/DCS replies, focus). The grid owner answers those, and a
+            // reply is not the user typing here: forwarding it would steal the grid back the
+            // instant the phone takes it, since the CLI asks `ESC[c` after every resize.
+            // macOS F3 can use the cursor-report sequence for row 1, columns 2–8, so that
+            // key range still counts as input.
+            if text.wholeMatch(of: /(?:\x1b\[(?:\?[0-9]+;[0-9]+(?:;[0-9]+)?|(?:[2-9]|[0-9]{2,});[0-9]+|1;(?:[019]|[0-9]{2,}))R|\x1b\[[?>=][0-9;]*c|\x1b\[\?[0-9]+u|\x1b\[\??[0-9;]+\$y|\x1b\[[0-9]n|\x1b\[[0-9;]+t|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+/) != nil { return }
             if let grid { _ = transport.sendResize(sessionId: id, cols: grid.cols, rows: grid.rows, take: true) }
         }
         transport.sendInput(sessionId: id, text: text)
