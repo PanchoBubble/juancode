@@ -321,6 +321,10 @@ private struct TerminalPane: UIViewRepresentable {
             if !attached {
                 attached = true
                 core.attach(sessionId, cols: newCols, rows: newRows)
+                // Opening an exited session resumes it at the phone's grid, as the Assistant does.
+                if core.sessions.first(where: { $0.id == sessionId })?.status == .exited {
+                    core.respawn("reactivate", sessionId)
+                }
             } else {
                 core.resize(sessionId, cols: newCols, rows: newRows)
             }

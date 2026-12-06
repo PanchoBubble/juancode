@@ -211,7 +211,7 @@ struct RootView: View {
         Group {
             switch p {
             case .new:
-                NewSessionCard(core: core, cwd: current?.cwd ?? ProjectGroup.group(core.sessions).first?.path,
+                NewSessionCard(core: core, cwd: current?.projectPath ?? ProjectGroup.group(core.sessions).first?.path,
                                open: open, openOracle: { core.openAssistant(open) })
             case .active:
                 ActiveList(core: core, open: open)
