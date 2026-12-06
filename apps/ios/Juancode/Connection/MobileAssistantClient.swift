@@ -110,6 +110,10 @@ final class MobileAssistantClient: AssistantService {
         let receipt: Receipt?
         let key: String?
         let requestState: String?
+        struct Approval: Decodable { let id: String; let tool: String; let summary: String }
+        let approvals: [Approval]?
+        let id: String?
+        let state: String?
     }
 
     func load() async throws -> AssistantSnapshot {
@@ -117,10 +121,14 @@ final class MobileAssistantClient: AssistantService {
             let today = try await request("today")
             let inbox = try await request("inbox")
             guard let items = inbox.items else { throw AssistantError.stale }
+            // A Mac without the trust gate has no approvals route; that is not an error.
+            let approvals = (try? await request("approvals"))?.approvals ?? []
             return AssistantSnapshot(macId: grant.macId, macName: macName, updatedAt: .now,
                 staleAt: Date().addingTimeInterval(60), plan: nil, todayItemIds: today.brief?.itemIds ?? [],
                 sourceHealth: today.coverage?.map { "\($0.sourceKind): \($0.status)" } ?? [],
-                items: try items.map { try $0.projection() })
+                items: try items.map { try $0.projection() },
+                approvals: approvals.filter { AssistantReceiptLink.identifier($0.id) }
+                    .map { AssistantApproval(id: $0.id, tool: String($0.tool.prefix(80)), summary: String($0.summary.prefix(140))) })
         } catch AccessError.revoked { return revokedSnapshot() }
     }
 
@@ -134,6 +142,16 @@ final class MobileAssistantClient: AssistantService {
             guard result.key == action.idempotencyKey.uuidString, result.requestState == "done",
                   result.item?.id == action.itemId else { throw AssistantError.unavailable }
             // If the refresh fails, the model keeps the exact request; replay is idempotent.
+            return try await load()
+        } catch AccessError.revoked { return revokedSnapshot() }
+    }
+
+    func answer(_ approval: AssistantApproval, approve: Bool) async throws -> AssistantSnapshot {
+        guard AssistantReceiptLink.identifier(approval.id) else { throw AssistantError.stale }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["version": 1, "decision": approve ? "approve" : "deny"])
+            let result = try await request("approvals/\(approval.id)", body: body)
+            guard result.id == approval.id, result.state == (approve ? "approved" : "denied") else { throw AssistantError.unavailable }
             return try await load()
         } catch AccessError.revoked { return revokedSnapshot() }
     }

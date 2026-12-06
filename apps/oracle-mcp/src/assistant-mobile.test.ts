@@ -12,6 +12,7 @@ import {
   registerMobileAssistantRoutes,
 } from "./assistant-mobile.ts";
 import { remoteAuth } from "./remote-auth.ts";
+import { TrustGate } from "./assistant-gate.ts";
 
 const ownerToken = "synthetic-owner-token";
 const ownerHeaders = {
@@ -23,7 +24,7 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
-async function host(path = ":memory:") {
+async function host(path = ":memory:", gate?: TrustGate) {
   const store = new AssistantStore(path);
   const generate = vi.fn(async () => {
     throw new Error("Synthetic only: model forbidden");
@@ -31,7 +32,7 @@ async function host(path = ":memory:") {
   const service = new AssistantService(store, { generate });
   const app = express();
   app.use(mobileAssistantCredentialBoundary);
-  registerMobileAssistantRoutes(app, service, ownerToken);
+  registerMobileAssistantRoutes(app, service, ownerToken, gate && (() => gate));
   app.use(remoteAuth(ownerToken));
   registerAssistantRoutes(app, service, ownerToken);
   const dispatch = vi.fn((_req, res: express.Response) => {
@@ -446,5 +447,36 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
         })
       ).status,
     ).toBe(403);
+  });
+
+  it("lists pending gate approvals minimized and resolves one exactly once", async () => {
+    const gate = new TrustGate(":memory:", () => ({
+      deny: [],
+      ask: [],
+      allow: [],
+      connectors: {},
+    }));
+    const h = await host(":memory:", gate);
+    cleanup.push(async () => gate.close());
+    const g = await h.grant();
+    expect((await h.request(`${g.base}/approvals`, {})).status).toBe(401);
+    const decision = gate.preToolUse({
+      tool_name: "Bash",
+      tool_input: { command: "git push origin main", description: "PRIVATE reason" },
+    });
+    const list = (await (await h.request(`${g.base}/approvals`, g.headers)).json()) as {
+      approvals: Record<string, string>[];
+    };
+    expect(list.approvals).toHaveLength(1);
+    const card = list.approvals[0]!;
+    expect(Object.keys(card).sort()).toEqual(["createdAt", "id", "summary", "tool"]);
+    expect(card.tool).toBe("Bash");
+    expect(JSON.stringify(card)).not.toContain("PRIVATE");
+    const answer = (decision: string) =>
+      h.request(`${g.base}/approvals/${card.id}`, g.headers, { version: 1, decision });
+    expect((await answer("always")).status).toBe(400);
+    expect((await answer("approve")).status).toBe(200);
+    expect(await decision).toMatchObject({ hookSpecificOutput: { permissionDecision: "allow" } });
+    expect((await answer("deny")).status).toBe(409);
   });
 });

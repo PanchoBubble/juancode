@@ -18,6 +18,13 @@ struct AssistantItem: Identifiable, Equatable {
     enum State: String { case pending, snoozed, done, dismissed }
 }
 
+/// A trust-gate approval, minimized for the phone: tool and a short summary, never the args.
+struct AssistantApproval: Identifiable, Equatable {
+    let id: String
+    let tool: String
+    let summary: String
+}
+
 struct AssistantSnapshot {
     let macId: String
     let macName: String
@@ -27,6 +34,7 @@ struct AssistantSnapshot {
     let todayItemIds: [String]
     let sourceHealth: [String]
     var items: [AssistantItem]
+    var approvals: [AssistantApproval] = []
     var availability: Availability = .available
     var synthetic = false
 
@@ -72,6 +80,11 @@ struct AssistantActionRequest: Equatable {
 protocol AssistantService {
     func load() async throws -> AssistantSnapshot
     func apply(_ request: AssistantActionRequest) async throws -> AssistantSnapshot
+    func answer(_ approval: AssistantApproval, approve: Bool) async throws -> AssistantSnapshot
+}
+
+extension AssistantService {
+    func answer(_ approval: AssistantApproval, approve: Bool) async throws -> AssistantSnapshot { throw AssistantError.unavailable }
 }
 
 enum AssistantError: LocalizedError {
@@ -162,6 +175,23 @@ final class AssistantModel {
         }
     }
 
+    /// Approve/Deny is single-use on the Mac; a lost reply is not retried, a refresh shows the outcome.
+    func answer(_ approval: AssistantApproval, approve: Bool) async {
+        guard !busy, let snapshot, snapshot.canAct(at: .now) else { return }
+        let generation = self.generation
+        busy = true
+        defer { busy = false }
+        do {
+            let next = try await service.answer(approval, approve: approve)
+            guard generation == self.generation, next.macId == snapshot.macId else { return }
+            self.snapshot = Self.sanitized(next)
+            error = nil
+        } catch {
+            guard generation == self.generation else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
     private static func sanitized(_ snapshot: AssistantSnapshot) -> AssistantSnapshot {
         guard snapshot.availability == .revoked || snapshot.availability == .unpaired else { return snapshot }
         return AssistantSnapshot(macId: snapshot.macId, macName: snapshot.macName,
@@ -209,10 +239,18 @@ final class FixtureAssistantService: AssistantService {
                 AssistantItem(id: "later", revision: "2", title: "Read the example handoff",
                               whyNow: "Saved for later.", dueAt: nil, sharedEvidence: [], proposal: nil,
                               state: .snoozed, snoozedUntil: date.addingTimeInterval(3600))
+            ], approvals: empty ? [] : [
+                AssistantApproval(id: "fixture-approval", tool: "Bash", summary: "Bash command: git push origin main")
             ], availability: availability, synthetic: true)
     }
 
     func load() async throws -> AssistantSnapshot { snapshot }
+
+    func answer(_ approval: AssistantApproval, approve: Bool) async throws -> AssistantSnapshot {
+        guard snapshot.canAct(at: now()), snapshot.approvals.contains(approval) else { throw AssistantError.stale }
+        snapshot.approvals.removeAll { $0 == approval }
+        return snapshot
+    }
 
     func apply(_ request: AssistantActionRequest) async throws -> AssistantSnapshot {
         if let previous = applied[request.idempotencyKey] {

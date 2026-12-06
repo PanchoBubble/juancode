@@ -26,7 +26,7 @@ async function host() {
   const registrations = [
     "app.use(mobileAssistantCredentialBoundary)",
     "registerGithubWebhook(app)",
-    "registerMobileAssistantRoutes(app, assistantService, pairingToken)",
+    "registerMobileAssistantRoutes(app, assistantService, pairingToken",
     "app.use(remoteAuth(pairingToken))",
     "registerAssistantRoutes(app, assistantService, pairingToken",
     "app.use(express.json())",

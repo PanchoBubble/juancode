@@ -49,6 +49,7 @@ struct AssistantView: View {
                                 Text("Manage sources on your Mac.").foregroundStyle(.secondary)
                             }
                         }
+                        if !snapshot.approvals.isEmpty { approvals(snapshot) }
                         if tab == .today { today(snapshot) } else { inbox(snapshot) }
                     } else if !snapshot.synthetic {
                         Section {
@@ -113,6 +114,27 @@ struct AssistantView: View {
         .onChange(of: itemId) { _, id in
             path = NavigationPath()
             if let id { model = connectedModel; path.append(id) }
+        }
+    }
+
+    @ViewBuilder private func approvals(_ snapshot: AssistantSnapshot) -> some View {
+        Section {
+            ForEach(snapshot.approvals) { approval in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(approval.tool).font(.headline)
+                    Text(approval.summary).font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(4)
+                    HStack {
+                        Button("Approve") { Task { await model.answer(approval, approve: true) } }
+                            .buttonStyle(.borderedProminent)
+                        Button("Deny", role: .destructive) { Task { await model.answer(approval, approve: false) } }
+                            .buttonStyle(.bordered)
+                    }
+                    .frame(minHeight: 44)
+                    .disabled(model.busy || !snapshot.canAct(at: .now))
+                }.padding(.vertical, 4)
+            }
+        } header: { Text("Needs approval") } footer: {
+            Text("Approves this exact call once. Always-allow rules are set on your Mac.")
         }
     }
 

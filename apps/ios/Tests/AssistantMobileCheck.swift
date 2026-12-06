@@ -99,6 +99,8 @@ private final class MemoryAccess: AssistantAccessStorage {
             } else if url.path.hasSuffix("/inbox") {
                 if failInbox { throw URLError(.networkConnectionLost) }
                 result["items"] = [item()]; result["receipts"] = []
+            } else if url.path.hasSuffix("/approvals") {
+                result["approvals"] = [["id": "approval", "tool": "Bash", "summary": "Bash command: git push"]]
             }
             else {
                 assert(url.path.hasSuffix("/receipts/receipt"))

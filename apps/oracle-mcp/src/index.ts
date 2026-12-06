@@ -784,7 +784,7 @@ watchMemoryExport(assistantService);
 setNudgeHandler(async (itemId, action) => {
   await assistantService.mutate({ version: 1, key: randomUUID(), type: "item", itemId, action });
 });
-registerMobileAssistantRoutes(app, assistantService, pairingToken);
+registerMobileAssistantRoutes(app, assistantService, pairingToken, trustGate);
 app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken, undefined, trustGate);
 app.use(express.json());

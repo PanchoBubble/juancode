@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import express, { type Express, type Request, type RequestHandler } from "express";
 import { z, ZodError } from "zod";
 import { assistantOwnerRequest } from "./assistant-routes.ts";
+import type { TrustGate } from "./assistant-gate.ts";
 import type { AssistantService } from "./assistant-service.ts";
 import type { AssistantItem } from "./assistant-types.ts";
 import { requestCredentials } from "./remote-auth.ts";
@@ -46,6 +47,8 @@ export function registerMobileAssistantRoutes(
   app: Express,
   service: AssistantService,
   ownerToken: string,
+  /** When given, the phone lists the gate's pending approvals and answers them once. */
+  gate?: () => TrustGate,
 ) {
   const store = service.store;
   const stateKey = "mobile-assistant:devices:v1";
@@ -229,6 +232,32 @@ export function registerMobileAssistantRoutes(
     });
     res.json(result);
   });
+  if (gate) {
+    // Minimized: tool and a short summary only; never the args. No "always" from the phone.
+    mac.get("/approvals", (_req, res) => {
+      res.json({
+        ...envelope(),
+        approvals: gate()
+          .approvals("pending")
+          .map(({ id, tool, summary, createdAt }) => ({
+            id,
+            tool,
+            summary: summary.slice(0, 140),
+            createdAt,
+          })),
+      });
+    });
+    mac.post("/approvals/:approvalId", (req, res) => {
+      const { decision } = z
+        .object({ version: z.literal(1), decision: z.enum(["approve", "deny"]) })
+        .strict()
+        .parse(req.body);
+      deviceFor(req); // a grant revoked mid-request loses
+      const state = gate().resolve(req.params.approvalId, decision);
+      if (!state) throw new Refused(409);
+      res.json({ ...envelope(), id: req.params.approvalId, state });
+    });
+  }
   mobile.use("/v1/macs/:macId", mac);
   mobile.use((_req, res) => {
     res.status(404).json({ error: "Unsupported mobile Assistant route" });
