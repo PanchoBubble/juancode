@@ -87,3 +87,48 @@ describe("trust gate", () => {
     gate.close();
   });
 });
+
+describe("locked skills and Bash", () => {
+  it("denies shell writes into a locked skill, lets reads pass, asks when unsure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-skills-bash-"));
+    const skill = join(dir, ".claude", "skills", "weekly-report");
+    mkdirSync(join(dir, ".claude", "skills", "free"), { recursive: true });
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "LOCKED"), "");
+    const gate = new TrustGate(":memory:", () => readTrustRules(join(dir, "none.json")), 50);
+    const bash = (command: string) =>
+      gate.preToolUse({ tool_name: "Bash", tool_input: { command }, cwd: dir });
+    const p = ".claude/skills/weekly-report";
+
+    for (const command of [
+      `rm ${p}/SKILL.md`,
+      `mv ${p} /tmp/x`,
+      `cp /tmp/x ${p}/SKILL.md`,
+      `sed -i '' 's/a/b/' ${skill}/SKILL.md`,
+      `echo hi | tee -a ${p}/SKILL.md`,
+      `echo hi > ${p}/SKILL.md`,
+      `cat x >>"${p}/notes.md"`,
+      `rm -r .claude/skills/*`,
+      `find ${p} -delete`,
+    ])
+      expect([command, decision(await bash(command))]).toEqual([command, "deny"]);
+    expect(gate.activity()[0]).toMatchObject({
+      decision: "deny",
+      why: expect.stringContaining(skill),
+    });
+
+    for (const command of [
+      `cat ${p}/SKILL.md`,
+      `grep -rn foo ${p} | head -5`,
+      `cp ${p}/SKILL.md /tmp/copy.md`,
+      `echo hi > .claude/skills/free/SKILL.md`,
+    ])
+      expect([command, decision(await bash(command))]).toEqual([command, "pass"]);
+
+    // Unsure (cd then write, a nested shell): asks; nobody answers, so it is denied.
+    for (const command of [`cd ${p} && rm SKILL.md`, `bash -c "rm ${p}/SKILL.md"`])
+      expect([command, decision(await bash(command))]).toEqual([command, "deny"]);
+    expect(gate.approvals("expired").map((a) => a.summary)).toHaveLength(2);
+    gate.close();
+  });
+});

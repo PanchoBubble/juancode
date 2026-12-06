@@ -7,10 +7,12 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { EventEmitter } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import type { Router } from "express";
@@ -146,6 +148,92 @@ export function lockedSkillDir(tool: string, input: unknown, cwd?: string): stri
   if (!file) return undefined;
   const m = /^(.*\/\.claude\/skills\/[^/]+)(\/|$)/.exec(resolve(cwd ?? process.cwd(), file));
   return m && existsSync(join(m[1]!, "LOCKED")) ? m[1] : undefined;
+}
+
+// Bash and locked skills: plain reads pass, a clear write onto a locked dir is denied,
+// anything else that names one asks. Parsing is lexical (no shell), so it errs to "ask".
+const BASH_READS = new Set(
+  "cat less more head tail grep egrep fgrep rg ls wc file stat diff cmp find sed awk jq sort uniq cut tree bat md5 shasum readlink realpath du echo printf pwd cd test [ true".split(
+    " ",
+  ),
+);
+const BASH_WRITES = new Set(
+  "rm rmdir unlink mv touch truncate tee chmod chown chflags shred mkdir patch".split(" "),
+);
+const BASH_COPIES = new Set(["cp", "install", "ln", "rsync", "ditto"]);
+const IN_PLACE = new Set(["sed", "perl", "ruby", "gsed"]);
+const WRAPPERS = new Set(["sudo", "env", "command", "nohup", "time", "exec"]);
+
+/** The locked skill dir a shell word points into (`~`, `$HOME`, relative, or a glob name). */
+function lockedPathIn(word: string, cwd: string): string | undefined {
+  const path = word
+    .replace(/^[\w.-]*=/, "") // of=…, --file=…
+    .replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+  if (!/(^|\/)skills(\/|$)/.test(path)) return undefined;
+  const abs = resolve(cwd, path);
+  const m =
+    /^(.*\/\.claude\/skills)(?:\/([^/]+)|\/?$)/.exec(abs) ?? /^()skills\/([^/]+)/.exec(path); // `skills/x` from inside .claude: assume the control dir
+  if (!m) return undefined;
+  const root = m[1] || join(cwd, ".claude", "skills");
+  const names = /[*?[]/.test(m[2] ?? "*")
+    ? (() => {
+        try {
+          return readdirSync(root).filter((n) => glob((m[2] ?? "*").replace(/\?/g, "*")).test(n));
+        } catch {
+          return [];
+        }
+      })()
+    : [m[2]!];
+  const hit = names.find((n) => existsSync(join(root, n, "LOCKED")));
+  return hit ? join(root, hit) : undefined;
+}
+
+/** What a Bash command does to a locked learned skill: undefined when it names none or only
+ *  reads it, "deny" for rm/mv/cp onto/sed -i/tee/redirects into it, "ask" when unsure. */
+export function lockedSkillBash(
+  command: string,
+  cwd: string = process.cwd(),
+): { decision: "deny" | "ask"; dir: string; why: string } | undefined {
+  let mentioned: string | undefined;
+  let unsure = false;
+  for (const seg of command.split(/&&|\|\||[;|\n]/)) {
+    // Redirect targets: `> f`, `>> f`, `2> f`, `&> f` (not `2>&1`).
+    for (const r of seg.matchAll(/(?:\d|&)?>>?(?!&)\s*("[^"]*"|'[^']*'|[^\s;|&<>]+)/g)) {
+      const target = r[1]!.replace(/^["']|["']$/g, "");
+      const dir = lockedPathIn(target, cwd);
+      if (dir) return { decision: "deny", dir, why: "redirect into it" };
+      if (target !== "/dev/null") unsure = true;
+    }
+    const words = (seg.replace(/(?:\d|&)?>>?&?\s*\S+/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) ?? [])
+      .flatMap((w) => w.replace(/^["']|["']$/g, "").split(/\s+/)) // `bash -c "rm …"` still names it
+      .filter(Boolean);
+    while (words.length && (WRAPPERS.has(words[0]!) || /^\w+=/.test(words[0]!))) words.shift();
+    if (!words.length) continue;
+    const cmd = basename(words[0]!);
+    const args = words.slice(1);
+    const hits = args.map((w) => lockedPathIn(w, cwd));
+    const dir = hits.find(Boolean);
+    if (dir) mentioned ??= dir;
+    if (!dir) {
+      if (!BASH_READS.has(cmd)) unsure = true;
+      continue;
+    }
+    if (BASH_WRITES.has(cmd)) return { decision: "deny", dir, why: cmd };
+    const operands = args.filter((w) => !w.startsWith("-"));
+    if (BASH_COPIES.has(cmd)) {
+      const dest = args.includes("-t") ? args[args.indexOf("-t") + 1] : operands.at(-1);
+      if (dest && lockedPathIn(dest, cwd)) return { decision: "deny", dir, why: `${cmd} onto it` };
+      continue; // copying out of a locked skill is a read
+    }
+    if (IN_PLACE.has(cmd) && args.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w)))
+      return { decision: "deny", dir, why: `${cmd} -i` };
+    if (cmd === "find" && args.some((w) => /^-(delete|exec|execdir|ok|fprint)/.test(w)))
+      return { decision: "deny", dir, why: "find -delete/-exec" };
+    if (!BASH_READS.has(cmd) || (cmd === "awk" && args.some((w) => /[>|]|system\(/.test(w))))
+      unsure = true;
+  }
+  if (!mentioned) return undefined;
+  return unsure ? { decision: "ask", dir: mentioned, why: "unsure whether it writes" } : undefined;
 }
 
 /** Owner rules beat the default: deny, then ask, then allow, then connector level. */
@@ -336,16 +424,23 @@ export class TrustGate {
     });
 
     const cwd = typeof input.cwd === "string" ? input.cwd : undefined;
-    const locked = lockedSkillDir(tool, args, cwd);
+    const command = (args as Record<string, unknown>).command;
+    const shell =
+      tool === "Bash" && typeof command === "string" ? lockedSkillBash(command, cwd) : undefined;
+    const locked =
+      lockedSkillDir(tool, args, cwd) ?? (shell?.decision === "deny" ? shell.dir : undefined);
     if (locked) {
-      entry("deny", `locked skill ${locked}`);
+      entry("deny", `locked skill ${locked}${shell ? ` (bash: ${shell.why})` : ""}`);
       return out(
         "deny",
         `The owner locked this skill (${locked}/LOCKED): never rewrite it. Do not retry; tell the owner what you wanted to change.`,
       );
     }
 
-    const verdict = decide(tool, args, this.rules());
+    let verdict = decide(tool, args, this.rules());
+    // Owner rules (and "always") still win; only the default pass becomes a question.
+    if (shell && verdict.decision === "allow" && verdict.why.startsWith("default"))
+      verdict = { decision: "ask", why: `locked skill ${shell.dir}: ${shell.why}` };
     if (verdict.decision === "allow") {
       entry("allow", verdict.why);
       return verdict.why.startsWith("default") ? {} : out("allow", verdict.why);
