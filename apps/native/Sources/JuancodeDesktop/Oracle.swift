@@ -245,6 +245,7 @@ func provisionOracleAgentConfig(_ dir: String) {
     guard var mcp = readJSONObject(mcpPath) else { return }
     var servers = mcp["mcpServers"] as? [String: Any] ?? [:]
     servers["juancode"] = ["type": "http", "url": "\(oracleSidecarURL)/mcp"]
+    servers["playwright"] = oraclePlaywrightServer(dir)
     mcp["mcpServers"] = servers
     writeJSONObject(mcp, to: mcpPath)
 
@@ -264,12 +265,25 @@ func provisionOracleAgentConfig(_ dir: String) {
     writeJSONObject(mergeOracleClaudeSettings(settings), to: settingsPath)
 }
 
+/// The Assistant's browser (juancode-ia9j.21): Playwright MCP driving the installed Google
+/// Chrome, headed, with its own persistent profile beside the control dir (default
+/// `~/.juancode/assistant-browser`), so logins survive restarts and the owner's Chrome profile
+/// is never touched. Pinned so a relaunch never picks up an unreviewed release.
+func oraclePlaywrightServer(_ controlDir: String) -> [String: Any] {
+    let profile = ((controlDir as NSString).deletingLastPathComponent as NSString)
+        .appendingPathComponent("assistant-browser")
+    return [
+        "command": "npx",
+        "args": ["-y", "@playwright/mcp@0.0.86", "--browser", "chrome", "--user-data-dir", profile],
+    ]
+}
+
 /// Merge our MCP approval and hooks into the control dir's `.claude/settings.json`,
 /// keeping every other key and hook (bd owns the SessionStart entry). Idempotent.
 func mergeOracleClaudeSettings(_ settings: [String: Any]) -> [String: Any] {
     var out = settings
     var enabled = out["enabledMcpjsonServers"] as? [String] ?? []
-    if !enabled.contains("juancode") { enabled.append("juancode") }
+    for name in ["juancode", "playwright"] where !enabled.contains(name) { enabled.append(name) }
     out["enabledMcpjsonServers"] = enabled
 
     let deny = #"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#
@@ -398,6 +412,8 @@ the owner could do them.
 - The juancode MCP server (`mcp__juancode__*`): today's items, sessions, dispatch,
   memory and schedules as they land.
 - Account connectors and any browser MCP that is configured.
+- A browser (`mcp__playwright__*`, its own Chrome window and profile): use it for sites
+  without a connector. Never type credentials; ask the owner to log in in that window.
 
 ## Memory
 
