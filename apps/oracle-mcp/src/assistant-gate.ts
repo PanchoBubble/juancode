@@ -1,0 +1,396 @@
+// Trust gate behind the Assistant chat's PreToolUse hook: owner rules, a short default
+// classifier, approvals bound to the exact tool+args (valid once), and an activity log.
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Router } from "express";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { AssistantHookInput } from "./assistant-hooks.ts";
+import { oracleDir } from "./oracle.ts";
+import { ok } from "./tool-result.ts";
+
+export type GateDecision = "allow" | "ask" | "deny";
+
+/** One owner rule. `tool` is a glob (`*` = any run of chars); `args` must equal the
+ *  call's input exactly; `match` is a regex tested against the input's JSON. */
+export interface TrustRule {
+  id?: string;
+  tool: string;
+  args?: unknown;
+  match?: string;
+}
+
+export interface TrustRules {
+  deny: TrustRule[];
+  ask: TrustRule[];
+  allow: TrustRule[];
+  /** MCP server name (the `<server>` in `mcp__<server>__tool`) → its send level.
+   *  `read` denies send-type calls; `read+send` lets them through without asking. */
+  connectors: Record<string, "read" | "read+send">;
+}
+
+export const rulesFile = () => join(oracleDir(), "assistant-rules.json");
+
+/** Re-read on every call. Missing or broken file = defaults only. */
+export function readTrustRules(file = rulesFile()): TrustRules {
+  const rules: TrustRules = { deny: [], ask: [], allow: [], connectors: {} };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return rules;
+  }
+  if (!raw || typeof raw !== "object") return rules;
+  const r = raw as Record<string, unknown>;
+  for (const k of ["deny", "ask", "allow"] as const)
+    if (Array.isArray(r[k]))
+      rules[k] = (r[k] as unknown[])
+        .map((x) => (typeof x === "string" ? { tool: x } : x))
+        .filter((x): x is TrustRule => !!x && typeof (x as TrustRule).tool === "string");
+  if (r.connectors && typeof r.connectors === "object")
+    for (const [name, level] of Object.entries(r.connectors))
+      if (level === "read" || level === "read+send") rules.connectors[name] = level;
+  return rules;
+}
+
+/** Stable JSON: object keys sorted, so the same args always hash the same. */
+export function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v && typeof v === "object")
+    return `{${Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+      .join(",")}}`;
+  return JSON.stringify(v ?? null);
+}
+
+export const callHash = (tool: string, input: unknown) =>
+  createHash("sha256")
+    .update(`${tool}\n${canonical(input)}`)
+    .digest("hex");
+
+const glob = (pattern: string) =>
+  new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+
+function ruleMatches(rule: TrustRule, tool: string, input: unknown): boolean {
+  if (!glob(rule.tool).test(tool)) return false;
+  if (rule.args !== undefined && canonical(rule.args) !== canonical(input)) return false;
+  if (rule.match !== undefined) {
+    try {
+      if (!new RegExp(rule.match).test(JSON.stringify(input ?? null))) return false;
+    } catch {
+      return false; // a broken regex matches nothing rather than everything
+    }
+  }
+  return true;
+}
+
+// The whole default policy. Anything not listed is read-only or local work and passes.
+const SEND_TOOL = /(^|_)(send|reply|forward|post|schedule_message|share|trash|delete)(_|$)/i;
+const DRAFT_TOOL = /draft/i;
+const BROWSER_SUBMIT = /browser.*(submit|fill_form|press_key|type)/i;
+const RISKY_BASH: [RegExp, string][] = [
+  [/\bgit\s+push\b/, "git push"],
+  [/\brm\s+-\w*(rf|fr)\w*\b|\brm\s+-\w*r\w*\s+-\w*f/, "rm -rf"],
+  [/\b(ssh|scp|rsync)\s/, "remote shell"],
+  [
+    /\b(curl|wget)\b.*(\s-d\b|--data|\s-F\b|--form|-X\s*(POST|PUT|PATCH|DELETE)|--post|--upload|\s-T\b)/,
+    "curl/wget with a body",
+  ],
+  [/\bgh\s+(pr|issue)\s+(create|comment|merge|close|edit)\b/, "gh pr/issue write"],
+  [/\bbrew\s+install\b|\bnpm\s+(i|install)\b.*\s(-g|--global)\b|\bnpm\s+-g\s/, "global install"],
+];
+
+/** Returns the default verdict for a call no owner rule matched. */
+export function classify(tool: string, input: unknown): { decision: GateDecision; why: string } {
+  const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (tool === "Bash" && typeof args.command === "string") {
+    const hit = RISKY_BASH.find(([re]) => re.test(args.command as string));
+    if (hit) return { decision: "ask", why: `default: ${hit[1]}` };
+  }
+  if (tool.startsWith("mcp__")) {
+    const name = tool.split("__").slice(2).join("__");
+    if (BROWSER_SUBMIT.test(name)) {
+      const submits =
+        args.submit === true || !/press_key|type/i.test(name) || /^enter$/i.test(String(args.key));
+      if (submits) return { decision: "ask", why: "default: browser submit" };
+    } else if (SEND_TOOL.test(name) && !DRAFT_TOOL.test(name))
+      return { decision: "ask", why: "default: outbound or hard to undo" };
+  }
+  return { decision: "allow", why: "default: read-only or local" };
+}
+
+/** Owner rules beat the default: deny, then ask, then allow, then connector level. */
+export function decide(
+  tool: string,
+  input: unknown,
+  rules: TrustRules,
+): { decision: GateDecision; why: string } {
+  for (const kind of ["deny", "ask", "allow"] as const) {
+    const i = rules[kind].findIndex((r) => ruleMatches(r, tool, input));
+    if (i >= 0) return { decision: kind, why: `rule ${rules[kind][i]!.id ?? `${kind}[${i}]`}` };
+  }
+  const verdict = classify(tool, input);
+  const server = tool.startsWith("mcp__") ? tool.split("__")[1]! : "";
+  const level = Object.entries(rules.connectors).find(
+    ([name]) => name === server || server.endsWith(`_${name}`),
+  )?.[1];
+  if (verdict.decision === "ask" && level && verdict.why.includes("outbound"))
+    return level === "read"
+      ? { decision: "deny", why: `connector ${server} is read-only` }
+      : { decision: "allow", why: `connector ${server} is read+send` };
+  return verdict;
+}
+
+/** A short, secret-light description of the call for the log and approval cards. */
+export function summarize(tool: string, input: unknown): string {
+  const a = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const key = ["command", "file_path", "url", "channel_id", "to", "query", "path"].find(
+    (k) => typeof a[k] === "string",
+  );
+  const text = key ? `${key}: ${String(a[key])}` : JSON.stringify(input ?? null);
+  return `${tool} ${text.replace(/\s+/g, " ")}`.slice(0, 200);
+}
+
+export interface Approval {
+  id: string;
+  hash: string;
+  tool: string;
+  summary: string;
+  sessionId: string | null;
+  state: "pending" | "approved" | "denied" | "expired" | "used";
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ActivityEntry {
+  at: string;
+  sessionId: string | null;
+  tool: string;
+  summary: string;
+  decision: "allow" | "deny";
+  why: string;
+}
+
+export const APPROVAL_WAIT_MS = 570_000; // under the hook's curl -m 590
+const NOT_APPROVED = "owner has not approved; do not retry, tell the owner";
+
+export class TrustGate {
+  private db: DatabaseSync;
+  private waiters = new Map<string, Set<(state: Approval["state"]) => void>>();
+
+  constructor(
+    path = join(oracleDir(), "assistant.sqlite"),
+    private readonly rules: () => TrustRules = readTrustRules,
+    private readonly waitMs = APPROVAL_WAIT_MS,
+    private readonly rulesPath = rulesFile,
+  ) {
+    if (path !== ":memory:") {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      closeSync(openSync(path, "a", 0o600));
+      chmodSync(path, 0o600);
+    }
+    this.db = new DatabaseSync(path);
+    this.db.exec(`PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS trust_approvals (
+        id TEXT PRIMARY KEY, hash TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL,
+        summary TEXT NOT NULL, session_id TEXT, state TEXT NOT NULL,
+        created_at TEXT NOT NULL, resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS trust_approvals_hash ON trust_approvals(hash, state);
+      CREATE TABLE IF NOT EXISTS trust_activity (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, session_id TEXT,
+        tool TEXT NOT NULL, summary TEXT NOT NULL, decision TEXT NOT NULL, why TEXT NOT NULL
+      );`);
+    // Nobody waits on a pending approval from a previous process.
+    this.db
+      .prepare(
+        "UPDATE trust_approvals SET state='expired', resolved_at=? WHERE state IN ('pending','approved')",
+      )
+      .run(new Date().toISOString());
+  }
+
+  close() {
+    this.db.close();
+  }
+
+  private log(e: ActivityEntry) {
+    this.db
+      .prepare(
+        "INSERT INTO trust_activity (at, session_id, tool, summary, decision, why) VALUES (?,?,?,?,?,?)",
+      )
+      .run(e.at, e.sessionId, e.tool, e.summary, e.decision, e.why);
+  }
+
+  activity(limit = 50): ActivityEntry[] {
+    return this.db
+      .prepare(
+        "SELECT at, session_id AS sessionId, tool, summary, decision, why FROM trust_activity ORDER BY seq DESC LIMIT ?",
+      )
+      .all(Math.max(1, Math.min(500, limit))) as unknown as ActivityEntry[];
+  }
+
+  approvals(state?: Approval["state"]): Approval[] {
+    const cols =
+      "id, hash, tool, summary, session_id AS sessionId, state, created_at AS createdAt, resolved_at AS resolvedAt";
+    return (state
+      ? this.db
+          .prepare(`SELECT ${cols} FROM trust_approvals WHERE state=? ORDER BY created_at DESC`)
+          .all(state)
+      : this.db
+          .prepare(`SELECT ${cols} FROM trust_approvals ORDER BY created_at DESC LIMIT 100`)
+          .all()) as unknown as Approval[];
+  }
+
+  private setState(id: string, from: Approval["state"], to: Approval["state"]): boolean {
+    return (
+      Number(
+        this.db
+          .prepare("UPDATE trust_approvals SET state=?, resolved_at=? WHERE id=? AND state=?")
+          .run(to, new Date().toISOString(), id, from).changes,
+      ) === 1
+    );
+  }
+
+  /** Owner's answer. `always` also appends an exact-args allow rule to the rules file. */
+  resolve(id: string, decision: "approve" | "always" | "deny"): Approval["state"] | undefined {
+    const row = this.db
+      .prepare("SELECT tool, args FROM trust_approvals WHERE id=? AND state='pending'")
+      .get(id) as { tool: string; args: string } | undefined;
+    if (!row) return undefined;
+    const to = decision === "deny" ? "denied" : "approved";
+    if (!this.setState(id, "pending", to)) return undefined;
+    if (decision === "always") this.appendAllowRule(row.tool, JSON.parse(row.args), id);
+    for (const wake of this.waiters.get(id) ?? []) wake(to);
+    return to;
+  }
+
+  private appendAllowRule(tool: string, args: unknown, approvalId: string) {
+    const file = this.rulesPath();
+    let doc: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        doc = parsed as Record<string, unknown>;
+    } catch {
+      // missing file: start one; a broken one is replaced only by its keys we can't read
+    }
+    const allow = Array.isArray(doc.allow) ? doc.allow : [];
+    doc.allow = [...allow, { id: `always-${approvalId.slice(0, 8)}`, tool, args }];
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  /** The PreToolUse decision, as the hook output Claude Code reads. */
+  async preToolUse(input: AssistantHookInput, signal?: AbortSignal): Promise<unknown> {
+    const tool = typeof input.tool_name === "string" ? input.tool_name : "";
+    const args = input.tool_input ?? {};
+    const sessionId = typeof input.session_id === "string" ? input.session_id : null;
+    const summary = summarize(tool, args);
+    const entry = (decision: "allow" | "deny", why: string) =>
+      this.log({ at: new Date().toISOString(), sessionId, tool, summary, decision, why });
+    const out = (decision: "allow" | "deny", reason: string) => ({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: decision,
+        permissionDecisionReason: reason,
+      },
+    });
+
+    const verdict = decide(tool, args, this.rules());
+    if (verdict.decision === "allow") {
+      entry("allow", verdict.why);
+      return verdict.why.startsWith("default") ? {} : out("allow", verdict.why);
+    }
+    if (verdict.decision === "deny") {
+      entry("deny", verdict.why);
+      return out("deny", `Blocked by the owner's trust rules (${verdict.why}). Do not retry.`);
+    }
+
+    // Needs approval: join an identical pending request, or open one.
+    const hash = callHash(tool, args);
+    let id = (
+      this.db
+        .prepare("SELECT id FROM trust_approvals WHERE hash=? AND state='pending'")
+        .get(hash) as { id: string } | undefined
+    )?.id;
+    if (!id) {
+      id = randomUUID();
+      this.db
+        .prepare(
+          "INSERT INTO trust_approvals (id, hash, tool, args, summary, session_id, state, created_at) VALUES (?,?,?,?,?,?,'pending',?)",
+        )
+        .run(id, hash, tool, canonical(args), summary, sessionId, new Date().toISOString());
+    }
+    const state = await this.wait(id, signal);
+    if (state === "approved" && this.setState(id, "approved", "used")) {
+      entry("allow", `approval ${id}`);
+      return out("allow", `Owner approved this exact call (approval ${id}).`);
+    }
+    if (state === "pending") this.setState(id, "pending", "expired");
+    entry("deny", `approval ${id} ${state === "denied" ? "denied" : "not granted"}`);
+    return out("deny", `${verdict.why} needs approval ${id}: ${NOT_APPROVED}.`);
+  }
+
+  private wait(id: string, signal?: AbortSignal): Promise<Approval["state"]> {
+    return new Promise((resolve) => {
+      let set = this.waiters.get(id);
+      if (!set) this.waiters.set(id, (set = new Set()));
+      const done = (state: Approval["state"]) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        set.delete(done);
+        if (set.size === 0) this.waiters.delete(id);
+        resolve(state);
+      };
+      const onAbort = () => done("pending");
+      const timer = setTimeout(() => done("pending"), this.waitMs);
+      set.add(done);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+}
+
+let shared: TrustGate | undefined;
+/** The sidecar's gate, opened on first use so importing this module touches no disk. */
+export const trustGate = () => (shared ??= new TrustGate());
+
+/** GET /approvals, POST /approvals/:id, GET /activity — inside the owner-local router. */
+export function registerAssistantGateRoutes(router: Router, gate: () => TrustGate = trustGate) {
+  router.get("/approvals", (req, res) => {
+    const state = typeof req.query.state === "string" ? req.query.state : undefined;
+    res.json({ approvals: gate().approvals(state as Approval["state"] | undefined) });
+  });
+  router.post("/approvals/:id", (req, res) => {
+    const decision = (req.body as { decision?: unknown } | undefined)?.decision;
+    if (decision !== "approve" && decision !== "always" && decision !== "deny") {
+      res.status(400).json({ error: "decision must be approve, always or deny" });
+      return;
+    }
+    const state = gate().resolve(req.params.id, decision);
+    if (!state) {
+      res.status(409).json({ error: "No pending approval with that id (expired or answered)" });
+      return;
+    }
+    res.json({ id: req.params.id, state });
+  });
+  router.get("/activity", (req, res) => {
+    const limit = Number(req.query.limit);
+    res.json({ activity: gate().activity(Number.isFinite(limit) && limit > 0 ? limit : 50) });
+  });
+}
+
+export function registerActivityTool(server: McpServer, gate: () => TrustGate = trustGate) {
+  server.registerTool(
+    "activity_recent",
+    {
+      title: "Recent Assistant actions",
+      description:
+        "The Assistant's most recent tool calls as the trust gate saw them: time, tool, short args, allowed or denied, and why (owner rule, default, or approval id). Newest first.",
+      inputSchema: { limit: z.number().int().min(1).max(200).optional() },
+    },
+    async ({ limit }) => ok(JSON.stringify(gate().activity(limit ?? 20))),
+  );
+}

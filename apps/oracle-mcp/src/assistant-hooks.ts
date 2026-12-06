@@ -1,4 +1,5 @@
 import type { Router } from "express";
+import { trustGate } from "./assistant-gate.ts";
 
 /** The JSON Claude Code pipes to a hook command (only the fields handlers read are typed). */
 export type AssistantHookInput = Record<string, unknown> & {
@@ -10,10 +11,12 @@ export type AssistantHookInput = Record<string, unknown> & {
 };
 
 /** Returns the hook's JSON output; `{}` passes the call through unchanged. */
-export type AssistantHookHandler = (input: AssistantHookInput) => unknown;
+export type AssistantHookHandler = (input: AssistantHookInput, signal: AbortSignal) => unknown;
 
 /** One line per event; later tickets (trust gate, memory recall) add theirs here. */
-export const assistantHookHandlers: Partial<Record<string, AssistantHookHandler>> = {};
+export const assistantHookHandlers: Partial<Record<string, AssistantHookHandler>> = {
+  PreToolUse: (input, signal) => trustGate().preToolUse(input, signal),
+};
 
 /** POST /hook/:event, mounted inside the owner-local assistant router. */
 export function registerAssistantHookRoutes(
@@ -25,6 +28,10 @@ export function registerAssistantHookRoutes(
       ? handlers[req.params.event]
       : undefined;
     const input = (req.body && typeof req.body === "object" ? req.body : {}) as AssistantHookInput;
-    res.json(handler ? ((await handler(input)) ?? {}) : {});
+    // The trust gate long-polls for an approval; a hook that gives up cancels it.
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    const out = handler ? ((await handler(input, controller.signal)) ?? {}) : {};
+    if (!res.writableEnded && !controller.signal.aborted) res.json(out);
   });
 }

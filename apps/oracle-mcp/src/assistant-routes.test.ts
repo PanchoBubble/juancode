@@ -277,6 +277,8 @@ it("round-trips private reminder receipts and stale actions through owner-only H
 
 describe("assistant hook route", () => {
   it("passes owner hook posts through with {} and refuses unauthenticated ones", async () => {
+    // PreToolUse now reaches the trust gate, which logs to assistant.sqlite in the oracle dir.
+    vi.stubEnv("JUANCODE_ORACLE_DIR", mkdtempSync(join(tmpdir(), "assistant-hook-test-")));
     const { url } = await server();
     const body = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash" });
     for (const event of ["PreToolUse", "UserPromptSubmit", "Unknown"]) {
