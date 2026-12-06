@@ -136,6 +136,8 @@ enum AssistantAction: Equatable {
     case snooze(itemId: String, until: String)
     case dismiss(itemId: String)
     case done(itemId: String)
+    /// 'Do it': the card was handed to the Assistant chat, so it is in progress.
+    case start(itemId: String)
     case correct(memoryId: String, value: String)
     case forget(memoryId: String)
     case reviewDispatch(itemId: String)
@@ -184,7 +186,7 @@ enum AssistantAction: Equatable {
         default:
             let id: String
             switch action {
-            case let .open(itemId), let .dismiss(itemId), let .done(itemId), let .reviewDispatch(itemId): id = itemId
+            case let .open(itemId), let .dismiss(itemId), let .done(itemId), let .start(itemId), let .reviewDispatch(itemId): id = itemId
             case let .snooze(itemId, _): id = itemId
             default: throw AssistantFailure.invalidAction
             }
@@ -192,6 +194,7 @@ enum AssistantAction: Equatable {
             switch action {
             case .dismiss: snapshot.items[index].state = "dismissed"
             case .done: snapshot.items[index].state = "completed"
+            case .start: snapshot.items[index].state = "accepted"
             case let .snooze(_, until):
                 guard ISO8601DateFormatter().date(from: until) != nil else { throw AssistantFailure.invalidAction }
                 snapshot.items[index].state = "snoozed"
@@ -286,6 +289,7 @@ enum AssistantFailure: LocalizedError {
             case let .snooze(value, until): id = value; verb = "snooze"; payload["until"] = until
             case let .dismiss(value): id = value; verb = "dismiss"
             case let .done(value): id = value; verb = "done"
+            case let .start(value): id = value; verb = "start"
             default: throw AssistantFailure.invalidAction
             }
             payload.merge(["type": "item", "itemId": id, "action": verb]) { _, new in new }

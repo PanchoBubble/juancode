@@ -129,6 +129,28 @@ import Observation
     }
 
     @ObservationIgnored var enableNotifications: (() -> Void)?
+    /// Sends a prompt to the Assistant chat session (OracleModel.receiveAsk).
+    @ObservationIgnored var handToAgent: ((String) -> Void)?
+    @ObservationIgnored private var handedOff: Set<String> = []
+
+    /// Today card 'Do it': hand the card to the Assistant chat and mark it in progress.
+    /// Once per card per launch, so a double click sends one prompt.
+    func doIt(_ item: AssistantItem) async {
+        guard let handToAgent, handedOff.insert(item.id).inserted else { return }
+        handToAgent(Self.doItPrompt(item))
+        // Not `perform`: its busy guard would silently skip the mark during a reload.
+        do { snapshot = try await service.perform(.start(itemId: item.id)); error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+
+    static func doItPrompt(_ item: AssistantItem) -> String {
+        let refs = item.sourceRefs.map { "\($0.sourceKind):\($0.externalId)" }.joined(separator: ", ")
+        return [
+            "Do this Today card now (\(item.kind), item \(item.id)): \(item.whyNow)",
+            refs.isEmpty ? nil : "Sources: \(refs)",
+            "Project work goes out through dispatch. When it is finished, call today_item_done with itemId \"\(item.id)\".",
+        ].compactMap { $0 }.joined(separator: "\n")
+    }
 
     /// Called on launch/reconnect and periodically while the native surface is mounted.
     /// Reads and receipt actions only: never refreshes a plan or invokes a model.

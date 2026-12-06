@@ -415,6 +415,10 @@ struct AssistantViews: View {
             if item.kind == "dispatch" {
                 Button("Review…") { run(.reviewDispatch(itemId: item.id)) }.accessibilityLabel("Review agent task")
             } else {
+                if ["proposed", "snoozed"].contains(item.state) {
+                    Button("Do it") { Task { await assistant.doIt(item) } }
+                        .help("Hand this to the Assistant chat").accessibilityLabel("Have the Assistant do it")
+                }
                 Button("Done") { run(.done(itemId: item.id)) }.accessibilityLabel("Mark done")
             }
             Menu {

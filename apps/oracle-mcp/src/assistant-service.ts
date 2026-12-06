@@ -56,7 +56,7 @@ export const assistantMutationSchema = z.discriminatedUnion("type", [
       ...base,
       type: z.literal("item"),
       itemId: id,
-      action: z.enum(["open", "review", "snooze", "dismiss", "done"]),
+      action: z.enum(["open", "review", "snooze", "dismiss", "done", "start"]),
       until: z.string().datetime().optional(),
     })
     .strict(),
@@ -745,7 +745,9 @@ export class AssistantService {
             ? "snoozed"
             : action.action === "done"
               ? "completed"
-              : "dismissed",
+              : action.action === "start"
+                ? "accepted" // handed to the Assistant chat ('Do it'): in progress
+                : "dismissed",
         dueAt: action.until ?? item.dueAt,
       });
   }

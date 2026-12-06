@@ -87,7 +87,7 @@ enum TodayColumn: CaseIterable {
             // No completion time is stored, so "done today" means: in today's plan, or
             // seen open while this app ran.
             case "completed", "failed": column = rank[item.id] != nil || seenOpen.contains(item.id) ? .done : nil
-            case "dispatched": column = .working
+            case "dispatched", "accepted": column = .working
             default: column = item.kind == "dispatch" && item.state != "snoozed" ? .needsYou : .todo
             }
             if let column { out[column, default: []].append(item) }

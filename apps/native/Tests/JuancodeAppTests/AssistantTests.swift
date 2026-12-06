@@ -145,6 +145,25 @@ import Testing
     }
 }
 
+@Suite @MainActor struct TodayDoItTests {
+    @Test func doubleClickHandsTheCardToTheAgentOnceAndMarksItInProgress() async {
+        let service = RecordingAssistantService()
+        let model = AssistantModel(service: service)
+        var sent: [String] = []
+        model.handToAgent = { sent.append($0) }
+        let item = AssistantItem(id: "card-1", assistantId: "owner", kind: "suggestion", state: "proposed",
+                                 sourceRefs: [.init(sourceKind: "gmail", accountId: "a", externalId: "m1", revision: "1")],
+                                 whyNow: "Reply to Ana about the offsite")
+        async let first: Void = model.doIt(item)
+        async let second: Void = model.doIt(item)
+        _ = await (first, second)
+        #expect(sent.count == 1)
+        #expect(sent.first?.contains("Reply to Ana about the offsite") == true)
+        #expect(sent.first?.contains("today_item_done with itemId \"card-1\"") == true)
+        #expect(service.actions == [.start(itemId: "card-1")])
+    }
+}
+
 @MainActor private final class RecordingAssistantService: AssistantService {
     var actions: [AssistantAction] = []
     var fail = false
@@ -167,7 +186,7 @@ import Testing
 
     @Test func itemsLandInOneColumnByStateRankedThenSnoozedLast() {
         let items = [
-            item("snoozed", "snoozed"), item("unranked", "proposed"), item("ranked", "accepted"),
+            item("snoozed", "snoozed"), item("unranked", "proposed"), item("ranked", "proposed"), item("started", "accepted"),
             item("review", "proposed", kind: "dispatch"), item("running", "dispatched", kind: "dispatch"),
             item("doneToday", "completed"), item("failedSeen", "failed"), item("doneLongAgo", "completed"),
             item("gone", "dismissed"),
@@ -175,8 +194,8 @@ import Testing
         let c = TodayColumn.columns(items: items, ranked: ["ranked", "doneToday"], seenOpen: ["failedSeen"])
         #expect(c[.todo]?.map(\.id) == ["ranked", "unranked", "snoozed"])
         #expect(c[.needsYou]?.map(\.id) == ["review"])
-        #expect(c[.working]?.map(\.id) == ["running"])
+        #expect(c[.working]?.map(\.id) == ["started", "running"])
         #expect(c[.done]?.map(\.id) == ["doneToday", "failedSeen"])
-        #expect(c.values.joined().count == 7) // dismissed and old completions are off the board
+        #expect(c.values.joined().count == 8) // dismissed and old completions are off the board
     }
 }

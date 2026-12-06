@@ -91,6 +91,7 @@ struct OracleDock: View {
         .onAppear { oracle.presentChatAtLaunch() }
         .task {
             oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
+            oracle.assistant.handToAgent = { oracle.receiveAsk($0) }
             while !Task.isCancelled {
                 await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
                     model.openToday()
