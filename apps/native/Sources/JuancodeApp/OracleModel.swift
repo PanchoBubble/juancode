@@ -119,6 +119,10 @@ final class OracleModel {
     /// view watches this and makes the terminal first responder on each change.
     var chatFocusToken = 0
 
+    /// The assistant composer holds focus. It is a text field, but ⌃F still opens
+    /// hint mode there, as it did when the assistant was a terminal.
+    var composerFocused = false
+
     /// Bumped to hard-refresh the chat terminal: folded into the terminal view's
     /// `.id`, so a change rebuilds it and replays the full scrollback — the fix for a
     /// corrupted/garbled Oracle render, short of a full `restartAgent()`.

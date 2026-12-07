@@ -43,3 +43,5 @@
 
 sync:
     remote: "git+ssh://git@github.com/PanchoBubble/juancode.git"
+
+no-git-ops: false

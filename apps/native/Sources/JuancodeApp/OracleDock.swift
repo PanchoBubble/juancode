@@ -224,7 +224,7 @@ struct OracleDock: View {
             // one hands off to the other reads as a flicker.
             centered("Starting the assistant…")
         } else {
-            AssistantChatView()
+            OracleTerminalView()
         }
     }
 

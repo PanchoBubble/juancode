@@ -366,7 +366,9 @@ struct JuancodeApp: App {
                 .frame(minWidth: 900, minHeight: 560)
         }
         .commands {
-            CommandGroup(after: .newItem) {
+            // `replacing` drops SwiftUI's default "New Window ⌘N", which otherwise
+            // wins ⌘N whenever the terminal isn't focused (the app is single-window).
+            CommandGroup(replacing: .newItem) {
                 // ⌘N clones the selected session's agent + cwd (sheet when nothing
                 // is selected); ⌘⇧N always opens the full New Session sheet. All
                 // these key-equivalents are user-rebindable (juancode-oe4) — see

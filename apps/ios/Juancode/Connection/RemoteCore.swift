@@ -166,16 +166,9 @@ final class RemoteCore {
         send(body)
     }
 
-    /// The Mac's Assistant is a real agent session in `~/.juancode/oracle`, same as its dock:
-    /// open the newest one (resuming it if it exited), else spawn one there with accept-all.
+    /// The Mac's Assistant is a real agent session in `~/.juancode/oracle`: New → Assistant spawns a
+    /// fresh one there with accept-all and no worktree (an old one is resumed from its own row).
     func openAssistant(_ open: @escaping (String) -> Void) {
-        let oracles = sessions.filter { $0.cwd.hasSuffix(Self.assistantDirSuffix) && !$0.archived }
-            .sorted { $0.createdAt > $1.createdAt }
-        if let s = oracles.first(where: { $0.status == .running }) ?? oracles.first {
-            open(s.id)
-            if s.status != .running { respawn("reactivate", s.id) }
-            return
-        }
         // shortcut: the phone can't read the Mac's $HOME, so it takes it from a session under /Users/<name>;
         // ask the core for its Oracle dir if JUANCODE_ORACLE_DIR or a non-/Users home ever matters.
         guard let home = sessions.lazy.compactMap({ Self.home(of: $0.cwd) }).first else {

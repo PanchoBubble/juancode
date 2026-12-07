@@ -60,6 +60,8 @@ struct AssistantChatView: View {
         .task(id: sessionId) { await follow(sessionId) }
         .onChange(of: oracle.chatFocusToken) { _, _ in if !oracle.showTerminal { composerFocused = true } }
         .onAppear { if !oracle.showTerminal { composerFocused = true } }
+        .onChange(of: composerFocused) { _, focused in oracle.composerFocused = focused }
+        .onDisappear { oracle.composerFocused = false }
     }
 
     // MARK: Conversation
@@ -128,7 +130,8 @@ struct AssistantChatView: View {
                 Button("Answer") { oracle.showTerminal = true; oracle.focusChat() }.controlSize(.small).clickCursor()
             }
             .padding(12)
-            .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 10))
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.45)))
         } else if activity == .busy || pending != nil {
             working("Working…")
         }
@@ -136,15 +139,20 @@ struct AssistantChatView: View {
 
     private func working(_ text: String) -> some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(text).font(.system(size: 13)).foregroundStyle(.secondary)
+            ProgressView().controlSize(.small).tint(.accentColor)
+            Text(text).font(.system(size: 13)).foregroundStyle(.tint)
         }
     }
 
     @ViewBuilder private func rowView(_ row: Row) -> some View {
         switch row {
         case let .user(m): userBubble(m.text)
-        case let .assistant(m, final): assistantText(m.text).foregroundStyle(final ? Color.primary : Color.secondary)
+        case let .assistant(m, final):
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(final ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)).frame(width: 16).padding(.top, 2)
+                assistantText(m.text).foregroundStyle(final ? Color.primary : Color.secondary)
+            }
         case let .tools(ms): toolsRow(ms)
         case let .note(_, note): noteRow(note)
         }
@@ -157,7 +165,8 @@ struct AssistantChatView: View {
                 .font(.system(size: 13))
                 .textSelection(.enabled)
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 14))
+                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor.opacity(0.35)))
         }
         .padding(.top, 10)
     }
@@ -172,6 +181,7 @@ struct AssistantChatView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(alignment: .leading) { Color.accentColor.frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 1.5)) }
                 } else {
                     Text(Self.markdown(block.text)).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -187,8 +197,13 @@ struct AssistantChatView: View {
             Text(note.detail).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         } label: {
-            Text(session.map { "\(note.title): \($0.title)" } ?? note.title)
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            let (icon, color) = Self.noteStyle(note.title)
+            Label {
+                Text(session.map { "\(note.title): \($0.title)" } ?? note.title)
+                    .font(.caption.weight(.medium)).foregroundStyle(color).lineLimit(2)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(color)
+            }
         }
     }
 
@@ -203,8 +218,12 @@ struct AssistantChatView: View {
                 }
             }.padding(.top, 4)
         } label: {
-            Text("Used \(calls.count == 1 ? "1 tool" : "\(calls.count) tools") · \(names.joined(separator: ", "))")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Label {
+                Text("Used \(calls.count == 1 ? "1 tool" : "\(calls.count) tools") · \(names.joined(separator: ", "))")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            } icon: {
+                Image(systemName: "wrench.and.screwdriver").foregroundStyle(.purple)
+            }
         }
     }
 
@@ -217,6 +236,13 @@ struct AssistantChatView: View {
                 .font(.system(size: 13))
                 .lineLimit(1...8)
                 .focused($composerFocused)
+                // A vertical TextField submits on ⇧⏎ too; make it a newline like chat apps.
+                // shortcut: appends at the end, not the caret; use an NSTextView if mid-text breaks matter.
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    draft += "\n"
+                    return .handled
+                }
                 .onSubmit(send)
             HStack(spacing: 10) {
                 Menu {
@@ -251,7 +277,8 @@ struct AssistantChatView: View {
         }
         .padding(10)
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.appDivider))
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -346,8 +373,30 @@ struct AssistantChatView: View {
     }
 
     private static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+        guard var out = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else { return AttributedString(text) }
+        // Inline code and bold stand out; links take the accent.
+        for run in out.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            if intent.contains(.code) {
+                out[run.range].foregroundColor = .pink
+                out[run.range].backgroundColor = Color.pink.opacity(0.1)
+            } else if intent.contains(.stronglyEmphasized) {
+                out[run.range].foregroundColor = .orange
+            }
+            if run.link != nil { out[run.range].foregroundColor = .accentColor }
+        }
+        return out
+    }
+
+    /// Icon and colour for a sidecar note, from the session state in its title.
+    private static func noteStyle(_ title: String) -> (String, Color) {
+        let t = title.lowercased()
+        if t.contains("finished") { return ("checkmark.circle.fill", .green) }
+        if t.contains("waiting") { return ("exclamationmark.bubble.fill", .orange) }
+        if t.contains("error") || t.contains("fail") || t.contains("exited") { return ("xmark.octagon.fill", .red) }
+        if t.contains("carried over") { return ("arrow.uturn.backward.circle", .secondary) }
+        return ("bell.fill", .blue)
     }
 }
 

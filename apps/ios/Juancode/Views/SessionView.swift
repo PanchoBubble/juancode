@@ -33,6 +33,7 @@ struct SessionView: View {
                 .transaction { $0.animation = nil }
             if let voiceError { Text(voiceError).font(.caption).foregroundStyle(.red).padding(.horizontal, 8) }
             AttachmentChips(attachments: attachments)
+            recoveryBar
             HStack(alignment: .bottom, spacing: 6) {
                 if let oracle = core.pairing.oracle {
                     if recorder.isRecording || transcribing {
@@ -46,11 +47,12 @@ struct SessionView: View {
                     .lineLimit(1...4)
                     .composerField()
                 SendButton(disabled: attachments.busy || (line.isEmpty && attachments.paths.isEmpty)) {
-                    core.submit(sessionId, attachments.take(into: line))
+                    let sent = line
+                    core.submit(sessionId, attachments.take(into: sent))
                     line = ""
-                    // The keyboard commits a pending autocorrect/predictive word after this tap and
-                    // writes the old text back into the binding; clear again once it has.
-                    DispatchQueue.main.async { line = "" }
+                    // The keyboard can commit pending autocorrect/dictation text after the clear and
+                    // write the old text back; clear again once it has, unless the user typed since.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if line == sent { line = "" } }
                 }
             }
             .padding(8)
@@ -65,6 +67,29 @@ struct SessionView: View {
         // leaving no way to leave the session.
         .onChange(of: core.sessions.first { $0.id == sessionId }?.status != .running, initial: true) { _, dead in
             if dead { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        }
+    }
+
+    /// One tap back in: reconnect when the link to the Mac is down (skips the wire's backoff wait),
+    /// resume when the session's CLI has exited. Same actions as the "…" menu, kept at hand.
+    @ViewBuilder private var recoveryBar: some View {
+        let exited = core.sessions.first { $0.id == sessionId }.map { $0.status != .running } ?? false
+        if !core.connected || exited {
+            HStack(spacing: 8) {
+                if !core.connected {
+                    Button { core.stop(); core.start() } label: {
+                        Label("Reconnect", systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity)
+                    }
+                } else {
+                    Button { core.respawn("reactivate", sessionId) } label: {
+                        Label("Resume session", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
         }
     }
 
@@ -99,13 +124,16 @@ struct SessionView: View {
     }
 
     /// Status line hugging the left edge, the title left-aligned over two lines, "…" on the right,
-    /// and a details line (project · worktree, chain, model and context, PR, state). While typing it
+    /// the project · worktree above it, a details line (chain, model and context, PR, state). While typing it
     /// shrinks to a one-line title: the terminal needs those rows more.
     @ViewBuilder private var header: some View {
         let session = core.sessions.first { $0.id == sessionId }
         HStack(spacing: 6) {
             StatusLine(core: core, sessionId: sessionId, manageDevices: manageDevices)
             VStack(alignment: .leading, spacing: 3) {
+                if !compact, let session {
+                    Text(place(session)).font(.caption2.weight(.medium)).foregroundStyle(Tok.secondary).lineLimit(1)
+                }
                 Text(session?.displayTitle ?? "")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(Tok.text)
                     .lineLimit(compact ? 1 : 2)
@@ -124,16 +152,19 @@ struct SessionView: View {
         .background(session.map(core.isWaiting) == true ? Tok.waitingBg : .clear)
     }
 
+    /// Project, plus the worktree slot when the session runs in one.
+    private func place(_ s: SessionMeta) -> String {
+        let slot = s.effectiveCwd == s.projectPath ? nil : (s.effectiveCwd as NSString).lastPathComponent
+        return [s.projectName, slot].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private func details(_ s: SessionMeta) -> some View {
         let chain = core.chains.chain(forSession: s.id)
         let role = chain?.members.first { $0.kind == .session && $0.ref == s.id }?.role
         let pr = core.trackedPrs.first { $0.sessionId == s.id }
         let model = (s.usage?.model ?? s.pinnedModel).map { $0.replacingOccurrences(of: "claude-", with: "") }
-        let slot = s.effectiveCwd == s.projectPath ? nil : (s.effectiveCwd as NSString).lastPathComponent
-        let place = [s.projectName, slot].compactMap { $0 }
         let state = s.status == .exited ? "Exited" : s.dormant ? "Sleeping" : nil
         return HStack(spacing: 6) {
-            Text(place.joined(separator: " · ")).lineLimit(1).layoutPriority(1)
             if let chain {
                 Button(action: openChains) { ChainChip(name: chain.name, role: role) }.buttonStyle(.plain)
             }
@@ -255,6 +286,13 @@ private struct TerminalPane: UIViewRepresentable {
         for case let tap as UITapGestureRecognizer in view.gestureRecognizers ?? [] where tap !== dismiss {
             tap.require(toFail: dismiss)
         }
+        // Triple tap puts the actions dock back in its bottom-right home.
+        let resetDock = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.resetDock))
+        resetDock.numberOfTapsRequired = 3
+        resetDock.cancelsTouchesInView = false
+        resetDock.delegate = context.coordinator
+        context.coordinator.resetDockTap = resetDock
+        view.addGestureRecognizer(resetDock)
         let id = sessionId
         core.onTerminalBytes = { [weak view] sid, bytes in
             guard sid == id else { return }
@@ -278,6 +316,7 @@ private struct TerminalPane: UIViewRepresentable {
         let core: RemoteCore
         let sessionId: String
         weak var host: TerminalHost?
+        weak var resetDockTap: UITapGestureRecognizer?
         private var attached = false
         private var keyboardUp = false
 
@@ -293,7 +332,18 @@ private struct TerminalPane: UIViewRepresentable {
         @objc private func keyboardShown() { keyboardUp = true }
         @objc private func keyboardHidden() { keyboardUp = false }
         @objc func dismissKeyboard() { host?.window?.endEditing(true) }
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { keyboardUp }
+        // RootView's @AppStorage("dockX"/"dockY") picks the change up.
+        @objc func resetDock() {
+            UserDefaults.standard.set(0.0, forKey: "dockX")
+            UserDefaults.standard.set(0.0, forKey: "dockY")
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { g === resetDockTap || keyboardUp }
+        // SwiftTerm's single tap would otherwise win on the first tap and fail the triple.
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            g === resetDockTap
+        }
 
         /// Another client took the grid (lay out at it), or it is free or ours again (claim it at
         /// the phone's size; SwiftTerm only reports a size that changed, so send it explicitly).

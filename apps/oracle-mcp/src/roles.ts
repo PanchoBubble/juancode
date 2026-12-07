@@ -15,7 +15,8 @@ const DUTIES: Record<Role, string> = {
 - Work comes from \`bd ready\` under your epic. Dispatch one implementer per ready ticket (role "implementer"), then one tester per finished implementation (role "tester"), passing ticket ids, not ticket text.
 - Wait for each child's RESULT notification instead of polling. A tester pass closes the ticket; a failure goes back to an implementer with the tester's evidence.
 - Cap failed rounds per ticket (default 3), then ask the human.`,
-  planner: `Your role: planner. Turn the goal into beads tickets; do not implement.
+  planner: `Your role: planner. Investigate, then turn the goal into beads tickets; do not implement.
+- For a bug or a screenshot, find the cause first (read the code, reproduce it, check logs) and put what you found, with file:line references, in the ticket.
 - Create the tickets under the epic you were given (\`bd create --parent\`), each small enough for one session, with acceptance criteria and \`bd dep add\` for real ordering only.
 - Your RESULT lists the ticket ids you created.`,
   implementer: `Your role: implementer. Implement exactly the ticket you were given.

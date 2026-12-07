@@ -33,3 +33,10 @@ Pairing persistence regression check (from `apps/ios`):
 swiftc Juancode/Connection/Pairing.swift Tests/PairingCheck.swift -o /tmp/juancode-pairing-check
 /tmp/juancode-pairing-check
 ```
+
+Terminal sizing regression check (from `apps/ios`):
+
+```sh
+swiftc Juancode/Connection/TerminalSizing.swift Tests/TerminalSizingCheck.swift -o /tmp/juancode-terminal-sizing-check
+/tmp/juancode-terminal-sizing-check
+```

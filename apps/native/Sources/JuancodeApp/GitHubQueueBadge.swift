@@ -611,7 +611,12 @@ struct GitHubQueueBadge: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
                 .overlay(alignment: .leading) {
-                Rectangle().fill(pr.checks.color).frame(width: 2)
+                // Drafts: top half grey, bottom half the checks color.
+                VStack(spacing: 0) {
+                    if pr.draft { Rectangle().fill(Color.secondary.opacity(0.5)) }
+                    Rectangle().fill(pr.checks.color)
+                }
+                .frame(width: 2)
             }
         }
 
@@ -691,14 +696,6 @@ struct GitHubQueueBadge: View {
                         .lineLimit(1).truncationMode(.tail)
                         .frame(idealWidth: 0, alignment: .leading)
                         .layoutPriority(-1)
-                }
-                if pr.draft {
-                    Text("draft")
-                        .font(.system(size: 9))
-                        .fixedSize()
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color.secondary.opacity(0.2))
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
                 }
                 Spacer(minLength: 4)
                 if let counts = pr.diffCounts {
@@ -859,7 +856,7 @@ struct GitHubQueueBadge: View {
                 ? "opens on github.com — no local checkout"
                 : "opens in the GitHub view"
             let why = reason.map { "\n\($0)" } ?? ""
-            var lines = ["\(pr.title)\(why)", "\(row.repo) #\(pr.number) · \(where_)"]
+            var lines = ["\(pr.title)\(why)", "\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "") · \(where_)"]
             if !pr.author.isEmpty { lines.append("Author: \(pr.author)") }
             if !pr.assignees.isEmpty {
                 lines.append("Assigned to: " + pr.assignees.joined(separator: ", "))

@@ -394,7 +394,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         if hintChord,
            HintActivation.allows(
                modifiers: mods, inEditor: inEditor,
-               editingText: window.firstResponder is NSTextView,
+               editingText: window.firstResponder is NSTextView && !oracle.composerFocused,
                reviewActive: model.showingDiffReview || model.changesKeyboardActive
                    || window.firstResponder is ReviewKeyCatcherView) {
             performShortcut(.hintMode, model: model, oracle: oracle)

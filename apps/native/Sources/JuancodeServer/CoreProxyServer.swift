@@ -254,9 +254,10 @@ public enum CoreProxyServer {
                 // half-open relay would leave the sidecar holding a socket that
                 // looks alive and never reconnects.
                 await group.next()
+                // Cancel first, so the other pump sees its own teardown as cancellation, not a failure.
+                group.cancelAll()
                 task.cancel(with: .goingAway, reason: nil)
                 try? await outbound.close(.normalClosure, reason: nil)
-                group.cancelAll()
             }
         }
         return wsRouter
@@ -302,8 +303,9 @@ public enum CoreProxyServer {
                 }
             } catch {
                 // A relay that goes quiet is indistinguishable from a quiet core, so
-                // the reason it stopped is worth a line.
-                NSLog("juancode: core relay stopped reading the daemon: \(error)")
+                // the reason it stopped is worth a line — unless the client left first
+                // and we cancelled it (that surfaces as -999 or ENOTCONN).
+                if !Task.isCancelled { NSLog("juancode: core relay stopped reading the daemon: \(error)") }
                 return
             }
         }

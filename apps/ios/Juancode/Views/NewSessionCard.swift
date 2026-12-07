@@ -14,15 +14,18 @@ struct NewSessionCard: View {
     @State private var worktree = true
     @State private var starting = false
 
+    /// The Assistant's own folder is not a project: its + offers only a fresh Assistant, never a worktree.
+    private var project: String? { cwd.flatMap { $0.hasSuffix(RemoteCore.assistantDirSuffix) ? nil : $0 } }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New").font(.headline).foregroundStyle(Tok.text)
-            if let cwd {
-                choice(oracle: false, icon: "terminal", title: "Session in \((cwd as NSString).lastPathComponent)",
+            if let project {
+                choice(oracle: false, icon: "terminal", title: "Session in \((project as NSString).lastPathComponent)",
                        detail: "current project · default")
             }
-            choice(oracle: true, icon: "sparkles", title: "Assistant", detail: "the Mac's Assistant session")
-            if !oracle, cwd != nil {
+            choice(oracle: true, icon: "sparkles", title: "Assistant", detail: "a new Assistant session on the Mac")
+            if !oracle, project != nil {
                 Text("PROVIDER").font(.caption2).foregroundStyle(Tok.secondary)
                 Picker("Provider", selection: $provider) {
                     Text("claude").tag(ProviderId.claude)
@@ -33,16 +36,16 @@ struct NewSessionCard: View {
             }
             if starting, let e = core.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
             Button(action: start) {
-                Text(oracle ? "Open Assistant" : starting ? "Starting…" : "Start session")
+                Text(starting ? "Starting…" : oracle ? "New Assistant" : "Start session")
                     .font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent).tint(Tok.blue)
-            .disabled(!oracle && (cwd == nil || starting && core.lastError == nil))
-            if !oracle, cwd != nil {
+            .disabled(starting && core.lastError == nil || !oracle && project == nil)
+            if !oracle, project != nil {
                 Text("Other project: ☰ → project → +").font(.caption2).foregroundStyle(Tok.secondary)
             }
         }
-        .onAppear { if cwd == nil { oracle = true } }
+        .onAppear { if project == nil { oracle = true } }
     }
 
     private func choice(oracle value: Bool, icon: String, title: String, detail: String) -> some View {
@@ -63,10 +66,10 @@ struct NewSessionCard: View {
     }
 
     private func start() {
-        if oracle { return openOracle() }
-        guard let cwd else { return }
         starting = true
+        if oracle { return openOracle() }
+        guard let project else { return }
         core.onCreated = { open($0) }
-        core.create(provider: provider, cwd: cwd, model: nil, worktree: worktree)
+        core.create(provider: provider, cwd: project, model: nil, worktree: worktree)
     }
 }
