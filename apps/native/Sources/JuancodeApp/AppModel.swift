@@ -5861,11 +5861,6 @@ final class AppModel {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
-    func markSessionUpdateRead(_ update: ChainHandoff) async throws {
-        guard update.sessionUpdate != nil else { return }
-        try await core.acknowledgeHandoff(update.id)
-    }
-
     var assistantWaitingSessions: [SessionMeta] {
         let askers = Set(assistantQuestions.compactMap { $0.source.sessionId })
         return sessions.filter {

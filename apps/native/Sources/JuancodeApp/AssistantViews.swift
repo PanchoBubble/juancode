@@ -362,14 +362,13 @@ struct AssistantViews: View {
         }
     }
 
-    /// The day as a board: every question, waiting terminal, finished update and
+    /// The day as a board: every question, waiting terminal and
     /// assistant item is one card in one column. Empty columns are left out, and
     /// finished items fold into a one-line list behind the Done header. Items move to
     /// Done with their Done button or by dragging onto the Done column.
     @ViewBuilder private var board: some View {
         let questions = model.assistantQuestions
         let waiting = model.assistantWaitingSessions
-        let updates = model.unreadSessionUpdates.filter { $0.sessionUpdate != nil }
         let items = TodayColumn.columns(items: assistant.snapshot?.items ?? [],
                                         ranked: assistant.snapshot?.brief?.itemIds ?? [],
                                         seenOpen: assistant.seenOpen)
@@ -390,7 +389,7 @@ struct AssistantViews: View {
                 }
             }
         }
-        if live + updates.count + done.count > 0 {
+        if live + done.count > 0 {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 16) {
                     if needsYou > 0 {
@@ -410,7 +409,7 @@ struct AssistantViews: View {
                     }
                     if todo > 0 { column(.todo, count: todo) { cards(items[.todo]) } }
                     if working > 0 { column(.working, count: working) { cards(items[.working], tint: .blue) } }
-                    if updates.count + done.count > 0 { doneColumn(updates: updates, done: done) }
+                    if !done.isEmpty { doneColumn(done) }
                 }
                 .padding(.bottom, 4)
             }
@@ -436,12 +435,12 @@ struct AssistantViews: View {
         .frame(width: 290, alignment: .topLeading)
     }
 
-    /// Unread session updates stay visible; finished items fold behind the header, one line each.
-    private func doneColumn(updates: [ChainHandoff], done: [AssistantItem]) -> some View {
+    /// Finished items fold behind the header, one line each.
+    private func doneColumn(_ done: [AssistantItem]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { withAnimation(.snappy(duration: 0.2)) { doneOpen.toggle() } } label: {
                 HStack(spacing: 6) {
-                    sectionHeader(TodayColumn.done.title, count: updates.count + done.count, tint: TodayColumn.done.tint)
+                    sectionHeader(TodayColumn.done.title, count: done.count, tint: TodayColumn.done.tint)
                     if !done.isEmpty {
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.tertiary).rotationEffect(.degrees(doneOpen ? 90 : 0))
@@ -451,10 +450,6 @@ struct AssistantViews: View {
             }
             .buttonStyle(.plain).clickCursor().padding(.bottom, 2)
             .accessibilityLabel(doneOpen ? "Hide finished items" : "Show \(done.count) finished items")
-            ForEach(updates) { update in
-                AssistantSessionUpdateRow(update: update, detail: update.sessionUpdate ?? "")
-                    .padding(.horizontal, 12).cardBackground()
-            }
             if doneOpen {
                 ForEach(done) { item in
                     let failed = item.state == "failed"
@@ -700,44 +695,6 @@ private func sessionRow<Actions: View>(_ title: String, detail: String, symbol: 
         actions()
     }
     .padding(.vertical, 8)
-}
-
-private struct AssistantSessionUpdateRow: View {
-    @Environment(AppModel.self) private var model
-    let update: ChainHandoff
-    let detail: Substring
-    @State private var markingRead = false
-    @State private var expanded = false
-    @State private var failure: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            sessionRow(model.sessions.first { $0.id == update.source.sessionId }?.title
-                       ?? model.chains[update.chainSlug]?.name ?? "Session update",
-                       detail: String(detail), symbol: "checkmark.circle", tint: .green) {
-                HStack(spacing: 6) {
-                    Button { expanded.toggle() } label: { Image(systemName: expanded ? "chevron.up" : "chevron.down") }
-                        .buttonStyle(.borderless).help(expanded ? "Hide details" : "Show details")
-                        .accessibilityLabel(expanded ? "Hide details" : "Show details").clickCursor()
-                    Button("Mark read") {
-                        markingRead = true
-                        failure = nil
-                        Task {
-                            defer { markingRead = false }
-                            do { try await model.markSessionUpdateRead(update) }
-                            catch { failure = error.localizedDescription }
-                        }
-                    }
-                    .controlSize(.small).disabled(markingRead).clickCursor()
-                }
-            }
-            if expanded {
-                Text(String(detail)).font(.system(size: 12)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 26).padding(.bottom, 8)
-            }
-            if let failure { Text(failure).font(.caption).foregroundStyle(.red).padding(.leading, 26) }
-        }
-    }
 }
 
 private extension View {
