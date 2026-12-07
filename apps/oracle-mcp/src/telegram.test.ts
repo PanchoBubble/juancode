@@ -31,7 +31,12 @@ import { fakeChainDeps } from "./chains-fake.ts";
 import { parseStuckEvent } from "./native-events.ts";
 import { gateEvents, TrustGate, type GateEvent } from "./assistant-gate.ts";
 import { ApprovalRefs } from "./assistant-approval-refs.ts";
-import { DEFAULT_ROUTING, NotifyRouter, type RoutingConfig } from "./notify-router.ts";
+import {
+  DEFAULT_ROUTING,
+  NotifyRouter,
+  type NotifyItem,
+  type RoutingConfig,
+} from "./notify-router.ts";
 import { Presence } from "./presence.ts";
 
 describe("readTelegramConfig", () => {
@@ -980,6 +985,7 @@ describe("startDispatchResultRelay", () => {
           return stopped;
         },
         send,
+        (item) => item.send(),
       );
       expect(stop).not.toBeNull();
       expect(emit).not.toBeNull();
@@ -1035,6 +1041,7 @@ describe("startDispatchResultRelay", () => {
 });
 
 describe("notifyOracleText", () => {
+  const sendNow = async (item: NotifyItem) => (await item.send(), "sent" as const);
   it("is a no-op without a bot token", async () => {
     const result = await notifyOracleText("sess-1", "hello", null);
     expect(result).toEqual({ chatIds: [], title: "sess-1" });
@@ -1070,6 +1077,8 @@ describe("notifyOracleText", () => {
       fetchSessions,
       resolveChats,
       record,
+      undefined,
+      sendNow,
     );
 
     expect(result).toEqual({ chatIds: [100, 200], title: "Build the thing" });
@@ -1099,6 +1108,7 @@ describe("notifyOracleText", () => {
       async () => [7],
       record,
       null,
+      sendNow,
     );
 
     expect(send).toHaveBeenCalledWith(7, "sess-1\nWork finished\nNo reply needed.");
@@ -1119,6 +1129,8 @@ describe("notifyOracleText", () => {
       },
       async () => [7],
       record,
+      undefined,
+      sendNow,
     );
 
     expect(result).toEqual({ chatIds: [7], title: "sess-unk" });
@@ -1658,16 +1670,19 @@ describe("presence-aware routing of observer pings", () => {
   const waiting = { sessionId: "aaaa-1111", state: "waiting_input" as const, notify: true };
   const finished = { sessionId: "aaaa-1111", state: "idle" as const, notify: true };
 
-  function setup(opts: { mode?: RoutingConfig["mode"]; appConnected?: boolean } = {}) {
+  function setup(
+    opts: { mode?: RoutingConfig["mode"]; appConnected?: boolean; quiet?: () => boolean } = {},
+  ) {
     const presence = new Presence({
       locked: async () => false,
       idleSeconds: async () => 0,
       appConnected: () => opts.appConnected ?? true,
     });
-    const router = new NotifyRouter(presence, () => ({
-      ...DEFAULT_ROUTING,
-      mode: opts.mode ?? "auto",
-    }));
+    const router = new NotifyRouter(
+      presence,
+      () => ({ ...DEFAULT_ROUTING, mode: opts.mode ?? "auto" }),
+      opts.quiet,
+    );
     const deps = makeDeps({
       observers: {
         list: vi.fn(async () => [] as string[]),
@@ -1678,7 +1693,7 @@ describe("presence-aware routing of observer pings", () => {
       route: (item) => router.route(item),
     });
     const sends = () => (deps.send as ReturnType<typeof vi.fn>).mock.calls;
-    return { presence, deps, state: newBridgeState(), sends };
+    return { presence, router, deps, state: newBridgeState(), sends };
   }
 
   it("at desk: a finished turn sends nothing to Telegram", async () => {
@@ -1764,6 +1779,84 @@ describe("presence-aware routing of observer pings", () => {
       await vi.advanceTimersByTimeAsync(5 * MIN);
       expect(sends()).toHaveLength(1);
       expect(sends()[0]![1]).toContain("📭");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const pendingApproval = (id: string): GateEvent => ({
+    type: "pending",
+    approval: {
+      id,
+      hash: "h",
+      tool: "Bash",
+      summary: "git push",
+      sessionId: null,
+      state: "pending",
+      createdAt: "",
+      resolvedAt: null,
+    },
+    why: "ask rule",
+    reason: null,
+  });
+
+  it("at desk: an approval answered on the Mac never reaches Telegram; an open one escalates", async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, sends } = setup();
+      deps.ownerChats = async () => [100];
+      const sent = new Map();
+      await notifyGateEvent(pendingApproval("ap-1"), deps, sent);
+      await notifyGateEvent(pendingApproval("ap-2"), deps, sent);
+      await vi.advanceTimersByTimeAsync(MIN);
+      await notifyGateEvent({ type: "resolved", id: "ap-1", state: "approved" }, deps, sent);
+      expect(sends()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(4 * MIN);
+      expect(sends()).toHaveLength(1);
+      expect(sends()[0]![2]!.keyboard![0]![0]!.data).toBe("a:y:ap-2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("quiet hours hold blocking even when away, let urgent through, and release when over", async () => {
+    let quiet = true;
+    const { router, deps, state, sends } = setup({ appConnected: false, quiet: () => quiet });
+    await notifySessionEvent(waiting, deps, state);
+    expect(sends()).toHaveLength(0);
+    const urgent = vi.fn(async () => {});
+    expect(await router.route({ key: "dispatch:d-1", class: "urgent", send: urgent })).toBe("sent");
+    expect(urgent).toHaveBeenCalledTimes(1);
+    await router.flushQuiet();
+    expect(sends()).toHaveLength(0);
+    quiet = false;
+    await router.flushQuiet();
+    expect(sends()).toHaveLength(1);
+    expect(router.heldKeys()).toEqual([]);
+  });
+
+  it("at desk: oracle notify says held, and escalates with its reply route", async () => {
+    vi.useFakeTimers();
+    try {
+      const { router } = setup();
+      const send = vi.fn(async () => 42);
+      const record = vi.fn(async () => {});
+      const result = await notifyOracleText(
+        "sess-1",
+        "which slot?",
+        { token: "t", allowedUserIds: new Set([7]) },
+        send,
+        async () => [],
+        async () => [7],
+        record,
+        "handoff-1",
+        (item) => router.route(item),
+      );
+      expect(result).toEqual({ chatIds: [], title: "sess-1", routed: "held" });
+      expect(send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith(expect.objectContaining({ handoffId: "handoff-1" }));
     } finally {
       vi.useRealTimers();
     }
