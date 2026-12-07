@@ -1220,6 +1220,10 @@ app.post("/api/phone-alerts/presence", (req: Request, res: Response) => {
   presence.reportFromApp(req.body?.away === true);
   res.json({ ok: true });
 });
+// The router's open items, for Mac banners and their withdrawal (juancode-spvz.4).
+app.get("/api/notifications", (_req: Request, res: Response) => {
+  res.json({ items: notifyRouter.openItems() });
+});
 app.post("/api/phone-alerts/driven", (req: Request, res: Response) => {
   if (typeof req.body?.sessionId === "string") phoneAlerts.markDriven(req.body.sessionId);
   res.json({ ok: true });

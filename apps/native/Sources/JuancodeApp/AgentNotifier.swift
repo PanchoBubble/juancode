@@ -197,6 +197,47 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     private func identifier(_ sessionId: String) -> String { "juancode.agent.\(sessionId)" }
 
+    // MARK: - Router items (juancode-spvz.4)
+
+    static let routerPrefix = "router."
+    private let routerKey = "router.notification.posted.v1"
+    /// Item id → its session ("" for none) for every router banner up. Persisted, so a
+    /// restart neither posts one twice nor forgets where its click leads.
+    private var routerPosted: [String: String] {
+        get { defaults.dictionary(forKey: routerKey) as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: routerKey) }
+    }
+
+    /// One banner per open router item; withdrawn once the router stops listing it.
+    /// `heading` gives title and subtitle, since the app knows the session titles.
+    @discardableResult
+    func reconcileRouter(_ items: [RouterNotice],
+                         heading: (RouterNotice) -> (title: String, subtitle: String)) -> [Task<Void, Never>] {
+        var posted = routerPosted
+        let open = Set(items.map(\.id))
+        for id in posted.keys where !open.contains(id) {
+            clear(sessionId: Self.routerPrefix + id)
+            posted[id] = nil
+        }
+        var tasks: [Task<Void, Never>] = []
+        for item in items where posted[item.id] == nil {
+            posted[item.id] = item.sessionId ?? ""
+            let (title, subtitle) = heading(item)
+            tasks.append(post(sessionId: Self.routerPrefix + item.id, title: title, subtitle: subtitle,
+                              body: item.body, critical: item.kind != "info"))
+        }
+        routerPosted = posted
+        return tasks
+    }
+
+    /// The session a clicked router banner is about; nil for none or another banner.
+    func routerSession(_ bannerId: String) -> String? {
+        guard bannerId.hasPrefix(Self.routerPrefix),
+              let session = routerPosted[String(bannerId.dropFirst(Self.routerPrefix.count))],
+              !session.isEmpty else { return nil }
+        return session
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
@@ -214,4 +255,17 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     ) {
         completionHandler([.banner, .list, .sound])
     }
+}
+
+/// One open item of the sidecar's notify router (`GET /api/notifications`): something
+/// with no Mac banner of its own (stuck, usage, dispatch, chain_ask, Oracle notes).
+struct RouterNotice: Decodable, Equatable, Sendable {
+    let id: String
+    let kind: String
+    let title: String
+    let body: String
+    let sessionId: String?
+    /// When a held item goes to Telegram (ms since epoch); for the notification center.
+    let heldUntil: Double?
+    enum CodingKeys: String, CodingKey { case id, kind = "class", title, body, sessionId, heldUntil }
 }
