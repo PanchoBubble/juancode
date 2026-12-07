@@ -292,6 +292,13 @@ import JuancodeCore
     var orderedItems: [AssistantItem] {
         snapshot?.brief?.itemIds.compactMap { id in activeItems.first { $0.id == id } } ?? []
     }
+    /// Delivered morning-brief receipts (no item), for the bell. The sidecar only keeps the latest
+    /// brief's receipt, so this is at most one row, dated by the brief it announced.
+    var briefReceipts: [AssistantNotificationReceipt] {
+        snapshot?.notifications?.filter { $0.itemId == nil && $0.title == nil } ?? []
+    }
+    /// When the current brief landed, for the bell row.
+    var briefDate: Date? { Self.date(snapshot?.brief?.generatedAt) }
     var sources: [AssistantCoverage] { snapshot?.coverage ?? snapshot?.brief?.coverage ?? [] }
     /// Whether any source is being read. Unconfigured placeholder rows never count.
     var anySourceOn: Bool {

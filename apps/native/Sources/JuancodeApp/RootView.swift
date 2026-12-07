@@ -542,6 +542,26 @@ private struct NotificationsBell: View {
     private var rows: some View {
         let askingSessions = Set(model.assistantQuestions.compactMap { $0.source.sessionId })
         return VStack(alignment: .leading, spacing: 0) {
+            ForEach(oracle.assistant.briefReceipts) { receipt in
+                Button { openAssistantInbox() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sun.max.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Morning brief").font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            if let date = oracle.assistant.briefDate {
+                                Text(date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 12)
+                    }
+                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .clickCursor()
+            }
             if unread.isEmpty {
                 Text("No unread session notifications.")
                     .font(.system(size: 12))

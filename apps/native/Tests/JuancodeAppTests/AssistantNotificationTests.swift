@@ -143,6 +143,18 @@ import UserNotifications
         #expect(model.openedItemId == nil)
     }
 
+    @Test func bellListsBriefReceiptsButNotItemOrNudgeReceipts() async throws {
+        let service = Service()
+        service.value.notifications = [
+            .init(id: "item", itemId: "fixture-review", revision: "r", state: "pending", deliverable: true),
+            .init(id: "nudge", itemId: nil, revision: "r", state: "pending", deliverable: true, title: "Ping"),
+            .init(id: "brief", itemId: nil, revision: "r", state: "submitted", deliverable: true),
+        ]
+        let model = AssistantModel(service: service)
+        await model.load()
+        #expect(model.briefReceipts.map(\.id) == ["brief"])
+    }
+
     @Test func staleClickFallsBackToInboxWithoutOpeningDismissedWork() async throws {
         let (suite, defaults) = try isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
