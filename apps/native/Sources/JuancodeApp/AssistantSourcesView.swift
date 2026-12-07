@@ -135,7 +135,7 @@ struct AssistantSourcesView: View {
         }
     }
 
-    private static func symbol(_ kind: String) -> String {
+    static func symbol(_ kind: String) -> String {
         switch kind {
         case "gmail": "envelope"
         case "calendar": "calendar"

@@ -273,14 +273,22 @@ extension AssistantService {
                 lastSuccessAt: "2026-12-02T07:55:00Z", coveredFrom: "2026-12-01T00:00:00Z",
                 coveredTo: "2026-12-02T07:55:00Z", reason: "Synthetic fixture; no live account was scanned")
         }
-        return .init(assistantId: assistant, conversationId: conversation,
+        var snapshot = AssistantSnapshot(assistantId: assistant, conversationId: conversation,
             brief: .init(id: "fixture-brief", assistantId: assistant, localDate: "2026-12-02", timezone: "Europe/London",
-                generatedAt: "2026-12-02T08:00:00Z", coverage: coverage, itemIds: ["fixture-review", "fixture-dispatch"]),
+                generatedAt: "2026-12-02T08:00:00Z", coverage: coverage, itemIds: ["fixture-mail", "fixture-review", "fixture-dispatch", "fixture-done"]),
             items: [
                 .init(id: "fixture-review", assistantId: assistant, kind: "reminder", state: "proposed", sourceRefs: [ref],
                     whyNow: "Review the Lantern draft today before offering to send anything. Launch moved to December 7.", dueAt: "2026-12-02T17:00:00Z"),
                 .init(id: "fixture-dispatch", assistantId: assistant, kind: "dispatch", state: "proposed", sourceRefs: [ref],
-                    whyNow: "Prepare a local proposal to review the launch checklist. Review does not start an agent.")],
+                    whyNow: "Prepare a local proposal to review the launch checklist. Review does not start an agent."),
+                // Shaped like a triage nudge from an older sidecar: generic title, raw snippet, action last.
+                .init(id: "fixture-mail", assistantId: assistant, kind: "suggestion", state: "proposed", sourceRefs: [],
+                    whyNow: "Mail needs you", title: "Mail needs you",
+                    body: "dana.reyes@example.test: Lantern venue ______________________ Can you confirm the hall by Friday? ...\nConfirm the Lantern venue with Dana by Friday",
+                    link: "https://mail.google.com/mail/u/0/#all/fixture-thread"),
+                .init(id: "fixture-done", assistantId: assistant, kind: "suggestion", state: "completed", sourceRefs: [],
+                    whyNow: "Reply to Sam about the press kit", title: "Reply to Sam about the press kit",
+                    body: "sam.ortiz@example.test: Press kit draft attached")],
             memories: [.init(id: "fixture-memory", assistantId: assistant, kind: "fact", subject: "Project Lantern",
                 predicate: "launch date", value: "December 7", scope: "Project Lantern", confidence: 1,
                 sourceRefs: [ref], observedAt: "2026-12-01T16:00:00Z", state: "active", ownerOverride: false)],
@@ -290,6 +298,9 @@ extension AssistantService {
                 text: "Correction: launch is December 7, not December 4. Review the draft on December 2 before offering to send anything.", ownerAuthored: true)],
             messages: [.init(id: "fixture-message", conversationId: conversation, role: "assistant",
                 text: "Fixture: here is a source-backed Lantern plan. Messages in this conversation persist locally across app restarts.", createdAt: "2026-12-02T08:00:00Z")])
+        snapshot.fyi = ["calendar 2026-12-02T07:30:00Z: Lantern sync moved to Thursday 15:00. Worth a line in the next brief.",
+                        "gmail: Gemini notes from the Lantern kickoff are ready to review."]
+        return snapshot
     }
 }
 

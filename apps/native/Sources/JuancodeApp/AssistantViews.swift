@@ -13,6 +13,7 @@ struct AssistantViews: View {
     @AppStorage("assistant.group.projects") private var projectsOpen = false
     @State private var forgetting: AssistantMemory?
     @AppStorage("assistant.sampleData") private var sampleData = false
+    @AppStorage("today.doneOpen") private var doneOpen = false
 
     var body: some View {
         Group {
@@ -20,8 +21,8 @@ struct AssistantViews: View {
                 VStack(alignment: .leading, spacing: 24) { settingsContent }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) { surfaceContent }
-                        .padding(16)
+                    VStack(alignment: .leading, spacing: 24) { surfaceContent }
+                        .padding(.horizontal, 20).padding(.vertical, 16)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
@@ -69,7 +70,9 @@ struct AssistantViews: View {
                 if let item {
                     Text(item.headline).textSelection(.enabled).help(item.id)
                     if let body = item.body { Text(body).textSelection(.enabled) }
-                    if let link = item.link, let url = URL(string: link), url.scheme?.hasPrefix("http") == true { Link(link, destination: url) }
+                    if let link = item.link, let url = URL(string: link), url.scheme?.hasPrefix("http") == true {
+                        Link(TodayText.openLabel(link), destination: url).help(link)
+                    }
                     meta(item)
                     evidence(item.sourceRefs, inSheet: true)
                     if item.kind == "dispatch" {
@@ -105,20 +108,54 @@ struct AssistantViews: View {
         }
         .frame(maxWidth: 640, alignment: .leading)
         board
-        if let fyi = assistant.snapshot?.fyi, !fyi.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("FYI").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(Array(fyi.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }
-            .frame(maxWidth: 640, alignment: .leading)
-        }
+        if let fyi = assistant.snapshot?.fyi, !fyi.isEmpty { fyiList(fyi) }
         if assistant.snapshot != nil {
             group("Projects", summary: assistant.projects.first { $0.path == assistant.selectedProject }?.name,
                   isOpen: $projectsOpen) { AssistantProjectBriefView(assistant: assistant) }
                 .frame(maxWidth: 640, alignment: .leading)
         }
+    }
+
+    /// FYI as one panel of one-line rows, grouped by source; the full line is the tooltip.
+    private func fyiList(_ lines: [String]) -> some View {
+        let rows = lines.map(TodayText.fyi)
+        let order = ["calendar", "gmail", "slack"]
+        let sources = Array(Set(rows.map(\.source))).sorted {
+            (order.firstIndex(of: $0) ?? order.count, $0) < (order.firstIndex(of: $1) ?? order.count, $1)
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("FYI", count: rows.count, tint: nil)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(sources, id: \.self) { source in
+                    if sources.count > 1 {
+                        Text(source.isEmpty ? "Other" : AssistantSourcesView.name(source))
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 12).padding(.top, source == sources.first ? 10 : 14).padding(.bottom, 2)
+                    }
+                    ForEach(Array(rows.enumerated()).filter { $0.element.source == source }, id: \.offset) { _, row in
+                        HStack(spacing: 10) {
+                            Image(systemName: AssistantSourcesView.symbol(row.source))
+                                .font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 16)
+                            Text(row.text).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let at = row.at {
+                                Text(Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened)
+                                     : at.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                        .help(row.text)
+                        .contextMenu { Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(row.text, forType: .string) } }
+                    }
+                }
+            }
+            .padding(.bottom, 4)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.appPanelElevated))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.appHairline(0.07)))
+        }
+        .frame(maxWidth: 640, alignment: .leading)
     }
 
     private var loadingRows: some View {
@@ -324,8 +361,9 @@ struct AssistantViews: View {
     }
 
     /// The day as a board: every question, waiting terminal, finished update and
-    /// assistant item is one card in one column. Items move to Done with their Done
-    /// button or by dragging onto the Done column.
+    /// assistant item is one card in one column. Empty columns are left out, and
+    /// finished items fold into a one-line list behind the Done header. Items move to
+    /// Done with their Done button or by dragging onto the Done column.
     @ViewBuilder private var board: some View {
         let questions = model.assistantQuestions
         let waiting = model.assistantWaitingSessions
@@ -334,8 +372,11 @@ struct AssistantViews: View {
                                         ranked: assistant.snapshot?.brief?.itemIds ?? [],
                                         seenOpen: assistant.seenOpen)
         let approvals = assistant.approvals
-        let total = approvals.count + questions.count + waiting.count + updates.count + items.values.reduce(0) { $0 + $1.count }
-        if total == 0, assistant.snapshot?.brief != nil {
+        let needsYou = approvals.count + questions.count + waiting.count + (items[.needsYou]?.count ?? 0)
+        let todo = items[.todo]?.count ?? 0, working = items[.working]?.count ?? 0
+        let done = items[.done] ?? []
+        let live = needsYou + todo + working
+        if live == 0, assistant.snapshot?.brief != nil {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle").font(.title3).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
@@ -346,67 +387,105 @@ struct AssistantViews: View {
                     }
                 }
             }
-        } else if total > 0 {
+        }
+        if live + updates.count + done.count > 0 {
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 10) {
-                    column(.needsYou, count: approvals.count + questions.count + waiting.count + (items[.needsYou]?.count ?? 0)) {
-                        ForEach(approvals) { approvalCard($0).padding(10).cardBackground(tint: .orange) }
-                        ForEach(questions) { AssistantQuestionCard(question: $0).padding(10).cardBackground() }
-                        ForEach(waiting, id: \.id) { session in
-                            sessionRow(session.title, detail: "Waiting for your answer in the terminal",
-                                       symbol: "questionmark.bubble", tint: .orange) {
-                                Button("Open") { open(session.id) }.controlSize(.small).clickCursor()
-                                    .accessibilityLabel("Open \(session.title)")
+                HStack(alignment: .top, spacing: 16) {
+                    if needsYou > 0 {
+                        column(.needsYou, count: needsYou) {
+                            ForEach(approvals) { approvalCard($0).padding(12).cardBackground(tint: .orange) }
+                            ForEach(questions) { AssistantQuestionCard(question: $0).padding(12).cardBackground(tint: .orange) }
+                            ForEach(waiting, id: \.id) { session in
+                                sessionRow(session.title, detail: "Waiting for your answer in the terminal",
+                                           symbol: "questionmark.bubble", tint: .orange) {
+                                    Button("Open") { open(session.id) }.controlSize(.small).clickCursor()
+                                        .accessibilityLabel("Open \(session.title)")
+                                }
+                                .padding(.horizontal, 12).cardBackground(tint: .orange)
                             }
-                            .padding(.horizontal, 10).cardBackground()
+                            cards(items[.needsYou], tint: .orange)
                         }
-                        cards(items[.needsYou])
                     }
-                    column(.todo, count: items[.todo]?.count ?? 0) { cards(items[.todo]) }
-                    column(.working, count: items[.working]?.count ?? 0) { cards(items[.working]) }
-                    column(.done, count: updates.count + (items[.done]?.count ?? 0)) {
-                        ForEach(updates) { update in
-                            AssistantSessionUpdateRow(update: update, detail: update.sessionUpdate ?? "")
-                                .padding(.horizontal, 10).cardBackground()
-                        }
-                        cards(items[.done])
-                    }
-                    .dropDestination(for: String.self) { ids, _ in
-                        let open = Set(assistant.activeItems.map(\.id))
-                        for item in assistant.activeItems where ids.contains(item.id) { Task { await assistant.done(item) } }
-                        return ids.contains(where: open.contains)
-                    }
+                    if todo > 0 { column(.todo, count: todo) { cards(items[.todo]) } }
+                    if working > 0 { column(.working, count: working) { cards(items[.working], tint: .blue) } }
+                    if updates.count + done.count > 0 { doneColumn(updates: updates, done: done) }
                 }
                 .padding(.bottom, 4)
             }
+            .scrollIndicators(.never)
         }
+    }
+
+    private func sectionHeader(_ title: String, count: Int, tint: Color?) -> some View {
+        HStack(spacing: 6) {
+            if let tint { Circle().fill(tint).frame(width: 6, height: 6) }
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+            Text("\(count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 2)
     }
 
     private func column<Content: View>(_ column: TodayColumn, count: Int,
                                        @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(column.title).font(.system(size: 12, weight: .semibold))
-                Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 2)
+            sectionHeader(column.title, count: count, tint: column.tint).padding(.bottom, 2)
             content()
-            if count == 0 { Text("Nothing here").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 2) }
         }
-        .padding(8)
-        .frame(width: 300, alignment: .topLeading)
-        .frame(minHeight: 120, alignment: .top)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
-        .contentShape(Rectangle())
+        .frame(width: 290, alignment: .topLeading)
     }
 
-    @ViewBuilder private func cards(_ items: [AssistantItem]?) -> some View {
+    /// Unread session updates stay visible; finished items fold behind the header, one line each.
+    private func doneColumn(updates: [ChainHandoff], done: [AssistantItem]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.snappy(duration: 0.2)) { doneOpen.toggle() } } label: {
+                HStack(spacing: 6) {
+                    sectionHeader(TodayColumn.done.title, count: updates.count + done.count, tint: TodayColumn.done.tint)
+                    if !done.isEmpty {
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary).rotationEffect(.degrees(doneOpen ? 90 : 0))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).clickCursor().padding(.bottom, 2)
+            .accessibilityLabel(doneOpen ? "Hide finished items" : "Show \(done.count) finished items")
+            ForEach(updates) { update in
+                AssistantSessionUpdateRow(update: update, detail: update.sessionUpdate ?? "")
+                    .padding(.horizontal, 12).cardBackground()
+            }
+            if doneOpen {
+                ForEach(done) { item in
+                    let failed = item.state == "failed"
+                    Button { run(.open(itemId: item.id)) } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: failed ? "xmark.circle.fill" : "checkmark.circle.fill")
+                                .font(.system(size: 11)).foregroundStyle(failed ? Color.red : Color.green.opacity(0.8))
+                            Text(TodayText.card(item).title).font(.system(size: 12)).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.tail)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).clickCursor().padding(.horizontal, 2)
+                    .help(TodayText.card(item).title)
+                }
+            }
+        }
+        .frame(width: 240, alignment: .topLeading)
+        .frame(minHeight: 60, alignment: .top)
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { ids, _ in
+            let open = Set(assistant.activeItems.map(\.id))
+            for item in assistant.activeItems where ids.contains(item.id) { Task { await assistant.done(item) } }
+            return ids.contains(where: open.contains)
+        }
+    }
+
+    @ViewBuilder private func cards(_ items: [AssistantItem]?, tint: Color? = nil) -> some View {
         ForEach(items ?? []) { item in
-            let finished = ["completed", "failed"].contains(item.state)
             card(item)
-                .padding(10)
-                .cardBackground(tint: item.state == "failed" ? .red : nil)
-                .opacity(finished || item.state == "snoozed" ? 0.6 : 1)
+                .padding(12)
+                .cardBackground(tint: item.state == "failed" ? .red : tint)
+                .opacity(item.state == "snoozed" ? 0.6 : 1)
                 .draggable(item.id)
         }
     }
@@ -448,41 +527,61 @@ struct AssistantViews: View {
     }
 
     private func card(_ item: AssistantItem) -> some View {
-        let finished = ["completed", "failed"].contains(item.state)
-        return VStack(alignment: .leading, spacing: 6) {
+        let text = TodayText.card(item)
+        let status = when(item)
+        return VStack(alignment: .leading, spacing: 10) {
             Button { run(.open(itemId: item.id)) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.headline).font(.system(size: 13, weight: item.title == nil ? .regular : .semibold)).lineLimit(5)
-                    if let body = item.body { Text(body).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3) }
+                VStack(alignment: .leading, spacing: 4) {
+                    if text.source != nil || text.sender != nil || status != nil || item.kind != "suggestion" {
+                        HStack(spacing: 5) {
+                            if let source = text.source {
+                                Image(systemName: AssistantSourcesView.symbol(source)).font(.system(size: 10))
+                            }
+                            if let sender = text.sender { Text(sender).lineLimit(1) }
+                            // A suggestion is the default; only the other kinds earn a tag.
+                            if item.kind != "suggestion" {
+                                Text(Self.kindLabel(item.kind)).font(.system(size: 10, weight: .medium))
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.appHairline(0.08)))
+                            }
+                            Spacer(minLength: 4)
+                            if let status { status }
+                        }
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Text(text.title).font(.system(size: 13, weight: .semibold)).lineLimit(3)
+                    if let preview = text.preview {
+                        Text(preview).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
-                .strikethrough(item.state == "completed")
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain).clickCursor()
-            .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(item.headline)")
-            if let link = item.link, let url = URL(string: link), url.scheme?.hasPrefix("http") == true {
-                Link(link, destination: url).font(.caption).lineLimit(1).truncationMode(.middle)
-            }
-            meta(item)
-            evidence(item.sourceRefs, inSheet: false)
-            if !finished { actions(item) }
+            .accessibilityLabel("Open \(Self.kindLabel(item.kind)): \(text.title)")
+            if item.link == nil { evidence(item.sourceRefs, inSheet: false) }
+            actions(item)
         }
         .accessibilityElement(children: .contain)
     }
 
-    /// Kind, then due or snoozed, as separate words rather than one dotted string.
-    private func meta(_ item: AssistantItem) -> some View {
+    /// Due, snoozed or how it ended; nil for an open item with no due time.
+    private func when(_ item: AssistantItem) -> Text? {
         let due = AssistantModel.date(item.dueAt)
-        let when: Text? = item.state == "snoozed" ? Text("Snoozed")
+        return item.state == "snoozed" ? Text("Snoozed")
             : item.state == "failed" ? Text("Failed").foregroundColor(.red)
             : item.state == "completed" ? Text("Done")
             : item.state == "accepted" ? Text("Sent to Assistant")
             : due.map { Text("Due \($0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened))")
                 .foregroundColor($0 < .now ? .orange : nil) }
-        return HStack(spacing: 10) {
+    }
+
+    /// Kind, then due or snoozed, as separate words rather than one dotted string.
+    private func meta(_ item: AssistantItem) -> some View {
+        HStack(spacing: 10) {
             Text(Self.kindLabel(item.kind))
-            if let when { when }
+            if let when = when(item) { when }
         }
         .font(.caption).foregroundStyle(.secondary)
     }
@@ -498,17 +597,24 @@ struct AssistantViews: View {
 
     private func actions(_ item: AssistantItem) -> some View {
         let snooze: () -> Void = { Task { await assistant.itemAction(item, .snooze(itemId: item.id, until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600))), state: "snoozed") } }
-        return HStack(spacing: 4) {
+        return HStack(spacing: 14) {
             if item.kind == "dispatch" {
                 Button("Review…") { run(.reviewDispatch(itemId: item.id)) }.accessibilityLabel("Review agent task")
-                    .disabled(assistant.busy)
+                    .foregroundStyle(Color.accentColor)
             } else {
                 if ["proposed", "snoozed"].contains(item.state) {
-                    Button("Do it") { Task { await assistant.doIt(item) } }
+                    Button { Task { await assistant.doIt(item) } } label: { Label("Do it", systemImage: "sparkles") }
+                        .foregroundStyle(Color.accentColor)
                         .help("Hand this to the Assistant chat").accessibilityLabel("Have the Assistant do it")
                 }
-                Button("Done") { Task { await assistant.done(item) } }.accessibilityLabel("Mark done")
+                Button { Task { await assistant.done(item) } } label: { Label("Done", systemImage: "checkmark") }
+                    .accessibilityLabel("Mark done")
             }
+            if let link = item.link, let url = URL(string: link), url.scheme?.hasPrefix("http") == true {
+                Link(destination: url) { Label(TodayText.openLabel(link), systemImage: "arrow.up.right") }
+                    .help(link)
+            }
+            Spacer(minLength: 0)
             Menu {
                 if item.kind == "dispatch" { Button("Done") { Task { await assistant.done(item) } } }
                 Button("Snooze for 1 hour", action: snooze)
@@ -517,7 +623,9 @@ struct AssistantViews: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("More actions")
         }
-        .controlSize(.small).disabled(assistant.pendingItems.contains(item.id))
+        .buttonStyle(.borderless).labelStyle(.titleAndIcon)
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+        .clickCursor().disabled(assistant.pendingItems.contains(item.id))
     }
 
     private var activeMemories: [AssistantMemory] { assistant.snapshot?.memories.filter { $0.state != "forgotten" } ?? [] }
@@ -631,9 +739,13 @@ private struct AssistantSessionUpdateRow: View {
 }
 
 private extension View {
+    /// A tint marks the column's state with a bar down the card's leading edge.
     func cardBackground(tint: Color? = nil) -> some View {
         background(RoundedRectangle(cornerRadius: 8).fill(Color.appPanelElevated))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke((tint ?? .primary).opacity(tint == nil ? 0.08 : 0.4)))
+            .overlay(alignment: .leading) {
+                if let tint { UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: 8).fill(tint).frame(width: 3) }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.appHairline(0.07)))
     }
 }
 
