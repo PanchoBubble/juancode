@@ -1201,6 +1201,11 @@ export function protectFromReaper(ids: string[]): void {
   sendToNative({ type: "setReaperProtectedIds", sessionIds: ids });
 }
 
+/** Whether the socket to the app's relay is open, i.e. the app is running and connected. */
+export function nativeConnected(): boolean {
+  return ws?.readyState === WebSocket.OPEN;
+}
+
 function sendToNative(msg: Record<string, unknown>): void {
   if (ws?.readyState === WebSocket.OPEN) {
     try {

@@ -78,6 +78,7 @@ import {
 import { loadOrCreateToken, remoteAuth } from "./remote-auth.ts";
 import { transcribeBytes } from "./transcribe.ts";
 import { PhoneAlerts } from "./phone-alerts.ts";
+import { presence } from "./presence.ts";
 import { readTriggerConfig, triggerConfigFile, triggersDisabledByEnv } from "./triggers.ts";
 import { readScheduleState, startScheduleTriggers, triggerStateFile } from "./trigger-schedules.ts";
 import {
@@ -1187,7 +1188,8 @@ app.post("/api/dispatch", async (req: Request, res: Response) => {
 });
 
 // Phone alerts (juancode-3aq8.7): ntfy topic + per-session bell, plus the two
-// facts the Mac app reports (away = locked/display asleep; driven = typed from the phone).
+// facts the Mac app reports (away = locked/display asleep, kept by presence.ts;
+// driven = typed from the phone).
 const phoneAlerts = new PhoneAlerts();
 app.get("/api/phone-alerts", (_req: Request, res: Response) => {
   res.json(phoneAlerts.state());
@@ -1201,7 +1203,7 @@ app.put("/api/phone-alerts/sessions/:id", (req: Request, res: Response) => {
   res.json(phoneAlerts.state());
 });
 app.post("/api/phone-alerts/presence", (req: Request, res: Response) => {
-  phoneAlerts.setAway(req.body?.away === true);
+  presence.reportFromApp(req.body?.away === true);
   res.json({ ok: true });
 });
 app.post("/api/phone-alerts/driven", (req: Request, res: Response) => {
@@ -1658,7 +1660,7 @@ app.listen(port, host, (error?: Error) => {
   const report = (error: unknown) => console.warn("session notifications:", error);
   onSessionEvent((event) => {
     void notifications.publish(event).catch(report);
-    phoneAlerts.onEvent(event);
+    void phoneAlerts.onEvent(event);
   });
   onSessionExit((event) => {
     void notifications.publish(event).catch(report);
