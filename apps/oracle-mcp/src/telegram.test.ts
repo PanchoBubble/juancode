@@ -31,6 +31,8 @@ import { fakeChainDeps } from "./chains-fake.ts";
 import { parseStuckEvent } from "./native-events.ts";
 import { gateEvents, TrustGate, type GateEvent } from "./assistant-gate.ts";
 import { ApprovalRefs } from "./assistant-approval-refs.ts";
+import { DEFAULT_ROUTING, NotifyRouter, type RoutingConfig } from "./notify-router.ts";
+import { Presence } from "./presence.ts";
 
 describe("readTelegramConfig", () => {
   it("returns null without a token", () => {
@@ -1648,5 +1650,122 @@ describe("approval prompts across a sidecar restart", () => {
     expect(details.length).toBeLessThanOrEqual(4096);
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("presence-aware routing of observer pings", () => {
+  const MIN = 60_000;
+  const waiting = { sessionId: "aaaa-1111", state: "waiting_input" as const, notify: true };
+  const finished = { sessionId: "aaaa-1111", state: "idle" as const, notify: true };
+
+  function setup(opts: { mode?: RoutingConfig["mode"]; appConnected?: boolean } = {}) {
+    const presence = new Presence({
+      locked: async () => false,
+      idleSeconds: async () => 0,
+      appConnected: () => opts.appConnected ?? true,
+    });
+    const router = new NotifyRouter(presence, () => ({
+      ...DEFAULT_ROUTING,
+      mode: opts.mode ?? "auto",
+    }));
+    const deps = makeDeps({
+      observers: {
+        list: vi.fn(async () => [] as string[]),
+        add: vi.fn(async () => {}),
+        remove: vi.fn(async () => 1),
+        chatsFor: vi.fn(async () => [100]),
+      },
+      route: (item) => router.route(item),
+    });
+    const sends = () => (deps.send as ReturnType<typeof vi.fn>).mock.calls;
+    return { presence, deps, state: newBridgeState(), sends };
+  }
+
+  it("at desk: a finished turn sends nothing to Telegram", async () => {
+    const { deps, state, sends } = setup();
+    await notifySessionEvent(finished, deps, state);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("at desk: needs_input waits 5 min, then sends once with the keypad", async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, state, sends } = setup();
+      await notifySessionEvent(waiting, deps, state);
+      await notifySessionEvent(waiting, deps, state); // a WS replay must not reset or double it
+      await vi.advanceTimersByTimeAsync(5 * MIN - 1);
+      expect(sends()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sends()).toHaveLength(1);
+      expect(sends()[0]![2]).toEqual({ keyboard: [keyPadRow("aaaa-1111")] });
+      expect(deps.outbound.record).toHaveBeenCalledWith(
+        expect.objectContaining({ chatId: 100, messageId: 900, sessionId: "aaaa-1111" }),
+      );
+      await vi.advanceTimersByTimeAsync(30 * MIN);
+      expect(sends()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("at desk: needs_input answered on the Mac before 5 min is never sent", async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, state, sends } = setup();
+      await notifySessionEvent(waiting, deps, state);
+      await vi.advanceTimersByTimeAsync(2 * MIN);
+      await notifySessionEvent({ ...waiting, state: "busy", notify: false }, deps, state);
+      await vi.advanceTimersByTimeAsync(30 * MIN);
+      expect(sends()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("at desk then away: a held needs_input is sent at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { presence, deps, state, sends } = setup();
+      await notifySessionEvent(waiting, deps, state);
+      presence.reportFromApp(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sends()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10 * MIN); // the escalation timer was cancelled
+      expect(sends()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("away: needs_input and a finished turn send immediately", async () => {
+    const { deps, state, sends } = setup({ appConnected: false });
+    await notifySessionEvent(waiting, deps, state);
+    expect(sends()).toHaveLength(1);
+    await notifySessionEvent(finished, deps, state);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it("mode=always at desk sends everything immediately, as before routing", async () => {
+    const { deps, state, sends } = setup({ mode: "always" });
+    await notifySessionEvent(waiting, deps, state);
+    await notifySessionEvent(finished, deps, state);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it("at desk: an undelivered prompt is held, a stuck loop and usage are dropped", async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, state, sends } = setup();
+      const stuck = (kind: "repeat" | "undelivered") =>
+        ({ sessionId: "aaaa-1111", kind, run: 0, quietMs: 0, advice: "x" }) as const;
+      await notifyStuckEvent(stuck("repeat"), deps, state);
+      await notifyStuckEvent(stuck("undelivered"), deps, state);
+      expect(sends()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(sends()).toHaveLength(1);
+      expect(sends()[0]![1]).toContain("📭");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

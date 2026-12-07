@@ -86,6 +86,8 @@ import {
 } from "./native-events.ts";
 import { actionableAttention, type AttentionItem } from "./attention.ts";
 import { makeTranscriber } from "./transcribe.ts";
+import { NotifyRouter, type NotifyItem } from "./notify-router.ts";
+import { presence } from "./presence.ts";
 import {
   chainListText,
   chainShowText,
@@ -409,7 +411,13 @@ export interface TelegramDeps {
   edit?: (chatId: number, messageId: number, text: string) => Promise<void>;
   /** The owner's chats for approval prompts (same fan-out as sendOwnerText). */
   ownerChats?: () => Promise<number[]>;
+  /** Presence-aware routing for observer pings (notify-router.ts). Absent = send now,
+   *  which is also what mode=always does. Command replies never go through it. */
+  route?: (item: NotifyItem) => Promise<void>;
 }
+
+const routeNotification = (deps: TelegramDeps, item: NotifyItem) =>
+  deps.route ? deps.route(item) : item.send();
 
 type NudgeHandler = (itemId: string, action: "done" | "dismiss") => Promise<void>;
 let nudgeHandler: NudgeHandler | null = null;
@@ -420,6 +428,7 @@ export function setNudgeHandler(fn: NudgeHandler) {
 
 /** The real collaborators, wired to the shared Oracle backend + durable stores. */
 function defaultDeps(token: string): TelegramDeps {
+  const router = new NotifyRouter(presence);
   return {
     chat: telegramChat,
     getSession: getTelegramSession,
@@ -461,6 +470,7 @@ function defaultDeps(token: string): TelegramDeps {
     },
     edit: (chatId, messageId, text) => editMessageText(token, chatId, messageId, text),
     ownerChats: resolveObserverChatIds,
+    route: (item) => router.route(item),
   };
 }
 
@@ -1316,66 +1326,75 @@ export async function notifySessionEvent(
   }
   if (chats.length === 0) return;
 
-  // One list fetch per event (only when someone is observing) for title + project.
-  let title = ev.sessionId.slice(0, 8);
-  let project = "";
-  try {
-    const s = (await deps.sessions()).find((x) => x.id === ev.sessionId);
-    if (s) {
-      title = s.title;
-      project = projectName(s.cwd);
-    }
-  } catch {
-    // Native app unreachable — notify with the id slice rather than staying silent.
-  }
-
-  const header = project ? `${title} — ${project}` : title;
-  // A trigger-started session says so: nobody typed it, so "where did this come
-  // from" is the first thing the ping has to answer.
-  let via = "";
-  if (ev.dispatchId && deps.originTrigger) {
-    const origin = await deps.originTrigger(ev.dispatchId).catch(() => null);
-    if (origin) via = `\n⏱ started by ${origin.detail}`;
-  }
-  const hint =
-    kind === "needs_input"
-      ? "↩️ Reply to this message to answer it, or tap a key below."
-      : "↩️ Reply to this message to send a follow-up.";
-  // Mirror the desktop change badge into the finish ping: "finished its turn,
-  // 3 files changed (+120/−44)" when the settled turn left unreviewed changes.
-  const badge = kind === "finished" ? changesText(ev.changes) : null;
-  let reply = "";
-  if (kind === "finished" && deps.lastReply) {
-    const r = (await deps.lastReply(ev.sessionId).catch(() => "")).trim();
-    if (r) reply = `\n\n${r.length > REPLY_CHARS ? `${r.slice(0, REPLY_CHARS)}…` : r}\n`;
-  }
-  const text = `${notifyIcon(kind)} ${header}${via}\n${notifyText(kind)}${badge ? `, ${badge}` : ""}${reply}\n${hint}`;
-
-  for (const chatId of chats) {
-    const key = `${chatId}:${ev.sessionId}`;
-    if (state.lastNotified.get(key) === kind) continue;
-    state.lastNotified.set(key, kind);
+  // Built at send time, so a held ping carries the title as it is when it goes out.
+  const send = async () => {
+    // One list fetch per event (only when someone is observing) for title + project.
+    let title = ev.sessionId.slice(0, 8);
+    let project = "";
     try {
-      // A needs-input ping carries the keypad: the prompt it is about is usually
-      // claude's own permission prompt, which is arrows + Enter and unanswerable by
-      // typing. A finish ping gets none — there is nothing to steer.
-      const mid =
-        kind === "needs_input"
-          ? await deps.send(chatId, text, { keyboard: [keyPadRow(ev.sessionId)] })
-          : await deps.send(chatId, text);
-      if (mid !== null) {
-        await deps.outbound.record({
-          chatId,
-          messageId: mid,
-          sessionId: ev.sessionId,
-          title,
-          at: Date.now(),
-        });
+      const s = (await deps.sessions()).find((x) => x.id === ev.sessionId);
+      if (s) {
+        title = s.title;
+        project = projectName(s.cwd);
       }
-    } catch (e) {
-      console.warn("telegram notify failed:", e instanceof Error ? e.message : e);
+    } catch {
+      // Native app unreachable — notify with the id slice rather than staying silent.
     }
-  }
+
+    const header = project ? `${title} — ${project}` : title;
+    // A trigger-started session says so: nobody typed it, so "where did this come
+    // from" is the first thing the ping has to answer.
+    let via = "";
+    if (ev.dispatchId && deps.originTrigger) {
+      const origin = await deps.originTrigger(ev.dispatchId).catch(() => null);
+      if (origin) via = `\n⏱ started by ${origin.detail}`;
+    }
+    const hint =
+      kind === "needs_input"
+        ? "↩️ Reply to this message to answer it, or tap a key below."
+        : "↩️ Reply to this message to send a follow-up.";
+    // Mirror the desktop change badge into the finish ping: "finished its turn,
+    // 3 files changed (+120/−44)" when the settled turn left unreviewed changes.
+    const badge = kind === "finished" ? changesText(ev.changes) : null;
+    let reply = "";
+    if (kind === "finished" && deps.lastReply) {
+      const r = (await deps.lastReply(ev.sessionId).catch(() => "")).trim();
+      if (r) reply = `\n\n${r.length > REPLY_CHARS ? `${r.slice(0, REPLY_CHARS)}…` : r}\n`;
+    }
+    const text = `${notifyIcon(kind)} ${header}${via}\n${notifyText(kind)}${badge ? `, ${badge}` : ""}${reply}\n${hint}`;
+
+    for (const chatId of chats) {
+      const key = `${chatId}:${ev.sessionId}`;
+      if (state.lastNotified.get(key) === kind) continue;
+      state.lastNotified.set(key, kind);
+      try {
+        // A needs-input ping carries the keypad: the prompt it is about is usually
+        // claude's own permission prompt, which is arrows + Enter and unanswerable by
+        // typing. A finish ping gets none — there is nothing to steer.
+        const mid =
+          kind === "needs_input"
+            ? await deps.send(chatId, text, { keyboard: [keyPadRow(ev.sessionId)] })
+            : await deps.send(chatId, text);
+        if (mid !== null) {
+          await deps.outbound.record({
+            chatId,
+            messageId: mid,
+            sessionId: ev.sessionId,
+            title,
+            at: Date.now(),
+          });
+        }
+      } catch (e) {
+        console.warn("telegram notify failed:", e instanceof Error ? e.message : e);
+      }
+    }
+  };
+  await routeNotification(deps, {
+    key: `session:${ev.sessionId}`,
+    class: kind === "needs_input" ? "blocking" : "info",
+    send,
+    isResolved: () => state.activity.get(ev.sessionId) !== "waiting_input",
+  });
 }
 
 /** How much of the agent's last reply a finish ping carries (Telegram caps a message at 4096). */
@@ -1406,47 +1425,56 @@ export async function notifyStuckEvent(
     if (origin !== null && !chats.includes(origin)) chats.push(origin);
   }
   if (chats.length === 0) return;
-
-  let title = ev.sessionId.slice(0, 8);
-  let project = "";
-  try {
-    const s = (await deps.sessions()).find((x) => x.id === ev.sessionId);
-    if (s) {
-      title = s.title;
-      project = projectName(s.cwd);
-    }
-  } catch {
-    // Native app unreachable — advise with the id slice rather than staying silent.
-  }
-  const header = project ? `${title} — ${project}` : title;
   const undelivered = ev.kind === "undelivered";
-  const text = `${undelivered ? "📭" : "🔁"} ${header}\n${ev.advice}\n↩️ Reply to this message to steer it, or tap a key below.`;
 
-  for (const chatId of chats) {
-    const key = `${chatId}:${ev.sessionId}`;
-    // A lost message is one event, not a condition that repeats, so no cooldown hides it.
-    if (!undelivered) {
-      const last = state.lastStuck.get(key);
-      if (last !== undefined && now - last < STUCK_COOLDOWN_MS) continue;
-      state.lastStuck.set(key, now);
-    }
+  const send = async () => {
+    let title = ev.sessionId.slice(0, 8);
+    let project = "";
     try {
-      // The pad, because a session going in circles is the case ⌃C exists for — and
-      // the advisory is read-only, so the human's tap is the only thing that acts.
-      const mid = await deps.send(chatId, text, { keyboard: [keyPadRow(ev.sessionId)] });
-      if (mid !== null) {
-        await deps.outbound.record({
-          chatId,
-          messageId: mid,
-          sessionId: ev.sessionId,
-          title,
-          at: now,
-        });
+      const s = (await deps.sessions()).find((x) => x.id === ev.sessionId);
+      if (s) {
+        title = s.title;
+        project = projectName(s.cwd);
       }
-    } catch (e) {
-      console.warn("telegram stuck notify failed:", e instanceof Error ? e.message : e);
+    } catch {
+      // Native app unreachable — advise with the id slice rather than staying silent.
     }
-  }
+    const header = project ? `${title} — ${project}` : title;
+    const text = `${undelivered ? "📭" : "🔁"} ${header}\n${ev.advice}\n↩️ Reply to this message to steer it, or tap a key below.`;
+
+    for (const chatId of chats) {
+      const key = `${chatId}:${ev.sessionId}`;
+      // A lost message is one event, not a condition that repeats, so no cooldown hides it.
+      if (!undelivered) {
+        const last = state.lastStuck.get(key);
+        if (last !== undefined && now - last < STUCK_COOLDOWN_MS) continue;
+        state.lastStuck.set(key, now);
+      }
+      try {
+        // The pad, because a session going in circles is the case ⌃C exists for — and
+        // the advisory is read-only, so the human's tap is the only thing that acts.
+        const mid = await deps.send(chatId, text, { keyboard: [keyPadRow(ev.sessionId)] });
+        if (mid !== null) {
+          await deps.outbound.record({
+            chatId,
+            messageId: mid,
+            sessionId: ev.sessionId,
+            title,
+            at: now,
+          });
+        }
+      } catch (e) {
+        console.warn("telegram stuck notify failed:", e instanceof Error ? e.message : e);
+      }
+    }
+  };
+  await routeNotification(deps, {
+    key: `stuck:${ev.sessionId}`,
+    class: undelivered ? "blocking" : "info",
+    send,
+    // The daemon retired the message unsent; a new turn means someone took over at the Mac.
+    isResolved: () => state.activity.get(ev.sessionId) === "busy",
+  });
 }
 
 /**
@@ -1478,36 +1506,39 @@ export async function notifyUsageSample(
   }
   if (chats.length === 0) return;
 
-  let title = sample.sessionId.slice(0, 8);
-  let project = "";
-  try {
-    const s = (await deps.sessions()).find((x) => x.id === sample.sessionId);
-    if (s) {
-      title = s.title;
-      project = projectName(s.cwd);
-    }
-  } catch {
-    // Native app unreachable — warn with the id slice rather than staying silent.
-  }
-  const header = project ? `${title} — ${project}` : title;
-  const text = `${header}\n${usageAlertLine(alert)}\n↩️ Reply to this message to steer it.`;
-
-  for (const chatId of chats) {
+  const send = async () => {
+    let title = sample.sessionId.slice(0, 8);
+    let project = "";
     try {
-      const mid = await deps.send(chatId, text);
-      if (mid !== null) {
-        await deps.outbound.record({
-          chatId,
-          messageId: mid,
-          sessionId: sample.sessionId,
-          title,
-          at: now,
-        });
+      const s = (await deps.sessions()).find((x) => x.id === sample.sessionId);
+      if (s) {
+        title = s.title;
+        project = projectName(s.cwd);
       }
-    } catch (e) {
-      console.warn("telegram usage notify failed:", e instanceof Error ? e.message : e);
+    } catch {
+      // Native app unreachable — warn with the id slice rather than staying silent.
     }
-  }
+    const header = project ? `${title} — ${project}` : title;
+    const text = `${header}\n${usageAlertLine(alert)}\n↩️ Reply to this message to steer it.`;
+
+    for (const chatId of chats) {
+      try {
+        const mid = await deps.send(chatId, text);
+        if (mid !== null) {
+          await deps.outbound.record({
+            chatId,
+            messageId: mid,
+            sessionId: sample.sessionId,
+            title,
+            at: now,
+          });
+        }
+      } catch (e) {
+        console.warn("telegram usage notify failed:", e instanceof Error ? e.message : e);
+      }
+    }
+  };
+  await routeNotification(deps, { key: `usage:${sample.sessionId}`, class: "info", send });
 }
 
 // ── Telegram HTTP API ────────────────────────────────────────────────────────
