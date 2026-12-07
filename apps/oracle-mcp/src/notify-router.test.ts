@@ -36,6 +36,33 @@ describe("NotifyRouter", () => {
     expect(router.heldKeys()).toEqual([]);
   });
 
+  it("logs one line per decision: key, class, outcome and the presence reason", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      let reason = "present";
+      const presence = {
+        isAway: async () => reason !== "present",
+        awayReason: async () => reason,
+        onAway: () => () => {},
+      };
+      const router = new NotifyRouter(presence, () => DEFAULT_ROUTING);
+      const send = vi.fn(async () => {});
+      await router.route({ key: "i", class: "info", send });
+      await router.route({ key: "b", class: "blocking", send });
+      reason = "locked";
+      await router.route({ key: "b2", class: "blocking", send });
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      expect(lines).toEqual([
+        'notify-router key=i class=info outcome=dropped why="present"',
+        'notify-router key=b class=blocking outcome=held why="present"',
+        'notify-router key=b2 class=blocking outcome=sent why="away: locked"',
+      ]);
+      router.resolve("b");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("an edit failure is logged, other messages are still edited and routing goes on", async () => {
     const presence = { isAway: async () => true, onAway: () => () => {} };
     const edit = vi.fn(async (_c: number, m: number) => {

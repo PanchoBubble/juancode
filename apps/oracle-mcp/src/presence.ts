@@ -12,6 +12,14 @@ const run = promisify(execFile);
 const ioreg = async (...args: string[]) =>
   (await run("ioreg", args, { timeout: 2_000, maxBuffer: 4 << 20 })).stdout;
 
+export type AwayReason =
+  | "present"
+  | "locked"
+  | "idle"
+  | "display asleep"
+  | "app disconnected"
+  | "read failure";
+
 export type PresenceReaders = {
   locked(): Promise<boolean>;
   idleSeconds(): Promise<number>;
@@ -68,14 +76,21 @@ export class Presence {
     };
   }
 
-  async isAway(): Promise<boolean> {
-    if (this.displayAsleep || !this.readers.appConnected()) return true;
+  /** Why the owner counts as away, or "present". The router logs it per decision. */
+  async awayReason(): Promise<AwayReason> {
+    if (this.displayAsleep) return "display asleep";
+    if (!this.readers.appConnected()) return "app disconnected";
     try {
       const [locked, idle] = await Promise.all([this.readers.locked(), this.readers.idleSeconds()]);
-      return locked || idle >= this.idleMinutes * 60;
+      if (locked) return "locked";
+      return idle >= this.idleMinutes * 60 ? "idle" : "present";
     } catch {
-      return true;
+      return "read failure";
     }
+  }
+
+  async isAway(): Promise<boolean> {
+    return (await this.awayReason()) !== "present";
   }
 }
 

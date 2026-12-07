@@ -25,6 +25,16 @@ describe("presence", () => {
     expect(await new Presence(readers(over)).isAway()).toBe(true);
   });
 
+  it.each<[string, Partial<PresenceReaders>, string]>([
+    ["present", {}, "present"],
+    ["locked", { locked: async () => true }, "locked"],
+    ["idle", { idleSeconds: async () => 180 }, "idle"],
+    ["app disconnected", { appConnected: () => false }, "app disconnected"],
+    ["read failure", { locked: () => Promise.reject(new Error("ioreg")) }, "read failure"],
+  ])("names the reason: %s", async (_name, over, reason) => {
+    expect(await new Presence(readers(over)).awayReason()).toBe(reason);
+  });
+
   it("is away while the app reports the display asleep, and fires onAway on that report", async () => {
     const p = new Presence(readers());
     let fired = 0;

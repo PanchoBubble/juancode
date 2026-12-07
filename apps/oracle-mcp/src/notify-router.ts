@@ -76,6 +76,8 @@ export function readRoutingConfig(path = routingConfigPath()): RoutingConfig {
 /** The slice of presence.ts the router needs, so tests inject their own. */
 export type PresenceSource = {
   isAway(): Promise<boolean>;
+  /** Optional: the reason behind isAway, for the decision log. */
+  awayReason?(): Promise<string>;
   onAway(listener: () => void): () => void;
 };
 
@@ -103,33 +105,37 @@ export class NotifyRouter {
     public quietNow: () => boolean = () => false,
   ) {
     presence.onAway(() => {
-      for (const key of [...this.held.keys()]) void this.release(key);
+      for (const key of [...this.held.keys()]) void this.release(key, "presence went away");
     });
   }
 
   async route(item: NotifyItem): Promise<RouteOutcome> {
     const { mode, escalateMinutes } = this.config();
-    if (item.class === "urgent") return this.deliver(item);
-    if (mode === "never") return "dropped";
+    if (item.class === "urgent") return this.deliver(item, "sent", "urgent");
+    if (mode === "never") return this.decided(item, "dropped", "mode=never");
     if (this.quiet()) {
       this.holdQuiet(item);
-      return "held";
+      return this.decided(item, "held", "quiet hours");
     }
-    if (mode === "always") return this.deliver(item);
-    if (await this.presence.isAway()) {
+    if (mode === "always") return this.deliver(item, "sent", "mode=always");
+    const reason = await this.awayReason();
+    if (reason !== "present") {
       this.forget(item.key); // superseded by this send; must not escalate a duplicate
-      return this.deliver(item);
+      return this.deliver(item, "sent", `away: ${reason}`);
     }
-    if (item.class === "info") return "dropped";
+    if (item.class === "info") return this.decided(item, "dropped", "present");
 
     const existing = this.held.get(item.key);
     if (existing) {
       existing.item = item;
-      return "held";
+      return this.decided(item, "held", "present, already held");
     }
-    const timer = setTimeout(() => void this.release(item.key), escalateMinutes * 60_000);
+    const timer = setTimeout(
+      () => void this.release(item.key, `after ${escalateMinutes}min`),
+      escalateMinutes * 60_000,
+    );
     this.held.set(item.key, { item, timer });
-    return "held";
+    return this.decided(item, "held", "present");
   }
 
   /** Remember messages sent for `key` outside route() (e.g. a chain_ask ping), so
@@ -202,21 +208,48 @@ export class NotifyRouter {
     return h;
   }
 
-  private async release(key: string): Promise<void> {
+  private async release(key: string, why: string): Promise<void> {
     const h = this.forget(key);
-    if (!h || h.item.isResolved?.()) return;
-    if (this.quiet()) this.holdQuiet(h.item);
-    else await this.deliver(h.item);
+    if (!h) return;
+    if (h.item.isResolved?.()) {
+      this.decided(h.item, "dropped", `resolved before escalation (${why})`);
+    } else if (this.quiet()) {
+      this.holdQuiet(h.item);
+      this.decided(h.item, "held", `quiet hours (${why})`);
+    } else await this.deliver(h.item, "escalated", why);
   }
 
-  private async deliver(item: NotifyItem): Promise<RouteOutcome> {
+  private async deliver(
+    item: NotifyItem,
+    outcome: "sent" | "escalated",
+    why: string,
+  ): Promise<RouteOutcome> {
     try {
       const messages = await item.send();
       if (messages) await this.track(item.key, messages, item.isResolved);
+      this.decided(item, outcome, why);
       return "sent";
     } catch (e) {
       console.warn(`notify ${item.key} failed:`, e instanceof Error ? e.message : e);
+      this.decided(item, "failed", why);
       return "failed";
     }
+  }
+
+  private async awayReason(): Promise<string> {
+    if (this.presence.awayReason) return this.presence.awayReason();
+    return (await this.presence.isAway()) ? "away" : "present";
+  }
+
+  /** One log line per route decision, so the live sidecar's choice can be read back. */
+  private decided<O extends RouteOutcome | "escalated">(
+    item: NotifyItem,
+    outcome: O,
+    why: string,
+  ): O {
+    console.log(
+      `notify-router key=${item.key} class=${item.class} outcome=${outcome} why="${why}"`,
+    );
+    return outcome;
   }
 }
