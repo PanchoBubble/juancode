@@ -1074,6 +1074,7 @@ fn handle_client_message(
             dispatch_id,
             from_session_id,
             role,
+            successor_of,
         } => {
             let Some(provider_id) = ProviderId::parse(&provider) else {
                 outbound.push(ServerMessage::Error {
@@ -1110,10 +1111,20 @@ fn handle_client_message(
                         }
                         _ => meta,
                     };
+                    // A rollover successor inherits the predecessor's dispatcher and
+                    // worktree, and below its chain and role.
+                    let meta = match successor_of.as_deref() {
+                        Some(old) if sessions.take_over(&id, old) => {
+                            sessions.meta(&id).unwrap_or(meta)
+                        }
+                        _ => meta,
+                    };
                     // Before `created` goes out, so the chain frame the asker is sent
                     // behind it already lists the session it was just told about.
                     if let Some(chains) = chains {
-                        if meta.dispatch_id.is_some() || from_session_id.is_some() {
+                        if let Some(old) = successor_of.as_deref() {
+                            chains.succeed(&id, old);
+                        } else if meta.dispatch_id.is_some() || from_session_id.is_some() {
                             chains.chain_dispatch(&id, from_session_id.as_deref(), role.as_deref());
                         }
                     }
@@ -4284,6 +4295,7 @@ mod tests {
                 dispatch_id: None,
                 from_session_id: None,
                 role: None,
+                successor_of: None,
             },
             &mut fanout,
         );
@@ -4350,6 +4362,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rollover_successor_keeps_its_predecessors_chain_role_and_dispatcher() {
+        let mut wire = Wire::new();
+        let mut fanout = fanout();
+        let orchestrator = wire.session();
+        chain_book(&wire).create("ads").unwrap();
+        chain_book(&wire)
+            .set_member(
+                ChainMemberKind::Session,
+                &orchestrator,
+                Some("ads"),
+                None,
+                None,
+            )
+            .unwrap();
+        let create = |from: Option<String>, role: Option<&str>, successor_of: Option<String>| {
+            ClientMessage::Create {
+                provider: "claude".into(),
+                cwd: "/tmp".into(),
+                cols: None,
+                rows: None,
+                initial_input: None,
+                skip_permissions: None,
+                model: None,
+                preset: None,
+                isolate_worktree: None,
+                worktree_name: None,
+                reclaim_slot: None,
+                dispatch_id: None,
+                from_session_id: from,
+                role: role.map(str::to_string),
+                successor_of,
+            }
+        };
+        let created_id = |frames: &[ServerMessage]| {
+            frames
+                .iter()
+                .find_map(|f| match f {
+                    ServerMessage::Created { session } => Some(session.id.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no created in {frames:?}"))
+        };
+        let worker = created_id(&wire.step(
+            create(Some(orchestrator.clone()), Some("implementer"), None),
+            &mut fanout,
+        ));
+        let successor =
+            created_id(&wire.step(create(None, None, Some(worker.clone())), &mut fanout));
+
+        assert_eq!(
+            wire.sessions()
+                .meta(&successor)
+                .and_then(|m| m.parent_session_id),
+            Some(orchestrator.clone())
+        );
+        let member = chain_book(&wire).list()[0]
+            .members
+            .iter()
+            .find(|m| m.ref_id == successor)
+            .cloned()
+            .expect("the successor is in its predecessor's chain");
+        assert_eq!(member.role.as_deref(), Some("implementer"));
+    }
+
+    #[tokio::test]
     async fn a_session_dispatched_from_a_chained_oracle_joins_its_chain() {
         let mut wire = Wire::new();
         let mut fanout = fanout();
@@ -4381,6 +4458,7 @@ mod tests {
             dispatch_id: None,
             from_session_id: from,
             role: role.map(str::to_string),
+            successor_of: None,
         };
         let created_id = |frames: &[ServerMessage]| {
             frames
@@ -4509,6 +4587,7 @@ mod tests {
                     dispatch_id: Some(uuid::Uuid::new_v4().to_string()),
                     from_session_id: from,
                     role: None,
+                    successor_of: None,
                 },
                 &mut fanout,
             );

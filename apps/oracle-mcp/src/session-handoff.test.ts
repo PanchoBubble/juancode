@@ -168,6 +168,8 @@ describe("handOffSession", () => {
       cwd: "/repo-worktrees/slot-01",
       skipPermissions: true,
       model: "claude-opus-5-5",
+      // The daemon moves the dispatcher, chain role and worktree over (juancode-8yb5).
+      successorOf: "old-session",
     });
     expect(create!.initialInput).toContain(NOTE);
     expect(create!.isolateWorktree).toBeUndefined();

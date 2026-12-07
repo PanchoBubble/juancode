@@ -240,7 +240,7 @@ public struct ChainGraph: Equatable, Sendable {
     public static func head(chain: Chain, handoffs: [ChainHandoff]) -> ChainGraphNodeID? {
         guard let start = chain.members.first(where: { $0.kind == .session && $0.role == "orchestrator" })?.ref
         else { return nil }
-        // A rollover's successor joins unroled; a handoff to an implementer or tester is
+        // A rollover successor carries its predecessor's role; a handoff to an implementer or tester is
         // work passed down, not the head moving.
         let role = Dictionary(chain.members.filter { $0.kind == .session }.map { ($0.ref, $0.role) },
                               uniquingKeysWith: { a, _ in a })

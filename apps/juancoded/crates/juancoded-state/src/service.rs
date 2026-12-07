@@ -209,6 +209,12 @@ pub trait SessionsApi: Send + Sync {
         false
     }
 
+    /// Make `id` the successor of `predecessor`: its dispatcher and worktree move
+    /// over. Defaulted like the one above.
+    fn take_over(&self, _id: &str, _predecessor: &str) -> bool {
+        false
+    }
+
     /// Put a session to sleep: flag the row dormant, then kill the CLI tree.
     ///
     /// A method rather than two calls at each site, because the ORDER is the contract.
@@ -461,6 +467,10 @@ impl SessionsApi for SessionRegistry {
 
     fn set_parent_session(&self, id: &str, parent: &str) -> bool {
         SessionRegistry::set_parent_session(self, id, parent)
+    }
+
+    fn take_over(&self, id: &str, predecessor: &str) -> bool {
+        SessionRegistry::take_over(self, id, predecessor)
     }
 
     fn publish_stuck(&self, id: &str, alert: StuckAlert) {

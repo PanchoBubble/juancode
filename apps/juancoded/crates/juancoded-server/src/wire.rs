@@ -346,6 +346,11 @@ pub enum ClientMessage {
         /// `implementer`. Only read with a dispatch or `fromSessionId`; a blank or
         /// over-long label reads as none.
         role: Option<String>,
+        /// The session this one takes over from (a context-rollover handoff): the
+        /// new session inherits its dispatcher, its chain role and the worktree it
+        /// is continuing in, so deleting the predecessor neither orphans the new one
+        /// in its chain nor gives away the checkout it is working in.
+        successor_of: Option<String>,
     },
     Attach {
         session_id: String,
@@ -978,6 +983,8 @@ struct RawClient {
     from_session_id: Option<String>,
     #[serde(default)]
     role: Option<String>,
+    #[serde(rename = "successorOf", default)]
+    successor_of: Option<String>,
     #[serde(rename = "sessionId", default)]
     session_id: Option<String>,
     #[serde(default)]
@@ -1137,6 +1144,7 @@ impl ClientMessage {
                     .role
                     .map(|r| r.trim().to_string())
                     .filter(|r| !r.is_empty() && r.len() <= 32),
+                successor_of: raw.successor_of.filter(|s| !s.is_empty()),
             }),
             "attach" => Ok(Self::Attach {
                 session_id: need_session()?,
@@ -2307,6 +2315,7 @@ mod tests {
                 dispatch_id: None,
                 from_session_id: None,
                 role: None,
+                successor_of: None,
             }
         );
     }
@@ -2320,6 +2329,14 @@ mod tests {
         assert!(
             matches!(&create, ClientMessage::Create { from_session_id: Some(s), role: Some(r), .. } if s == "oracle-1" && r == "tester"),
             "{create:?}"
+        );
+        let rollover = ClientMessage::decode(
+            r#"{"type":"create","provider":"claude","cwd":"/tmp","successorOf":"old-1"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(&rollover, ClientMessage::Create { successor_of: Some(s), .. } if s == "old-1"),
+            "{rollover:?}"
         );
         let track = ClientMessage::decode(
             r#"{"type":"trackPr","cwd":"/r","pr":{"number":7},"fromSessionId":"s-1"}"#,

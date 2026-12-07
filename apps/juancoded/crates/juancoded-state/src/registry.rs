@@ -1837,6 +1837,47 @@ impl SessionRegistry {
         })
     }
 
+    /// Make `id` the successor of `predecessor` (a context-rollover handoff): it
+    /// takes the predecessor's dispatcher, and the worktree when it runs in it. The
+    /// tree moves rather than being shared, so deleting the predecessor no longer
+    /// releases (pools, or force-removes) the checkout its successor is working in,
+    /// and the pool counts the slot as taken.
+    pub fn take_over(&self, id: &str, predecessor: &str) -> bool {
+        if id == predecessor {
+            return false;
+        }
+        let (Some(live), Some(old)) = (self.get(id), self.get(predecessor)) else {
+            return false;
+        };
+        let prev = old.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tree = prev.worktree_path.clone();
+        let moved = self.edit_meta(id, &live, |meta| {
+            let mut changed = false;
+            if let Some(parent) = prev.parent_session_id.as_deref().filter(|p| *p != meta.id) {
+                if meta.parent_session_id.is_none() {
+                    meta.parent_session_id = Some(parent.to_string());
+                    changed = true;
+                }
+            }
+            if let Some(tree) = &tree {
+                if meta.worktree_path.is_none() && &meta.cwd == tree {
+                    meta.worktree_path = Some(tree.clone());
+                    changed = true;
+                }
+            }
+            changed
+        });
+        let owns = tree.is_some() && self.meta(id).and_then(|m| m.worktree_path) == tree;
+        if owns {
+            // Successor first, then the predecessor: a crash between the two leaves
+            // the tree owned twice (kept), never by nobody (poolable).
+            self.edit_meta(predecessor, &old, |meta| {
+                meta.worktree_path.take().is_some()
+            });
+        }
+        moved
+    }
+
     /// Write the parts of a session's row that belong to the person using it: its
     /// name and whether it is archived. Both optional, and an absent field is left
     /// alone — this is a patch, not a replacement, so a client that only has a rename

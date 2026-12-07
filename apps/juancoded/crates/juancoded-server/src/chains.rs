@@ -653,6 +653,22 @@ impl Chains {
         self.inherit_as(from_session, kind, ref_id, title, url, None)
     }
 
+    /// Put a rollover successor in its predecessor's chain with the predecessor's
+    /// role, so an implementer's successor is still the implementer.
+    pub fn succeed(&self, session_id: &str, predecessor: &str) {
+        let role = self
+            .member(ChainMemberKind::Session, predecessor)
+            .and_then(|(_, m)| m.role);
+        self.inherit_as(
+            predecessor,
+            ChainMemberKind::Session,
+            session_id,
+            None,
+            None,
+            role.as_deref(),
+        );
+    }
+
     /// [`Self::inherit`], giving the joining item a role label.
     fn inherit_as(
         &self,

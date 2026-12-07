@@ -352,3 +352,44 @@ async fn a_full_repo_parks_the_oldest_slot_and_it_comes_back() {
         "reclaiming off parks nothing"
     );
 }
+
+/// A context-rollover successor runs in its predecessor's tree. Taking over moves the
+/// tree and the dispatcher to it, so deleting the predecessor (as an orchestrator does
+/// once its worker has slept) leaves the successor's uncommitted work where it is.
+#[tokio::test]
+async fn deleting_a_rolled_over_session_keeps_its_successors_worktree() {
+    let harness = Harness::new("forget-rollover-worktree");
+    let root = repo(&harness.dir);
+    let dispatcher = harness
+        .sessions
+        .create(request(&root))
+        .expect("dispatcher")
+        .id;
+    let mut req = request(&root);
+    req.isolate_worktree = true;
+    let old = harness.sessions.create(req).expect("an isolated create");
+    assert!(harness.sessions.set_parent_session(&old.id, &dispatcher));
+    let tree = old.worktree_path.clone().expect("a worktree path");
+
+    let new = harness
+        .sessions
+        .create(request(&tree))
+        .expect("successor")
+        .id;
+    assert!(harness.sessions.take_over(&new, &old.id));
+    let meta = harness.sessions.meta(&new).expect("successor meta");
+    assert_eq!(meta.worktree_path.as_deref(), Some(tree.as_str()));
+    assert_eq!(meta.parent_session_id.as_deref(), Some(dispatcher.as_str()));
+    assert_eq!(
+        harness.sessions.meta(&old.id).and_then(|m| m.worktree_path),
+        None
+    );
+
+    std::fs::write(Path::new(&tree).join("half-done.txt"), "wip\n").unwrap();
+    harness.sessions.kill(&old.id).expect("kill");
+    harness.sessions.delete(&old.id).expect("delete");
+    assert!(
+        Path::new(&tree).join("half-done.txt").exists(),
+        "the successor's work survives its predecessor's delete"
+    );
+}

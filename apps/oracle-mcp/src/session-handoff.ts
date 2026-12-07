@@ -11,6 +11,7 @@
 //      handoff: the session is left exactly as it was.
 //   3. Spawn the successor in the same checkout, provider, model, preset and permission
 //      mode, with the note itself as its first prompt — no file to read, so no extra turn.
+//      It takes over the old session's dispatcher, chain role and worktree.
 //   4. Record the handoff in the daemon's chain handoff history (old session → new,
 //      summary = the note), putting the old session in a chain first if it has none.
 //      Nothing is written to the repo or the worktree, and the note outlives a sweep.
@@ -276,6 +277,10 @@ async function completeHandoff(
     // same uncommitted work, so a fresh worktree would be the wrong tree.
     cwd: source.worktreePath ?? source.cwd,
     initialInput: successorPrompt(note, source),
+    // The daemon moves the old session's dispatcher, chain role and worktree to the
+    // successor, so deleting the slept predecessor neither orphans it in the chain nor
+    // releases the tree it is working in (juancode-8yb5). Older daemons ignore it.
+    successorOf: source.id,
     skipPermissions: source.skipPermissions,
     ...(model ? { model } : {}),
     ...(source.preset ? { preset: source.preset } : {}),
