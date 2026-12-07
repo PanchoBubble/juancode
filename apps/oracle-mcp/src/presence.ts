@@ -1,12 +1,12 @@
 // Is the owner at the Mac? (juancode-spvz.1, docs/presence-aware-notifications.md §3)
 // Read on demand when a notification is routed; nothing polls. Away when the console
 // is locked, input has been idle past the threshold, the app reported the display
-// asleep, or the app is not connected (nothing could show a banner). Any failed read
-// counts as away: a duplicate on Telegram is cheaper than a missed question.
+// asleep, or the app is not connected (nothing could show a banner). A failed lock/idle
+// read counts as present (atDesk in notify-router.ts) and logs its error once.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { nativeConnected } from "./native-events.ts";
-import { readRoutingConfig } from "./notify-router.ts";
+import { atDesk, readRoutingConfig } from "./notify-router.ts";
 
 const run = promisify(execFile);
 const ioreg = async (...args: string[]) =>
@@ -49,6 +49,7 @@ export const macReaders: PresenceReaders = {
 export class Presence {
   private displayAsleep = false;
   private awayListeners = new Set<() => void>();
+  private loggedErrors = new Set<string>();
 
   constructor(
     private readers: PresenceReaders = macReaders,
@@ -84,13 +85,18 @@ export class Presence {
       const [locked, idle] = await Promise.all([this.readers.locked(), this.readers.idleSeconds()]);
       if (locked) return "locked";
       return idle >= this.idleMinutes * 60 ? "idle" : "present";
-    } catch {
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!this.loggedErrors.has(msg)) {
+        this.loggedErrors.add(msg);
+        console.warn("presence read failed (counted as present):", msg);
+      }
       return "read failure";
     }
   }
 
   async isAway(): Promise<boolean> {
-    return (await this.awayReason()) !== "present";
+    return !atDesk(await this.awayReason());
   }
 }
 

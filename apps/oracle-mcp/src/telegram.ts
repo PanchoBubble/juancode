@@ -65,7 +65,11 @@ import {
   type TriggerOrigin,
 } from "./dispatch-registry.ts";
 import { resolveObserverChatIds } from "./observer-trigger.ts";
-import { approvalRefs, type ApprovalRefs } from "./assistant-approval-refs.ts";
+import {
+  approvalRefs,
+  type ApprovalRef,
+  type ApprovalRefs,
+} from "./assistant-approval-refs.ts";
 import { gateEvents, trustGate, type Approval, type GateEvent } from "./assistant-gate.ts";
 import { deliverReply, listSessions, queueMessages, sendKeys, type ChatReply } from "./oracle.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
@@ -1234,23 +1238,40 @@ export async function notifyGateEvent(
   const refs = sent.get(ev.id);
   if (!refs) return;
   sent.delete(ev.id);
-  store?.remove(ev.id);
-  for (const r of refs)
-    await deps.edit?.(r.chatId, r.messageId, `${r.text}\n\n${OUTCOME[ev.state] ?? ev.state}`);
+  if ((await editPrompts(deps, refs, ev.state)) === refs.length) store?.remove(ev.id);
+  // Also retries prompts whose edit failed earlier (a dropped connection), now or at a restart.
+  if (store) await reconcileApprovalPrompts(deps, store);
+}
+
+/** Writes the outcome over each prompt (dropping its buttons); returns how many edits landed. */
+async function editPrompts(deps: TelegramDeps, refs: ApprovalRef[], state: string) {
+  let done = 0;
+  for (const r of refs) {
+    try {
+      await deps.edit?.(
+        r.chatId,
+        r.messageId,
+        `${r.text}\n\n${OUTCOME[state as Approval["state"]] ?? state}`,
+      );
+      done++;
+    } catch (e) {
+      console.warn("telegram approval prompt edit failed:", e instanceof Error ? e.message : e);
+    }
+  }
+  return done;
 }
 
 /** After a restart the gate has expired every approval nobody was waiting on, silently: write
- *  the outcome over each prompt we still hold a ref for, which also drops its buttons. */
+ *  the outcome over each prompt we still hold a ref for, which also drops its buttons. A ref
+ *  is dropped only once its edits landed, so a failed edit is retried on the next call. */
 export async function reconcileApprovalPrompts(deps: TelegramDeps, store: ApprovalRefs) {
-  for (const { approvalId, ref } of store.all()) {
+  const byApproval = new Map<string, ApprovalRef[]>();
+  for (const { approvalId, ref } of store.all())
+    byApproval.set(approvalId, [...(byApproval.get(approvalId) ?? []), ref]);
+  for (const [approvalId, refs] of byApproval) {
     const state = store.approval(approvalId)?.state ?? "expired"; // pruned = long over
     if (state === "pending") continue;
-    store.remove(approvalId);
-    await deps.edit?.(
-      ref.chatId,
-      ref.messageId,
-      `${ref.text}\n\n${OUTCOME[state as Approval["state"]] ?? state}`,
-    );
+    if ((await editPrompts(deps, refs, state)) === refs.length) store.remove(approvalId);
   }
 }
 
@@ -1685,25 +1706,25 @@ async function setMessageReaction(
 
 /** Best-effort acknowledgement of an inline-keyboard press. `text` shows as a small
  *  toast on the phone. Swallows failures — an unacked spinner times out on its own. */
-/** Best-effort text edit; omitting reply_markup removes the inline keyboard. */
+/** Text edit; omitting reply_markup removes the inline keyboard. Throws when it may succeed
+ *  on a retry (network, 429, 5xx), so callers holding a persisted ref keep it. */
 async function editMessageText(
   token: string,
   chatId: number,
   messageId: number,
   text: string,
 ): Promise<void> {
-  try {
-    const res = await fetch(`${apiBase(token)}/editMessageText`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      console.warn(`telegram editMessageText ${res.status}: ${detail.slice(0, 200)}`);
-    }
-  } catch (e) {
-    console.warn("telegram editMessageText failed:", e instanceof Error ? e.message : e);
+  const res = await fetch(`${apiBase(token)}/editMessageText`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    // 429/5xx may pass; any other 4xx (gone, not modified) never will, so it counts as done.
+    if (res.status === 429 || res.status >= 500)
+      throw new Error(`editMessageText ${res.status}: ${detail.slice(0, 200)}`);
+    console.warn(`telegram editMessageText ${res.status}: ${detail.slice(0, 200)}`);
   }
 }
 

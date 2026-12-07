@@ -95,6 +95,11 @@ export type PresenceSource = {
   onAway(listener: () => void): () => void;
 };
 
+/** Reasons that count as at the desk. A failed lock/idle read is only reported with the app
+ *  connected, which can banner: a false "away" pages the phone for every item, a false
+ *  "present" only delays a blocking item by escalateMinutes. */
+export const atDesk = (reason: string) => reason === "present" || reason === "read failure";
+
 /** What route() did now: sent to Telegram, held for later, dropped, or the send threw. */
 export type RouteOutcome = "sent" | "held" | "dropped" | "failed";
 
@@ -106,7 +111,8 @@ type Open = { item: NotifyItem; id: string; at: number };
 export class NotifyRouter {
   private held = new Map<string, Held>();
   // shortcut: in memory, so a restart forgets them and those messages keep their keypad;
-  // persist beside the approval refs if that turns out to matter.
+  // approvals persist theirs in telegram_approval_refs (telegram.ts), not here. Persist these
+  // too if stale ask/session keypads turn out to matter.
   private sent = new Map<string, SentMessage[]>();
   private quietHeld = new Map<string, NotifyItem>();
   private quietTimer: ReturnType<typeof setInterval> | null = null;
@@ -136,21 +142,21 @@ export class NotifyRouter {
     }
     if (mode === "always") return this.deliver(item, "sent", "mode=always");
     const reason = await this.awayReason();
-    if (reason !== "present") {
+    if (!atDesk(reason)) {
       this.forget(item.key); // superseded by this send; must not escalate a duplicate
       return this.deliver(item, "sent", `away: ${reason}`);
     }
-    if (item.class === "info") return this.decided(item, "dropped", "present");
+    if (item.class === "info") return this.decided(item, "dropped", reason);
 
     const existing = this.held.get(item.key);
     if (existing) {
       existing.item = item;
-      return this.decided(item, "held", "present, already held");
+      return this.decided(item, "held", `${reason}, already held`);
     }
     const ms = escalateMinutes * 60_000;
     const timer = setTimeout(() => void this.release(item.key, `after ${escalateMinutes}min`), ms);
     this.held.set(item.key, { item, timer, until: Date.now() + ms });
-    return this.decided(item, "held", "present");
+    return this.decided(item, "held", reason);
   }
 
   /** Remember messages sent for `key` outside route() (e.g. a chain_ask ping), so

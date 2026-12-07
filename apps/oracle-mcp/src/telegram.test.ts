@@ -1666,6 +1666,41 @@ describe("approval prompts across a sidecar restart", () => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it("keeps the ref when the edit fails, and edits it on the next pass", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "approval-refs-"));
+    const path = join(dir, "assistant.sqlite");
+    const noRules = () => ({ deny: [], ask: [], allow: [], connectors: {} });
+    const gate1 = new TrustGate(path, noRules, 50);
+    const store = new ApprovalRefs(path);
+    const edits: string[] = [];
+    let online = false;
+    const deps = makeDeps({
+      ownerChats: async () => [100],
+      edit: async (_c, _m, text) => {
+        if (!online) throw new Error("fetch failed");
+        edits.push(text);
+      },
+    });
+    const pending = new Promise<GateEvent>((resolve) =>
+      gateEvents.once("event", (ev) => resolve(ev)),
+    );
+    void gate1.preToolUse({ tool_name: "Bash", tool_input: { command: "git push" } });
+    await notifyGateEvent(await pending, deps, new Map(), store);
+    gate1.close();
+    new TrustGate(path, noRules).close(); // restart: expired
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await reconcileApprovalPrompts(deps, store); // network down at startup
+    warn.mockRestore();
+    expect(store.all()).toHaveLength(1);
+    online = true;
+    await reconcileApprovalPrompts(deps, store);
+    expect(edits).toEqual([expect.stringContaining("⌛ Expired")]);
+    expect(store.all()).toEqual([]);
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe("presence-aware routing of observer pings", () => {

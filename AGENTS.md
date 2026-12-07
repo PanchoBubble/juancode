@@ -118,6 +118,11 @@ Orchestrated plan/implement/test chains follow `.claude/skills/run-loop/SKILL.md
 
 - Native app: `cd apps/native && swift run juancode-app` (embedded server on `:4280`).
 - Sidecar: `pnpm dev:oracle` (or `pnpm dev` for every `apps/*` Node package).
+- **Agents: do not restart the live sidecar** (on :4281) from your own shell. A copy you
+  start inherits your session's environment (and sandbox, if any), outlives you as an orphan, and
+  the owner cannot tell it from the real one. Tell the owner to restart it with
+  `pnpm jc restart` (or by relaunching the app), which starts it detached with its log in
+  `$TMPDIR/juancode-oracle-mcp.log`.
 - Requires `claude`, `codex` and/or `opencode` on PATH and authenticated. Override binary
   paths with `JUANCODE_CLAUDE_BIN` / `JUANCODE_CODEX_BIN` / `JUANCODE_OPENCODE_BIN` if needed.
 

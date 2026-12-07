@@ -49,6 +49,8 @@ describe("NotifyRouter", () => {
       const send = vi.fn(async () => {});
       await router.route({ key: "i", class: "info", send });
       await router.route({ key: "b", class: "blocking", send });
+      reason = "read failure"; // app connected, lock/idle unreadable: at the desk, not paged
+      await router.route({ key: "r", class: "blocking", send });
       reason = "locked";
       await router.route({ key: "b2", class: "blocking", send });
       const notice = { title: "t", body: "b" };
@@ -57,10 +59,13 @@ describe("NotifyRouter", () => {
       expect(lines).toEqual([
         'notify-router key=i class=info outcome=dropped why="present"',
         'notify-router key=b class=blocking outcome=held why="present"',
+        'notify-router key=r class=blocking outcome=held why="read failure"',
         'notify-router key=b2 class=blocking outcome=sent why="away: locked"',
         'notify-router key=n class=blocking outcome=sent why="away: locked" mac=banner',
       ]);
-      router.resolve("b");
+      expect(send).toHaveBeenCalledTimes(2);
+      void router.resolve("b");
+      void router.resolve("r");
     } finally {
       log.mockRestore();
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Presence, parseIdleSeconds, parseLocked, type PresenceReaders } from "./presence.ts";
 
 function readers(over: Partial<PresenceReaders> = {}): PresenceReaders {
@@ -19,10 +19,23 @@ describe("presence", () => {
     ["locked", { locked: async () => true }],
     ["idle past the threshold", { idleSeconds: async () => 180 }],
     ["app disconnected", { appConnected: () => false }],
-    ["lock read fails", { locked: () => Promise.reject(new Error("ioreg")) }],
-    ["idle read fails", { idleSeconds: () => Promise.reject(new Error("ioreg")) }],
   ])("is away when %s", async (_name, over) => {
     expect(await new Presence(readers(over)).isAway()).toBe(true);
+  });
+
+  it("counts a failed lock/idle read as present, logging each distinct error once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let err = "ioreg: timeout";
+      const p = new Presence(readers({ idleSeconds: () => Promise.reject(new Error(err)) }));
+      expect(await p.isAway()).toBe(false);
+      expect(await p.isAway()).toBe(false);
+      err = "HIDIdleTime not found";
+      expect(await p.isAway()).toBe(false);
+      expect(warn.mock.calls.map((c) => c[1])).toEqual(["ioreg: timeout", "HIDIdleTime not found"]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each<[string, Partial<PresenceReaders>, string]>([
