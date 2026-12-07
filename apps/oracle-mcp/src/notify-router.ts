@@ -150,8 +150,9 @@ export class NotifyRouter {
   /** The item is handled: a held one is dropped, a sent one's messages are edited once
    *  to say so and lose their buttons. Unknown key = nothing to do. */
   async resolve(key: string): Promise<void> {
-    this.forget(key);
+    const held = this.forget(key)?.item ?? this.quietHeld.get(key);
     this.quietHeld.delete(key);
+    if (held) this.decided(held, "dropped", "resolved while held");
     const messages = this.sent.get(key);
     if (!messages) return;
     this.sent.delete(key);

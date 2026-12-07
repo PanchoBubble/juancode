@@ -63,6 +63,31 @@ describe("NotifyRouter", () => {
     }
   });
 
+  it("a held item resolved before it escalates is dropped, and a re-ask gets a fresh deadline", async () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const presence = { isAway: async () => false, onAway: () => () => {} };
+      const router = new NotifyRouter(presence, () => DEFAULT_ROUTING);
+      const send = vi.fn(async () => {});
+      await router.route({ key: "s", class: "blocking", send });
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      await router.resolve("s"); // answered on the Mac
+      expect(router.heldKeys()).toEqual([]);
+      expect(log).toHaveBeenLastCalledWith(
+        'notify-router key=s class=blocking outcome=dropped why="resolved while held"',
+      );
+      await router.route({ key: "s", class: "blocking", send }); // asks again
+      await vi.advanceTimersByTimeAsync(4 * 60_000); // 8 min after the first ask, 4 after this
+      expect(send).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("an edit failure is logged, other messages are still edited and routing goes on", async () => {
     const presence = { isAway: async () => true, onAway: () => () => {} };
     const edit = vi.fn(async (_c: number, m: number) => {
