@@ -320,6 +320,11 @@ export class AssistantPlan {
         dueAt: old?.dueAt ?? null,
       });
     }
+    // Success stays silent; an empty plan says how much evidence it was given (juancode-5flz.2).
+    if (!items.length)
+      console.warn(
+        `assistant plan empty: brief ${request.occurrenceId} ${request.localDate}; evidence ${evidence.length}/${snapshot.sources.length}, model suggestions ${response.suggestions.length}`,
+      );
     return {
       brief: {
         version: 1,
@@ -341,6 +346,16 @@ export class AssistantPlan {
     try {
       return await this.build(request);
     } catch (error) {
+      // Path and code only: a ZodError message can echo model-chosen keys and values.
+      const why =
+        error instanceof z.ZodError
+          ? error.issues.map((i) => `${i.path.join(".")}: ${i.code}`).join("; ")
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      console.error(
+        `assistant plan failed: brief ${request.occurrenceId} ${request.localDate}: ${why.slice(0, 300)}`,
+      );
       // Retain the last persisted plan; mark failure without exposing model/source text in errors.
       const previous = this.store.briefs(request.assistantId).at(-1);
       if (previous)

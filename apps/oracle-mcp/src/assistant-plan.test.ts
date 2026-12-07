@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,10 @@ import { sourceKey, type SourceRecord, type Memory } from "./assistant-types.ts"
 
 const time = "2026-12-02T08:00:00.000Z";
 const stores: AssistantStore[] = [];
-afterEach(() => stores.splice(0).forEach((s) => s.close()));
+afterEach(() => {
+  vi.restoreAllMocks();
+  stores.splice(0).forEach((s) => s.close());
+});
 const work = "https://example.com/projects/synthetic-lantern";
 const request = (day = 2) => ({
   occurrenceId: `day-${day}`,
@@ -722,3 +725,25 @@ it.each(["forgotten", "revoked", "invalid-citation"] as const)(
     }
   },
 );
+
+it("logs one line for a failed or empty plan, and nothing for a good one (juancode-5flz.2)", async () => {
+  const f = fixture();
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  await f.plan().refresh(request());
+  expect([error.mock.calls.length, warn.mock.calls.length]).toEqual([0, 0]);
+  const bad: typeof generateAssistant = async () =>
+    ({
+      version: 1,
+      suggestions: [{ secret: "x" }],
+    }) as never;
+  await expect(f.plan(bad).generate(request(3))).rejects.toThrow();
+  expect(error).toHaveBeenCalledTimes(1);
+  expect(String(error.mock.calls[0]![0])).toMatch(/assistant plan failed: brief day-3 2026-12-03/);
+  expect(String(error.mock.calls[0]![0])).not.toContain("secret");
+  await f.plan(createFakeAssistantGenerator({ version: 1, suggestions: [] })).refresh(request(4));
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(String(warn.mock.calls[0]![0])).toMatch(
+    /plan empty: brief day-4 .*evidence \d+\/\d+, model suggestions 0/,
+  );
+});
