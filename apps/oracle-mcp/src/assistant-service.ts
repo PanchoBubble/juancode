@@ -499,12 +499,17 @@ export class AssistantService {
       const fyi = this.store.serviceState(TRIAGE_FYI, keysSchema) ?? [];
       for (const v of result.verdicts) {
         const record = records.find((r) => r.threadId === v.threadId)!;
-        if (v.verdict === "fyi") fyi.push(`${record.sourceKind}: ${v.why}`.slice(0, 300));
+        // "kind time: why": Today shows the time and a source icon; the brief seed reads it as is.
+        if (v.verdict === "fyi")
+          fyi.push(`${record.sourceKind} ${record.occurredAt}: ${v.why}`.slice(0, 300));
         if (v.verdict === "needs-owner")
           await this.notify?.({
             matterKey: `${record.sourceKind}:${record.accountId}:${record.threadId}`,
-            title: `${record.sourceKind === "gmail" ? "Mail" : record.sourceKind === "slack" ? "Slack" : "Calendar"} needs you`,
-            body: `${matterLine(record)}\n${v.why}`,
+            // The card's title is the action the owner owes; the body says who and what.
+            title:
+              v.why.trim().slice(0, 200) ||
+              `${record.sourceKind === "gmail" ? "Mail" : record.sourceKind === "slack" ? "Slack" : "Calendar"} needs you`,
+            body: matterLine(record),
             link: record.uri,
           });
       }

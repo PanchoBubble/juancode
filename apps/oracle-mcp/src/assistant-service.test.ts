@@ -990,11 +990,13 @@ it("triages only new source records in one model call and nudges the needs-owner
   expect(notify).toHaveBeenCalledWith(
     expect.objectContaining({
       matterKey: "slack:synthetic:t1",
-      body: expect.stringContaining("someone: message 0\nAsks you to approve the budget"),
+      title: "Asks you to approve the budget",
+      body: expect.stringContaining("someone: message 0"),
     }),
   );
-  expect(store.serviceState("triageFyi", z.array(z.string()))).toEqual(["slack: Build is green"]);
-  expect(s.snapshot().fyi).toEqual(["slack: Build is green"]);
+  const fyiLine = expect.stringMatching(/^slack \S+Z: Build is green$/);
+  expect(store.serviceState("triageFyi", z.array(z.string()))).toEqual([fyiLine]);
+  expect(s.snapshot().fyi).toEqual([fyiLine]);
   // The same records come back on the next poll: nothing new, no model call.
   await s.mutate(refresh("r2"));
   await s.triageNew();

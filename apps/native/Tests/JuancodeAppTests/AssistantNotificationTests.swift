@@ -74,7 +74,7 @@ import UserNotifications
         sink.allowed = false
         await model.reconcileNotifications(using: sink.notifier(defaults)) { Issue.record("Denied delivery stole focus") }
         #expect(sink.requests.isEmpty)
-        #expect(model.activeItems.count == 2)
+        #expect(model.activeItems.count == 3)
         #expect(service.value.notifications?.first?.state == "inbox")
         service.value.notifications?[0].state = "pending"
         sink.allowed = true; sink.fail = true
@@ -124,7 +124,7 @@ import UserNotifications
         let model = AssistantModel(service: service)
         await model.reconcileNotifications(using: restored) {}
         #expect(model.reviewingItemId == "fixture-dispatch")
-        #expect(model.snapshot?.items.last?.dispatchId == nil)
+        #expect(model.snapshot?.items.first { $0.id == "fixture-dispatch" }?.dispatchId == nil)
         #expect(service.actions.first == .notification(id: "synthetic-receipt", action: "review", until: nil))
     }
 
@@ -169,6 +169,6 @@ import UserNotifications
         #expect(reveals == 1)
         #expect(model.openedItemId == nil)
         #expect(model.reviewingItemId == nil)
-        #expect(model.activeItems.count == 1)
+        #expect(model.activeItems.count == 2)
     }
 }
