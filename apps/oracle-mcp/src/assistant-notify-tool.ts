@@ -148,7 +148,11 @@ export function registerNotifyOwnerTool(server: McpServer, service: AssistantSer
         "Tell the owner about something that needs their attention. Creates or updates ONE Today card per matterKey and pings them (Telegram and a Mac banner) at most once per matter: repeats with the same body only update the card, a materially new body pings again after a 6h cooldown. Quiet hours defer the ping; urgency high bypasses them. Reuse a stable matterKey (e.g. 'pr:owner/repo#12', 'mail:thread-id').",
       inputSchema: {
         matterKey: z.string().min(1).max(256),
-        title: z.string().min(1).max(200),
+        title: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe("The action or fact in 8 words or fewer; the detail goes in body"),
         body: z.string().min(1).max(4000),
         urgency: z.enum(["low", "normal", "high"]).optional(),
         link: z.string().max(2000).optional(),

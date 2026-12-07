@@ -139,7 +139,9 @@ struct AssistantViews: View {
                             Text(row.text).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let at = row.at {
+                                // Local time: today just the time, this week the weekday too, later the date.
                                 Text(Calendar.current.isDateInToday(at) ? at.formatted(date: .omitted, time: .shortened)
+                                     : abs(at.timeIntervalSinceNow) < 6 * 86400 ? at.formatted(.dateTime.weekday(.abbreviated).hour().minute())
                                      : at.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
                                     .font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
                             }

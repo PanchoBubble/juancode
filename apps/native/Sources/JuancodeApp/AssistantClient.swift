@@ -278,9 +278,11 @@ extension AssistantService {
                 generatedAt: "2026-12-02T08:00:00Z", coverage: coverage, itemIds: ["fixture-mail", "fixture-review", "fixture-dispatch", "fixture-done"]),
             items: [
                 .init(id: "fixture-review", assistantId: assistant, kind: "reminder", state: "proposed", sourceRefs: [ref],
-                    whyNow: "Review the Lantern draft today before offering to send anything. Launch moved to December 7.", dueAt: "2026-12-02T17:00:00Z"),
+                    whyNow: "Review the Lantern draft today before offering to send anything. Launch moved to December 7.", dueAt: "2026-12-02T17:00:00Z",
+                    title: "Review the Lantern draft", body: "Before offering to send anything. Launch moved to December 7."),
                 .init(id: "fixture-dispatch", assistantId: assistant, kind: "dispatch", state: "proposed", sourceRefs: [ref],
-                    whyNow: "Prepare a local proposal to review the launch checklist. Review does not start an agent."),
+                    whyNow: "Prepare a local proposal to review the launch checklist. Review does not start an agent.",
+                    title: "Review the launch checklist", body: "A local proposal. Review does not start an agent."),
                 // Shaped like a triage nudge from an older sidecar: generic title, raw snippet, action last.
                 .init(id: "fixture-mail", assistantId: assistant, kind: "suggestion", state: "proposed", sourceRefs: [],
                     whyNow: "Mail needs you", title: "Mail needs you",
@@ -298,8 +300,8 @@ extension AssistantService {
                 text: "Correction: launch is December 7, not December 4. Review the draft on December 2 before offering to send anything.", ownerAuthored: true)],
             messages: [.init(id: "fixture-message", conversationId: conversation, role: "assistant",
                 text: "Fixture: here is a source-backed Lantern plan. Messages in this conversation persist locally across app restarts.", createdAt: "2026-12-02T08:00:00Z")])
-        snapshot.fyi = ["calendar 2026-12-02T07:30:00Z: Lantern sync moved to Thursday 15:00. Worth a line in the next brief.",
-                        "gmail: Gemini notes from the Lantern kickoff are ready to review."]
+        snapshot.fyi = ["calendar 2026-12-03T15:00:00Z: Lantern sync moved",
+                        "gmail 2026-12-02T07:10:00Z: Gemini notes ready: Lantern kickoff"]
         return snapshot
     }
 }

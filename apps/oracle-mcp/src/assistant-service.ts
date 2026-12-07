@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
-import { AssistantMemory } from "./assistant-memory.ts";
+import { AssistantMemory, threadKey } from "./assistant-memory.ts";
 import { AssistantContext } from "./assistant-context.ts";
-import { AssistantPlan } from "./assistant-plan.ts";
+import { AssistantPlan, sameEventThreads } from "./assistant-plan.ts";
 import {
   AssistantNotifications,
   notificationActionSchema,
@@ -124,6 +124,8 @@ const accountKey = (kind: string, account: string) => `source:${JSON.stringify([
 const TRIAGE_PENDING = "triagePending";
 const TRIAGE_FYI = "triageFyi";
 const keysSchema = z.array(z.string());
+// One fyi line per thread or calendar event (key); plain strings are lines stored before keys existed.
+const fyiSchema = z.array(z.union([z.string(), z.object({ key: z.string(), line: z.string() })]));
 const TRIAGE_FAILURE = "triageFailure";
 const TRIAGE_DROPPED = "triageDropped";
 const failureSchema = z.object({ tries: z.number(), retryAt: z.number() });
@@ -358,7 +360,9 @@ export class AssistantService {
   private triageFyi() {
     const dropped = this.store.serviceState(TRIAGE_DROPPED, z.number()) ?? 0;
     return [
-      ...(this.store.serviceState(TRIAGE_FYI, keysSchema) ?? []),
+      ...(this.store.serviceState(TRIAGE_FYI, fyiSchema) ?? []).map((e) =>
+        typeof e === "string" ? e : e.line,
+      ),
       ...(dropped
         ? [`triage: ${dropped} older mail/Slack/calendar items were not triaged (backlog full)`]
         : []),
@@ -496,12 +500,19 @@ export class AssistantService {
       const result = await triageRecords(records, this.generate);
       // Records cut by the request budget stay pending for the next pass.
       unsent = new Set(records.slice(result.sent).map(sourceKey));
-      const fyi = this.store.serviceState(TRIAGE_FYI, keysSchema) ?? [];
+      let fyi = this.store.serviceState(TRIAGE_FYI, fyiSchema) ?? [];
+      // A Gmail invite counts as its calendar event, so the meeting is listed once.
+      const sameEvent = sameEventThreads(records);
       for (const v of result.verdicts) {
         const record = records.find((r) => r.threadId === v.threadId)!;
-        // "kind time: why": Today shows the time and a source icon; the brief seed reads it as is.
-        if (v.verdict === "fyi")
-          fyi.push(`${record.sourceKind} ${record.occurredAt}: ${v.why}`.slice(0, 300));
+        // "kind time: why": Today shows the time (message time, or the event's start) and a
+        // source icon; the brief seed reads it as is. A later revision of the same thread or
+        // event replaces its line instead of adding a second one.
+        if (v.verdict === "fyi") {
+          const key = threadKey(sameEvent.get(threadKey(record)) ?? record);
+          fyi = fyi.filter((e) => typeof e === "string" || e.key !== key);
+          fyi.push({ key, line: `${record.sourceKind} ${record.occurredAt}: ${v.why}`.slice(0, 300) });
+        }
         if (v.verdict === "needs-owner")
           await this.notify?.({
             matterKey: `${record.sourceKind}:${record.accountId}:${record.threadId}`,

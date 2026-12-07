@@ -990,6 +990,9 @@ it("triages only new source records in one model call and nudges the needs-owner
       {
         ...createFixtureSourceAdapter({ version: 1, coverage, records }),
         includesRecord: () => true,
+        // Reads `records` at each poll, so the test can add a revision later.
+        readPage: (request) =>
+          createFixtureSourceAdapter({ version: 1, coverage, records }).readPage(request),
       },
     ],
   });
@@ -1024,13 +1027,18 @@ it("triages only new source records in one model call and nudges the needs-owner
     }),
   );
   const fyiLine = expect.stringMatching(/^slack \S+Z: Build is green$/);
-  expect(store.serviceState("triageFyi", z.array(z.string()))).toEqual([fyiLine]);
   expect(s.snapshot().fyi).toEqual([fyiLine]);
   // The same records come back on the next poll: nothing new, no model call.
   await s.mutate(refresh("r2"));
   await s.triageNew();
   expect(triage).toHaveBeenCalledTimes(2);
   expect(notify).toHaveBeenCalledTimes(1);
+  // A new revision of the fyi thread is triaged again but stays one line (juancode-ej3w).
+  records.push({ ...records[1]!, revision: "2", text: "message 1, edited" });
+  await s.mutate(refresh("r3"));
+  await s.triageNew();
+  expect(triage).toHaveBeenCalledTimes(3);
+  expect(s.snapshot().fyi).toEqual([fyiLine]);
 });
 
 it("keeps the 200 newest untriaged records and counts the dropped ones for the next brief", async () => {
