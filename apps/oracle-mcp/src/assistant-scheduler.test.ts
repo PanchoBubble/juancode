@@ -406,8 +406,9 @@ describe("assistant durable scheduler (synthetic only)", () => {
     expect(f.scheduler.deliverableOutbox()).toEqual([]);
     await f.scheduler.tick();
     expect(f.scheduler.deliverableOutbox()).toHaveLength(1);
+    // The old brief completed; its open outbox job must not relabel it missed.
     expect(f.scheduler.inspect()[0]!.occurrences.map((o) => o.state)).toEqual([
-      "missed",
+      "completed",
       "completed",
     ]);
   });

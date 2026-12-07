@@ -282,14 +282,13 @@ export class AssistantScheduler {
   }
   private reconcile(now: number) {
     this.store.transaction(() => {
-      const queued = new Set(
-        this.store.schedulerDeliveries(this.assistantId).map((e) => e.occurrenceId),
-      );
       for (const schedule of this.store.schedules(this.assistantId)) {
         const latest = this.due(schedule, now);
         for (const o of this.store.schedulerOccurrences(schedule.id)) {
           if (!this.eligible(schedule, o)) this.store.schedulerStop(o, "cancelled");
-          else if (latest && o.key !== latest.key && (!terminal(o) || queued.has(o.id)))
+          // A completed brief stays completed: its outbox job is never closed, and a stale
+          // delivery is already filtered by deliverableOutbox.
+          else if (latest && o.key !== latest.key && !terminal(o))
             this.store.schedulerStop(o, "missed");
           else if (!terminal(o)) {
             if (o.state !== "running" || this.quiet(schedule, now))
