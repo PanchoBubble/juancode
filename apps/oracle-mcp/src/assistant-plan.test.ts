@@ -467,6 +467,8 @@ it("bounds long excerpts and memories, reports omissions, and never includes sup
   expect(captured!.evidence.every((s) => s.text.length <= 800)).toBe(true);
   expect(captured!.evidence.find((s) => s.sourceKind === "gmail")?.revision).toBe("r2");
   expect(captured!.task).not.toContain("PRIVATE OVERSIZED");
+  expect(captured!.task).toContain('"generatedAfterScheduledTime":false');
+  expect(captured!.task).not.toContain('"late"');
   expect(result.items![0]!.whyNow).toContain("bounded context omits");
 });
 
