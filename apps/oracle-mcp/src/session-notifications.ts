@@ -596,8 +596,10 @@ export function sessionNotifications(): SessionNotifications {
       } else if (!waiting) {
         // shortcut: outside a chain there is no inbox, so a finished result is only in the session's transcript.
         return;
-      } else if (!(await notifyOracleText(item.sessionId, text)).chatIds.length) {
-        throw new Error("No chain and no Telegram chat to escalate to");
+      } else {
+        const r = await notifyOracleText(item.sessionId, text);
+        if (!r.routed && !r.chatIds.length)
+          throw new Error("No chain and no Telegram chat to escalate to");
       }
     },
   });

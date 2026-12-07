@@ -117,6 +117,7 @@ import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
 import { notifierFor, registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
+import { ownerQuietNow } from "./assistant-notifications.ts";
 import { dispatchCheckRunner, registerScheduleTools } from "./assistant-schedule-tools.ts";
 import { askHuman } from "./chain-ask.ts";
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
@@ -127,6 +128,7 @@ import { HandoffRefused, handoffReady, handOffSession, handoffSummary } from "./
 import { fail, ok, tool } from "./tool-result.ts";
 import {
   notifyOracleText,
+  notifyRouter,
   setNudgeHandler,
   startDispatchResultRelay,
   startTelegramBridge,
@@ -625,7 +627,7 @@ function buildServer(): McpServer {
     {
       title: "Send a Telegram notification about a session",
       description:
-        "Push a one-off text message to Telegram about a specific session — a decision needed, a status update, anything worth a ping right now. Fans out to every known Telegram chat, same set oracle_observe_session targets. Reply to it on Telegram to send text straight into that session's pty (no separate observe needed). Use this instead of oracle_ask when the message is FOR the human about a session, not a question routed to the Oracle's own chat.",
+        "Push a one-off text message to Telegram about a specific session — a decision needed, a status update, anything worth a ping right now. Fans out to every known Telegram chat, same set oracle_observe_session targets. While the owner is at the Mac (or in quiet hours) it is held and sent only if still relevant after the escalation delay; the result says whether it was sent or held. Reply to it on Telegram to send text straight into that session's pty (no separate observe needed). Use this instead of oracle_ask when the message is FOR the human about a session, not a question routed to the Oracle's own chat.",
       inputSchema: {
         sessionId: z
           .string()
@@ -636,7 +638,17 @@ function buildServer(): McpServer {
     },
     async (args) => {
       try {
-        const { chatIds } = await notifyOracleText(args.sessionId, args.text);
+        const { chatIds, routed } = await notifyOracleText(args.sessionId, args.text);
+        if (routed === "held") {
+          return ok(
+            "Held, not sent yet: the owner is at the Mac or in quiet hours. Telegram gets it after the escalation delay or when quiet hours end.",
+          );
+        }
+        if (routed === "dropped") {
+          return ok(
+            "Not sent: notification routing mode is 'never' (~/.juancode/notify-routing.json).",
+          );
+        }
         if (chatIds.length === 0) {
           return fail(
             "No Telegram chat to notify — message the Oracle bot once (or set ALLOWED_USER_IDS), or set TELEGRAM_BOT_TOKEN.",
@@ -782,6 +794,8 @@ const assistantService = new AssistantService(assistantStore, {
   notify: (n): Promise<string> => notifierFor(assistantService).notify(n),
 });
 watchMemoryExport(assistantService);
+notifyRouter.quietNow = () =>
+  ownerQuietNow(assistantService.store, assistantService.assistantId, Date.now());
 setNudgeHandler(async (itemId, action) => {
   await assistantService.mutate({ version: 1, key: randomUUID(), type: "item", itemId, action });
 });
@@ -1364,8 +1378,8 @@ app.post("/api/notify", async (req: Request, res: Response) => {
       res.status(400).send("text is required");
       return;
     }
-    const { chatIds, title } = await notifyOracleText(sessionId, text);
-    res.json({ ok: true, chatIds, title });
+    const { chatIds, title, routed } = await notifyOracleText(sessionId, text);
+    res.json({ ok: true, chatIds, title, ...(routed ? { routed } : {}) });
   } catch (e) {
     sendErr(res, e);
   }

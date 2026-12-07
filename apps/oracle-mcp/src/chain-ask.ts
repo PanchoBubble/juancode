@@ -13,7 +13,7 @@ import {
   type HandoffInput,
   type HandoffResult,
 } from "./native-events.ts";
-import { askAnswered, askKey, notifyOracleText, trackNotification } from "./telegram.ts";
+import { notifyOracleText } from "./telegram.ts";
 
 export interface AskInput {
   /** The asking session's own id; inferred only for an unambiguous busy Oracle. */
@@ -30,7 +30,11 @@ export interface AskDeps {
   supported: () => boolean;
   createHandoff: (handoff: HandoffInput) => Promise<HandoffResult>;
   /** Ping the human; a reply to the ping answers `handoffId`. */
-  notify: (sessionId: string, text: string, handoffId: string) => Promise<{ chatIds: number[] }>;
+  notify: (
+    sessionId: string,
+    text: string,
+    handoffId: string,
+  ) => Promise<{ chatIds: number[]; routed?: "held" | "dropped" }>;
   newId: () => string;
 }
 
@@ -39,8 +43,10 @@ export const defaultAskDeps: AskDeps = {
   chainSlugOf: (id) => chainForSession(id)?.slug ?? null,
   supported: supportsHandoffs,
   createHandoff,
-  notify: async (sessionId, text, handoffId) => {
-    const r = await notifyOracleText(
+  // Routed under askKey(handoffId): answered in the app = the ping is edited to say so
+  // and loses its reply prompt (notify-router resolve).
+  notify: (sessionId, text, handoffId) =>
+    notifyOracleText(
       sessionId,
       text,
       undefined,
@@ -49,11 +55,7 @@ export const defaultAskDeps: AskDeps = {
       undefined,
       undefined,
       handoffId,
-    );
-    // Answered in the app = the ping is edited to say so and loses its reply prompt.
-    await trackNotification(askKey(handoffId), r.sent ?? [], () => askAnswered(handoffId));
-    return r;
-  },
+    ),
   newId: randomUUID,
 };
 
@@ -79,10 +81,13 @@ export async function askHuman(input: AskInput, deps: AskDeps = defaultAskDeps):
     throw new Error("Supply your session id; the caller could not be identified unambiguously.");
   }
   const text = askText(input);
-  const { id, chainSlug, sent } = await handToHuman(asker, text, deps.newId(), deps);
-  return `Question recorded for the human (handoff ${id}, chain ${chainSlug}); ${
-    sent ? `pinged ${sent} Telegram chat${sent === 1 ? "" : "s"}` : "no Telegram chat was pinged"
-  }. Stop and wait: the answer arrives as your next input.`;
+  const { id, chainSlug, sent, held } = await handToHuman(asker, text, deps.newId(), deps);
+  const ping = held
+    ? "Telegram ping held while the human is at the Mac or in quiet hours; it goes out if still unanswered"
+    : sent
+      ? `pinged ${sent} Telegram chat${sent === 1 ? "" : "s"}`
+      : "no Telegram chat was pinged";
+  return `Question recorded for the human (handoff ${id}, chain ${chainSlug}); ${ping}. Stop and wait: the answer arrives as your next input.`;
 }
 
 /** The human-targeted handoff from `source`'s chain plus one best-effort ping. A
@@ -93,7 +98,7 @@ export async function handToHuman(
   text: string,
   id: string,
   deps: Pick<AskDeps, "chainSlugOf" | "supported" | "createHandoff" | "notify"> = defaultAskDeps,
-): Promise<{ id: string; chainSlug: string; sent: number }> {
+): Promise<{ id: string; chainSlug: string; sent: number; held: boolean }> {
   const chainSlug = deps.chainSlugOf(source);
   if (!chainSlug) {
     throw new Error(
@@ -111,9 +116,9 @@ export async function handToHuman(
     summary: text,
   });
   if (!made.ok) throw new Error(`Could not record the question (${made.error ?? "unknown"}).`);
-  const sent = await deps.notify(source, text, id).then(
-    (r) => r.chatIds.length,
-    () => 0,
+  const { sent, held } = await deps.notify(source, text, id).then(
+    (r) => ({ sent: r.chatIds.length, held: r.routed === "held" }),
+    () => ({ sent: 0, held: false }),
   );
-  return { id, chainSlug, sent };
+  return { id, chainSlug, sent, held };
 }

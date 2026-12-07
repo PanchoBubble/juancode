@@ -3,13 +3,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import type { AssistantService } from "./assistant-service.ts";
-import {
-  MATTERS_KEY,
-  mattersSchema,
-  ownerQuietNow,
-  type MatterState,
-} from "./assistant-notifications.ts";
-import { nudgeKeyboard, sendOwnerText } from "./telegram.ts";
+import { MATTERS_KEY, mattersSchema, type MatterState } from "./assistant-notifications.ts";
+import type { NotifyClass, NotifyItem, RouteOutcome } from "./notify-router.ts";
+import { notifyRouter, nudgeKeyboard, sendOwnerText } from "./telegram.ts";
 import { ok, tool } from "./tool-result.ts";
 
 const HOUR = 3_600_000;
@@ -29,7 +25,14 @@ export interface NotifyInput {
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** One Today card and at most one ping per matter; quiet hours defer, urgency high bypasses. */
+const CLASS: Record<NonNullable<NotifyInput["urgency"]>, NotifyClass> = {
+  high: "urgent",
+  normal: "blocking",
+  low: "info",
+};
+
+/** One Today card and at most one ping per matter. The router decides when the ping goes
+ *  out: presence and quiet hours hold it, urgency high bypasses both. */
 export class OwnerNotifier {
   constructor(
     private store: AssistantStore,
@@ -38,11 +41,8 @@ export class OwnerNotifier {
       sendOwnerText(text, undefined, nudgeKeyboard(itemId)),
     private clock: () => number = Date.now,
     private cooldownMs = NOTIFY_COOLDOWN_MS,
+    private route: (item: NotifyItem) => Promise<RouteOutcome> = (item) => notifyRouter.route(item),
   ) {}
-
-  private quietNow(): boolean {
-    return ownerQuietNow(this.store, this.assistantId, this.clock());
-  }
 
   private matters() {
     return this.store.serviceState(MATTERS_KEY, mattersSchema) ?? {};
@@ -86,30 +86,39 @@ export class OwnerNotifier {
     };
     this.putMatter(itemId, state);
     if (!state.pending) return `Card ${itemId} updated silently`;
-    if (input.urgency !== "high" && this.quietNow())
-      return `Card ${itemId} saved; ping deferred until quiet hours end`;
-    return (await this.deliver(itemId, state))
-      ? `Card ${itemId} saved; owner pinged`
-      : `Card ${itemId} saved; ping failed, will retry`;
+    const outcome = await this.deliver(itemId, state, input.urgency ?? "normal");
+    return {
+      sent: `Card ${itemId} saved; owner pinged`,
+      held: `Card ${itemId} saved; ping held while the owner is at the Mac or in quiet hours, sent later if the card is still open`,
+      dropped: `Card ${itemId} saved; no Telegram ping (owner at the Mac, or routing mode)`,
+      failed: `Card ${itemId} saved; ping failed, will retry`,
+    }[outcome];
   }
 
-  private async deliver(itemId: string, state: MatterState): Promise<boolean> {
-    try {
-      await this.send(state.pending!, itemId);
-    } catch (e) {
-      console.error("notify_owner send failed:", e instanceof Error ? e.message : e);
-      return false;
-    }
-    this.putMatter(itemId, { ...state, lastNudgeAt: this.clock(), pending: null });
-    return true;
+  /** Hands the ping to the router; the matter counts as nudged unless the send threw. */
+  private async deliver(
+    itemId: string,
+    state: MatterState,
+    urgency: NonNullable<NotifyInput["urgency"]>,
+  ): Promise<RouteOutcome> {
+    const text = state.pending!;
+    const outcome = await this.route({
+      key: `owner:${itemId}`,
+      class: CLASS[urgency],
+      send: () => this.send(text, itemId).then(() => {}),
+      isResolved: () => this.store.getItem(itemId)?.state !== "proposed",
+    });
+    if (outcome !== "failed")
+      this.putMatter(itemId, { ...state, lastNudgeAt: this.clock(), pending: null });
+    return outcome;
   }
 
-  /** Delivers held-back nudges once quiet hours are over. */
+  /** Retries nudges whose send failed. */
   async flush(): Promise<void> {
     this.prune();
-    if (this.quietNow()) return;
     for (const [itemId, state] of Object.entries(this.matters()))
-      if (state.pending) await this.deliver(itemId, state);
+      // shortcut: a retry knows only high vs not (banner.high), so low retries as normal.
+      if (state.pending) await this.deliver(itemId, state, state.banner?.high ? "high" : "normal");
   }
 
   /** Forgets matters whose card is gone, or closed with no nudge for MATTER_TTL_MS. */

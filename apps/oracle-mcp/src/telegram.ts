@@ -89,7 +89,12 @@ import {
 } from "./native-events.ts";
 import { actionableAttention, type AttentionItem } from "./attention.ts";
 import { makeTranscriber } from "./transcribe.ts";
-import { NotifyRouter, type NotifyItem, type SentMessage } from "./notify-router.ts";
+import {
+  NotifyRouter,
+  type NotifyItem,
+  type RouteOutcome,
+  type SentMessage,
+} from "./notify-router.ts";
 import { presence } from "./presence.ts";
 import {
   chainListText,
@@ -416,7 +421,7 @@ export interface TelegramDeps {
   ownerChats?: () => Promise<number[]>;
   /** Presence-aware routing for observer pings (notify-router.ts). Absent = send now,
    *  which is also what mode=always does. Command replies never go through it. */
-  route?: (item: NotifyItem) => Promise<void>;
+  route?: (item: NotifyItem) => Promise<unknown>;
   /** The routed item `key` is handled: edit what it sent to say so (notify-router resolve). */
   resolve?: (key: string) => Promise<void>;
 }
@@ -426,17 +431,10 @@ const routeNotification = async (deps: TelegramDeps, item: NotifyItem): Promise<
   else await item.send();
 };
 
-/** The live bridge's router, for pings sent outside TelegramDeps (chain_ask). */
-let liveRouter: NotifyRouter | null = null;
-
-/** Remember a ping's messages so they are edited when `key` resolves. No-op without a bridge. */
-export function trackNotification(
-  key: string,
-  messages: SentMessage[],
-  isResolved?: () => boolean,
-): Promise<void> {
-  return liveRouter?.track(key, messages, isResolved) ?? Promise.resolve();
-}
+/** The one router every Telegram producer shares, so presence and quiet hours apply alike.
+ *  defaultDeps gives it the bot's edit once a token exists. */
+export const notifyRouter = new NotifyRouter(presence);
+const routeShared = (item: NotifyItem) => notifyRouter.route(item);
 
 /** Every answered (acknowledged or closed) question to the human clears its ping. The
  *  book is whole on every frame; resolving an untracked or already cleared key is a no-op. */
@@ -464,8 +462,7 @@ export function setNudgeHandler(fn: NudgeHandler) {
 function defaultDeps(token: string): TelegramDeps {
   const edit = (chatId: number, messageId: number, text: string) =>
     editMessageText(token, chatId, messageId, text);
-  const router = new NotifyRouter(presence, undefined, edit);
-  liveRouter = router;
+  notifyRouter.edit = edit;
   return {
     chat: telegramChat,
     getSession: getTelegramSession,
@@ -507,8 +504,8 @@ function defaultDeps(token: string): TelegramDeps {
     },
     edit,
     ownerChats: resolveObserverChatIds,
-    route: (item) => router.route(item),
-    resolve: (key) => router.resolve(key),
+    route: routeShared,
+    resolve: (key) => notifyRouter.resolve(key),
   };
 }
 
@@ -1205,23 +1202,32 @@ export async function notifyGateEvent(
 ): Promise<void> {
   if (ev.type === "pending") {
     const text = approvalText(ev);
+    const id = ev.approval.id;
     const refs: { chatId: number; messageId: number; text: string }[] = [];
-    sent.set(ev.approval.id, refs);
-    for (const chatId of (await deps.ownerChats?.()) ?? []) {
-      const messageId = await deps
-        .send(chatId, text, { keyboard: approvalKeyboard(ev.approval.id) })
-        .catch((e) => {
-          console.error("telegram approval send failed:", e instanceof Error ? e.message : e);
-          return null;
-        });
-      if (messageId === null) continue;
-      refs.push({ chatId, messageId, text });
-      try {
-        store?.save(ev.approval.id, { chatId, messageId, text });
-      } catch (e) {
-        console.error("telegram approval ref save failed:", e instanceof Error ? e.message : e);
+    sent.set(id, refs); // deleted on resolve, which is what drops a held prompt
+    const send = async () => {
+      for (const chatId of (await deps.ownerChats?.()) ?? []) {
+        const messageId = await deps
+          .send(chatId, text, { keyboard: approvalKeyboard(id) })
+          .catch((e) => {
+            console.error("telegram approval send failed:", e instanceof Error ? e.message : e);
+            return null;
+          });
+        if (messageId === null) continue;
+        refs.push({ chatId, messageId, text });
+        try {
+          store?.save(id, { chatId, messageId, text });
+        } catch (e) {
+          console.error("telegram approval ref save failed:", e instanceof Error ? e.message : e);
+        }
       }
-    }
+    };
+    await routeNotification(deps, {
+      key: `approval:${id}`,
+      class: "blocking",
+      send,
+      isResolved: () => !sent.has(id),
+    });
     return;
   }
   // Only pending → X emits, so each approval is edited once (approved's later `used` is silent).
@@ -1837,18 +1843,24 @@ export function startDispatchResultRelay(
   ) => () => void = startDispatchResultsWatcher,
   send: (chatId: number, text: string) => Promise<unknown> = (chatId, text) =>
     sendMessage(config!.token, chatId, text),
+  route: (item: NotifyItem) => Promise<unknown> = routeShared,
 ): (() => void) | null {
   if (!config) return null;
   return subscribe((record) => {
     const text = dispatchResultText(record, consumeQueuedDispatch(record.dispatchId));
     if (!text) return;
-    void (async () => {
-      for (const chatId of await resolveObserverChatIds()) {
-        await send(chatId, text).catch((e) =>
-          console.error("telegram dispatch relay failed:", e instanceof Error ? e.message : e),
-        );
-      }
-    })();
+    void route({
+      key: `dispatch:${record.dispatchId ?? record.at}`,
+      // A failure must reach a remote caller at once; a queued start is FYI.
+      class: record.ok ? "info" : "urgent",
+      send: async () => {
+        for (const chatId of await resolveObserverChatIds()) {
+          await send(chatId, text).catch((e) =>
+            console.error("telegram dispatch relay failed:", e instanceof Error ? e.message : e),
+          );
+        }
+      },
+    });
   });
 }
 
@@ -1874,11 +1886,16 @@ export interface NotifyOracleResult {
   /** Chats the notification was fanned out to (resolveObserverChatIds — same set
    *  an Oracle/MCP-initiated observe targets). Empty when no bot token is set. */
   chatIds: number[];
-  /** The messages actually sent, for clearing them later (trackNotification). */
+  /** The messages sent now; the router clears them when the question is answered. */
   sent?: SentMessage[];
   /** Session title used in the header, best-effort. */
   title: string;
+  /** Set when nothing went out now: held for the Mac or quiet hours (Telegram follows
+   *  unless it is resolved first), or dropped by routing mode=never. */
+  routed?: "held" | "dropped";
 }
+
+let oracleNotifySeq = 0;
 
 /**
  * Push a one-off, Oracle-authored text notification about a session (juancode
@@ -1901,6 +1918,7 @@ export async function notifyOracleText(
   record: (ref: OutboundRef) => Promise<void> = recordOutbound,
   /** A question id routes replies to its handoff; null sends an informational update. */
   handoffId?: string | null,
+  route: (item: NotifyItem) => Promise<RouteOutcome> = (item) => notifyRouter.route(item),
 ): Promise<NotifyOracleResult> {
   if (!config) return { chatIds: [], title: sessionId.slice(0, 8) };
 
@@ -1924,25 +1942,37 @@ export async function notifyOracleText(
         : "↩️ Reply to this message to send a follow-up to this session.";
   const body = `${header}\n${text}\n${footer}`;
 
-  const chatIds = await resolveChats();
+  let chatIds: number[] = [];
   const sent: SentMessage[] = [];
-  for (const chatId of chatIds) {
-    try {
-      const mid = await send(chatId, body);
-      if (mid !== null) sent.push({ chatId, messageId: mid, text: body });
-      if (mid !== null && handoffId !== null) {
-        await record({
-          chatId,
-          messageId: mid,
-          sessionId,
-          title,
-          at: Date.now(),
-          ...(handoffId ? { handoffId } : {}),
-        });
+  const outcome = await route({
+    // One question is one item; free-form notes never replace each other while held.
+    key: handoffId ? askKey(handoffId) : `oracle:${sessionId}:${++oracleNotifySeq}`,
+    class: "blocking",
+    send: async () => {
+      chatIds = await resolveChats();
+      for (const chatId of chatIds) {
+        try {
+          const mid = await send(chatId, body);
+          if (mid !== null) sent.push({ chatId, messageId: mid, text: body });
+          if (mid !== null && handoffId !== null) {
+            await record({
+              chatId,
+              messageId: mid,
+              sessionId,
+              title,
+              at: Date.now(),
+              ...(handoffId ? { handoffId } : {}),
+            });
+          }
+        } catch (e) {
+          console.error("telegram oracle notify failed:", e instanceof Error ? e.message : e);
+        }
       }
-    } catch (e) {
-      console.error("telegram oracle notify failed:", e instanceof Error ? e.message : e);
-    }
-  }
+      return sent; // cleared (edited, reply prompt dropped) once the question is answered
+    },
+    // A question answered (acknowledged or closed) on the Mac never reaches the phone.
+    ...(handoffId ? { isResolved: () => askAnswered(handoffId) } : {}),
+  });
+  if (outcome === "held" || outcome === "dropped") return { chatIds, title, routed: outcome };
   return { chatIds, title, sent };
 }

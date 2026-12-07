@@ -6,13 +6,15 @@ import { AssistantStore } from "./assistant-store.ts";
 import { OwnerNotifier } from "./assistant-notify-tool.ts";
 import { AssistantNotifications } from "./assistant-notifications.ts";
 import { AssistantScheduler } from "./assistant-scheduler.ts";
+import { ownerQuietNow } from "./assistant-notifications.ts";
+import { DEFAULT_ROUTING, NotifyRouter } from "./notify-router.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-it("one card and one ping per matter; a quiet-hours ping goes out after they end", async () => {
+it("one card and one ping per matter; the router holds a quiet-hours ping until they end", async () => {
   const dir = mkdtempSync(join(tmpdir(), "assistant-notify-"));
   dirs.push(dir);
   const store = new AssistantStore(join(dir, "assistant.sqlite"));
@@ -20,11 +22,20 @@ it("one card and one ping per matter; a quiet-hours ping goes out after they end
   store.putServiceState("quietHours", { start: "22:00", end: "07:00", timezone: "UTC" });
   let now = Date.parse("2026-12-06T12:00:00Z");
   const sent: string[] = [];
+  const away = { isAway: async () => true, onAway: () => () => {} };
+  const router = new NotifyRouter(
+    away,
+    () => DEFAULT_ROUTING,
+    undefined,
+    () => ownerQuietNow(store, "owner", now),
+  );
   const notifier = new OwnerNotifier(
     store,
     "owner",
     async (t) => sent.push(t),
     () => now,
+    undefined,
+    (item) => router.route(item),
   );
   const banners = new AssistantNotifications(
     store,
@@ -47,19 +58,25 @@ it("one card and one ping per matter; a quiet-hours ping goes out after they end
   expect(sent).toEqual(["PR 1\nCI failed"]);
 
   now = Date.parse("2026-12-06T23:00:00Z");
-  await notifier.notify({ matterKey: "mail:2", title: "Mail", body: "Reply needed" });
-  await notifier.flush();
+  expect(
+    await notifier.notify({ matterKey: "mail:2", title: "Mail", body: "Reply needed" }),
+  ).toMatch(/held/);
+  await router.flushQuiet();
   expect(sent).toHaveLength(1);
+  // urgency high goes out in quiet hours.
+  await notifier.notify({ matterKey: "ci:3", title: "Prod", body: "down", urgency: "high" });
+  expect(sent).toEqual(["PR 1\nCI failed", "Prod\ndown"]);
   // The Mac banner follows the same rules: one per matter, held during quiet hours.
   const held = banners.pending();
   expect(held.map((b) => [b.title, b.body, b.deliverable])).toEqual([
     ["PR 1", "CI failed", false],
     ["Mail", "Reply needed", false],
+    ["Prod", "down", true],
   ]);
   now = Date.parse("2026-12-07T07:01:00Z");
-  await notifier.flush();
-  expect(sent).toEqual(["PR 1\nCI failed", "Mail\nReply needed"]);
-  expect(store.items("owner")).toHaveLength(2);
+  await router.flushQuiet();
+  expect(sent).toEqual(["PR 1\nCI failed", "Prod\ndown", "Mail\nReply needed"]);
+  expect(store.items("owner")).toHaveLength(3);
   expect(banners.pending().find((b) => b.title === "Mail")?.deliverable).toBe(true);
   store.close();
 });
