@@ -132,19 +132,43 @@ import JuancodeCore
     @ObservationIgnored var enableNotifications: (() -> Void)?
     /// Sends a prompt to the Assistant chat session (OracleModel.receiveAsk).
     @ObservationIgnored var handToAgent: ((String) -> Void)?
-    /// Cards whose 'Do it' request is in flight; the button is disabled meanwhile.
-    private(set) var starting: Set<String> = []
+    /// Cards with a request in flight. Only that card waits, never the board (juancode-c41p).
+    private(set) var pendingItems: Set<String> = []
 
-    /// Today card 'Do it': mark the card accepted (stored by the sidecar, so it survives a
-    /// relaunch and hides the button), and only then hand it to the Assistant chat. A failed
-    /// mark sends nothing; a card nobody picks up returns to To do on the sidecar's timeout.
+    /// A card action shown at once: the card takes `state` now, and gets its old state back,
+    /// with the error, if the sidecar refuses. Not `perform`: its busy guard would drop the
+    /// click during a background reload. False if refused or already in flight.
+    @discardableResult
+    func itemAction(_ item: AssistantItem, _ action: AssistantAction, state: String) async -> Bool {
+        guard pendingItems.insert(item.id).inserted else { return false }
+        defer { pendingItems.remove(item.id) }
+        let before = snapshot?.items.first { $0.id == item.id }?.state ?? item.state
+        setItemState(item.id, state)
+        do { snapshot = try await service.perform(action); error = nil; return true }
+        catch {
+            // Roll back only our own guess; a newer snapshot may already hold the real state.
+            if snapshot?.items.first(where: { $0.id == item.id })?.state == state { setItemState(item.id, before) }
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    private func setItemState(_ id: String, _ state: String) {
+        guard let index = snapshot?.items.firstIndex(where: { $0.id == id }) else { return }
+        snapshot?.items[index].state = state
+    }
+
+    func done(_ item: AssistantItem) async { await itemAction(item, .done(itemId: item.id), state: "completed") }
+
+    /// Today card 'Do it': the card moves to Agent working at once; the mark is stored by the
+    /// sidecar (so it survives a relaunch), and only then is the card handed to the Assistant
+    /// chat. A failed mark sends nothing and puts the card back; a card nobody picks up
+    /// returns to To do on the sidecar's timeout.
     func doIt(_ item: AssistantItem) async {
-        guard let handToAgent, ["proposed", "snoozed"].contains(item.state),
-              starting.insert(item.id).inserted else { return }
-        defer { starting.remove(item.id) }
-        // Not `perform`: its busy guard would silently skip the mark during a reload.
-        do { snapshot = try await service.perform(.start(itemId: item.id)); error = nil }
-        catch { self.error = error.localizedDescription; return }
+        // The live state, not the clicked copy: a second click must not hand it over twice.
+        let current = snapshot?.items.first { $0.id == item.id }?.state ?? item.state
+        guard let handToAgent, ["proposed", "snoozed"].contains(current),
+              await itemAction(item, .start(itemId: item.id), state: "accepted") else { return }
         handToAgent(Self.doItPrompt(item))
     }
 

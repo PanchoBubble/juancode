@@ -373,13 +373,12 @@ struct AssistantViews: View {
                     }
                     .dropDestination(for: String.self) { ids, _ in
                         let open = Set(assistant.activeItems.map(\.id))
-                        for id in ids where open.contains(id) { run(.done(itemId: id)) }
+                        for item in assistant.activeItems where ids.contains(item.id) { Task { await assistant.done(item) } }
                         return ids.contains(where: open.contains)
                     }
                 }
                 .padding(.bottom, 4)
             }
-            .disabled(assistant.refreshing)
         }
     }
 
@@ -498,27 +497,27 @@ struct AssistantViews: View {
     }
 
     private func actions(_ item: AssistantItem) -> some View {
-        let snooze = { run(.snooze(itemId: item.id, until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600)))) }
+        let snooze: () -> Void = { Task { await assistant.itemAction(item, .snooze(itemId: item.id, until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600))), state: "snoozed") } }
         return HStack(spacing: 4) {
             if item.kind == "dispatch" {
                 Button("Review…") { run(.reviewDispatch(itemId: item.id)) }.accessibilityLabel("Review agent task")
+                    .disabled(assistant.busy)
             } else {
                 if ["proposed", "snoozed"].contains(item.state) {
                     Button("Do it") { Task { await assistant.doIt(item) } }
-                        .disabled(assistant.starting.contains(item.id))
                         .help("Hand this to the Assistant chat").accessibilityLabel("Have the Assistant do it")
                 }
-                Button("Done") { run(.done(itemId: item.id)) }.accessibilityLabel("Mark done")
+                Button("Done") { Task { await assistant.done(item) } }.accessibilityLabel("Mark done")
             }
             Menu {
-                if item.kind == "dispatch" { Button("Done") { run(.done(itemId: item.id)) } }
+                if item.kind == "dispatch" { Button("Done") { Task { await assistant.done(item) } } }
                 Button("Snooze for 1 hour", action: snooze)
-                Button("Dismiss") { run(.dismiss(itemId: item.id)) }
+                Button("Dismiss") { Task { await assistant.itemAction(item, .dismiss(itemId: item.id), state: "dismissed") } }
             } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("More actions")
         }
-        .controlSize(.small).disabled(assistant.busy)
+        .controlSize(.small).disabled(assistant.pendingItems.contains(item.id))
     }
 
     private var activeMemories: [AssistantMemory] { assistant.snapshot?.memories.filter { $0.state != "forgotten" } ?? [] }

@@ -236,6 +236,35 @@ describe("owner-local assistant composition", () => {
     expect(plan.memories).toEqual([]);
   });
 
+  it("marks a card done while a refresh waits on the model, and the refresh keeps it done", async () => {
+    const store = storeAt();
+    let release = () => {};
+    let hold = false;
+    const real = generator(store);
+    const s = setup(store, {
+      generate: async (...args) => {
+        if (hold) await new Promise<void>((r) => (release = r));
+        return real(...args);
+      },
+    });
+    await enable(s);
+    await s.mutate(chat());
+    await s.mutate(refresh());
+    const card = s.snapshot().items.find((i) => i.kind === "suggestion" && i.state === "proposed")!;
+    hold = true;
+    const slow = s.mutate(refresh("slow-refresh"));
+    await new Promise((r) => setTimeout(r, 10)); // the refresh is now inside the model call
+    const started = performance.now();
+    const done = await s.mutate({ version: 1, key: "done", type: "item", itemId: card.id, action: "done" });
+    const ms = performance.now() - started;
+    expect(done.items.find((i) => i.id === card.id)?.state).toBe("completed");
+    expect(ms).toBeLessThan(250); // juancode-c41p: queued behind the refresh it waited for the model
+    hold = false;
+    release();
+    await slow;
+    expect(s.store.getItem(card.id)?.state).toBe("completed");
+  });
+
   it("round trips correction, forget, snooze/done/dismiss, schedule and idempotency conflict without resurrection", async () => {
     const s = setup();
     await enable(s);
