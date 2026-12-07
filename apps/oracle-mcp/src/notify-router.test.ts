@@ -35,4 +35,47 @@ describe("NotifyRouter", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(router.heldKeys()).toEqual([]);
   });
+
+  it("an edit failure is logged, other messages are still edited and routing goes on", async () => {
+    const presence = { isAway: async () => true, onAway: () => () => {} };
+    const edit = vi.fn(async (_c: number, m: number) => {
+      if (m === 1) throw new Error("400 message to edit not found");
+    });
+    const router = new NotifyRouter(presence, () => DEFAULT_ROUTING, edit);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await router.route({
+        key: "s",
+        class: "blocking",
+        send: async () => [
+          { chatId: 9, messageId: 1, text: "a" },
+          { chatId: 9, messageId: 2, text: "b" },
+        ],
+      });
+      await router.resolve("s");
+      expect(edit).toHaveBeenCalledTimes(2);
+      expect(edit).toHaveBeenLastCalledWith(9, 2, "b\n\n✓ Handled");
+      expect(warn).toHaveBeenCalledWith("notify s edit failed:", "400 message to edit not found");
+      const send = vi.fn(async () => {});
+      await router.route({ key: "t", class: "blocking", send });
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("an item resolved while its send was in flight is edited at once", async () => {
+    const presence = { isAway: async () => true, onAway: () => () => {} };
+    const edit = vi.fn(async () => {});
+    const router = new NotifyRouter(presence, () => DEFAULT_ROUTING, edit);
+    await router.route({
+      key: "s",
+      class: "blocking",
+      send: async () => [{ chatId: 9, messageId: 1, text: "a" }],
+      isResolved: () => true,
+    });
+    expect(edit).toHaveBeenCalledTimes(1);
+    await router.resolve("s");
+    expect(edit).toHaveBeenCalledTimes(1);
+  });
 });

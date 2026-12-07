@@ -4,20 +4,31 @@
 // to Telegram (the Mac already banners it); blocking is held and sent after
 // escalateMinutes if still unresolved, or at once when presence flips to away.
 // Held items live in memory: after a restart the activity stream replays
-// waiting_input, which re-holds session items.
+// waiting_input, which re-holds session items. A sent item's Telegram messages are
+// remembered until it resolves, then edited to say so with their buttons dropped
+// (juancode-spvz.5, CLEARED in §3).
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 export type NotifyClass = "urgent" | "blocking" | "info";
 
+/** One Telegram message an item sent; `text` is what an edit appends the handled line to. */
+export type SentMessage = { chatId: number; messageId: number; text: string };
+
+/** Replace a message's text and drop its keyboard (telegram.ts editMessageText). */
+export type EditMessage = (chatId: number, messageId: number, text: string) => Promise<void>;
+
+export const HANDLED_LINE = "✓ Handled";
+
 export interface NotifyItem {
   /** Identity of the thing being notified about; a newer item with the same key
    *  replaces a held one but keeps its escalation deadline (WS replays don't reset it). */
   key: string;
   class: NotifyClass;
-  /** The eventual Telegram send, including its dedupe and reply-routing record. */
-  send: () => Promise<void>;
+  /** The eventual Telegram send, including its dedupe and reply-routing record. Returns
+   *  the messages to clear when the item resolves (none for an item with nothing to act on). */
+  send: () => Promise<SentMessage[] | void>;
   /** Read at escalation time; a resolved held item is dropped, never sent. */
   isResolved?: () => boolean;
 }
@@ -70,10 +81,14 @@ type Held = { item: NotifyItem; timer: ReturnType<typeof setTimeout> };
 
 export class NotifyRouter {
   private held = new Map<string, Held>();
+  // shortcut: in memory, so a restart forgets them and those messages keep their keypad;
+  // persist beside the approval refs if that turns out to matter.
+  private sent = new Map<string, SentMessage[]>();
 
   constructor(
     private presence: PresenceSource,
     private config: () => RoutingConfig = readRoutingConfig,
+    private edit?: EditMessage,
   ) {
     presence.onAway(() => {
       for (const key of [...this.held.keys()]) void this.release(key);
@@ -99,6 +114,31 @@ export class NotifyRouter {
     this.held.set(item.key, { item, timer });
   }
 
+  /** Remember messages sent for `key` outside route() (e.g. a chain_ask ping), so
+   *  resolve() clears them too. Already resolved = cleared at once. */
+  async track(key: string, messages: SentMessage[], isResolved?: () => boolean): Promise<void> {
+    if (messages.length === 0) return;
+    this.sent.set(key, [...(this.sent.get(key) ?? []), ...messages]);
+    // The item can resolve while its send was in flight; resolve() then found nothing.
+    if (isResolved?.()) await this.resolve(key);
+  }
+
+  /** The item is handled: a held one is dropped, a sent one's messages are edited once
+   *  to say so and lose their buttons. Unknown key = nothing to do. */
+  async resolve(key: string): Promise<void> {
+    this.forget(key);
+    const messages = this.sent.get(key);
+    if (!messages) return;
+    this.sent.delete(key);
+    for (const m of messages) {
+      try {
+        await this.edit?.(m.chatId, m.messageId, `${m.text}\n\n${HANDLED_LINE}`);
+      } catch (e) {
+        console.warn(`notify ${key} edit failed:`, e instanceof Error ? e.message : e);
+      }
+    }
+  }
+
   /** Keys currently held for escalation (for the later notification center). */
   heldKeys(): string[] {
     return [...this.held.keys()];
@@ -120,7 +160,8 @@ export class NotifyRouter {
 
   private async deliver(item: NotifyItem): Promise<void> {
     try {
-      await item.send();
+      const messages = await item.send();
+      if (messages) await this.track(item.key, messages, item.isResolved);
     } catch (e) {
       console.warn(`notify ${item.key} failed:`, e instanceof Error ? e.message : e);
     }

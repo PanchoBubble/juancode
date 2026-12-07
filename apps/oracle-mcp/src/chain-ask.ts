@@ -13,7 +13,7 @@ import {
   type HandoffInput,
   type HandoffResult,
 } from "./native-events.ts";
-import { notifyOracleText } from "./telegram.ts";
+import { askAnswered, askKey, notifyOracleText, trackNotification } from "./telegram.ts";
 
 export interface AskInput {
   /** The asking session's own id; inferred only for an unambiguous busy Oracle. */
@@ -39,8 +39,8 @@ export const defaultAskDeps: AskDeps = {
   chainSlugOf: (id) => chainForSession(id)?.slug ?? null,
   supported: supportsHandoffs,
   createHandoff,
-  notify: (sessionId, text, handoffId) =>
-    notifyOracleText(
+  notify: async (sessionId, text, handoffId) => {
+    const r = await notifyOracleText(
       sessionId,
       text,
       undefined,
@@ -49,7 +49,11 @@ export const defaultAskDeps: AskDeps = {
       undefined,
       undefined,
       handoffId,
-    ),
+    );
+    // Answered in the app = the ping is edited to say so and loses its reply prompt.
+    await trackNotification(askKey(handoffId), r.sent ?? [], () => askAnswered(handoffId));
+    return r;
+  },
   newId: randomUUID,
 };
 

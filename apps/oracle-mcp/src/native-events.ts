@@ -1053,6 +1053,19 @@ export function handoffs(): Handoff[] | null {
   return handoffBook;
 }
 
+type HandoffsListener = (book: Handoff[]) => void;
+const handoffsListeners: HandoffsListener[] = [];
+
+/** Called with the whole book after every handoff frame. Handoffs only arrive while
+ *  something watches the chains (chains.ts watchChains). */
+export function onHandoffs(listener: HandoffsListener): () => void {
+  handoffsListeners.push(listener);
+  return () => {
+    const at = handoffsListeners.indexOf(listener);
+    if (at >= 0) handoffsListeners.splice(at, 1);
+  };
+}
+
 function parseOwner(raw: unknown): HandoffOwner | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -1340,7 +1353,16 @@ function handleMessage(raw: string): void {
     return;
   }
   if (msg.type === "handoffs" || msg.type === "handoff") {
-    handoffBook = applyHandoffFrame(handoffBook, msg) ?? handoffBook;
+    const book = applyHandoffFrame(handoffBook, msg);
+    if (!book) return;
+    handoffBook = book;
+    for (const listener of handoffsListeners) {
+      try {
+        listener(book);
+      } catch (e) {
+        console.warn("oracle-mcp handoffs listener failed:", e instanceof Error ? e.message : e);
+      }
+    }
     return;
   }
   if (msg.type === "chains" || msg.type === "chain" || msg.type === "chainRemoved") {

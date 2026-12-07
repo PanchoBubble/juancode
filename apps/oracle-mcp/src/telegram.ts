@@ -72,6 +72,8 @@ import { unknownKey, unknownKeyMessage } from "./keys.ts";
 import {
   attention,
   closeHandoff,
+  handoffs,
+  onHandoffs,
   onSessionEvent,
   onSessionStuck,
   pauseAllSessions,
@@ -79,6 +81,7 @@ import {
   resumeAllSessions,
   supportsGlobalPause,
   onSessionUsage,
+  type Handoff,
   type HandoffResult,
   type SessionActivityEvent,
   type SessionStuckEvent,
@@ -86,7 +89,7 @@ import {
 } from "./native-events.ts";
 import { actionableAttention, type AttentionItem } from "./attention.ts";
 import { makeTranscriber } from "./transcribe.ts";
-import { NotifyRouter, type NotifyItem } from "./notify-router.ts";
+import { NotifyRouter, type NotifyItem, type SentMessage } from "./notify-router.ts";
 import { presence } from "./presence.ts";
 import {
   chainListText,
@@ -414,10 +417,41 @@ export interface TelegramDeps {
   /** Presence-aware routing for observer pings (notify-router.ts). Absent = send now,
    *  which is also what mode=always does. Command replies never go through it. */
   route?: (item: NotifyItem) => Promise<void>;
+  /** The routed item `key` is handled: edit what it sent to say so (notify-router resolve). */
+  resolve?: (key: string) => Promise<void>;
 }
 
-const routeNotification = (deps: TelegramDeps, item: NotifyItem) =>
-  deps.route ? deps.route(item) : item.send();
+const routeNotification = async (deps: TelegramDeps, item: NotifyItem): Promise<void> => {
+  if (deps.route) await deps.route(item);
+  else await item.send();
+};
+
+/** The live bridge's router, for pings sent outside TelegramDeps (chain_ask). */
+let liveRouter: NotifyRouter | null = null;
+
+/** Remember a ping's messages so they are edited when `key` resolves. No-op without a bridge. */
+export function trackNotification(
+  key: string,
+  messages: SentMessage[],
+  isResolved?: () => boolean,
+): Promise<void> {
+  return liveRouter?.track(key, messages, isResolved) ?? Promise.resolve();
+}
+
+/** Every answered (acknowledged or closed) question to the human clears its ping. The
+ *  book is whole on every frame; resolving an untracked or already cleared key is a no-op. */
+export async function resolveAnsweredAsks(book: Handoff[], deps: TelegramDeps): Promise<void> {
+  for (const h of book) {
+    if (h.target.kind === "human" && h.state !== "pending") await deps.resolve?.(askKey(h.id));
+  }
+}
+
+/** The router key of a chain_ask ping; it resolves when its handoff leaves pending. */
+export const askKey = (handoffId: string) => `ask:${handoffId}`;
+
+/** True once the human-targeted handoff is acknowledged or closed (known to this sidecar). */
+export const askAnswered = (handoffId: string, book: Handoff[] | null = handoffs()) =>
+  book?.some((h) => h.id === handoffId && h.state !== "pending") ?? false;
 
 type NudgeHandler = (itemId: string, action: "done" | "dismiss") => Promise<void>;
 let nudgeHandler: NudgeHandler | null = null;
@@ -428,7 +462,10 @@ export function setNudgeHandler(fn: NudgeHandler) {
 
 /** The real collaborators, wired to the shared Oracle backend + durable stores. */
 function defaultDeps(token: string): TelegramDeps {
-  const router = new NotifyRouter(presence);
+  const edit = (chatId: number, messageId: number, text: string) =>
+    editMessageText(token, chatId, messageId, text);
+  const router = new NotifyRouter(presence, undefined, edit);
+  liveRouter = router;
   return {
     chat: telegramChat,
     getSession: getTelegramSession,
@@ -468,9 +505,10 @@ function defaultDeps(token: string): TelegramDeps {
       if (!nudgeHandler) throw new Error("Assistant not running");
       await nudgeHandler(itemId, action);
     },
-    edit: (chatId, messageId, text) => editMessageText(token, chatId, messageId, text),
+    edit,
     ownerChats: resolveObserverChatIds,
     route: (item) => router.route(item),
+    resolve: (key) => router.resolve(key),
   };
 }
 
@@ -1314,6 +1352,8 @@ export async function notifySessionEvent(
   state: BridgeState,
 ): Promise<void> {
   state.activity.set(ev.sessionId, ev.state);
+  // Leaving waiting_input answers a sent needs-input ping, wherever it was answered.
+  if (ev.state !== "waiting_input") await deps.resolve?.(`session:${ev.sessionId}`);
   // A new turn makes the next settle a fresh transition. Without this, every
   // finish after the first was swallowed, including the answer to a reply.
   if (ev.state === "busy") forgetNotified(state, ev.sessionId);
@@ -1327,7 +1367,8 @@ export async function notifySessionEvent(
   if (chats.length === 0) return;
 
   // Built at send time, so a held ping carries the title as it is when it goes out.
-  const send = async () => {
+  const send = async (): Promise<SentMessage[]> => {
+    const sent: SentMessage[] = [];
     // One list fetch per event (only when someone is observing) for title + project.
     let title = ev.sessionId.slice(0, 8);
     let project = "";
@@ -1376,6 +1417,8 @@ export async function notifySessionEvent(
             ? await deps.send(chatId, text, { keyboard: [keyPadRow(ev.sessionId)] })
             : await deps.send(chatId, text);
         if (mid !== null) {
+          // Only the keypad ping has something to clear once answered.
+          if (kind === "needs_input") sent.push({ chatId, messageId: mid, text });
           await deps.outbound.record({
             chatId,
             messageId: mid,
@@ -1388,6 +1431,7 @@ export async function notifySessionEvent(
         console.warn("telegram notify failed:", e instanceof Error ? e.message : e);
       }
     }
+    return sent;
   };
   await routeNotification(deps, {
     key: `session:${ev.sessionId}`,
@@ -1721,6 +1765,7 @@ export function startTelegramBridge(
   subscribeStuck: (listener: (ev: SessionStuckEvent) => void) => void = onSessionStuck,
   subscribeUsage: (listener: (s: SessionUsageSample) => void) => void = onSessionUsage,
   subscribeGate: (listener: (ev: GateEvent) => void) => void = (l) => gateEvents.on("event", l),
+  subscribeHandoffs: (listener: (book: Handoff[]) => void) => void = onHandoffs,
 ): AbortController | null {
   if (!config) {
     console.log("telegram bridge disabled (set TELEGRAM_BOT_TOKEN to enable)");
@@ -1756,6 +1801,11 @@ export function startTelegramBridge(
   subscribeGate((ev) => {
     void notifyGateEvent(ev, resolved, sentApprovals, refsStore).catch((e) =>
       console.error("telegram approval notify failed:", e instanceof Error ? e.message : e),
+    );
+  });
+  subscribeHandoffs((book) => {
+    void resolveAnsweredAsks(book, resolved).catch((e) =>
+      console.error("telegram ask clear failed:", e instanceof Error ? e.message : e),
     );
   });
   subscribeUsage((sample) => {
@@ -1824,6 +1874,8 @@ export interface NotifyOracleResult {
   /** Chats the notification was fanned out to (resolveObserverChatIds — same set
    *  an Oracle/MCP-initiated observe targets). Empty when no bot token is set. */
   chatIds: number[];
+  /** The messages actually sent, for clearing them later (trackNotification). */
+  sent?: SentMessage[];
   /** Session title used in the header, best-effort. */
   title: string;
 }
@@ -1873,9 +1925,11 @@ export async function notifyOracleText(
   const body = `${header}\n${text}\n${footer}`;
 
   const chatIds = await resolveChats();
+  const sent: SentMessage[] = [];
   for (const chatId of chatIds) {
     try {
       const mid = await send(chatId, body);
+      if (mid !== null) sent.push({ chatId, messageId: mid, text: body });
       if (mid !== null && handoffId !== null) {
         await record({
           chatId,
@@ -1890,5 +1944,5 @@ export async function notifyOracleText(
       console.error("telegram oracle notify failed:", e instanceof Error ? e.message : e);
     }
   }
-  return { chatIds, title };
+  return { chatIds, title, sent };
 }

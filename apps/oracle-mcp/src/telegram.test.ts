@@ -16,6 +16,8 @@ import {
   parseTextMessage,
   parseVoiceMessage,
   readTelegramConfig,
+  askKey,
+  resolveAnsweredAsks,
   startDispatchResultRelay,
   STUCK_COOLDOWN_MS,
   type TelegramDeps,
@@ -1072,7 +1074,8 @@ describe("notifyOracleText", () => {
       record,
     );
 
-    expect(result).toEqual({ chatIds: [100, 200], title: "Build the thing" });
+    expect(result).toMatchObject({ chatIds: [100, 200], title: "Build the thing" });
+    expect(result.sent?.map((m) => m.chatId)).toEqual([100, 200]);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0]![0]).toBe(100);
     expect(send.mock.calls[0]![1]).toContain("Build the thing — juancode");
@@ -1121,7 +1124,7 @@ describe("notifyOracleText", () => {
       record,
     );
 
-    expect(result).toEqual({ chatIds: [7], title: "sess-unk" });
+    expect(result).toEqual({ chatIds: [7], title: "sess-unk", sent: [] });
     expect(send).toHaveBeenCalledTimes(1);
     expect(record).not.toHaveBeenCalled();
   });
@@ -1664,10 +1667,12 @@ describe("presence-aware routing of observer pings", () => {
       idleSeconds: async () => 0,
       appConnected: () => opts.appConnected ?? true,
     });
-    const router = new NotifyRouter(presence, () => ({
-      ...DEFAULT_ROUTING,
-      mode: opts.mode ?? "auto",
-    }));
+    const edits: { messageId: number; text: string }[] = [];
+    const router = new NotifyRouter(
+      presence,
+      () => ({ ...DEFAULT_ROUTING, mode: opts.mode ?? "auto" }),
+      async (_chatId, messageId, text) => void edits.push({ messageId, text }),
+    );
     const deps = makeDeps({
       observers: {
         list: vi.fn(async () => [] as string[]),
@@ -1676,10 +1681,41 @@ describe("presence-aware routing of observer pings", () => {
         chatsFor: vi.fn(async () => [100]),
       },
       route: (item) => router.route(item),
+      resolve: (key) => router.resolve(key),
     });
     const sends = () => (deps.send as ReturnType<typeof vi.fn>).mock.calls;
-    return { presence, deps, state: newBridgeState(), sends };
+    return { presence, router, deps, state: newBridgeState(), sends, edits };
   }
+
+  it("a sent needs_input answered on the Mac is edited once, keypad dropped", async () => {
+    const { deps, state, sends, edits } = setup({ appConnected: false });
+    await notifySessionEvent(waiting, deps, state);
+    expect(sends()).toHaveLength(1);
+    await notifySessionEvent({ ...waiting, state: "busy", notify: false }, deps, state);
+    expect(edits).toEqual([{ messageId: 900, text: `${sends()[0]![1]}\n\n✓ Handled` }]);
+    await notifySessionEvent(finished, deps, state); // the finish ping is new, not an edit
+    expect(edits).toHaveLength(1);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it("a chain_ask ping is edited once when its handoff is answered in the app", async () => {
+    const { router, deps, edits } = setup();
+    await router.track(askKey("h1"), [{ chatId: 100, messageId: 77, text: "❓ slot-03?" }]);
+    const handoff = {
+      id: "h1",
+      chainSlug: "c",
+      source: { kind: "session", sessionId: "aaaa-1111" },
+      target: { kind: "human" },
+      summary: "❓ slot-03?",
+      createdAt: 0,
+      updatedAt: 0,
+    } as const;
+    await resolveAnsweredAsks([{ ...handoff, state: "pending" }], deps);
+    expect(edits).toEqual([]);
+    await resolveAnsweredAsks([{ ...handoff, state: "closed" }], deps);
+    await resolveAnsweredAsks([{ ...handoff, state: "closed" }], deps); // whole-book replay
+    expect(edits).toEqual([{ messageId: 77, text: "❓ slot-03?\n\n✓ Handled" }]);
+  });
 
   it("at desk: a finished turn sends nothing to Telegram", async () => {
     const { deps, state, sends } = setup();
