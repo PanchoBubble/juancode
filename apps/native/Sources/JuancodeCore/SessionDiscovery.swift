@@ -140,11 +140,10 @@ private func readClaude(_ cand: Candidate) async -> ExternalSession? {
         if cwd == nil, let c = rec["cwd"] as? String { cwd = c }
         if aiTitle == nil, rec["type"] as? String == "ai-title", let t = rec["aiTitle"] as? String { aiTitle = t }
         if firstUser == nil, rec["type"] as? String == "user" { firstUser = claudeUserText(rec) }
-        // Stop once we have a cwd and a *usable* title. An injected first prompt
-        // (fork/slash-command boilerplate) isn't usable on its own, so keep scanning
-        // for an ai-title that would prove this is a genuine conversation.
-        let usableTitle = aiTitle != nil || (firstUser.map { !isInjectedPrompt($0) } ?? false)
-        return (cwd != nil && usableTitle) ? false : nil
+        // Stop once we have a cwd and an ai-title. The first prompt is only a fallback:
+        // it may be a raw paste (`<pasted_content …>`) or injected boilerplate, and the
+        // ai-title usually lands a few records after it.
+        return (cwd != nil && aiTitle != nil) ? false : nil
     }
     if isSidechain { return nil }
     guard let cwd else { return nil }
