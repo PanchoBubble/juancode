@@ -164,6 +164,7 @@ describe("owner-local assistant composition", () => {
     await expect(s.mutate(chat())).rejects.toThrow();
     expect(store.messages(s.conversationId)).toHaveLength(0);
     await enable(s);
+    expect(s.snapshot().coverage.find((c) => c.sourceKind === "chat")?.status).toBe("ok");
     const reply = await s.mutate(chat());
     expect(reply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(reply.memories[0]?.value).toBe(text);

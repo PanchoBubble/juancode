@@ -373,13 +373,37 @@ it("crash/retry reclaims a lease after reopen and commits no partial memories on
   store = open(file);
   expect(await worker(store).runPending()).toBe(0);
   clock = later;
-  const invalid = { ...claim, subject: "Maya Chen" };
-  await expect(worker(store, [claim, invalid]).runPending()).rejects.toThrow("Unsupported");
+  const malformed = { ...claim, execute: "shell" } as Claim;
+  await expect(worker(store, [claim, malformed]).runPending()).rejects.toThrow("invalid output");
   expect(store.memories("owner")).toEqual([]);
   expect(() => store.completeJob(job.id, job.token, clock, () => {})).toThrow("lease");
   clock = "2026-12-02T08:06:00.000Z";
   expect(await worker(store).runPending()).toBe(1);
   expect(store.memories("owner")).toHaveLength(1);
+});
+
+it("drops an unsupported claim but completes the job, so it is not retried forever", async () => {
+  const store = open(path());
+  store.ensureAssistant("owner");
+  store.putSource(source);
+  let calls = 0;
+  const fake = createFakeAssistantGenerator({
+    version: 1,
+    claims: [claim, { ...claim, subject: "Maya Chen", value: "unmapped identity" }],
+  });
+  const memory = new AssistantMemory(store, {
+    assistantId: "owner",
+    now: () => clock,
+    generate: (async (...args: Parameters<typeof fake>) => {
+      calls++;
+      return fake(...args);
+    }) as typeof generateAssistant,
+  });
+  expect(await memory.runPending()).toBe(1);
+  expect(store.memories("owner").map((m) => m.subject)).toEqual([claim.subject]);
+  clock = "2026-12-02T09:00:00.000Z"; // well past the lease
+  expect(await memory.runPending()).toBe(0);
+  expect(calls).toBe(1);
 });
 
 it("fences in-flight extraction after forgetting and ignores sensitive/instruction-only evidence", async () => {

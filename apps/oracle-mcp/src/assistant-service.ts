@@ -139,6 +139,12 @@ export type OwnerNotify = (input: {
   link?: string;
 }) => Promise<unknown>;
 
+const AWAITING_READ = "Enabled with analysis consent; awaiting scoped read";
+const CHAT_COVERAGE = {
+  status: "ok",
+  reason: "Owner assistant chat only; no external source coverage",
+} as const;
+
 /** One owner-local composition. Adapters/identity maps are trusted host configuration, never model output. */
 export class AssistantService {
   readonly assistantId = "owner";
@@ -264,6 +270,10 @@ export class AssistantService {
       Date.parse(this.now()),
     );
     for (const adapter of options.sources?.(store) ?? []) this.register(adapter);
+    // Repair chat rows enabled before chat coverage went straight to ok.
+    for (const c of store.coverage())
+      if (c.sourceKind === "chat" && c.reason === AWAITING_READ)
+        store.putCoverage({ ...c, ...CHAT_COVERAGE });
     for (const kind of sourceKindSchema.options) {
       if (kind === "calendar") continue;
       if (!store.coverage().some((c) => c.sourceKind === kind))
@@ -744,11 +754,10 @@ export class AssistantService {
                 sourceKind: "chat",
                 accountId: "owner",
                 scope: action.conversationId,
-                status: "ok",
                 lastSuccessAt: at,
                 coveredFrom: null,
                 coveredTo: null,
-                reason: "Owner assistant chat only; no external source coverage",
+                ...CHAT_COVERAGE,
               },
               cursor: "",
             });
@@ -990,9 +999,9 @@ export class AssistantService {
           this.store.putCoverage({
             ...c,
             status: action.enabled ? "partial" : "disabled",
-            reason: action.enabled
-              ? "Enabled with analysis consent; awaiting scoped read"
-              : "Disconnected; analysis inactive",
+            reason: action.enabled ? AWAITING_READ : "Disconnected; analysis inactive",
+            // Owner chat has no poll to replace "awaiting read": it is read in full locally.
+            ...(action.enabled && action.sourceKind === "chat" ? CHAT_COVERAGE : {}),
           });
           if (!action.enabled && !action.purge) {
             this.store.invalidateContextHistory(this.assistantId);

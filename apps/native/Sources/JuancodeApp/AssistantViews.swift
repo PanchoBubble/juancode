@@ -263,6 +263,11 @@ struct AssistantViews: View {
             Text(morningCaption).font(.caption).foregroundStyle(.secondary)
             quietHoursControls
             Button("Turn on notifications…") { assistant.enableNotifications?() }
+            // A receipt filed to the inbox means macOS refused the banner (permission off).
+            if assistant.snapshot?.notifications?.contains(where: { $0.state == "inbox" }) == true {
+                Label("macOS notifications are off for Juancode, so your plan only shows here.", systemImage: "bell.slash")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             Text("Plan notifications never show the contents of your messages; Assistant nudges show their headline.").font(.caption).foregroundStyle(.secondary)
         }
         .disabled(assistant.busy)

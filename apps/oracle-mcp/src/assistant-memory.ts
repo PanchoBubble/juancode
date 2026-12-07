@@ -180,32 +180,36 @@ export class AssistantMemory {
         if (this.store.sources().some((s) => sameRecord(s, source) && revisionOrder(s, source) > 0))
           return;
         if (source.deleted) this.retract(source);
-        for (const claim of output.claims) {
+        // Drop a claim that fails validation; failing the job would retry it (a model call) forever.
+        const claims = output.claims.filter((claim) => this.supported(source, claim));
+        for (const claim of claims) {
           if (!this.reconcile(source, claim)) break;
         }
         if (!source.deleted && !this.store.isSuppressed(source)) this.qualifyRevision(source);
-        if (!this.store.isSuppressed(source) && output.claims.length)
+        if (!this.store.isSuppressed(source) && claims.length)
           this.store.retainSourceExcerpts(
             source,
-            output.claims.map((c) => c.quote),
+            claims.map((c) => c.quote),
           );
       });
     }
     return count;
   }
 
-  private reconcile(source: SourceRecord, claim: Claim): boolean {
+  private supported(source: SourceRecord, claim: Claim): boolean {
     const context = this.context(source);
-    if (
-      !context.subjects.includes(claim.subject) ||
-      (claim.scope !== context.scope && !context.references.includes(claim.scope)) ||
-      !source.text.includes(claim.quote) ||
-      looksSensitive(claim.value) ||
-      instruction.test(claim.value) ||
-      instruction.test(claim.quote) ||
-      (claim.status && claim.kind !== "commitment")
-    )
-      throw new Error("Unsupported memory claim");
+    return (
+      context.subjects.includes(claim.subject) &&
+      (claim.scope === context.scope || context.references.includes(claim.scope)) &&
+      source.text.includes(claim.quote) &&
+      !looksSensitive(claim.value) &&
+      !instruction.test(claim.value) &&
+      !instruction.test(claim.quote) &&
+      (!claim.status || claim.kind === "commitment")
+    );
+  }
+
+  private reconcile(source: SourceRecord, claim: Claim): boolean {
     const ref = refFor(source);
     const candidate: Memory = {
       version: 1,
