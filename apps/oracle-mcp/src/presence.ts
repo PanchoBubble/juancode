@@ -6,6 +6,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { nativeConnected } from "./native-events.ts";
+import { readRoutingConfig } from "./notify-router.ts";
 
 const run = promisify(execFile);
 const ioreg = async (...args: string[]) =>
@@ -78,4 +79,5 @@ export class Presence {
   }
 }
 
-export const presence = new Presence();
+// shortcut: idleMinutes is read once at startup; a changed file needs a sidecar restart.
+export const presence = new Presence(macReaders, readRoutingConfig().idleMinutes);
