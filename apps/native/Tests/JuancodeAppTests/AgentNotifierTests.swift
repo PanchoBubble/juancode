@@ -77,4 +77,32 @@ import UserNotifications
         #expect(delivery.authorizationCount == 1)
         #expect(delivery.requests.map { $0.content.body } == ["Question"])
     }
+
+    @Test func routerItemBannersOnceAcrossRestartsAndIsWithdrawnWhenClosed() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "router-\(UUID().uuidString)"))
+        var submitted: [UNNotificationRequest] = []
+        var removed: [String] = []
+        func launch() -> AgentNotifier {
+            AgentNotifier(authorize: { true }, submit: { submitted.append($0) },
+                          remove: { removed.append($0) }, defaults: defaults)
+        }
+        let ask = RouterNotice(id: "q1", kind: "blocking", title: "Question for you", body: "slot-03 or main?",
+                               sessionId: "s1", heldUntil: nil)
+        let heading: (RouterNotice) -> (title: String, subtitle: String) = { ($0.title, "") }
+
+        for task in launch().reconcileRouter([ask], heading: heading) { await task.value }
+        let request = try #require(submitted.first)
+        #expect(request.identifier == "juancode.agent.router.q1")
+        #expect(request.content.interruptionLevel == .timeSensitive)
+
+        let relaunched = launch() // same item still open after an app restart: no second banner
+        for task in relaunched.reconcileRouter([ask], heading: heading) { await task.value }
+        #expect(submitted.count == 1)
+        #expect(relaunched.routerSession("juancode.agent.router.q1") == nil)
+        #expect(relaunched.routerSession("router.q1") == "s1")
+
+        relaunched.reconcileRouter([], heading: heading) // answered on the phone
+        #expect(removed == ["juancode.agent.router.q1"])
+        #expect(relaunched.routerSession("router.q1") == nil)
+    }
 }

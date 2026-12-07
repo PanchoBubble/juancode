@@ -8,7 +8,10 @@
 // Held items live in memory: after a restart the activity stream replays
 // waiting_input, which re-holds session items. A sent item's Telegram messages are
 // remembered until it resolves, then edited to say so with their buttons dropped
-// (juancode-spvz.5, CLEARED in §3).
+// (juancode-spvz.5, CLEARED in §3). An item with a `notice` is also listed as open
+// (openItems, GET /api/notifications) until it resolves, so the Mac can banner it and
+// withdraw the banner when it is handled anywhere (juancode-spvz.4).
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +36,18 @@ export interface NotifyItem {
   send: () => Promise<SentMessage[] | void>;
   /** Read at escalation time; a resolved held item is dropped, never sent. */
   isResolved?: () => boolean;
+  /** What the Mac shows for an item it has no banner of its own for. */
+  notice?: Notice;
 }
+
+export type Notice = { title: string; body: string; sessionId?: string };
+
+/** One open item as the app reads it. `id` is stable while the item stays open, so the
+ *  app banners it once; `heldUntil` is when a held item escalates to Telegram (ms). */
+export type OpenItem = Notice & { id: string; class: NotifyClass; heldUntil: number | null };
+
+/** An item that can never report itself resolved leaves the open list after this. */
+export const OPEN_TTL_MS = 60 * 60_000;
 
 export type RoutingConfig = {
   mode: "auto" | "always" | "never";
@@ -86,7 +100,8 @@ export type RouteOutcome = "sent" | "held" | "dropped" | "failed";
 
 const QUIET_POLL_MS = 60_000;
 
-type Held = { item: NotifyItem; timer: ReturnType<typeof setTimeout> };
+type Held = { item: NotifyItem; timer: ReturnType<typeof setTimeout>; until: number };
+type Open = { item: NotifyItem; id: string; at: number };
 
 export class NotifyRouter {
   private held = new Map<string, Held>();
@@ -95,6 +110,7 @@ export class NotifyRouter {
   private sent = new Map<string, SentMessage[]>();
   private quietHeld = new Map<string, NotifyItem>();
   private quietTimer: ReturnType<typeof setInterval> | null = null;
+  private open = new Map<string, Open>();
 
   constructor(
     private presence: PresenceSource,
@@ -111,6 +127,7 @@ export class NotifyRouter {
 
   async route(item: NotifyItem): Promise<RouteOutcome> {
     const { mode, escalateMinutes } = this.config();
+    if (item.notice) this.markOpen(item);
     if (item.class === "urgent") return this.deliver(item, "sent", "urgent");
     if (mode === "never") return this.decided(item, "dropped", "mode=never");
     if (this.quiet()) {
@@ -130,11 +147,9 @@ export class NotifyRouter {
       existing.item = item;
       return this.decided(item, "held", "present, already held");
     }
-    const timer = setTimeout(
-      () => void this.release(item.key, `after ${escalateMinutes}min`),
-      escalateMinutes * 60_000,
-    );
-    this.held.set(item.key, { item, timer });
+    const ms = escalateMinutes * 60_000;
+    const timer = setTimeout(() => void this.release(item.key, `after ${escalateMinutes}min`), ms);
+    this.held.set(item.key, { item, timer, until: Date.now() + ms });
     return this.decided(item, "held", "present");
   }
 
@@ -153,6 +168,7 @@ export class NotifyRouter {
     const held = this.forget(key)?.item ?? this.quietHeld.get(key);
     this.quietHeld.delete(key);
     if (held) this.decided(held, "dropped", "resolved while held");
+    this.open.delete(key);
     const messages = this.sent.get(key);
     if (!messages) return;
     this.sent.delete(key);
@@ -163,6 +179,26 @@ export class NotifyRouter {
         console.warn(`notify ${key} edit failed:`, e instanceof Error ? e.message : e);
       }
     }
+  }
+
+  /** Items with a notice that are not handled yet, oldest first. Resolved ones are
+   *  dropped here, since nothing else polls them; so are unresolvable ones past OPEN_TTL_MS. */
+  openItems(now = Date.now()): OpenItem[] {
+    const out: OpenItem[] = [];
+    for (const [key, o] of this.open) {
+      const { isResolved } = o.item;
+      if (isResolved ? isResolved() : now - o.at > OPEN_TTL_MS) {
+        this.open.delete(key);
+        continue;
+      }
+      out.push({
+        ...o.item.notice!,
+        id: o.id,
+        class: o.item.class,
+        heldUntil: this.held.get(key)?.until ?? null,
+      });
+    }
+    return out;
   }
 
   /** Keys currently held, for escalation or until quiet hours end. */
@@ -177,6 +213,13 @@ export class NotifyRouter {
     this.quietHeld.clear();
     this.stopQuietTimer();
     for (const item of items) if (!item.isResolved?.()) await this.route(item);
+  }
+
+  /** A newer item for an open key keeps its id (a WS replay is not a new banner). */
+  private markOpen(item: NotifyItem) {
+    const o = this.open.get(item.key);
+    if (o) o.item = item;
+    else this.open.set(item.key, { item, id: randomUUID(), at: Date.now() });
   }
 
   private quiet(): boolean {
@@ -249,7 +292,7 @@ export class NotifyRouter {
     why: string,
   ): O {
     console.log(
-      `notify-router key=${item.key} class=${item.class} outcome=${outcome} why="${why}"`,
+      `notify-router key=${item.key} class=${item.class} outcome=${outcome} why="${why}"${item.notice ? " mac=banner" : ""}`,
     );
     return outcome;
   }

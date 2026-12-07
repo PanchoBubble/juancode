@@ -724,10 +724,14 @@ final class AppModel {
             Task { @MainActor in
                 // An approval toast opens Today, where its card is.
                 if id.hasPrefix(AssistantModel.approvalToastPrefix) { NSApp.activate(ignoringOtherApps: true); self?.openToday() }
-                else { self?.revealSession(id) }
+                else if id.hasPrefix(AgentNotifier.routerPrefix) {
+                    if let session = self?.agentNotifier.routerSession(id) { self?.revealSession(session) }
+                    else { NSApp.activate(ignoringOtherApps: true) }
+                } else { self?.revealSession(id) }
             }
         }
         agentNotifier.start()
+        startRouterNoticeLoop()
         // The desktop's own pause becomes THE pause for this launch: a `pauseAll`
         // arriving over /ws from the phone runs this code, not a second
         // implementation of the same rule that could drift from it.
@@ -1051,7 +1055,11 @@ final class AppModel {
     private func setActivity(_ id: String, _ state: SessionActivity?) {
         if activities[id] != state {
             if state == .waitingInput { waitingSince[id] = Date() }
-            else if activities[id] == .waitingInput { waitingSince[id] = nil }
+            else if activities[id] == .waitingInput {
+                waitingSince[id] = nil
+                // Answered anywhere, the phone included: its "waiting" banner is stale (juancode-spvz.4).
+                agentNotifier.clear(sessionId: id)
+            }
             activities[id] = state
         }
         if let box = activityBoxes[id] {
@@ -4699,6 +4707,35 @@ final class AppModel {
     /// minutes-scale concern, and `onExit` already handles the live UI refresh.
     private let healthTickInterval: Duration = .seconds(30)
     @ObservationIgnored private var healthLoop: Task<Void, Never>?
+    @ObservationIgnored private var routerNoticeLoop: Task<Void, Never>?
+
+    /// Banners for the sidecar router's open items (juancode-spvz.4). Polled: the router is
+    /// the record, so a missed poll only delays a banner or its withdrawal. A sidecar that
+    /// does not answer changes nothing.
+    private func startRouterNoticeLoop() {
+        guard routerNoticeLoop == nil else { return }
+        routerNoticeLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                if let items = await Self.fetchRouterNotices(), let self {
+                    self.agentNotifier.reconcileRouter(items) { item in
+                        guard let id = item.sessionId,
+                              let meta = (self.sessions + self.externalSessions).first(where: { $0.id == id })
+                        else { return (item.title, "") }
+                        return (meta.title, item.title)
+                    }
+                }
+                await Nap.duration(.seconds(10))
+            }
+        }
+    }
+
+    private static func fetchRouterNotices() async -> [RouterNotice]? {
+        struct List: Decodable { let items: [RouterNotice] }
+        let url = NativeAssistantClient.ownerLocalURL.appendingPathComponent("api/notifications")
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(List.self, from: data).items
+    }
 
     /// Unhealthy sessions, newest-failing-id first, for the health panel + badge.
     var unhealthySessions: [SessionHealthReport] {

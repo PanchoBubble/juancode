@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_ROUTING, NotifyRouter, readRoutingConfig } from "./notify-router.ts";
+import { DEFAULT_ROUTING, NotifyRouter, OPEN_TTL_MS, readRoutingConfig } from "./notify-router.ts";
 
 describe("readRoutingConfig", () => {
   it("defaults when the file is missing, and per field when a value is bad", () => {
@@ -51,11 +51,14 @@ describe("NotifyRouter", () => {
       await router.route({ key: "b", class: "blocking", send });
       reason = "locked";
       await router.route({ key: "b2", class: "blocking", send });
+      const notice = { title: "t", body: "b" };
+      await router.route({ key: "n", class: "blocking", send, notice });
       const lines = log.mock.calls.map((c) => String(c[0]));
       expect(lines).toEqual([
         'notify-router key=i class=info outcome=dropped why="present"',
         'notify-router key=b class=blocking outcome=held why="present"',
         'notify-router key=b2 class=blocking outcome=sent why="away: locked"',
+        'notify-router key=n class=blocking outcome=sent why="away: locked" mac=banner',
       ]);
       router.resolve("b");
     } finally {
@@ -129,5 +132,42 @@ describe("NotifyRouter", () => {
     expect(edit).toHaveBeenCalledTimes(1);
     await router.resolve("s");
     expect(edit).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists items with a notice until they resolve, with a stable id and escalation time", async () => {
+    const presence = { isAway: async () => false, onAway: () => () => {} };
+    const router = new NotifyRouter(presence, () => DEFAULT_ROUTING);
+    let answered = false;
+    const send = vi.fn(async () => {});
+    const notice = { title: "Question for you", body: "slot-03 or main?", sessionId: "s1" };
+    const ask = { key: "ask:h1", class: "blocking" as const, send, notice };
+    await router.route({ ...ask, isResolved: () => answered });
+    await router.route({
+      key: "usage:s1",
+      class: "info",
+      send,
+      notice: { ...notice, title: "Usage" },
+    });
+    await router.route({ key: "session:s2", class: "blocking", send }); // has its own banner
+    const [q, u, ...rest] = router.openItems();
+    expect(rest).toEqual([]);
+    expect(q).toMatchObject({ ...notice, class: "blocking" });
+    expect(q!.heldUntil).toBeGreaterThan(Date.now());
+    expect(u).toMatchObject({ title: "Usage", class: "info", heldUntil: null });
+
+    // A replay of the same question keeps its id: the app must not banner it twice.
+    await router.route({ ...ask, isResolved: () => answered });
+    expect(router.openItems()[0]!.id).toBe(q!.id);
+
+    answered = true; // answered in the app: gone without anyone calling resolve()
+    expect(router.openItems().map((i) => i.title)).toEqual(["Usage"]);
+    await router.resolve("usage:s1");
+    expect(router.openItems()).toEqual([]);
+
+    // Nothing can resolve a notice with no isResolved, so it ages out.
+    await router.route({ key: "oracle:s1:1", class: "blocking", send, notice });
+    expect(router.openItems(Date.now() + OPEN_TTL_MS + 1)).toEqual([]);
+    await router.resolve("ask:h1"); // clears the escalation timer
+    await router.resolve("oracle:s1:1");
   });
 });

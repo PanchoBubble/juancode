@@ -1474,10 +1474,11 @@ export async function notifyStuckEvent(
     const origin = await deps.originChat(ev.dispatchId);
     if (origin !== null && !chats.includes(origin)) chats.push(origin);
   }
-  if (chats.length === 0) return;
+  // No chat still routes: the Mac banners it (notice) whoever observes the session.
   const undelivered = ev.kind === "undelivered";
 
   const send = async () => {
+    if (chats.length === 0) return;
     let title = ev.sessionId.slice(0, 8);
     let project = "";
     try {
@@ -1524,6 +1525,11 @@ export async function notifyStuckEvent(
     send,
     // The daemon retired the message unsent; a new turn means someone took over at the Mac.
     isResolved: () => state.activity.get(ev.sessionId) === "busy",
+    notice: {
+      title: undelivered ? "Message not delivered" : "Going in circles",
+      body: ev.advice,
+      sessionId: ev.sessionId,
+    },
   });
 }
 
@@ -1554,9 +1560,9 @@ export async function notifyUsageSample(
     const origin = await deps.originChat(alert.dispatchId);
     if (origin !== null && !chats.includes(origin)) chats.push(origin);
   }
-  if (chats.length === 0) return;
 
   const send = async () => {
+    if (chats.length === 0) return;
     let title = sample.sessionId.slice(0, 8);
     let project = "";
     try {
@@ -1588,7 +1594,12 @@ export async function notifyUsageSample(
       }
     }
   };
-  await routeNotification(deps, { key: `usage:${sample.sessionId}`, class: "info", send });
+  await routeNotification(deps, {
+    key: `usage:${sample.sessionId}`,
+    class: "info",
+    send,
+    notice: { title: "Usage", body: usageAlertLine(alert), sessionId: sample.sessionId },
+  });
 }
 
 // ── Telegram HTTP API ────────────────────────────────────────────────────────
@@ -1853,6 +1864,11 @@ export function startDispatchResultRelay(
       key: `dispatch:${record.dispatchId ?? record.at}`,
       // A failure must reach a remote caller at once; a queued start is FYI.
       class: record.ok ? "info" : "urgent",
+      notice: {
+        title: record.ok ? "Dispatch started" : "Dispatch failed",
+        body: text,
+        ...(record.sessionId ? { sessionId: record.sessionId } : {}),
+      },
       send: async () => {
         for (const chatId of await resolveObserverChatIds()) {
           await send(chatId, text).catch((e) =>
@@ -1972,6 +1988,7 @@ export async function notifyOracleText(
     },
     // A question answered (acknowledged or closed) on the Mac never reaches the phone.
     ...(handoffId ? { isResolved: () => askAnswered(handoffId) } : {}),
+    notice: { title: handoffId ? "Question for you" : "Oracle", body: text, sessionId },
   });
   if (outcome === "held" || outcome === "dropped") return { chatIds, title, routed: outcome };
   return { chatIds, title, sent };
