@@ -1642,7 +1642,13 @@ app.delete("/mcp", methodNotAllowed);
 
 const port = Number(process.env.ORACLE_MCP_PORT ?? 4281);
 const host = process.env.ORACLE_MCP_HOST ?? "127.0.0.1";
-app.listen(port, host, () => {
+app.listen(port, host, (error?: Error) => {
+  // Express 5 hands a bind failure (EADDRINUSE...) to this callback; without the check
+  // we logged "listening" and ran on with no port.
+  if (error) {
+    console.error(`oracle-mcp failed to listen on ${host}:${port}:`, error);
+    process.exit(1);
+  }
   console.log(`oracle-mcp listening on http://${host}:${port}/mcp`);
   // Watch the native backend over WS and fan session activity out to subscribers
   // (the Telegram bridge). Owns the single long-lived client socket.
