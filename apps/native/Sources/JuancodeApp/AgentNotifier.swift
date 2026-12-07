@@ -7,6 +7,8 @@ import UserNotifications
 @MainActor
 final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     var onSelect: (@MainActor @Sendable (String) -> Void)?
+    /// An approval banner's Approve/Deny button: (approval id, "approve" | "deny").
+    var onApprovalAnswer: (@MainActor @Sendable (String, String) -> Void)?
 
     private let assistantAllowed: @MainActor () async -> Bool
     private let assistantSubmit: @MainActor (UNNotificationRequest) async throws -> Void
@@ -85,6 +87,11 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         center?.setNotificationCategories([
             UNNotificationCategory(identifier: "juancode.assistant", actions: actions, intentIdentifiers: []),
             UNNotificationCategory(identifier: "juancode.assistant.brief", actions: [], intentIdentifiers: []),
+            // Answered in the background, so the app keeps whatever view it was on.
+            UNNotificationCategory(identifier: Self.approvalCategory, actions: [
+                UNNotificationAction(identifier: "approve", title: "Approve", options: []),
+                UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive]),
+            ], intentIdentifiers: []),
         ])
     }
 
@@ -163,7 +170,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     @discardableResult
     func post(sessionId: String, title: String, subtitle: String, body: String,
-              critical: Bool) -> Task<Void, Never> {
+              critical: Bool, category: String? = nil) -> Task<Void, Never> {
         let token = UUID()
         pending[sessionId] = token
         return Task {
@@ -181,6 +188,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
                 content.sound = .default
                 content.interruptionLevel = critical ? .timeSensitive : .active
                 content.userInfo = ["sessionId": sessionId]
+                if let category { content.categoryIdentifier = category }
                 submit(UNNotificationRequest(identifier: identifier(sessionId), content: content, trigger: nil))
             } catch {
                 Self.logger.error("Notification authorization failed: \(error.localizedDescription)")
@@ -200,6 +208,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     // MARK: - Router items (juancode-spvz.4)
 
     static let routerPrefix = "router."
+    static let approvalCategory = "juancode.approval"
     private let routerKey = "router.notification.posted.v1"
     /// Item id → its session ("" for none) for every router banner up. Persisted, so a
     /// restart neither posts one twice nor forgets where its click leads.
@@ -245,7 +254,12 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             let action = response.actionIdentifier
             await MainActor.run { receiveAssistant(id: id, action: action) }
         } else if let id = response.notification.request.content.userInfo["sessionId"] as? String {
-            await MainActor.run { onSelect?(id) }
+            let action = response.actionIdentifier
+            await MainActor.run {
+                if ["approve", "deny"].contains(action), id.hasPrefix(AssistantModel.approvalToastPrefix) {
+                    onApprovalAnswer?(String(id.dropFirst(AssistantModel.approvalToastPrefix.count)), action)
+                } else { onSelect?(id) }
+            }
         }
     }
 

@@ -194,10 +194,13 @@ import JuancodeCore
 
     /// Approve / Always allow / Deny. Not `perform`: its busy guard would drop the click during a poll.
     func answer(_ approval: AssistantApproval, decision: String) async {
-        guard answering.insert(approval.id).inserted else { return }
-        defer { answering.remove(approval.id) }
+        await answer(id: approval.id, decision: decision)
+    }
+    func answer(id: String, decision: String) async {
+        guard answering.insert(id).inserted else { return }
+        defer { answering.remove(id) }
         do {
-            try await service.resolveApproval(id: approval.id, decision: decision)
+            try await service.resolveApproval(id: id, decision: decision)
             error = nil
         } catch { self.error = "That approval already expired or was answered." }
         if let fresh = try? await service.load() { snapshot = fresh }
@@ -228,7 +231,8 @@ import JuancodeCore
         let pending = Set(approvals.map(\.id))
         for approval in approvals where toasted.insert(approval.id).inserted {
             notifier.post(sessionId: Self.approvalToastPrefix + approval.id, title: "Assistant needs your approval",
-                          subtitle: approval.tool, body: approval.summary, critical: true)
+                          subtitle: approval.tool, body: approval.summary, critical: true,
+                          category: AgentNotifier.approvalCategory)
         }
         for id in toasted.subtracting(pending) {
             notifier.clear(sessionId: Self.approvalToastPrefix + id)

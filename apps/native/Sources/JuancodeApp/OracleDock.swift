@@ -93,6 +93,9 @@ struct OracleDock: View {
         .task {
             oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
             oracle.assistant.handToAgent = { oracle.receiveAsk($0) }
+            model.agentNotifier.onApprovalAnswer = { id, decision in
+                Task { await oracle.assistant.answer(id: id, decision: decision) }
+            }
             async let pushed: Void = oracle.assistant.followGateEvents(using: model.agentNotifier)
             while !Task.isCancelled {
                 await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {

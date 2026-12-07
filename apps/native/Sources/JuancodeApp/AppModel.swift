@@ -722,8 +722,10 @@ final class AppModel {
         // sidebar-hidden sessions). Same landing path as the ⌘K jump palette.
         agentNotifier.onSelect = { [weak self] id in
             Task { @MainActor in
-                // An approval toast opens Today, where its card is.
-                if id.hasPrefix(AssistantModel.approvalToastPrefix) { NSApp.activate(ignoringOtherApps: true); self?.openToday() }
+                // An approval toast is answered from its own Approve/Deny buttons; a click
+                // only brings the app forward and leaves the view alone (Today's badge
+                // counts it). Swapping to Today here lost the owner's place.
+                if id.hasPrefix(AssistantModel.approvalToastPrefix) { NSApp.activate(ignoringOtherApps: true) }
                 else if id.hasPrefix(AgentNotifier.routerPrefix) {
                     if let session = self?.agentNotifier.routerSession(id) { self?.revealSession(session) }
                     else { NSApp.activate(ignoringOtherApps: true) }

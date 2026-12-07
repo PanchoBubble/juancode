@@ -165,11 +165,155 @@ const RISKY_BASH: [RegExp, string][] = [
   [/\bbrew\s+install\b|\bnpm\s+(i|install)\b.*\s(-g|--global)\b|\bnpm\s+-g\s/, "global install"],
 ];
 
+// Agents POST to juancode's own loopback APIs all day (dispatch, chain-notes, handoff/ready):
+// a curl/wget whose every URL is one of those is local work. Anything the lexer can't place
+// (an unknown option, a proxy/config/resolve flag, `$VAR` host, a curl nested in a string)
+// leaves it to the "with a body" rule.
+const JUANCODE_URL =
+  /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):(?:4280|4281)(?:[/?#][^\s\\]*)?$/i;
+const FETCH_OPTS: Record<string, { flags: string; valued: string; long: Set<string>; longValued: Set<string> }> = {
+  curl: {
+    flags: "sSfLkviIgGN#q",
+    valued: "dHXomAwFTuebc",
+    long: new Set(
+      "silent show-error fail fail-with-body location insecure verbose include compressed globoff get no-progress-meter no-buffer http1.1".split(" "),
+    ),
+    longValued: new Set(
+      "data data-binary data-raw data-urlencode data-ascii json header request output max-time connect-timeout user-agent write-out form form-string upload-file url cookie user retry referer".split(" "),
+    ),
+  },
+  wget: {
+    flags: "qvc",
+    valued: "OoTtU",
+    long: new Set("quiet no-verbose".split(" ")),
+    longValued: new Set(
+      "post-data post-file body-data body-file method header output-document timeout tries user-agent".split(" "),
+    ),
+  },
+};
+
+/** Quote-aware split into simple commands (`|`, `;`, `&`, newline, parens), dropping
+ *  redirect targets. Undefined when a quote is left open. */
+function shellCommands(cmd: string): string[][] | undefined {
+  const out: string[][] = [[]];
+  let word: string | undefined;
+  let skipNext = false;
+  const flush = () => {
+    if (word !== undefined && !skipNext) out.at(-1)!.push(word);
+    else if (word !== undefined) skipNext = false;
+    word = undefined;
+  };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i]!;
+    if (c === "'") {
+      const j = cmd.indexOf("'", i + 1);
+      if (j < 0) return undefined;
+      word = (word ?? "") + cmd.slice(i + 1, j);
+      i = j;
+    } else if (c === '"') {
+      let j = i + 1;
+      let s = "";
+      for (; j < cmd.length && cmd[j] !== '"'; j++) s += cmd[j] === "\\" ? (cmd[++j] ?? "") : cmd[j];
+      if (j >= cmd.length) return undefined;
+      word = (word ?? "") + s;
+      i = j;
+    } else if (c === "\\") {
+      if (cmd[i + 1] !== "\n") word = (word ?? "") + (cmd[i + 1] ?? "");
+      i++;
+    } else if (c === "<" || c === ">") {
+      if (word !== undefined && /^\d+$/.test(word)) word = undefined; // `2>`
+      flush();
+      while (/[<>&|\d-]/.test(cmd[i + 1] ?? "")) i++;
+      skipNext = true;
+    } else if (/[|;&\n()]/.test(c)) {
+      flush();
+      skipNext = false;
+      out.push([]);
+    } else if (/\s/.test(c)) flush();
+    else word = (word ?? "") + c;
+  }
+  flush();
+  return out.filter((w) => w.length);
+}
+
+/** The command with its heredoc bodies cut out (a prompt full of apostrophes), or undefined
+ *  when a body names curl/wget (`bash <<EOF curl … EOF`) or never ends. */
+function withoutHeredocs(cmd: string): string | undefined {
+  const out: string[] = [];
+  const ends: string[] = [];
+  let body: string[] | undefined;
+  for (const line of cmd.split("\n")) {
+    if (body) {
+      if (line.replace(/^\t+/, "") !== ends[0]) {
+        body.push(line);
+        continue;
+      }
+      if (/\b(curl|wget)\b/.test(body.join("\n"))) return undefined;
+      ends.shift();
+      body = ends.length ? [] : undefined;
+      continue;
+    }
+    out.push(line);
+    for (const m of line.matchAll(/(?<!<)<<-?\s*(['"]?)([\w.-]+)\1/g)) ends.push(m[2]!);
+    if (ends.length) body = [];
+  }
+  return body ? undefined : out.join("\n");
+}
+
+/** True when every curl/wget in the command only talks to juancode on loopback :4280/:4281. */
+export function juancodeLocalOnly(raw: string): boolean {
+  const command = withoutHeredocs(raw);
+  if (command === undefined) return false;
+  const cmds = shellCommands(command);
+  if (!cmds) return false;
+  const fetches = cmds
+    .map((words) => {
+      let i = 0;
+      while (i < words.length && (WRAPPERS.has(words[i]!) || /^\w+=/.test(words[i]!))) i++;
+      return words.slice(i);
+    })
+    .filter((w) => w.length && Object.hasOwn(FETCH_OPTS, basename(w[0]!)));
+  // Every curl/wget word must be one we parse here: not inside a string, `sh -c`, `$(…)`.
+  if (fetches.length !== (command.match(/\b(curl|wget)\b/g) ?? []).length) return false;
+  return fetches.every(([bin, ...args]) => {
+    const o = FETCH_OPTS[basename(bin!)]!;
+    let urls = 0;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
+      if (a === "--") {
+        const rest = args.slice(i + 1);
+        return rest.length + urls > 0 && rest.every((u) => JUANCODE_URL.test(u));
+      }
+      if (a.startsWith("--")) {
+        const [name, inline] = a.slice(2).split(/=(.*)/s);
+        if (o.long.has(name!) && inline === undefined) continue;
+        if (!o.longValued.has(name!)) return false;
+        const value = inline ?? args[++i];
+        if (value === undefined) return false;
+        if (name === "url" && !(JUANCODE_URL.test(value) && ++urls)) return false;
+      } else if (a.startsWith("-") && a.length > 1) {
+        for (let k = 1; k < a.length; k++) {
+          if (o.flags.includes(a[k]!)) continue;
+          if (!o.valued.includes(a[k]!)) return false;
+          if (k === a.length - 1) i++; // value is the next word
+          break;
+        }
+      } else if (JUANCODE_URL.test(a)) urls++;
+      else return false;
+    }
+    return urls > 0;
+  });
+}
+
 /** Returns the default verdict for a call no owner rule matched. */
 export function classify(tool: string, input: unknown): { decision: GateDecision; why: string } {
   const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   if (tool === "Bash" && typeof args.command === "string") {
-    const hit = RISKY_BASH.find(([re]) => re.test(args.command as string));
+    const command = args.command;
+    const hit = RISKY_BASH.find(
+      ([re, what]) =>
+        re.test(command) && !(what === "curl/wget with a body" && juancodeLocalOnly(command)),
+    );
     if (hit) return { decision: "ask", why: `default: ${hit[1]}` };
   }
   if (tool.startsWith("mcp__")) {
