@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -748,4 +748,112 @@ it("logs one line for a failed or empty plan, and nothing for a good one (juanco
   expect(String(warn.mock.calls[0]![0])).toMatch(
     /plan empty: brief day-4 .*evidence \d+\/\d+, model suggestions 0/,
   );
+});
+
+describe("same meeting from calendar and a Gmail invite (juancode-5flz.6)", () => {
+  const account = "owner@example.com";
+  const record = (
+    sourceKind: "calendar" | "gmail",
+    externalId: string,
+    text: string,
+  ): SourceRecord => ({
+    version: 1,
+    sourceKind,
+    accountId: account,
+    externalId,
+    revision: "r1",
+    threadId: externalId,
+    authorId: sourceKind === "gmail" ? "host@example.com" : "primary-calendar",
+    occurredAt: time,
+    fetchedAt: time,
+    uri: `https://example.com/${externalId}`,
+    text,
+    ownerAuthored: false,
+  });
+  // Shapes copied from real evidence: calendar text is summary/start/end, Gmail keeps only the snippet.
+  const calendar = record(
+    "calendar",
+    "calendar:abc:event1",
+    "Juan / Chris - Oliver Sync\n2026-12-02T10:30:00Z to 2026-12-02T11:00:00Z",
+  );
+  const invite = (when: string, title = "Juan / Chris - Oliver Sync") =>
+    record(
+      "gmail",
+      "invite1",
+      `You have been invited by Chris to attend an event named ${title} on ${when} – 11am`,
+    );
+  // A model that follows sourceScopes: one suggestion per workRef, citing all of its evidence.
+  const groupingModel = (async (request: AssistantGenerationRequest) => {
+    const seed = JSON.parse(request.task.slice(request.task.indexOf("\n") + 1)) as {
+      sourceScopes: Record<string, string>;
+    };
+    const workRefs = [...new Set(Object.values(seed.sourceScopes))];
+    return {
+      version: 1,
+      suggestions: workRefs.map((workRef) => ({
+        workRef,
+        whyNow: "Meeting today",
+        nextSteps: ["Prepare"],
+        uncertainty: "None",
+        memoryIds: [],
+        evidenceIds: (request.evidence as SourceRecord[])
+          .filter((s) => seed.sourceScopes[threadKey(s)] === workRef)
+          .map(({ sourceKind, accountId, externalId, revision }) => ({
+            sourceKind,
+            accountId,
+            externalId,
+            revision,
+          })),
+      })),
+    };
+  }) as typeof generateAssistant;
+  const brief = async (sources: SourceRecord[]) => {
+    const store = new AssistantStore(":memory:");
+    stores.push(store);
+    store.ensureAssistant("owner");
+    for (const s of sources) store.putSource(s);
+    const coverageScopes = (["calendar", "gmail"] as const).map((sourceKind) => ({
+      sourceKind,
+      accountId: account,
+      scope: sourceKind,
+    }));
+    for (const scope of coverageScopes)
+      store.putCoverage({
+        version: 1,
+        ...scope,
+        status: "fixture",
+        lastSuccessAt: time,
+        coveredFrom: time,
+        coveredTo: time,
+        reason: null,
+      });
+    const plan = new AssistantPlan(store, {
+      assistantId: "owner",
+      threadScopes: {},
+      coverageScopes,
+      includesRecord: () => true,
+      generate: groupingModel,
+      now: () => time,
+    });
+    return (await plan.refresh(request()))
+      .items!.map((i) => i.sourceRefs.map((r) => r.externalId).sort())
+      .sort();
+  };
+
+  it("merges an invite naming the event's title and start into one item with both sources", async () => {
+    expect(await brief([calendar, invite("Wednesday Dec 2, 2026 ⋅ 10:30am")])).toEqual([
+      ["calendar:abc:event1", "invite1"],
+    ]);
+  });
+
+  it.each([
+    ["a different start", invite("Wednesday Dec 2, 2026 ⋅ 11:30am")],
+    ["a different title", invite("Wednesday Dec 2, 2026 ⋅ 10:30am", "Juan / Chris")],
+    [
+      "no start time",
+      record("gmail", "invite1", "Juan / Chris - Oliver Sync Chris has accepted this invitation."),
+    ],
+  ])("keeps an invite with %s as its own item", async (_, gmail) => {
+    expect(await brief([calendar, gmail])).toEqual([["calendar:abc:event1"], ["invite1"]]);
+  });
 });
