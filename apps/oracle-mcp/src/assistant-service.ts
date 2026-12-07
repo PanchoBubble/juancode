@@ -695,6 +695,20 @@ export class AssistantService {
         return { ...this.snapshot(), requestState: "done" };
       });
     }
+    // Card actions are one synchronous write: queued behind a poll, triage or plan refresh
+    // (model calls, up to minutes) they left the Today card hanging (juancode-c41p).
+    if (action.type === "item") {
+      if (existingReceipt) return { ...this.snapshot(), requestState: existingReceipt.state };
+      return this.store.transaction(() => {
+        this.validate(action);
+        this.apply(action);
+        this.store.putServiceState(`receipt:${action.key}`, {
+          digest: digest(action),
+          state: "done",
+        });
+        return { ...this.snapshot(), requestState: "done" };
+      });
+    }
     return this.serial(async () => {
       const key = `receipt:${action.key}`;
       const hash = digest(action);

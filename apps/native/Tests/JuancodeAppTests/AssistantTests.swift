@@ -147,21 +147,88 @@ import Testing
 
 @Suite @MainActor struct TodayDoItTests {
     @Test func doubleClickHandsTheCardToTheAgentOnceAndMarksItInProgress() async {
-        let service = RecordingAssistantService()
+        let service = GatedAssistantService()
         let model = AssistantModel(service: service)
+        await model.load()
         var sent: [String] = []
         model.handToAgent = { sent.append($0) }
-        let item = AssistantItem(id: "card-1", assistantId: "owner", kind: "suggestion", state: "proposed",
-                                 sourceRefs: [.init(sourceKind: "gmail", accountId: "a", externalId: "m1", revision: "1")],
-                                 whyNow: "Reply to Ana about the offsite")
-        async let first: Void = model.doIt(item)
-        async let second: Void = model.doIt(item)
-        _ = await (first, second)
+        let item = model.snapshot!.items.first { $0.id == "fixture-review" }!
+        let first = Task { await model.doIt(item) }
+        await service.arrived()
+        await model.doIt(item) // while the first is in flight
+        service.release(.success(model.snapshot!))
+        await first.value
+        await model.doIt(item) // a stale click after it landed
         #expect(sent.count == 1)
-        #expect(sent.first?.contains("Reply to Ana about the offsite") == true)
-        #expect(sent.first?.contains("today_item_done with itemId \"card-1\"") == true)
-        #expect(service.actions == [.start(itemId: "card-1")])
+        #expect(sent.first?.contains(item.whyNow) == true)
+        #expect(sent.first?.contains("today_item_done with itemId \"fixture-review\"") == true)
+        #expect(service.actions == [.start(itemId: "fixture-review")])
     }
+}
+
+@Suite @MainActor struct TodayOptimisticTests {
+    private func card(_ model: AssistantModel) -> AssistantItem { model.snapshot!.items.first { $0.state == "proposed" }! }
+    private func state(_ model: AssistantModel, _ id: String) -> String? { model.snapshot?.items.first { $0.id == id }?.state }
+
+    @Test func doneMovesTheCardAtOnceAndOnlyThatCardWaits() async {
+        let service = GatedAssistantService()
+        let model = AssistantModel(service: service)
+        await model.load()
+        let item = card(model)
+        let click = Task { await model.done(item) }
+        await service.arrived()
+        #expect(state(model, item.id) == "completed")
+        #expect(model.pendingItems == [item.id])
+        #expect(!model.busy)
+        service.release(.success(model.snapshot!))
+        await click.value
+        #expect(model.pendingItems.isEmpty)
+        #expect(model.error == nil)
+    }
+
+    @Test func refusedDoneRollsTheCardBackWithAnError() async {
+        let service = GatedAssistantService()
+        let model = AssistantModel(service: service)
+        await model.load()
+        let item = card(model)
+        let click = Task { await model.done(item) }
+        await service.arrived()
+        #expect(state(model, item.id) == "completed")
+        service.release(.failure(AssistantFailure.invalidAction))
+        await click.value
+        #expect(state(model, item.id) == "proposed")
+        #expect(model.error != nil)
+        #expect(model.pendingItems.isEmpty)
+    }
+
+    @Test func doItShowsAgentWorkingAtOnceAndSendsNothingIfRefused() async {
+        let service = GatedAssistantService()
+        let model = AssistantModel(service: service)
+        await model.load()
+        var sent: [String] = []
+        model.handToAgent = { sent.append($0) }
+        let item = card(model)
+        let click = Task { await model.doIt(item) }
+        await service.arrived()
+        #expect(TodayColumn.columns(items: model.snapshot!.items, ranked: [], seenOpen: [])[.working]?.map(\.id).contains(item.id) == true)
+        service.release(.failure(AssistantFailure.invalidAction))
+        await click.value
+        #expect(state(model, item.id) == "proposed")
+        #expect(sent.isEmpty)
+    }
+}
+
+/// Holds each perform until the test releases it, so the in-flight state can be checked.
+@MainActor private final class GatedAssistantService: AssistantService {
+    private var pending: CheckedContinuation<AssistantSnapshot, Error>?
+    func load() async throws -> AssistantSnapshot { FixtureAssistantClient.seed }
+    var actions: [AssistantAction] = []
+    func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
+        actions.append(action)
+        return try await withCheckedThrowingContinuation { pending = $0 }
+    }
+    func arrived() async { while pending == nil { await Task.yield() } }
+    func release(_ result: Result<AssistantSnapshot, Error>) { pending?.resume(with: result); pending = nil }
 }
 
 @MainActor private final class RecordingAssistantService: AssistantService {
