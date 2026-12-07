@@ -1,0 +1,81 @@
+// Is the owner at the Mac? (juancode-spvz.1, docs/presence-aware-notifications.md §3)
+// Read on demand when a notification is routed; nothing polls. Away when the console
+// is locked, input has been idle past the threshold, the app reported the display
+// asleep, or the app is not connected (nothing could show a banner). Any failed read
+// counts as away: a duplicate on Telegram is cheaper than a missed question.
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { nativeConnected } from "./native-events.ts";
+
+const run = promisify(execFile);
+const ioreg = async (...args: string[]) =>
+  (await run("ioreg", args, { timeout: 2_000, maxBuffer: 4 << 20 })).stdout;
+
+export type PresenceReaders = {
+  locked(): Promise<boolean>;
+  idleSeconds(): Promise<number>;
+  appConnected(): boolean;
+};
+
+/** Parses `"IOConsoleLocked" = Yes|No` out of `ioreg -n Root -d1`. */
+export function parseLocked(out: string): boolean {
+  const m = /"IOConsoleLocked" = (Yes|No)/.exec(out);
+  if (!m) throw new Error("IOConsoleLocked not found");
+  return m[1] === "Yes";
+}
+
+/** Parses `"HIDIdleTime" = <ns>` out of `ioreg -c IOHIDSystem -d4`, in seconds. */
+export function parseIdleSeconds(out: string): number {
+  const m = /"HIDIdleTime" = (\d+)/.exec(out);
+  if (!m) throw new Error("HIDIdleTime not found");
+  return Number(m[1]) / 1e9;
+}
+
+export const macReaders: PresenceReaders = {
+  locked: async () => parseLocked(await ioreg("-n", "Root", "-d1")),
+  idleSeconds: async () => parseIdleSeconds(await ioreg("-c", "IOHIDSystem", "-d4")),
+  appConnected: nativeConnected,
+};
+
+export class Presence {
+  private displayAsleep = false;
+  private awayListeners = new Set<() => void>();
+
+  constructor(
+    private readers: PresenceReaders = macReaders,
+    private idleMinutes = 3,
+  ) {}
+
+  /** The app's POST /api/phone-alerts/presence (locked or display asleep). Going away
+   *  fires onAway listeners, so held items can be flushed the moment the screen locks. */
+  reportFromApp(away: boolean): void {
+    this.displayAsleep = away;
+    if (!away) return;
+    for (const listener of this.awayListeners) {
+      try {
+        listener();
+      } catch (e) {
+        console.warn("presence away listener failed:", e);
+      }
+    }
+  }
+
+  onAway(listener: () => void): () => void {
+    this.awayListeners.add(listener);
+    return () => {
+      this.awayListeners.delete(listener);
+    };
+  }
+
+  async isAway(): Promise<boolean> {
+    if (this.displayAsleep || !this.readers.appConnected()) return true;
+    try {
+      const [locked, idle] = await Promise.all([this.readers.locked(), this.readers.idleSeconds()]);
+      return locked || idle >= this.idleMinutes * 60;
+    } catch {
+      return true;
+    }
+  }
+}
+
+export const presence = new Presence();
