@@ -37,8 +37,9 @@ This design is not approved yet. The owner reviews it before anything is built.
   own, and its sessions hang under it on a grey guide line.
   - No member carries a tag, because sitting under the chain shows membership.
     Each member shows its role (impl, review, test) where the chip was.
-  - Folded, a chain is one row: its name, one 5 pt status dot per running member,
-    and tickets done/total. A blue "needs you" still shows when the chain is folded.
+  - Folded, a chain is one row: its name, one status mark and tickets done/total.
+    The mark shows the chain's most urgent state (waiting > working > idle). A
+    count follows it when more than one member is in that state.
   - Sessions in no chain stay where they are.
   - The assistant chat that drives a chain shows a grey link and a running count
     in place of the coloured chip.
@@ -49,6 +50,24 @@ This design is not approved yet. The owner reviews it before anything is built.
   - Costs more: the sidebar needs a real grouping pass. Today it only nests
     parent and child sessions.
 
+## Status marks (owner feedback, 2026-12-08)
+
+A still green dot doesn't read as "working". It reads as "online". In the code,
+green does mean busy (\`sessionDotColor\`: \`.busy\` → \`SidebarStyle.working\`): the
+agent is typing, or a tool or subagent call is open. B therefore uses:
+
+- **Working:** a yellow (#FFD60A) 110° arc spinning on a 10 pt ring. The track is
+  the same yellow at 22%. 1.2 s per turn, linear, on one shared clock. This is
+  juancode-1nrs option A recoloured, and it replaces the green there.
+- **Reduce Motion or an inactive window:** a solid yellow ring with a centre dot,
+  still.
+- **Waiting:** blue dot. **Idle:** grey dot. **Exited:** dim grey dot.
+- Yellow is also the ±6 uncommitted count. The ring shape and the motion keep
+  the two apart, and the count stays text, never a dot.
+- Green is then free to mean "done".
+
+Frame A still shows today's green dots. Read them as these marks.
+
 ## Recommendation: B
 
 - It removes the chips instead of toning them down. It also gives a folded,
@@ -58,7 +77,8 @@ This design is not approved yet. The owner reviews it before anything is built.
 
 ## Open questions
 
-1. Should the folded chain row's dots cover every member, or only running ones?
+1. Should a folded chain with several members working show a count ("◌ 2")
+   or the mark alone?
 2. Role labels need the loop role on each member. Is it on every chain
    member today, or only on loop-dispatched ones?
 3. Should B's chains also nest under the assistant chat that drives them, rather
