@@ -64,16 +64,45 @@ describe("durable session notifications", () => {
     await store.publish(event("idle", false));
     await store.publish(event("exited"));
     await store.publish(event("failed"));
+    // A session watch ends when its target exits, so the later "failed" reaches nobody.
     expect((await store.inbox("all")).map((n) => n.state)).toEqual([
-      "failed",
       "exited",
       "idle",
       "busy",
       "waiting_input",
       "busy",
     ]);
-    expect((await store.inbox("done")).map((n) => n.state)).toEqual(["failed", "exited", "idle"]);
+    expect((await store.inbox("done")).map((n) => n.state)).toEqual([
+      "exited",
+      "idle",
+      "waiting_input",
+    ]);
     expect((await store.inbox("exit")).map((n) => n.state)).toEqual(["exited"]);
+    expect(await store.list()).toEqual([]);
+  });
+
+  it("defaults to done and ends a session watch when its target exits", async () => {
+    const { store, deliver } = make();
+    const row = await store.subscribe({
+      subscriber: "p",
+      targetType: "session",
+      targetId: "child",
+    });
+    expect(row.mode).toBe("done");
+    await store.publish(event("busy"));
+    await store.publish(event("idle"));
+    await store.publish({ sessionId: "child", state: "exited", notify: true });
+    expect(await store.list()).toEqual([]);
+    expect((await store.inbox("p")).map((n) => n.state)).toEqual(["exited", "idle"]);
+    expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a watch left on an already exited target at the reconnect snapshot", async () => {
+    const { store, deliver } = make();
+    await store.subscribe({ subscriber: "p", targetType: "session", targetId: "child" });
+    await store.publish({ sessionId: "child", state: "exited", notify: false });
+    expect(await store.list()).toEqual([]);
+    expect(deliver).not.toHaveBeenCalled();
   });
 
   it("filters each listener by literal case-insensitive response text before truncation", async () => {
@@ -283,6 +312,7 @@ describe("durable session notifications", () => {
     await store.publish(event("idle"));
     await store.publish({ sessionId: "child", state: "exited", notify: true });
     expect(deliver.mock.calls.map(([id]) => id)).toEqual(["watcher", "watcher"]);
+    expect(await store.list()).toEqual([]);
   });
 
   it.each(["idle", "exited", "failed"] as const)(

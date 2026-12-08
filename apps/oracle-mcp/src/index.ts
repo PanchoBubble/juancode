@@ -1708,7 +1708,8 @@ app.listen(port, host, (error?: Error) => {
         });
     }
     // The one reconnect snapshot also covers processes that exited offline.
-    for (const session of parseSessionStates(await listSessions())) {
+    const sessions = parseSessionStates(await listSessions());
+    for (const session of sessions) {
       if (session.status === "exited")
         await notifications.publish({
           sessionId: session.id,
@@ -1717,6 +1718,12 @@ app.listen(port, host, (error?: Error) => {
           notify: true,
         });
     }
+    // Sessions deleted while the sidecar was down; an empty list proves nothing.
+    const known = new Set(sessions.map((s) => s.id));
+    if (known.size)
+      for (const row of await notifications.list())
+        if (row.targetType === "session" && !known.has(row.targetId))
+          await notifications.forgetSession(row.targetId);
     await notifications.retry();
   };
   onNativeConnection(() => {

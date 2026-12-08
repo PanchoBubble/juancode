@@ -185,7 +185,10 @@ export class SessionNotifications {
     return this.serial(() => {
       const { subscriber, targetType, targetId } = input;
       const source = targetType === "session" ? targetId : (input.sourceSessionId ?? null);
-      const mode = input.mode ?? (input.responseIncludes !== undefined ? "includes" : "all");
+      // Explicit states without a mode are the whole filter, as before "done" became the default.
+      const mode =
+        input.mode ??
+        (input.responseIncludes !== undefined ? "includes" : input.states ? "all" : "done");
       const responseIncludes = input.responseIncludes?.trim() ?? null;
       const states =
         input.states ??
@@ -260,8 +263,8 @@ export class SessionNotifications {
   }
   private advance(row: SessionSubscription, event: NotificationEvent, finished: boolean): void {
     // Dispatch alerts follow the child until it finishes; explicit session
-    // watches stay. Retiring stops later turns and exit frames from waking the
-    // caller again; the final outbox entry survives and can still be retried.
+    // watches stay until the session exits. Retiring stops later turns and exit
+    // frames from waking the caller again; the final outbox entry survives and can still be retried.
     if (finished) {
       this.db.prepare("DELETE FROM subscriptions WHERE id = ?").run(row.id);
     } else {
@@ -305,7 +308,13 @@ export class SessionNotifications {
           this.db
             .prepare("UPDATE subscriptions SET source_session_id = ? WHERE id = ?")
             .run(event.sessionId, row.id);
-        if (row.lastState === event.state) continue;
+        // An explicit session watch ends with its target; the exit itself still notifies.
+        const ended =
+          row.targetType === "session" && (event.state === "exited" || event.state === "failed");
+        if (row.lastState === event.state) {
+          if (ended) this.advance(row, event, true);
+          continue;
+        }
         // A connect-time idle snapshot is not a completed turn. A persisted busy
         // -> idle transition, however, can recover a settle missed while offline.
         const actionable =
@@ -316,15 +325,16 @@ export class SessionNotifications {
         // RESULT block that is not a question. A plain idle may be a question the
         // parent answers, and the child's next turn must still reach it.
         const finished =
-          row.targetType === "dispatch" &&
-          actionable &&
-          (event.state === "exited" ||
-            event.state === "failed" ||
-            (event.state === "idle" && resultFinishes(await read())));
+          ended ||
+          (row.targetType === "dispatch" &&
+            actionable &&
+            (event.state === "exited" ||
+              event.state === "failed" ||
+              (event.state === "idle" && resultFinishes(await read()))));
         if (
           !actionable ||
           !row.states.includes(event.state) ||
-          (row.mode === "done" && !["idle", "exited", "failed"].includes(event.state)) ||
+          (row.mode === "done" && event.state === "busy") ||
           (row.mode === "includes" && event.state === "busy")
         ) {
           this.advance(row, event, finished);

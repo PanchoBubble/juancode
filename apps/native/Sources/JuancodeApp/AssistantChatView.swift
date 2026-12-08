@@ -45,6 +45,8 @@ struct AssistantChatView: View {
         var sessionId: String?
         var title: String
         var detail: String
+        /// One or two lines under the title: the RESULT status, else the output's first line.
+        var summary: String? = nil
     }
 
     private var activity: SessionActivity? { model.activity(sessionId) }
@@ -211,8 +213,14 @@ struct AssistantChatView: View {
         } label: {
             let (icon, color) = Self.noteStyle(note.title)
             Label {
-                Text(session.map { "\(note.title): \($0.title)" } ?? note.title)
-                    .font(.caption.weight(.medium)).foregroundStyle(color).lineLimit(2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.map { "\(note.title): \($0.title)" }
+                        ?? note.sessionId.map { "\(note.title): \($0.prefix(8))" } ?? note.title)
+                        .font(.caption.weight(.medium)).foregroundStyle(color).lineLimit(1)
+                    if let summary = note.summary {
+                        Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
             } icon: {
                 Image(systemName: icon).foregroundStyle(color)
             }
@@ -353,13 +361,19 @@ struct AssistantChatView: View {
 
     /// Recognises what the sidecar types into the session, so it isn't drawn as your words.
     static func note(_ text: String) -> Note? {
-        if text.hasPrefix("[Session notification") {
-            let lines = text.split(separator: "\n", maxSplits: 2)
+        // Claude Code records a long typed notification wrapped as `<pasted_content …>`.
+        let body = text.hasPrefix("<pasted_content")
+            ? text.split(separator: "\n", maxSplits: 1).last.map(String.init) ?? text : text
+        if body.hasPrefix("[Session notification") {
+            let lines = body.split(separator: "\n", maxSplits: 2)
             struct Payload: Decodable { let sessionId: String?; let state: String?; let output: String? }
             let payload = lines.count > 1 ? try? JSONDecoder().decode(Payload.self, from: Data(lines[1].utf8)) : nil
             let state = payload?.state.map { $0 == "idle" ? "finished" : $0 } ?? "update"
-            return Note(sessionId: payload?.sessionId, title: "Session \(state)",
-                        detail: payload?.output?.isEmpty == false ? payload!.output! : text)
+            let output = payload?.output?.isEmpty == false ? payload!.output! : nil
+            let outLines = output?.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let summary = outLines?.first { $0.lowercased().hasPrefix("status:") } ?? outLines?.first { $0 != "RESULT" }
+            return Note(sessionId: payload?.sessionId, title: "Session \(state)", detail: output ?? body,
+                        summary: summary)
         }
         if text.hasPrefix("[The previous conversation was closed") {
             return Note(sessionId: nil, title: "Carried over from the previous conversation", detail: text)
