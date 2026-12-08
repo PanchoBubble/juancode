@@ -59,7 +59,7 @@ struct StartLoopSheet: View {
                     Text("\(epic)  \(seed.epicTitle ?? "")")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                Text("An orchestrator plans, dispatches implementers and testers, and asks you in the chain when it needs you.")
+                Text("An orchestrator plans, dispatches implementers, and asks you in the chain when it needs you.")
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }

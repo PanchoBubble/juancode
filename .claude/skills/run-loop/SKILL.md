@@ -1,13 +1,13 @@
 ---
 name: run-loop
-description: Orchestrate a plan -> implement -> test loop over a beads epic through juancode dispatches. Use when asked to "run a loop", "drive this epic", or take a goal from plan to closed tickets with separate implementer and tester sessions. The session following it is the orchestrator; it never implements or tests itself.
+description: Orchestrate a plan -> implement -> test loop over a beads epic through juancode dispatches. Use when asked to "run a loop", "drive this epic", or take a goal from plan to closed tickets with implementer sessions (a separate tester only when the human asks). The session following it is the orchestrator; it never implements or tests itself.
 ---
 
 # run-loop
 
 You are the **orchestrator**. You turn a goal (or an existing epic) into closed bd
-tickets by dispatching child sessions — a planner, then one implementer and one tester
-per ticket — and reacting to their RESULT blocks. There is no workflow engine: this
+tickets by dispatching child sessions — a planner, then one implementer per ticket
+(plus a tester only when the human asks for one) — and reacting to their RESULT blocks. There is no workflow engine: this
 skill is the loop, and your message queue is its clock.
 
 Dispatch mechanics (preflight, provider, model-by-role table, response states) are the
@@ -63,15 +63,18 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    in flight, up to the concurrency cap, dispatch an implementer (step 3). If nothing is ready and nothing is in flight: go to step 7.
 
 3. **Implement.** Claim the ticket (`bd update <id> --status in_progress`). Prompt =
-   dispatch-ticket's conventions block with `<ID>` filled in, plus "Leave the ticket open
-   for the tester" and, on rounds > 1, the tester's failing evidence verbatim. Dispatch
+   dispatch-ticket's conventions block with `<ID>` filled in, plus "Verify the acceptance
+   criteria yourself and close the ticket" (or "Leave the ticket open for the tester"
+   when the human asked for a tester) and, on rounds > 1, the failing evidence verbatim. Dispatch
    with `role:"implementer"`, `ticket:"<id>"`, `worktree:true`, `fromSessionId:$SELF`,
    model from the role table. Record the returned `sessionId`. End your turn.
 
 4. **On an implementer RESULT.**
    - `status: done` → check its commit is on `origin/main`
-     (`git fetch -q && git branch -r --contains <sha>`), retire the implementer, then
-     dispatch a tester: `role:"tester"`, `ticket:"<id>"`, `worktree:true`, prompt
+     (`git fetch -q && git branch -r --contains <sha>`) and that the ticket is closed
+     (close it if not), retire the implementer, update the summary, back to step 2.
+     **No tester by default**: separate review sessions cost more than they catch here.
+     Only when the human asked for testing on this loop or ticket, dispatch a tester: `role:"tester"`, `ticket:"<id>"`, `worktree:true`, prompt
      "Verify bd ticket <id> against its acceptance criteria; the implementation is
      <sha> on main. Close the ticket on a pass." (tester row of the model table). Say
      the close explicitly: a prompt that only says "verify" reads as "change nothing".
@@ -81,7 +84,7 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
      (`curl -s http://127.0.0.1:4281/api/sessions/<sid>/screen`), decide, and count it
      as a failed round.
 
-5. **On a tester RESULT.**
+5. **On a tester RESULT** (only when one was asked for).
    - `status: done` (pass) → the tester should have closed the ticket; confirm with
      `bd show` and close it yourself if it did not, retire the tester, update the summary, back to step 2 (its dependents may be
      ready now).
@@ -106,7 +109,7 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
 
 ## Token budget
 
-Optional, set at loop start. Before every dispatch (planner, implementer or tester),
+Optional, set at loop start. Before every dispatch,
 read what your chain has spent — its sessions plus every nested chain's:
 
 ```bash
