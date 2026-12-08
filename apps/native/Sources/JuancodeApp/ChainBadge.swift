@@ -13,6 +13,9 @@ struct ChainBadge: View {
     let chain: Chain
     /// The item this badge labels. Opening the badge always shows the graph.
     var member: ChainMemberRef? = nil
+    /// The sidebar row's chain tag (design A): a small 4 pt-radius chip, 10 pt name,
+    /// capped in width so the row's title keeps its room.
+    var tag = false
     /// Just a tinted link glyph, for rows with no room for the slug.
     var compact = false
     /// Run before the chain opens, for a surface that has to get out of the way
@@ -45,7 +48,20 @@ struct ChainBadge: View {
     }
 
     @ViewBuilder private var label: some View {
-        if compact {
+        if tag {
+            HStack(spacing: 3) {
+                Image(systemName: "link").font(.system(size: 8, weight: .semibold))
+                Text(chain.name + (count.map { " · \($0)" } ?? ""))
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.opacity(0.18)))
+            .frame(maxWidth: 76, alignment: .leading)
+            .help(help)
+        } else if compact {
             Image(systemName: "link")
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(glyph)

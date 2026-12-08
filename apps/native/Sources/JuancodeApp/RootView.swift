@@ -1077,14 +1077,20 @@ struct SidebarView: View {
         // instead of floating as their own folder. Prefer git's authoritative
         // worktree→repo map (`worktreeRepoRoots`); fall back to the path heuristic
         // (`<repo>-worktrees/…`) until that async scan lands.
-        var byCwd = Dictionary(grouping: filtered, by: {
-            model.worktreeRepoRoots[$0.cwd] ?? projectCwd(for: $0.cwd)
-        })
+        var byCwd = Dictionary(grouping: filtered, by: { sidebarProjectKey($0.cwd) })
         // A first session in a folder the sidebar has no section for yet still needs
         // somewhere for its placeholder row to sit.
         for p in model.pendingCreates {
-            let key = model.worktreeRepoRoots[p.cwd] ?? projectCwd(for: p.cwd)
+            let key = sidebarProjectKey(p.cwd)
             if byCwd[key] == nil { byCwd[key] = [] }
+        }
+        // A session started in a subfolder of a project the sidebar already lists
+        // (`juancode/apps/native`) joins that project instead of listing as its own
+        // "native" (juancode-42ku).
+        for key in byCwd.keys {
+            guard let owner = byCwd.keys.filter({ key.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count })
+            else { continue }
+            byCwd[owner, default: []] += byCwd.removeValue(forKey: key) ?? []
         }
         // Projects the user removed from the sidebar drop out here — the folder and
         // its rows, not the sessions themselves (restorable from the footer below).
@@ -1473,24 +1479,25 @@ struct SidebarView: View {
             )) {
                 // Needs you tops the sidebar (juancode-i2hv.8).
                 NeedsYouPanel()
-                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
-                    .listRowSeparator(.hidden)
+                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 4)
+                    .modifier(SidebarListRow())
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
                 // The Assistant group sits above the projects (juancode-i2hv.10).
                 AssistantGroup()
-                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 6, trailing: 6))
-                    .listRowSeparator(.hidden)
+                    .padding(.horizontal, SidebarStyle.margin).padding(.top, 4).padding(.bottom, 6)
+                    .modifier(SidebarListRow())
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
                 if !groups.isEmpty {
                     Text("PROJECTS")
                         .font(.system(size: 10, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 6)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 2, trailing: 6))
-                        .listRowSeparator(.hidden)
+                        .tracking(1)
+                        .foregroundStyle(SidebarStyle.textFaint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, SidebarStyle.margin)
+                        .padding(.top, 8).padding(.bottom, 4)
+                        .modifier(SidebarListRow())
                         .selectionDisabled()
                         .background(NativeListSelectionSuppressor())
                 }
@@ -1502,12 +1509,6 @@ struct SidebarView: View {
                         }
                         .id("folder:" + group.cwd)
                         .panelRowFocus(.sessions, id: "folder:" + group.cwd)
-                        // Hairline between projects, so adjacent headers don't run together.
-                        .overlay(alignment: .top) {
-                            if group.cwd != groups.first?.cwd {
-                                Rectangle().fill(Color.appHairline(0.12)).frame(height: 1)
-                            }
-                        }
                         // Drag a header onto another to reorder projects (persisted).
                         .overlay(alignment: .top) {
                             Rectangle()
@@ -1537,14 +1538,14 @@ struct SidebarView: View {
                         .listRowSeparator(.hidden)
                         .selectionDisabled()
                         .background(NativeListSelectionSuppressor())
-                        ForEach(Array(pendingCreates(in: group).enumerated()), id: \.element.id) { index, p in
+                        ForEach(pendingCreates(in: group)) { p in
                             PendingSessionRow(pending: p)
-                                .modifier(SidebarRowChrome(divider: index > 0, selected: nil))
+                                .modifier(SidebarRowChrome(selected: nil))
                                 .modifier(SidebarListRow())
                                 .tag(p.id)
                         }
                         if !isCollapsed(group.cwd) {
-                            sessionList(group, dividerFirst: !pendingCreates(in: group).isEmpty)
+                            sessionList(group)
                         }
                 }
                 if groups.isEmpty {
@@ -1621,7 +1622,8 @@ struct SidebarView: View {
             }
             // "Show archived" lives in the filter menu ("Include archived").
         }
-        .background(Color.appSurface)
+        // One even surface under the whole sidebar (design fill #141416).
+        .background(SidebarStyle.surface)
         .onAppear { model.loadExternalSessions(); model.navOrder = visibleIDs }
         .task(id: BodySearchKey(query: query, on: searchBodies)) {
             let q = query.trimmingCharacters(in: .whitespaces)
@@ -1710,9 +1712,23 @@ struct SidebarView: View {
         .perfTrackBody()
     }
 
+    /// The project a cwd groups under: git's worktree→repo map, else the
+    /// `<repo>-worktrees/<name>` heuristic, tried on the cwd and then each parent, so
+    /// a session in a worktree's subfolder (`slot-02/apps/native`) joins its repo.
+    private func sidebarProjectKey(_ cwd: String) -> String {
+        var path = cwd
+        while path.count > 1 {
+            if let root = model.worktreeRepoRoots[path] { return root }
+            let folded = projectCwd(for: path)
+            if folded != path { return folded }
+            path = (path as NSString).deletingLastPathComponent
+        }
+        return model.worktreeRepoRoots[cwd] ?? cwd
+    }
+
     private func pendingCreates(in group: FolderGroup) -> [AppModel.PendingCreate] {
         model.pendingCreates.filter {
-            (model.worktreeRepoRoots[$0.cwd] ?? projectCwd(for: $0.cwd)) == group.cwd
+            sidebarProjectKey($0.cwd) == group.cwd
         }
     }
 
@@ -1721,15 +1737,16 @@ struct SidebarView: View {
     /// them under IDLE and DONE headers, in a box that caps at `foldCap` rows, scrolls,
     /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
-    private func sessionList(_ group: FolderGroup, dividerFirst: Bool) -> some View {
-        ForEach(Array(group.sessions.enumerated()), id: \.element.id) { index, meta in
-            nativeRow(meta, in: group, divider: dividerFirst || index > 0)
+    private func sessionList(_ group: FolderGroup) -> some View {
+        let guides = ChainElbows.guides(group.sessions.map(\.id), depth: group.depth)
+        ForEach(group.sessions, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
         }
         let folded = group.idle.count + group.done.count
         if folded > 0 {
             Group {
                 if expandedFolders.contains(group.cwd) {
-                    foldedBox(group, dividerFirst: dividerFirst || !group.sessions.isEmpty)
+                    foldedBox(group)
                 } else {
                     foldButton("\(folded) more · idle and done · Show") {
                         _ = expandedFolders.insert(group.cwd)
@@ -1752,19 +1769,19 @@ struct SidebarView: View {
             Text(title)
                 .font(.system(size: 12))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, SidebarRowChrome.vertical)
-                .padding(.leading, SidebarRowChrome.leading + 6)
+                .frame(height: SidebarStyle.rowHeight)
+                .padding(.leading, SidebarStyle.titleInset)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(SidebarStyle.textDim)
         .pointerCursor()
     }
 
     /// The opened idle and done rows. Taps set selection by hand (List selection does
     /// not reach a nested ScrollView); the shared drag modifier still applies.
     @ViewBuilder
-    private func foldedBox(_ group: FolderGroup, dividerFirst: Bool) -> some View {
+    private func foldedBox(_ group: FolderGroup) -> some View {
         let cwd = group.cwd
         let total = group.idle.count + group.done.count
         let capped = total > foldCap
@@ -1777,15 +1794,16 @@ struct SidebarView: View {
                     get: { foldQuery[cwd] ?? "" }, set: { foldQuery[cwd] = $0 }))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11))
-                    .padding(.horizontal, SidebarRowChrome.leading)
+                    .padding(.horizontal, SidebarStyle.margin)
                     .padding(.vertical, 4)
             }
-            ContainedScroll(maxHeight: capped ? CGFloat(foldCap) * 26 + 44 : .greatestFiniteMagnitude) {
+            ContainedScroll(maxHeight: capped ? CGFloat(foldCap) * (SidebarStyle.rowHeight + SidebarStyle.rowGap) + 44 : .greatestFiniteMagnitude) {
                 VStack(spacing: 0) {
                     if !opened.idle.isEmpty {
                         foldHeader("IDLE · \(group.idle.count)")
-                        ForEach(Array(opened.idle.enumerated()), id: \.element.id) { index, meta in
-                            scrollRow(meta, in: group, divider: dividerFirst || index > 0)
+                        let guides = ChainElbows.guides(opened.idle.map(\.id), depth: group.depth)
+                        ForEach(opened.idle, id: \.id) { meta in
+                            scrollRow(meta, in: group, guides: guides[meta.id] ?? [])
                         }
                     }
                     if !opened.done.isEmpty {
@@ -1800,8 +1818,9 @@ struct SidebarView: View {
                             .pointerCursor()
                             .help("Archive the \(group.done.count) sessions whose PR merged")
                         }
-                        ForEach(Array(opened.done.enumerated()), id: \.element.id) { index, meta in
-                            scrollRow(meta, in: group, divider: index > 0)
+                        let guides = ChainElbows.guides(opened.done.map(\.id), depth: group.depth)
+                        ForEach(opened.done, id: \.id) { meta in
+                            scrollRow(meta, in: group, guides: guides[meta.id] ?? [])
                         }
                     }
                 }
@@ -1817,7 +1836,7 @@ struct SidebarView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .pointerCursor()
-                        .padding(.trailing, SidebarRowChrome.trailing)
+                        .padding(.trailing, SidebarStyle.margin + SidebarStyle.rowPadX)
                         .help("Delete the done sessions with nothing uncommitted or unpushed")
                 }
             }
@@ -1830,26 +1849,24 @@ struct SidebarView: View {
         HStack {
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(SidebarStyle.textFaint)
             Spacer()
             action().font(.system(size: 11))
         }
-        .padding(.leading, SidebarRowChrome.leading + 6)
-        .padding(.trailing, SidebarRowChrome.trailing)
+        .padding(.leading, SidebarStyle.margin + SidebarStyle.rowPadX)
+        .padding(.trailing, SidebarStyle.margin + SidebarStyle.rowPadX)
         .padding(.top, 8)
         .padding(.bottom, 2)
     }
 
     /// A row rendered as a native List cell (selection + keyboard nav via `.tag`).
     @ViewBuilder
-    private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, divider: Bool) -> some View {
+    private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
         let external = model.isExternal(meta.id)
-        sessionRow(meta, external: external, depth: group.depth[meta.id] ?? 0,
+        sessionRow(meta, external: external, guides: guides,
                    fold: group.folds[meta.id], chainTagged: group.chainTagged)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
-            .modifier(SidebarRowChrome(divider: divider,
-                                       selected: external ? nil : isRowSelected(meta.id),
-                                       session: meta))
+            .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .modifier(SidebarListRow())
             .pointerCursor(enabled: !external)
             .id(meta.id).panelRowFocus(.sessions, id: meta.id)
@@ -1868,14 +1885,12 @@ struct SidebarView: View {
     /// A row inside the scroll box: manual tap-to-select + highlight (the List's own
     /// selection machinery doesn't reach views nested in a ScrollView).
     @ViewBuilder
-    private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, divider: Bool) -> some View {
+    private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
         let external = model.isExternal(meta.id)
-        sessionRow(meta, external: external, depth: group.depth[meta.id] ?? 0,
+        sessionRow(meta, external: external, guides: guides,
                    fold: group.folds[meta.id], chainTagged: group.chainTagged)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
-            .modifier(SidebarRowChrome(divider: divider,
-                                       selected: external ? nil : isRowSelected(meta.id),
-                                       session: meta))
+            .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .pointerCursor(enabled: !external)
             .id(meta.id).panelRowFocus(.sessions, id: meta.id)
             .background {
@@ -1950,38 +1965,38 @@ struct SidebarView: View {
 
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
-    private func sessionRow(_ meta: SessionMeta, external: Bool, depth: Int = 0,
+    private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
                             fold: DispatchTree.Fold? = nil,
                             chainTagged: Set<String> = []) -> some View {
         let guide = model.chain(forSession: meta.id).map { ChainBadge.color(for: $0.slug) }
             ?? Color.secondary.opacity(0.35)
-        return VStack(alignment: .leading, spacing: 0) {
-            if let pair = model.sessionPair(for: meta.id),
-               let partner = model.sessions.first(where: { $0.id == pair.partner(of: meta.id) }) {
-                Label("Split · " + partner.title, systemImage: pair.axis == .sideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.accentColor)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
+        return HStack(alignment: .top, spacing: SidebarStyle.rowSpacing) {
+            // A dispatched child: one 14 pt elbow column per level under its
+            // dispatcher, in the chain's colour (design G option 3). It takes the
+            // row's leading padding, as in the design.
+            if !guides.isEmpty {
+                ChainElbows(continues: guides, color: guide)
+                    .padding(.leading, -SidebarStyle.rowPadX)
             }
-            SessionRowHost(meta: meta, external: external,
-                           selected: isRowSelected(meta.id),
-                           titleHighlight: titleHighlight,
-                           showChainTag: chainTagged.contains(meta.id),
-                           bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
-                           fold: fold,
-                           onToggleFold: {
-                               if openFolds.contains(meta.id) { openFolds.remove(meta.id) } else { openFolds.insert(meta.id) }
-                           },
-                           hoverMenu: { AnyView(rowHoverMenu(meta)) })
-        }
-        // A dispatched child: indented 14 px per level under its dispatcher, with a
-        // tree guide in the chain's colour (design G option 3).
-        .padding(.leading, CGFloat(min(depth, 4)) * 14)
-        .overlay(alignment: .leading) {
-            if depth > 0 {
-                Rectangle().fill(guide).frame(width: 1)
-                    .padding(.leading, CGFloat(min(depth, 4)) * 14 - 7)
+            VStack(alignment: .leading, spacing: 0) {
+                if let pair = model.sessionPair(for: meta.id),
+                   let partner = model.sessions.first(where: { $0.id == pair.partner(of: meta.id) }) {
+                    Label("Split · " + partner.title, systemImage: pair.axis == .sideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                }
+                SessionRowHost(meta: meta, external: external,
+                               selected: isRowSelected(meta.id),
+                               titleHighlight: titleHighlight,
+                               showChainTag: chainTagged.contains(meta.id),
+                               bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
+                               fold: fold,
+                               onToggleFold: {
+                                   if openFolds.contains(meta.id) { openFolds.remove(meta.id) } else { openFolds.insert(meta.id) }
+                               },
+                               hoverMenu: { AnyView(rowHoverMenu(meta)) })
             }
         }
         .overlay(alignment: .leading) {
@@ -2211,61 +2226,34 @@ struct SidebarView: View {
 /// waited to paint. Now an activity tick invalidates only the rows, and the activity
 /// arrives through a per-session box (`AppModel.activityBox`) so it's only the row whose
 /// agent actually moved. The grouping pass upstream never sees it (juancode-2n0).
-/// Padding, divider and selection shared by every sidebar session row, in the List
-/// and in a folder's scroll box alike, so expanding a folder moves nothing.
+/// Padding and selection shared by every sidebar session row, in the List and in a
+/// folder's scroll box alike, so expanding a folder moves nothing. No dividers and no
+/// status rail: rows are separated by spacing only, selection is a subtle fill
+/// (design A, juancode-42ku).
 private struct SidebarRowChrome: ViewModifier {
-    static let leading: CGFloat = 6
-    static let trailing: CGFloat = 16
-    static let vertical: CGFloat = 6
-
-    @Environment(AppModel.self) private var model
-
-    let divider: Bool
     /// Nil for a row that can't be selected: no hover or selection fill.
     let selected: Bool?
-    var session: SessionMeta? = nil
+    @State private var hovering = false
 
     func body(content: Content) -> some View {
-        let row = content
-            .padding(.leading, Self.leading)
-            .padding(.trailing, Self.trailing)
-            .padding(.vertical, Self.vertical)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        content
+            .padding(.horizontal, SidebarStyle.rowPadX)
+            .frame(maxWidth: .infinity, minHeight: SidebarStyle.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
-        Group {
-            if let selected { row.modifier(SelectableRowBackground(selected: selected)) } else { row }
-        }
-        .overlay(alignment: .leading) {
-            if let session {
-                let live = model.isLive(session.id)
-                let activity = model.activityBox(session.id)?.activity
-                let unread = model.unreadSessions.contains(session.id)
-                let unseenDone = model.unseenCompletions.contains(session.id)
-                let activating = model.isActivating(session.id)
-                AgentWorkRail(
-                    working: session.kind == .agent && live && activity == .busy && !activating,
-                    tint: SessionStatusAppearance.color(live: live, activity: activity, unread: unread,
-                                                 unseenDone: unseenDone, activating: activating))
-                    .frame(width: 3)
-                    .help(SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
-                                                unseenDone: unseenDone, activating: activating))
-                    .accessibilityLabel(SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
-                                                              unseenDone: unseenDone, activating: activating))
-            }
-        }
-        .overlay(alignment: .top) {
-            if divider {
-                Rectangle().fill(Color.appDivider).frame(height: 1)
-                    .padding(.leading, Self.leading)
-                    .padding(.trailing, Self.trailing)
-            }
-        }
+            .background(
+                RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
+                    .fill(selected == true ? SidebarStyle.selection
+                          : selected != nil && hovering ? SidebarStyle.hover : Color.clear)
+                    .allowsHitTesting(false))
+            .onHover { hovering = $0 }
+            .padding(.horizontal, SidebarStyle.margin)
+            .padding(.vertical, SidebarStyle.rowGap / 2)
     }
 }
 
 /// Puts a row edge to edge in the sidebar List, which pads every row by
 /// `listInset` per side even with zero row insets (measured), and hides the native
-/// separator: `SidebarRowChrome` draws its own.
+/// separator.
 private struct SidebarListRow: ViewModifier {
     static let listInset: CGFloat = 16
 
@@ -2314,7 +2302,7 @@ struct SessionRowHost: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                .padding(.leading, 22)
+                .padding(.leading, SidebarStyle.iconSize + SidebarStyle.rowSpacing)
                 .help("Matched inside the session: \(bodySnippet)")
             }
         } else {
@@ -2388,12 +2376,7 @@ private struct FolderHeader: View {
         model.loadFolderGitState(group.cwd)
         showingAgentPicker = true
     }
-    @State private var showingProjectMenu = false
     @State private var showingRunEditor = false
-    @State private var plusHovering = false
-    @State private var runHovering = false
-    @State private var beadsHovering = false
-    @State private var menuHovering = false
     @State private var headerHovering = false
 
     /// Folder tooltip: full path, plus the per-project spend rollup when known so
@@ -2442,245 +2425,78 @@ private struct FolderHeader: View {
     /// Whether this folder has a bd tracker, so the header offers its board.
     private var hasBeads: Bool { model.beads(group.cwd)?.available == true }
 
-    /// Header buttons are drawn only while wanted; see the line-1 overlay.
+    /// The "+" is drawn only while wanted (hover, keyboard focus, hint mode, or its
+    /// popover open); run, beads and the rest live in the context menu (design: hover
+    /// shows only "+").
     private var showsActions: Bool {
-        HintController.shared.isActive || headerHovering || showingAgentPicker || showingProjectMenu
-            || showingRunEditor
+        HintController.shared.isActive || headerHovering || showingAgentPicker
             || model.panelNavigation.isFocused(.sessions, row: "folder:" + group.cwd)
     }
 
-    var body: some View {
-        // One line (juancode-i2hv.2): chevron, name, main-checkout branch, active count.
-        // The actions float over the trailing end on hover.
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Button(action: toggle) {
-                    HStack(spacing: 8) {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10, alignment: .leading)
-                        Text(group.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            // Explicit primary: section-header text otherwise renders
-                            // in the dimmed secondary gray, which read as disabled.
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .help(folderHelp)
-                            .layoutPriority(1)
-                        // The branch the MAIN checkout is on; hidden on a detached HEAD / non-git dir.
-                        if let branch = model.folderGitState(group.cwd)?.branch {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.triangle.branch").font(.system(size: 9))
-                                Text(branch)
-                                    .font(.system(size: 10, weight: .medium).monospaced())
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            .foregroundStyle(branchIsDefault ? Color.secondary.opacity(0.6) : Color.primary.opacity(0.85))
-                            .help("Current branch on the main checkout")
-                        }
-                        Spacer(minLength: 8)
-                        if activeCount > 0 {
-                            Text("\(activeCount)")
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .help("\(activeCount) waiting or working session(s)")
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .hintTarget(toggle)
-                // Hover lights the whole bar (below), not a rounded chip on the name.
-                .pointerCursor()
-                TiltRuntimeBadge(monitor: model.tiltRuntime, path: group.cwd, project: true)
-            }
-            // The buttons float over the name's trailing end on hover (and keyboard
-            // focus, or while one of their popovers is open) so at rest the name gets
-            // the full width — the session rows' hover chip, same reasoning.
-            .overlay(alignment: .trailing) {
-                if showsActions {
-                    HStack(spacing: 6) {
-                        // A popover (not a native Menu) so each agent option is a real SwiftUI
-                        // button: it gets the pointing-hand cursor + hover highlight, and clicks
-                        // register reliably (native menu rows did neither).
-                        Button {
-                            // Re-ask for the folder's git state as the popover opens: the
-                            // "New worktree" switch below is drawn from it, and the answer
-                            // this header got on appear may be missing (the core was busy,
-                            // or still starting). Coalesced and rate-limited in the model.
-                            model.loadFolderGitState(group.cwd)
-                            showingAgentPicker = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.appHairline(plusHovering ? 0.14 : 0)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("New session in \(group.cwd)")
-                        .hintTarget {
-                            model.loadFolderGitState(group.cwd)
-                            showingAgentPicker = true
-                        }
-                        .clickCursor()
-                        .onHover { plusHovering = $0 }
-                        // The project's run command, in the main checkout. Unset, it opens the
-                        // editor instead, so the button is how you discover the feature.
-                        Button {
-                            if model.runCommands(forProject: group.cwd).main != nil {
-                                model.runProject(group.cwd)
-                            } else {
-                                showingRunEditor = true
-                            }
-                        } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(model.runCommands(forProject: group.cwd).main == nil
-                                                 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.appHairline(runHovering ? 0.14 : 0)))
-                        }
-                        .buttonStyle(.plain)
-                        .help(model.runCommands(forProject: group.cwd).main.map {
-                            "Run `\($0)` in \(group.name) (edit it in the … menu)"
-                        } ?? "Set a run command for \(group.name)")
-                        .hintTarget {
-                            if model.runCommands(forProject: group.cwd).main != nil {
-                                model.runProject(group.cwd)
-                            } else {
-                                showingRunEditor = true
-                            }
-                        }
-                        .clickCursor()
-                        .onHover { runHovering = $0 }
-                        .popover(isPresented: $showingRunEditor, arrowEdge: .bottom) {
-                            RunCommandEditor(project: group.cwd) { showingRunEditor = false }
-                        }
-                        // The project's Beads board; PRs live in the global GitHub view.
-                        // Always among the hover buttons, so every header offers the same set.
-                        Button { model.openBeads(project: group.cwd) } label: {
-                            Image(systemName: "checklist")
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.appHairline(beadsHovering ? 0.14 : 0)))
-                        }
-                        .buttonStyle(.plain)
-                        .help(hasBeads ? "Beads board for \(group.name)"
-                                       : "Beads board (no tracker in \(group.name) yet)")
-                        .hintTarget { model.openBeads(project: group.cwd) }
-                        .clickCursor()
-                        .onHover { beadsHovering = $0 }
-                        // Per-project overflow menu. A popover of plain buttons for the same
-                        // reason the agent picker is one: native Menu rows get neither the
-                        // pointing-hand cursor nor a reliable first click here.
-                        Button { showingProjectMenu = true } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.appHairline(menuHovering ? 0.14 : 0)))
-                        }
-                        .buttonStyle(.plain)
-                        .help("More actions for \(group.name)")
-                        .hintTarget { showingProjectMenu = true }
-                        .clickCursor()
-                        .onHover { menuHovering = $0 }
-                        .popover(isPresented: $showingProjectMenu, arrowEdge: .bottom) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Button {
-                                    showingProjectMenu = false
-                                    // One popover at a time: open the editor once this one is gone.
-                                    DispatchQueue.main.async { showingRunEditor = true }
-                                } label: {
-                                    Text(model.runCommands(forProject: group.cwd).isEmpty
-                                         ? "Set run commands…" : "Edit run commands…")
-                                        .foregroundStyle(.primary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help("The command the ▶ buttons run, on the project and on each session")
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .clickCursor()
-                                if !closableSessions.isEmpty {
-                                    Button {
-                                        model.closeSessions(closableSessions.map(\.id))
-                                        showingProjectMenu = false
-                                    } label: {
-                                        Text(closeAllLabel)
-                                            .foregroundStyle(.red)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Close every session juancode owns in this project")
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .clickCursor()
-                                }
-                                Button {
-                                    model.hideProject(group.cwd)
-                                    showingProjectMenu = false
-                                } label: {
-                                    Text("Remove project")
-                                        .foregroundStyle(.primary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help("Hide this project from the sidebar — its sessions keep running")
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .clickCursor()
-                            }
-                            .frame(minWidth: 200)
-                            .padding(4)
-                            .fixesPopoverFirstClick()
-                        }
-                    }
-                    .padding(.leading, 6)
-                    .background(headerHovering ? Color.appHairline(0.08) : .clear)
-                    .background(Color.appBand)
-                }
-            }
-            // Anchored on the header line, not the hover-only "+", so ⌘N can open it
-            // while the buttons are hidden.
-            .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
-                NewSessionPopover(project: group.cwd, projectName: group.name) { showingAgentPicker = false }
-            }
-            .onChange(of: model.newSessionPopover.pending) { _, _ in claimNewSessionPopover() }
-            .onAppear { claimNewSessionPopover() }
+    private func openNewSession() {
+        // Re-ask for the folder's git state as the popover opens: its "New worktree"
+        // switch is drawn from it, and the answer this header got on appear may be
+        // missing (the core was busy, or still starting). Coalesced in the model.
+        model.loadFolderGitState(group.cwd)
+        // Next tick: from the context menu, a popover opened while the menu closes is lost.
+        DispatchQueue.main.async { showingAgentPicker = true }
+    }
+
+    /// The project's run command in the main checkout; unset, it opens the editor
+    /// instead, so the menu item is how you discover the feature.
+    private func runOrEdit() {
+        if model.runCommands(forProject: group.cwd).main != nil {
+            model.runProject(group.cwd)
+        } else {
+            DispatchQueue.main.async { showingRunEditor = true }
         }
-        // Full-width project bar: a band a step off the surface, edge to edge.
-        // Trailing is wider so the badge cluster clears the overlay scrollbar.
-        .padding(.leading, SidebarRowChrome.leading)
-        .padding(.trailing, SidebarRowChrome.trailing + 8)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(headerHovering ? Color.appHairline(0.08) : Color.appBand)
+    }
+
+    var body: some View {
+        // One compact line (design A/H): chevron, name, main-checkout branch, active
+        // count, and "+" on hover. No band, no divider: an open project gets a soft fill.
+        ProjectHeaderBar(name: group.name, nameHelp: folderHelp,
+                         branch: model.folderGitState(group.cwd)?.branch,
+                         branchIsDefault: branchIsDefault, collapsed: collapsed,
+                         activeCount: activeCount, showsPlus: showsActions,
+                         plusHelp: "New session in \(group.cwd)",
+                         toggle: toggle, onPlus: openNewSession) {
+            TiltRuntimeBadge(monitor: model.tiltRuntime, path: group.cwd, project: true)
+        }
+        // The run-command editor; the agent picker below has the line itself.
+        .background {
+            Color.clear.popover(isPresented: $showingRunEditor, arrowEdge: .bottom) {
+                RunCommandEditor(project: group.cwd) { showingRunEditor = false }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
+                .fill(collapsed && headerHovering ? SidebarStyle.hover : .clear))
+        // Anchored on the header line, not the hover-only "+", so ⌘N can open it
+        // while the "+" is hidden.
+        .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
+            NewSessionPopover(project: group.cwd, projectName: group.name) { showingAgentPicker = false }
+        }
+        .onChange(of: model.newSessionPopover.pending) { _, _ in claimNewSessionPopover() }
+        .onAppear { claimNewSessionPopover() }
         .onHover { headerHovering = $0 }
         .animation(.easeOut(duration: 0.10), value: headerHovering)
+        .padding(.horizontal, SidebarStyle.margin)
+        .padding(.vertical, SidebarStyle.rowGap / 2)
         // `.listRowInsets(EdgeInsets())` (at the call site) removes the row's own
-        // insets, but the sidebar list style still pads row content 16pt per side
-        // for its rounded-selection look. Negative padding outside the fill
-        // stretches it to the true sidebar edges.
+        // insets, but the sidebar list style still pads row content 16pt per side.
         .padding(.horizontal, -SidebarListRow.listInset)
         .contextMenu {
+            Button("New Session…", action: openNewSession)
+            Button(model.runCommands(forProject: group.cwd).main.map { "Run `\($0)`" } ?? "Set Run Command…",
+                   action: runOrEdit)
+            if model.runCommands(forProject: group.cwd).main != nil {
+                Button("Edit Run Commands…") { DispatchQueue.main.async { showingRunEditor = true } }
+            }
+            Button(hasBeads ? "Beads Board" : "Beads Board (no tracker yet)") {
+                model.openBeads(project: group.cwd)
+            }
+            Divider()
             // A day of background sessions leaves this project painted in unread
             // dots, done checks and at-risk notices — one click puts it back to
             // neutral so the next colour means something (juancode).
@@ -2696,16 +2512,9 @@ private struct FolderHeader: View {
             }
             Button("Remove project") { model.hideProject(group.cwd) }
         }
-        .accessibilityAction(named: "New session") {
-            model.loadFolderGitState(group.cwd)
-            showingAgentPicker = true
-        }
-        .accessibilityAction(named: "Run") {
-            if model.runCommands(forProject: group.cwd).main != nil { model.runProject(group.cwd) }
-            else { showingRunEditor = true }
-        }
+        .accessibilityAction(named: "New session", openNewSession)
+        .accessibilityAction(named: "Run", runOrEdit)
         .accessibilityAction(named: "Beads board") { model.openBeads(project: group.cwd) }
-        .accessibilityAction(named: "More actions") { showingProjectMenu = true }
         .onAppear { model.loadBeads(group.cwd); model.loadFolderGitState(group.cwd) }
     }
 
@@ -2913,8 +2722,8 @@ struct SessionRow: View {
     @State private var hovering = false
     @State private var showingActionsMenu = false
 
-    /// The row's height including `SidebarRowChrome`'s vertical padding.
-    static let height: CGFloat = 26
+    /// The row's fixed height (design: 26 pt).
+    static let height: CGFloat = SidebarStyle.rowHeight
 
     /// The title with every case-insensitive occurrence of `titleHighlight` marked.
     private var highlightedTitle: Text {
@@ -2931,29 +2740,33 @@ struct SessionRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
+        // One grid for every row (design A): icon · title · git · chain tag, then the
+        // status dot and context % in fixed columns at the trailing edge, so they line
+        // up on every row whether or not the row has them.
+        HStack(spacing: SidebarStyle.rowSpacing) {
             if meta.kind == .agent {
-                ProviderIcon(provider: meta.provider, tint: meta.provider.brandColor,
-                             working: live && activity == .busy && !activating)
+                ProviderTile(provider: meta.provider, working: live && activity == .busy && !activating)
             } else {
-                Color.clear.frame(width: 12, height: 12)
+                Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
             }
             highlightedTitle
-                .font(.system(size: 13, weight: unread || unseenDone ? .semibold : .regular))
+                .font(.system(size: 12, weight: unread || unseenDone ? .semibold : .regular))
+                .foregroundStyle(selected ? SidebarStyle.textStrong : SidebarStyle.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(titleHelp)
-            if isWorktree {
-                Image(systemName: "folder")
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
-                    .help("Worktree: " + (worktreeBranch ?? (meta.cwd as NSString).lastPathComponent))
-            }
-            foldChip
-            Spacer(minLength: 4)
-            trailing.fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            // Sized before the title, so a chain tag keeps its (capped) width.
+            middle.layoutPriority(1)
+            statusDot
+            Text(meta.usage?.contextPercent.map { "\($0)%" } ?? "")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(SidebarStyle.contextColor(meta.usage?.contextPercent ?? 0, live: live))
+                .lineLimit(1)
+                .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
+                .help(usageHelp)
         }
-        .frame(height: Self.height - 2 * SidebarRowChrome.vertical)
-        .padding(.leading, 4)
+        .frame(height: Self.height)
         // Floated, not laid out: see `hoverActions`.
         .overlay(alignment: .trailing) { hoverActions }
         .onHover { hovering = $0 }
@@ -2983,31 +2796,42 @@ struct SessionRow: View {
         }
     }
 
+    /// Between the title and the status columns: worktree folder and git counts
+    /// (gap 4), the fold chip, the pin, the chain tag and an external row's Resume.
     @ViewBuilder
-    private var trailing: some View {
-        HStack(spacing: 5) {
+    private var middle: some View {
+        HStack(spacing: SidebarStyle.rowSpacing) {
+            if isWorktree {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10)).foregroundStyle(SidebarStyle.textDim)
+                        .help("Worktree: " + (worktreeBranch ?? (meta.cwd as NSString).lastPathComponent))
+                    if !external, let atRisk {
+                        if atRisk.dirtyFiles > 0 {
+                            Text("±\(atRisk.dirtyFiles)")
+                                .foregroundStyle(SidebarStyle.uncommitted)
+                                .help("\(atRisk.dirtyFiles) uncommitted file\(atRisk.dirtyFiles == 1 ? "" : "s")")
+                        }
+                        if atRisk.ahead > 0 {
+                            Text("↑\(atRisk.ahead)")
+                                .foregroundStyle(SidebarStyle.textDim)
+                                .help("\(atRisk.ahead) unpushed commit\(atRisk.ahead == 1 ? "" : "s")")
+                        }
+                    }
+                }
+                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                .fixedSize()
+            }
+            foldChip
             // Hidden while hovering: the hover chip covers this spot and carries the pin.
             if pinned, !hovering {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                    .font(.system(size: 9)).foregroundStyle(SidebarStyle.textDim)
                     .help("Pinned session")
-            }
-            if !external, isWorktree, let atRisk {
-                if atRisk.dirtyFiles > 0 {
-                    Text("±\(atRisk.dirtyFiles)")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color(red: 1, green: 0xD6 / 255.0, blue: 0x0A / 255.0))
-                        .help("\(atRisk.dirtyFiles) uncommitted file\(atRisk.dirtyFiles == 1 ? "" : "s")")
-                }
-                if atRisk.ahead > 0 {
-                    Text("↑\(atRisk.ahead)")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .help("\(atRisk.ahead) unpushed commit\(atRisk.ahead == 1 ? "" : "s")")
-                }
             }
             if showChainTag, let chain {
                 ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id),
+                           tag: true,
                            onOpen: {
                                // A dispatched session's tag jumps to the chat that started it.
                                if let chat = originatingChat(of: meta.id, model: model) {
@@ -3019,18 +2843,11 @@ struct SessionRow: View {
             }
             if external, let onResume, hovering || selected {
                 Button(action: onResume) {
-                    Image(systemName: "play.circle").font(.system(size: 13))
+                    Image(systemName: "play.circle").font(.system(size: 12))
                 }
                 .buttonStyle(.borderless)
                 .help("From your terminal — resume in juancode")
                 .clickCursor()
-            }
-            statusDot
-            if let pct = meta.usage?.contextPercent {
-                Text("\(pct)%")
-                    .font(.system(size: 10, weight: .medium).monospacedDigit())
-                    .foregroundStyle(pct > 85 ? Color.red : pct >= 60 ? Color.orange : Color.secondary)
-                    .help(usageHelp)
             }
         }
     }
@@ -3039,12 +2856,13 @@ struct SessionRow: View {
     private var statusDot: some View {
         Group {
             if activating {
-                ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.45)
+                ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.4)
             } else {
-                Circle().fill(sessionDotColor(live: live, activity: activity)).frame(width: 7, height: 7)
+                Circle().fill(sessionDotColor(live: live, activity: activity))
+                    .frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
             }
         }
-        .frame(width: 9, height: 9)
+        .frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
         .help(SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
                                            unseenDone: unseenDone, activating: activating))
     }
@@ -3054,10 +2872,9 @@ struct SessionRow: View {
     /// row's trailing edge.
     @ViewBuilder
     private var hoverActions: some View {
-        if !external,
+        if !external, menuContent != nil || onClose != nil,
            HintController.shared.isActive || hovering || showingActionsMenu
-               || model.panelNavigation.isFocused(.sessions, row: meta.id),
-           menuContent != nil || onClose != nil {
+               || model.panelNavigation.isFocused(.sessions, row: meta.id) {
             RowHoverActions(menuContent: menuContent,
                             menuHelp: "Session actions",
                             showingMenu: $showingActionsMenu,
@@ -3189,11 +3006,11 @@ struct SessionStateGlyph: View {
 /// green, waiting for you = blue, live-but-idle = grey, exited = dimmer grey. Shared
 /// by the sidebar `SessionRow`, its status rail and the chain graph so they agree.
 func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
-    guard live else { return .secondary.opacity(0.4) }
+    guard live else { return SidebarStyle.idleDot }
     switch activity {
-    case .busy: return .green
-    case .waitingInput: return .blue
-    case .idle, .none: return .secondary
+    case .busy: return SidebarStyle.working
+    case .waitingInput: return SidebarStyle.waiting
+    case .idle, .none: return SidebarStyle.textFaint
     }
 }
 

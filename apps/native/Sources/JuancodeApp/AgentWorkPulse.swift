@@ -11,33 +11,6 @@ struct AgentWorkPulse: ViewModifier {
     }
 }
 
-/// A solid segment repeatedly sweeps down the rail; the dim track keeps the
-/// activity color readable between passes. Neither animation changes row layout.
-struct AgentWorkRail: View {
-    let working: Bool
-    let tint: Color
-
-    var body: some View {
-        AgentWorkMotion(working: working) { phase in
-            Rectangle().fill(tint.opacity(phase == nil ? 1 : 0.3))
-                .overlay {
-                    if let phase {
-                        GeometryReader { geometry in
-                            let length = max(18, geometry.size.height * 0.55)
-                            Rectangle()
-                                .fill(tint)
-                                .frame(height: length)
-                                .offset(y: phase * (geometry.size.height + length) - length)
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-                }
-                .clipped()
-        }
-    }
-}
-
 /// Drive motion with time rather than implicit animation transactions from the
 /// surrounding List. Idle, inactive and Reduce Motion rows schedule no frames.
 private struct AgentWorkMotion<Content: View>: View {

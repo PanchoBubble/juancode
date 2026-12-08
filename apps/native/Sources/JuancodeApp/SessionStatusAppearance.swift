@@ -1,16 +1,8 @@
 import JuancodeCore
 import SwiftUI
 
-/// Shared status colors and descriptions for sidebar and Oracle session rows.
+/// Shared status descriptions for sidebar and Oracle session rows.
 enum SessionStatusAppearance {
-    static func color(live: Bool, activity: SessionActivity?, unread: Bool,
-                      unseenDone: Bool, activating: Bool = false) -> Color {
-        if activating { return .accentColor }
-        if showsDone(live: live, activity: activity, unseenDone: unseenDone) { return .green }
-        if unread { return .red }
-        return sessionDotColor(live: live, activity: activity)
-    }
-
     static func help(live: Bool, activity: SessionActivity?, unread: Bool,
                      unseenDone: Bool, activating: Bool = false) -> String {
         if activating { return "Resuming session…" }
