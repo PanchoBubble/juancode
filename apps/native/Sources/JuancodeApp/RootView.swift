@@ -1450,6 +1450,17 @@ struct SidebarView: View {
                     .listRowSeparator(.hidden)
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
+                if !groups.isEmpty {
+                    Text("PROJECTS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 2, trailing: 6))
+                        .listRowSeparator(.hidden)
+                        .selectionDisabled()
+                        .background(NativeListSelectionSuppressor())
+                }
                 // Flat rows, not a Section per project: the sidebar style puts a gap
                 // above every section header.
                 ForEach(groups) { group in
@@ -2241,9 +2252,18 @@ private struct FolderHeader: View {
         return "\(group.cwd)\n\(cost) estimated across this project"
     }
 
-    /// Sessions in this project with a pending turn-end notification.
-    private var unreadCount: Int {
-        group.sessions.filter { model.unreadSessions.contains($0.id) }.count
+    /// Live sessions here that are waiting on you or working: the one number the
+    /// header shows (0 shows nothing).
+    private var activeCount: Int {
+        group.sessions.filter {
+            model.isLive($0.id) && [.busy, .waitingInput].contains(model.activity($0.id))
+        }.count
+    }
+
+    /// Dim on the default branch (the unremarkable case), brighter on any other.
+    private var branchIsDefault: Bool {
+        guard let git = model.folderGitState(group.cwd) else { return true }
+        return git.defaultBranch != nil && git.branch == git.defaultBranch
     }
 
     /// Sessions here carrying a colour the "Mark Read" item would clear: an unread
@@ -2278,32 +2298,44 @@ private struct FolderHeader: View {
             || model.panelNavigation.isFocused(.sessions, row: "folder:" + group.cwd)
     }
 
-    /// Whether the metadata line has any signal. Keeps an idle folder a single line.
-    private var showsMeta: Bool {
-        group.running > 0 || unreadCount > 0
-    }
-
     var body: some View {
-        // Two-line layout (juancode-…): name gets its own line so it no longer
-        // truncates behind the badge cluster; all counts drop to a second line.
-        VStack(alignment: .leading, spacing: 5) {
-            // Line 1: collapse toggle (chevron + name, full-width clickable) + the
-            // per-folder "+" agent menu.
+        // One line (juancode-i2hv.2): chevron, name, main-checkout branch, active count.
+        // The actions float over the trailing end on hover.
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Button(action: toggle) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 10, alignment: .leading)
                         Text(group.name)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             // Explicit primary: section-header text otherwise renders
                             // in the dimmed secondary gray, which read as disabled.
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .help(folderHelp)
+                            .layoutPriority(1)
+                        // The branch the MAIN checkout is on; hidden on a detached HEAD / non-git dir.
+                        if let branch = model.folderGitState(group.cwd)?.branch {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.triangle.branch").font(.system(size: 9))
+                                Text(branch)
+                                    .font(.system(size: 10, weight: .medium).monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .foregroundStyle(branchIsDefault ? Color.secondary.opacity(0.6) : Color.primary.opacity(0.85))
+                            .help("Current branch on the main checkout")
+                        }
                         Spacer(minLength: 8)
+                        if activeCount > 0 {
+                            Text("\(activeCount)")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .help("\(activeCount) waiting or working session(s)")
+                        }
                     }
                     .contentShape(Rectangle())
                 }
@@ -2504,48 +2536,6 @@ private struct FolderHeader: View {
                     .padding(.leading, 6)
                     .background(headerHovering ? Color.appHairline(0.08) : .clear)
                     .background(Color.appBand)
-                }
-            }
-            // Line 2: quiet metadata cluster — a single 10pt style, semantic color only
-            // where it's a signal. Only rendered when something is present.
-            if showsMeta {
-                HStack(spacing: 8) {
-                    // Current branch on the main checkout — the project-level "where am
-                    // I" signal. Leads the line; hidden on a detached HEAD / non-git dir.
-                    if let branch = model.folderGitState(group.cwd)?.branch {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.triangle.branch").font(.system(size: 9))
-                            Text(branch)
-                                .font(.system(size: 10, weight: .medium).monospaced())
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(.secondary)
-                        .help("Current branch on the main checkout")
-                    }
-                    // Running: a green dot + count. No "running" copy — in context the
-                    // green dot is the signal.
-                    if group.running > 0 {
-                        HStack(spacing: 3) {
-                            Circle().fill(Color.green).frame(width: 6, height: 6)
-                            Text("\(group.running)")
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.green)
-                        }
-                        .help("\(group.running) running session(s)")
-                    }
-                    // Unread roll-up: a red dot + count when any session in this project
-                    // has a pending turn-end notification, so a collapsed folder still
-                    // signals "something here wants you".
-                    if unreadCount > 0 {
-                        HStack(spacing: 3) {
-                            Circle().fill(Color.red).frame(width: 6, height: 6)
-                            Text("\(unreadCount)")
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.red)
-                        }
-                        .help("\(unreadCount) session(s) here with unread activity")
-                    }
-                    Spacer(minLength: 0)
                 }
             }
         }
