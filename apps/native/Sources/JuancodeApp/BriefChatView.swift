@@ -1,0 +1,176 @@
+import SwiftUI
+import JuancodeCore
+
+/// The pinned Brief as a chat in the main pane (juancode-i2hv.11, design frame 2):
+/// today's brief with its items inline, then today's messages, chips and a composer.
+/// It is the other face of the Today overlay; "Board ⌘↩" flips to the board.
+struct BriefChatView: View {
+    @Bindable var assistant: AssistantModel
+    @Environment(AppModel.self) private var model
+    @FocusState private var composerFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        if let error = assistant.error {
+                            Text(error).font(.system(size: 12)).foregroundStyle(.red)
+                        }
+                        briefBlock
+                        ForEach(assistant.briefMessages) { message(for: $0) }
+                        if assistant.busy && !assistant.refreshing {
+                            ProgressView().controlSize(.small)
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
+                }
+                .onChange(of: assistant.briefMessages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                chips
+                composer
+            }
+            .frame(maxWidth: AssistantChatView.columnWidth)
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color.appPanel)
+        .task { if assistant.snapshot == nil { await assistant.load() } }
+        .onAppear { composerFocused = true }
+        .onExitCommand { model.showingToday = false }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sun.max").foregroundStyle(.orange)
+            Text("Brief").font(.system(size: 14, weight: .semibold))
+            Spacer()
+            Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            Button { assistant.showBoard = true } label: { Text("Board ⌘↩").font(.system(size: 11, weight: .medium)) }
+                .keyboardShortcut(.return, modifiers: .command)
+                .controlSize(.small).help("Show the Today board").clickCursor()
+            Button { model.showingToday = false } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless).help("Close").clickCursor()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
+    private var summary: String {
+        let count = assistant.briefToDo.count
+        var parts = [count == 0 ? "Nothing to do" : "\(count) to do"]
+        if let next = assistant.nextDue {
+            parts.append("next: \(TodayText.card(next.item).title) \(next.at.formatted(date: .omitted, time: .shortened))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: Brief and messages
+
+    @ViewBuilder private var briefBlock: some View {
+        if let brief = assistant.snapshot?.brief {
+            VStack(alignment: .leading, spacing: 8) {
+                stamp("Brief", AssistantModel.date(brief.generatedAt))
+                let items = assistant.briefToDo
+                Text(items.isEmpty ? "Nothing needs you today." : "Morning. \(items.count == 1 ? "One thing" : "\(items.count) things") for today, in this order:")
+                    .font(.system(size: 13))
+                if !items.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { Divider() }
+                            itemRow(index + 1, item)
+                        }
+                    }
+                    .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        } else if assistant.snapshot != nil {
+            Text("No brief yet today.").font(.system(size: 13)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func itemRow(_ number: Int, _ item: AssistantItem) -> some View {
+        HStack(spacing: 10) {
+            Text("\(number)").font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.orange)
+            Text(TodayText.card(item).title).font(.system(size: 13)).lineLimit(2)
+            if item.state == "snoozed" { Text("Snoozed").font(.system(size: 11)).foregroundStyle(.secondary) }
+            Spacer(minLength: 8)
+            if item.kind == "dispatch" {
+                Button("Review") { Task { await assistant.perform(.reviewDispatch(itemId: item.id)) } }
+                    .buttonStyle(.borderedProminent)
+            } else if ["proposed", "snoozed"].contains(item.state) {
+                Button("Do it") { Task { await assistant.doIt(item) } }
+                    .help("Hand this to the Assistant chat")
+            }
+            Button("Done") { Task { await assistant.done(item) } }
+        }
+        .controlSize(.small)
+        .disabled(assistant.pendingItems.contains(item.id))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .clickCursor()
+    }
+
+    @ViewBuilder private func message(for m: AssistantMessage) -> some View {
+        if m.role == "user" {
+            HStack {
+                Spacer(minLength: 60)
+                Text(m.text).font(.system(size: 13)).textSelection(.enabled)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                stamp("Brief", AssistantModel.date(m.createdAt))
+                Text(m.text).font(.system(size: 13)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func stamp(_ who: String, _ at: Date?) -> some View {
+        Text(at.map { "\(who) · \($0.formatted(date: .omitted, time: .shortened))" } ?? who)
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+    }
+
+    // MARK: Chips and composer
+
+    private var chips: some View {
+        HStack(spacing: 6) {
+            chip("What's next?") { await assistant.say("What's next?") }
+            if !assistant.briefToDo.isEmpty { chip("Snooze all 1 h") { await assistant.snoozeAll() } }
+            if let next = assistant.nextDue {
+                let title = TodayText.card(next.item).title
+                chip("Prep me for \(next.at.formatted(date: .omitted, time: .shortened))") {
+                    await assistant.say("Prep me for \(title)")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func chip(_ label: String, _ action: @escaping () async -> Void) -> some View {
+        Button { Task { await action() } } label: {
+            Text(label).font(.system(size: 11))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .overlay(Capsule().strokeBorder(Color.appDivider))
+        }
+        .buttonStyle(.plain).disabled(assistant.busy).clickCursor()
+    }
+
+    private var composer: some View {
+        TextField("Tell the brief what to do…", text: $assistant.draft, axis: .vertical)
+            .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
+            .focused($composerFocused)
+            .onSubmit { Task { await assistant.send() } }
+            .disabled(assistant.snapshot == nil)
+            .padding(10)
+            .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
+    }
+}

@@ -9,11 +9,18 @@ struct TodayView: View {
     @Environment(OracleModel.self) private var oracle
 
     var body: some View {
+        if oracle.assistant.showBoard { board } else { BriefChatView(assistant: oracle.assistant) }
+    }
+
+    private var board: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "sun.max").foregroundStyle(.secondary)
                 Text("Today").font(.system(size: 14, weight: .semibold))
                 Spacer()
+                Button { oracle.assistant.showBoard = false } label: { Text("Brief ⌘↩").font(.system(size: 11, weight: .medium)) }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .controlSize(.small).help("Show the Brief chat").clickCursor()
                 Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                     .padding(.horizontal, 5).padding(.vertical, 2)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
@@ -39,7 +46,10 @@ struct TodayToolbarButton: View {
     var body: some View {
         // Pending trust-gate approvals live on AssistantModel, which AppModel cannot see.
         let needsYou = model.todayNeedsYouCount + oracle.assistant.approvals.count
-        Button { model.toggleTodayView() } label: {
+        Button {
+            oracle.assistant.showBoard = true
+            model.toggleTodayView()
+        } label: {
             Label("Today", systemImage: model.showingToday ? "sun.max.fill" : "sun.max")
         }
         .help(needsYou > 0 ? "Today: \(needsYou) need you (⇧⌘A)" : "Today (⇧⌘A)")

@@ -93,6 +93,7 @@ struct AssistantGroup: View {
                 .clickCursor()
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
+            briefRow
             ForEach(shown, id: \.id) { chat in
                 let kids = lineage.descendants(of: chat.id)
                 row(chat, asks: asks[chat.id] ?? 0, kids: kids)
@@ -116,8 +117,47 @@ struct AssistantGroup: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.cardStroke, lineWidth: 1))
     }
 
+    /// The pinned Brief (juancode-i2hv.11): always first, opens the Brief chat.
+    private var briefRow: some View {
+        let assistant = oracle.assistant
+        let selected = model.showingToday && !assistant.showBoard
+        let needsYou = assistant.briefToDo.count
+        let date = AssistantModel.date(assistant.snapshot?.brief?.generatedAt) ?? .now
+        return Button {
+            assistant.showBoard = false
+            model.showingToday = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "sun.max.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                Text("Brief · \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if needsYou > 0 {
+                    Text("\(needsYou)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .frame(minWidth: 14, minHeight: 14)
+                        .background(Circle().fill(Color.orange))
+                        .help("\(needsYou) to do in today's brief")
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 5)
+                .fill(selected ? Color.purple.opacity(0.22) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 2)
+        .clickCursor()
+        .task { if assistant.snapshot == nil { await assistant.load() } }
+    }
+
     private func row(_ chat: SessionMeta, asks: Int, kids: [String]) -> some View {
-        let selected = model.selection == chat.id && !oracle.expanded
+        let selected = model.selection == chat.id && !oracle.expanded && !model.showingToday
         let running = kids.filter { model.isLive($0) }.count
         // The chat's own chain, else the chain its dispatches joined.
         let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first

@@ -12,6 +12,16 @@ import Testing
         #expect(AssistantChatView.note("draft something on slack") == nil)
     }
 
+    @Test func briefChatStartsFreshEachMorning() {
+        func m(_ id: String, _ at: String, conversation: String = "c") -> AssistantMessage {
+            AssistantMessage(id: id, conversationId: conversation, role: "user", text: id, createdAt: at)
+        }
+        let all = [m("yesterday", "2026-12-07T18:00:00Z"), m("today", "2026-12-08T09:00:00Z"),
+                   m("other", "2026-12-08T09:30:00Z", conversation: "x")]
+        let brief = AssistantModel.date("2026-12-08T08:02:00Z")
+        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: brief).map(\.id) == ["today"])
+    }
+
     @Test func chatRepliesSplitIntoProseAndCodeBlocks() {
         let blocks = AssistantChatView.blocks("Run this:\n```sh\npnpm check\n```\nThen push.\n```\nunclosed")
         #expect(blocks.map(\.code) == [false, true, false, true])

@@ -314,6 +314,42 @@ import JuancodeCore
             try AssistantCallImport.openEvidence(url, bookmark: bookmark)
         } catch { self.error = error.localizedDescription }
     }
+    /// The Today overlay shows the board (true) or the Brief chat (false); ⌘↩ flips it.
+    var showBoard = true
+    /// The Brief chat's to-do: today's ranked items not already with an agent.
+    var briefToDo: [AssistantItem] {
+        orderedItems.filter { !["accepted", "dispatched", "failed"].contains($0.state) }
+    }
+    /// The soonest due item still ahead, for "next: …" and "Prep me for …".
+    var nextDue: (item: AssistantItem, at: Date)? {
+        briefToDo.compactMap { item in Self.date(item.dueAt).map { (item, $0) } }
+            .filter { $0.1 > .now }.min { $0.1 < $1.1 }
+    }
+    /// The Brief starts fresh each morning: only this conversation's messages since the brief landed.
+    var briefMessages: [AssistantMessage] {
+        guard let snapshot else { return [] }
+        return Self.briefMessages(snapshot.messages, conversationId: snapshot.conversationId,
+                                  since: Self.date(snapshot.brief?.generatedAt))
+    }
+    static func briefMessages(_ messages: [AssistantMessage], conversationId: String, since: Date?,
+                              now: Date = .now) -> [AssistantMessage] {
+        // No brief yet: today only.
+        let start = since ?? Calendar.current.startOfDay(for: now)
+        return messages.filter { m in
+            m.conversationId == conversationId && (date(m.createdAt).map { $0 >= start } ?? false)
+        }
+    }
+    func snoozeAll(for interval: TimeInterval = 3600) async {
+        let until = FixtureAssistantClient.instant(Date().addingTimeInterval(interval))
+        for item in briefToDo where item.state != "snoozed" {
+            await itemAction(item, .snooze(itemId: item.id, until: until), state: "snoozed")
+        }
+    }
+    /// A chip: sends its words as if typed, keeping whatever is in the composer.
+    func say(_ text: String) async {
+        guard let id = snapshot?.conversationId else { return }
+        await perform(.message(conversationId: id, text: text))
+    }
     var activeItems: [AssistantItem] {
         snapshot?.items.filter { !["dismissed", "completed"].contains($0.state) } ?? []
     }
