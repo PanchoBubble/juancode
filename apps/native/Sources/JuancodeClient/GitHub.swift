@@ -237,6 +237,16 @@ public struct GitHubReads: Sendable {
 
     private struct BranchPrBody: Decodable { let pr: PullRequest? }
 
+    /// Head branches of the repo's recently merged PRs, or nil when gh could not
+    /// answer (so the caller does not read "nothing merged" into a failure).
+    public func mergedBranches(cwd: String) async -> [String]? {
+        let body: MergedBranchesBody? = await get("/api/prs/merged-branches", [("cwd", cwd)])
+        guard let body, body.available else { return nil }
+        return body.branches
+    }
+
+    private struct MergedBranchesBody: Decodable { let available: Bool; let branches: [String] }
+
     /// A checkout's repo identity (`owner/name`), or nil when it has no GitHub remote.
     public func repoNwo(cwd: String) async -> String? {
         let body: RepoBody? = await get("/api/repo", [("cwd", cwd)])

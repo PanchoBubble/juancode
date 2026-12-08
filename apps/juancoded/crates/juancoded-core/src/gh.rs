@@ -630,6 +630,37 @@ pub async fn pr_for_branch(cwd: &str, branch: &str) -> Option<PullRequest> {
     prs.into_iter().next()
 }
 
+/// Head branches of the repo's most recently merged PRs, or `None` when `gh` could not
+/// answer. The sidebar folds a dead session whose branch is in here as "done"
+/// (juancode-i2hv.5): one call per project rather than one per session.
+pub async fn merged_branches(cwd: &str) -> Option<Vec<String>> {
+    let raw = capture(
+        cwd,
+        &[
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--limit",
+            "200",
+            "--json",
+            "headRefName",
+        ],
+    )
+    .await?;
+    parse_merged_branches(&raw)
+}
+
+fn parse_merged_branches(raw: &str) -> Option<Vec<String>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        head_ref_name: String,
+    }
+    let rows: Vec<Row> = serde_json::from_str(raw).ok()?;
+    Some(rows.into_iter().map(|r| r.head_ref_name).collect())
+}
+
 /// PRs matching a repo-scoped GitHub search — the backfill behind the PR popover.
 ///
 /// [`open_prs`] is a page of the newest open PRs, so an older PR of the viewer's (or
@@ -2668,6 +2699,19 @@ mod tests {
         temp_env("JUANCODE_GH_BIN", "/usr/bin/false");
         assert!(pr_activity("/tmp", 1).await.is_none());
         assert!(repo_nwo("/tmp").await.is_none());
+        // "Could not ask" stays distinct from "nothing merged" (juancode-i2hv.5).
+        assert!(merged_branches("/tmp").await.is_none());
+    }
+
+    #[test]
+    fn merged_branches_reads_head_refs() {
+        let raw = r#"[{"headRefName":"feat/a"},{"headRefName":"fix/b"}]"#;
+        assert_eq!(
+            parse_merged_branches(raw),
+            Some(vec!["feat/a".to_string(), "fix/b".to_string()])
+        );
+        assert_eq!(parse_merged_branches("[]"), Some(vec![]));
+        assert_eq!(parse_merged_branches("not json"), None);
     }
 
     /// The one variable this module reads, pointed at a binary that always fails.

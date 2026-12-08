@@ -541,6 +541,10 @@ final class AppModel {
     /// Branches asked about before their folder's PR list had loaded, re-decided
     /// once it does (the list itself answers most of them).
     private var branchPrPending: [String: Set<String>] = [:]
+    /// Per repo root, the head branches of its recently merged PRs and when they
+    /// were fetched: what makes a dead session "done" in the sidebar (juancode-i2hv.5).
+    private var mergedBranchesByRoot: [String: (branches: Set<String>, at: Date)] = [:]
+    @ObservationIgnored private var mergedBranchesLoading: Set<String> = []
 
     private var activityCancels: [String: () -> Void] = [:]
     private var metaCancels: [String: () -> Void] = [:]
@@ -3115,6 +3119,30 @@ final class AppModel {
     }
 
     private func branchPrKey(cwd: String, branch: String) -> String { "\(cwd)\n\(branch)" }
+
+    /// Whether this session's branch has a merged PR. Off the main checkout's default
+    /// branch only: a session that ran on `main` never "merged" anything.
+    func prMerged(forSession meta: SessionMeta) -> Bool {
+        guard let git = folderGitState(meta.cwd), let branch = git.branch,
+              branch != git.defaultBranch,
+              let merged = mergedBranchesByRoot[repoRoot(forSession: meta)] else { return false }
+        return merged.branches.contains(branch)
+    }
+
+    /// Fetch what `prMerged` reads for one project: its merged branches (one gh call,
+    /// trusted for the PR TTL) and the branch of each of `sessions` not yet known.
+    func loadMergedContext(root: String, sessions: [SessionMeta]) {
+        for meta in sessions where folderGitState(meta.cwd) == nil { loadFolderGitState(meta.cwd) }
+        let fresh = mergedBranchesByRoot[root].map { Date().timeIntervalSince($0.at) < Self.branchPrTTL } ?? false
+        guard !fresh, !mergedBranchesLoading.contains(root), let reads = core.github else { return }
+        mergedBranchesLoading.insert(root)
+        Task {
+            if let found = await reads.mergedBranches(cwd: root) {
+                mergedBranchesByRoot[root] = (Set(found), Date())
+            }
+            mergedBranchesLoading.remove(root)
+        }
+    }
 
     /// Load the git state + PR list a session header needs to decide whether its
     /// branch has an open PR. Coalesced downstream; safe to call on every appear.

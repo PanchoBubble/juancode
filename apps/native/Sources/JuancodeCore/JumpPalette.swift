@@ -139,14 +139,6 @@ public func dedupedSessionIds<T>(_ metas: [T], id: (T) -> String) -> [T] {
     return metas.filter { seen.insert(id($0)).inserted }
 }
 
-/// Whether a folded folder keeps showing the row at `index` instead of hiding it
-/// behind "Load more". Live sessions always remain visible.
-public func foldedPreviewKeeps(
-    index: Int, limit: Int, live: Bool
-) -> Bool {
-    index < limit || live
-}
-
 /// One session's inputs for the sidebar's "manual order + attention bubbling"
 /// sort: its smart-sort key, its slot in the user's persisted drag order
 /// (`nil` when the user hasn't placed it yet), and its id as the stable

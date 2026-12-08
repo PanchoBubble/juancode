@@ -78,6 +78,38 @@ public enum DispatchTree {
         }
         return (rows, folds)
     }
+
+    /// Where a project's sessions sit in the sidebar (juancode-i2hv.5, design A/D):
+    /// `shown` stays in the list, `idle` and `done` fold behind "N more · idle and done".
+    public struct Buckets<T> {
+        public var shown: [(item: T, depth: Int)] = []
+        public var idle: [(item: T, depth: Int)] = []
+        public var done: [(item: T, depth: Int)] = []
+    }
+
+    /// Splits `nested` (`nest`'s output) by whole top-level subtree, so a dispatched
+    /// row never lands apart from its dispatcher: a subtree stays `shown` if any of its
+    /// rows `keep`s (live, waiting, pinned, selected), folds as `done` when every row is
+    /// `done` (not live and its PR merged), and as `idle` otherwise.
+    public static func buckets<T>(_ nested: [(item: T, depth: Int)], keep: (T) -> Bool,
+                                  done: (T) -> Bool) -> Buckets<T> {
+        var out = Buckets<T>()
+        var i = 0
+        while i < nested.count {
+            var end = i + 1
+            while end < nested.count, nested[end].depth > 0 { end += 1 }
+            let subtree = nested[i..<end]
+            if subtree.contains(where: { keep($0.item) }) {
+                out.shown += subtree
+            } else if subtree.allSatisfy({ done($0.item) }) {
+                out.done += subtree
+            } else {
+                out.idle += subtree
+            }
+            i = end
+        }
+        return out
+    }
 }
 
 /// Radial placement for the chain web: roots around the centre, each node's

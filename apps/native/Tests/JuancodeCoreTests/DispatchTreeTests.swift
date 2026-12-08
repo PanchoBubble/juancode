@@ -22,6 +22,26 @@ import Testing
                            S(id: "d", parent: "c"), S(id: "e", parent: "a")], id: \.id, parent: \.parent)
     }
 
+    /// juancode-i2hv.5: live/pinned subtrees stay, all-merged ones are done, the rest
+    /// idle, and a dispatched row never splits from its dispatcher.
+    @Test func bucketsSplitByWholeSubtree() {
+        let items = DispatchTree.nest([
+            S(id: "a", parent: nil), S(id: "a1", parent: "a"),   // a1 live: keeps a
+            S(id: "m", parent: nil), S(id: "m1", parent: "m"),   // both merged: done
+            S(id: "p", parent: nil), S(id: "p1", parent: "p"),   // p merged, p1 not: idle
+            S(id: "q", parent: nil),                             // nothing: idle
+            S(id: "pin", parent: nil),                           // pinned, merged: shown
+        ], id: \.id, parent: \.parent)
+        let keep: Set = ["a1", "pin"]
+        let merged: Set = ["m", "m1", "p", "pin"]
+        let out = DispatchTree.buckets(items, keep: { keep.contains($0.id) },
+                                       done: { merged.contains($0.id) })
+        #expect(out.shown.map(\.item.id) == ["a", "a1", "pin"])
+        #expect(out.shown.map(\.depth) == [0, 1, 0])
+        #expect(out.done.map(\.item.id) == ["m", "m1"])
+        #expect(out.idle.map(\.item.id) == ["p", "p1", "q"])
+    }
+
     @Test func foldsBelowTheSecondLevelIntoACount() {
         let out = DispatchTree.fold(deepChain, id: \.id, expanded: [], forced: { _ in false })
         #expect(out.rows.map(\.item.id) == ["a", "b", "e"])

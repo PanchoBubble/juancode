@@ -42,6 +42,7 @@ pub fn routes() -> Router<CoreHandles> {
         .route("/api/prs/search", get(search_prs))
         .route("/api/prs/viewer", get(viewer_prs))
         .route("/api/pr/for-branch", get(pr_for_branch))
+        .route("/api/prs/merged-branches", get(merged_branches))
         .route("/api/pr", get(pr_by_url))
         .route("/api/pr/diff", get(pr_diff))
         .route("/api/pr/commits", get(pr_commits))
@@ -386,6 +387,30 @@ async fn pr_for_branch(
     };
     Json(BranchPrBody {
         pr: gh::pr_for_branch(&cwd, &branch).await,
+    })
+    .into_response()
+}
+
+/// The head branches of a repo's recently merged PRs; `available: false` when `gh`
+/// could not answer, so the sidebar does not read "nothing merged" into a failure.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedBranchesBody {
+    pub available: bool,
+    pub branches: Vec<String>,
+}
+
+async fn merged_branches(
+    Query(params): Query<CwdParams>,
+    State(_): State<CoreHandles>,
+) -> Response {
+    let Some(cwd) = non_empty(params.cwd) else {
+        return bad_request("cwd (absolute project path) required");
+    };
+    let found = gh::merged_branches(&cwd).await;
+    Json(MergedBranchesBody {
+        available: found.is_some(),
+        branches: found.unwrap_or_default(),
     })
     .into_response()
 }

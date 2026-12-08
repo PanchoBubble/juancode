@@ -379,8 +379,16 @@ private struct FolderGroup: Identifiable {
     let cwd: String
     /// Last path segment of the cwd, shown as the header label.
     let name: String
+    /// The rows that stay in the list: live, waiting, pinned or selected (with their
+    /// chain), after the chain fold.
     let sessions: [SessionMeta]
-    let running: Int
+    /// Sessions folded behind "N more · idle and done" (juancode-i2hv.5).
+    var idle: [SessionMeta] = []
+    /// Folded and done: not live and its PR merged.
+    var done: [SessionMeta] = []
+    /// Every session here before any fold: what the header's counts and bulk actions
+    /// read, so a folded row still counts (juancode-i2hv.13).
+    var allSessions: [SessionMeta] = []
     /// How deep each dispatched session nests under its dispatcher in this folder.
     var depth: [String: Int] = [:]
     /// Level-2 rows whose deeper subtree folds (juancode-i2hv.4).
@@ -819,26 +827,20 @@ struct SidebarView: View {
     /// collapsed the first time it appears; afterwards the user's manual expand/collapse
     /// is left untouched even as the group list reshuffles.
     @State private var seenFolders: Set<String> = []
-    /// Folders expanded past the preview cap into a fixed-height, internally
-    /// scrollable box (by cwd). Otherwise only the first `folderPreviewCount` show.
+    /// Folders whose idle and done sessions the user opened with "Show" (by cwd).
     @State private var expandedFolders: Set<String> = []
+    /// Per folder, the "Filter N more…" text over its opened idle and done rows.
+    @State private var foldQuery: [String: String] = [:]
+    /// The done sessions "Close N done" is asking to delete.
+    @State private var confirmingDoneClose: [SessionMeta] = []
     /// Level-2 chain rows the user opened past the two-level fold (juancode-i2hv.4).
     @State private var openFolds: Set<String> = []
     /// The folder header currently under a drag (by cwd), for the drop highlight.
     @State private var dropTarget: String?
 
-    /// How many session rows a folder shows before offering "Load more".
-    private let folderPreviewCount = 5
-    /// Height the user dragged an expanded folder's session box to; nil until they do.
-    @AppStorage("session.folderScroll.userHeight") private var folderScrollUserHeight: Double?
-    /// The sidebar's measured height, for the box's window-relative cap.
-    @State private var sidebarHeight: Double = 0
-    /// Tallest an expanded folder's session box may get: 80% of the sidebar, never
-    /// below 500. The box shrinks to fit fewer rows.
-    private var folderScrollCap: Double { Swift.max(500, sidebarHeight * 0.8) }
-    private var folderScrollMaxHeight: Double {
-        Swift.min(folderScrollUserHeight ?? folderScrollCap, folderScrollCap)
-    }
+    /// Opened idle and done rows past this many scroll inside a capped box and get a
+    /// filter field (design F).
+    private let foldCap = 8
     @State private var managingSessionAlerts: SessionMeta?
     /// The session currently being renamed (drives the rename alert).
     @State private var renaming: SessionMeta?
@@ -872,7 +874,7 @@ struct SidebarView: View {
 
     /// Sessions currently shown after the filter is applied.
     private func filteredVisibleCount(_ groups: [FolderGroup]) -> Int {
-        groups.reduce(0) { $0 + $1.sessions.count }
+        groups.reduce(0) { $0 + $1.allSessions.count }
     }
 
     /// The funnel next to the filter field: click for the facet list, with a live
@@ -1080,8 +1082,15 @@ struct SidebarView: View {
             // Nested dispatches sit right under their dispatcher (juancode-cmew).
             let all = DispatchTree.nest(sorted, id: \.id,
                                         parent: { $0.kind == .agent ? $0.parentSessionId : nil })
+            // Idle and done fold away (juancode-i2hv.5); a filter hit never does.
+            let buckets = DispatchTree.buckets(all, keep: { filterActive || keepsRow($0) },
+                                               done: { !model.isLive($0.id) && model.prMerged(forSession: $0) })
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
-            let (nested, folds) = foldChains(all)
+            let (shownRows, shownFolds) = foldChains(buckets.shown)
+            let (idleRows, idleFolds) = foldChains(buckets.idle)
+            let (doneRows, doneFolds) = foldChains(buckets.done)
+            let nested = shownRows + idleRows + doneRows
+            let folds = shownFolds.merging(idleFolds) { a, _ in a }.merging(doneFolds) { a, _ in a }
             let ordered = nested.map(\.item)
             var seenChains = Set<String>()
             let chainTagged = Set(ordered.filter {
@@ -1091,8 +1100,10 @@ struct SidebarView: View {
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
-                sessions: ordered,
-                running: ordered.filter { model.isLive($0.id) }.count,
+                sessions: shownRows.map(\.item),
+                idle: idleRows.map(\.item),
+                done: doneRows.map(\.item),
+                allSessions: sessions,
                 depth: Dictionary(nested.filter { $0.depth > 0 }.map { ($0.item.id, $0.depth) },
                                   uniquingKeysWith: { a, _ in a }),
                 folds: folds,
@@ -1111,6 +1122,13 @@ struct SidebarView: View {
             }
         }
         return SidebarContent(groups: groups, facetCounts: counts)
+    }
+
+    /// A row that never folds away as idle or done: live (so working or waiting),
+    /// pinned, selected, or half of a split.
+    private func keepsRow(_ meta: SessionMeta) -> Bool {
+        model.isLive(meta.id) || model.isPinned(meta.id) || meta.id == model.selection
+            || model.sessionPair(for: meta.id) != nil
     }
 
     /// Two chain levels show and deeper ones fold (juancode-i2hv.4); a waiting or
@@ -1185,13 +1203,13 @@ struct SidebarView: View {
         // Session ids are unique, so nothing cancels itself out.
         var acc = 0
         for g in groups {
-            if g.sessions.isEmpty {
+            if g.allSessions.isEmpty {
                 var h = Hasher()
                 h.combine(g.cwd)
                 acc ^= h.finalize()
                 continue
             }
-            for s in g.sessions {
+            for s in g.allSessions {
                 var h = Hasher()
                 h.combine(g.cwd) // so moving a session between folders still animates
                 h.combine(s.id)
@@ -1221,19 +1239,16 @@ struct SidebarView: View {
         }
     }
 
-    /// Expand the project holding the selected session (and open its clipped preview
-    /// if the row is past the cap), so the session you are in is always on screen —
+    /// Expand the project holding the selected session (the selection never folds as
+    /// idle or done), so the session you are in is always on screen —
     /// at launch, and when the selection jumps from the palette or a notification.
     /// Deferred by the callers for the same NSTableView reentrancy reason as above.
     private func revealSelection() {
         guard let sel = model.selection else { return }
         let groups = makeGroups(tallyFacets: false).groups
-        guard let group = groups.first(where: { $0.sessions.contains { $0.id == sel } })
+        guard let group = groups.first(where: { $0.allSessions.contains { $0.id == sel } })
         else { return }
         collapsedFolders.remove(group.cwd)
-        if !previewSessions(group).contains(where: { $0.id == sel }) {
-            expandedFolders.insert(group.cwd)
-        }
     }
 
     /// Reorder projects by drag-and-drop: drop `dragged`'s header onto `target`'s to
@@ -1254,17 +1269,20 @@ struct SidebarView: View {
         }
     }
 
-    /// Fold closed sessions beyond the preview; always keep live sessions visible.
-    private func previewSessions(_ group: FolderGroup) -> [SessionMeta] {
-        let s = group.sessions
-        guard !filterActive, s.count > folderPreviewCount else { return s }
-        return s.enumerated()
-            .filter {
-                foldedPreviewKeeps(index: $0.offset, limit: folderPreviewCount,
-                                   live: model.isLive($0.element.id) || model.isPinned($0.element.id)
-                                       || model.sessionPair(for: $0.element.id) != nil)
-            }
-            .map(\.element)
+    /// The opened idle and done rows that pass the folder's "Filter N more…" text.
+    private func openedFolded(_ group: FolderGroup) -> (idle: [SessionMeta], done: [SessionMeta]) {
+        let q = (foldQuery[group.cwd] ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return (group.idle, group.done) }
+        let hit = { (m: SessionMeta) in m.title.lowercased().contains(q) || m.cwd.lowercased().contains(q) }
+        return (group.idle.filter(hit), group.done.filter(hit))
+    }
+
+    /// A folder's session rows as they sit on screen: the kept rows, then the idle and
+    /// done ones once "Show" opened them.
+    private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
+        guard expandedFolders.contains(group.cwd) else { return group.sessions }
+        let opened = openedFolded(group)
+        return group.sessions + opened.idle + opened.done
     }
 
     /// Selectable session IDs in on-screen order (folders flattened, collapsed folders
@@ -1273,9 +1291,7 @@ struct SidebarView: View {
     private func visibleOrderedIDs(from groups: [FolderGroup]) -> [String] {
         var ids: [String] = []
         for group in groups where !isCollapsed(group.cwd) {
-            let shown = expandedFolders.contains(group.cwd)
-                ? group.sessions : previewSessions(group)
-            for meta in shown where !model.isExternal(meta.id) { ids.append(meta.id) }
+            for meta in listedSessions(group) where !model.isExternal(meta.id) { ids.append(meta.id) }
         }
         return ids
     }
@@ -1286,19 +1302,18 @@ struct SidebarView: View {
             let folderID = "folder:" + group.cwd
             rows.append(PanelNavigationRow(id: folderID, actions: [
                 PanelRowAction(id: "new", label: "New Session (n)", perform: {
-                    model.createInFolder(provider: group.sessions.first?.provider ?? .codex, cwd: group.cwd)
+                    model.createInFolder(provider: group.allSessions.first?.provider ?? .codex, cwd: group.cwd)
                 }),
                 PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)", perform: {
-                    if let meta = group.sessions.first(where: { !model.isExternal($0.id) }) {
+                    if let meta = group.allSessions.first(where: { !model.isExternal($0.id) }) {
                         model.openEditorSession(meta.id, file: ".", root: group.cwd)
                     }
                 })
             ],
-                isInitial: isCollapsed(group.cwd) && group.sessions.contains { $0.id == model.selection },
+                isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
                 open: { toggleFolder(group.cwd) }))
             guard !isCollapsed(group.cwd) else { continue }
-            let shown = expandedFolders.contains(group.cwd) ? group.sessions : previewSessions(group)
-            for meta in shown where !model.isExternal(meta.id) {
+            for meta in listedSessions(group) where !model.isExternal(meta.id) {
                 var actions = [
                     PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)",
                                    perform: { model.openEditorSession(meta.id) }),
@@ -1313,7 +1328,7 @@ struct SidebarView: View {
                 rows.append(PanelNavigationRow(id: meta.id, actions: actions, isInitial: model.selection == meta.id,
                                                open: { model.selectSidebarSession(meta.id); model.focusTerminal() }))
             }
-            if previewSessions(group).count < group.sessions.count {
+            if !group.idle.isEmpty || !group.done.isEmpty {
                 rows.append(PanelNavigationRow(id: "fold:" + group.cwd, open: {
                     if expandedFolders.contains(group.cwd) { expandedFolders.remove(group.cwd) }
                     else { expandedFolders.insert(group.cwd) }
@@ -1660,7 +1675,21 @@ struct SidebarView: View {
         } message: {
             Text(bulkCloseWarning)
         }
-        .onGeometryChange(for: Double.self) { $0.size.height.rounded() } action: { sidebarHeight = $0 }
+        .alert("Delete \(confirmingDoneClose.count) done sessions?", isPresented: Binding(
+            get: { !confirmingDoneClose.isEmpty },
+            set: { if !$0 { confirmingDoneClose = [] } }
+        )) {
+            Button("Cancel", role: .cancel) { confirmingDoneClose = [] }
+            Button("Delete \(confirmingDoneClose.count) Sessions", role: .destructive) {
+                let ids = confirmingDoneClose.map(\.id)
+                confirmingDoneClose = []
+                model.closeSessions(ids)
+            }
+        } message: {
+            let worktrees = confirmingDoneClose.filter { $0.worktreePath != nil }.count
+            Text("Their PRs are merged. This will delete the sessions and their scrollback"
+                 + (worktrees > 0 ? " and remove \(worktrees) worktree\(worktrees == 1 ? "" : "s")." : "."))
+        }
         .perfTrackBody()
     }
 
@@ -1670,42 +1699,44 @@ struct SidebarView: View {
         }
     }
 
-    /// A folder's session rows: all of them if ≤ the preview cap; otherwise a preview
-    /// with a "Load more" affordance, and once expanded a fixed-height box that scrolls
-    /// internally so the sidebar doesn't grow. The preview always carries every active
-    /// (live) session, wherever it sorts — see `previewSessions`.
+    /// A folder's session rows (juancode-i2hv.5, design A/D/F): live, waiting, pinned
+    /// and selected rows stay; idle and done fold into one "N more" line. "Show" opens
+    /// them under IDLE and DONE headers, in a box that caps at `foldCap` rows, scrolls,
+    /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
     private func sessionList(_ group: FolderGroup, dividerFirst: Bool) -> some View {
-        let sessions = group.sessions
-        let shown = previewSessions(group)
-        if shown.count == sessions.count {
-            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, meta in
-                nativeRow(meta, in: group, divider: dividerFirst || index > 0)
-            }
-        } else if expandedFolders.contains(group.cwd) {
-            scrollBox(group, dividerFirst: dividerFirst)
-        } else {
-            ForEach(Array(shown.enumerated()), id: \.element.id) { index, meta in
-                nativeRow(meta, in: group, divider: dividerFirst || index > 0)
-            }
-            foldButton("Load more (\(sessions.count - shown.count))", systemImage: "chevron.down.circle") {
-                _ = expandedFolders.insert(group.cwd)
+        ForEach(Array(group.sessions.enumerated()), id: \.element.id) { index, meta in
+            nativeRow(meta, in: group, divider: dividerFirst || index > 0)
+        }
+        let folded = group.idle.count + group.done.count
+        if folded > 0 {
+            Group {
+                if expandedFolders.contains(group.cwd) {
+                    foldedBox(group, dividerFirst: dividerFirst || !group.sessions.isEmpty)
+                } else {
+                    foldButton("\(folded) more · idle and done · Show") {
+                        _ = expandedFolders.insert(group.cwd)
+                    }
+                }
             }
             .id("fold:" + group.cwd).panelRowFocus(.sessions, id: "fold:" + group.cwd)
             .modifier(SidebarListRow())
             .selectionDisabled()
+            // What splits the fold into IDLE and DONE: the project's merged branches
+            // and each folded session's branch.
+            .onAppear { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
         }
     }
 
-    /// "Load more" / "Show less": centered, and the same height in both places so
-    /// swapping one for the other doesn't move what's around it.
-    private func foldButton(_ title: String, systemImage: String,
-                            action: @escaping () -> Void) -> some View {
+    /// "N more · Show" / "Show less": the same height in both places so swapping one
+    /// for the other doesn't move what's around it.
+    private func foldButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button { withAnimation(.easeOut(duration: 0.18)) { action() } } label: {
-            Label(title, systemImage: systemImage)
+            Text(title)
                 .font(.system(size: 12))
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, SidebarRowChrome.vertical)
+                .padding(.leading, SidebarRowChrome.leading + 6)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1713,33 +1744,83 @@ struct SidebarView: View {
         .pointerCursor()
     }
 
-    /// All of a folder's sessions inside a height-capped, internally scrolling box.
-    /// Taps set selection by hand; the shared drag modifier handles splits and
-    /// session drops for splitting, just like ordinary rows.
+    /// The opened idle and done rows. Taps set selection by hand (List selection does
+    /// not reach a nested ScrollView); the shared drag modifier still applies.
     @ViewBuilder
-    private func scrollBox(_ group: FolderGroup, dividerFirst: Bool) -> some View {
-        let sessions = group.sessions
+    private func foldedBox(_ group: FolderGroup, dividerFirst: Bool) -> some View {
         let cwd = group.cwd
+        let total = group.idle.count + group.done.count
+        let capped = total > foldCap
+        let opened = openedFolded(group)
+        // Only what a delete cannot lose: a merged session with nothing uncommitted or unpushed.
+        let closable = group.done.filter { !model.isExternal($0.id) && model.workAtRisk(forSession: $0) == nil }
         VStack(spacing: 0) {
-            ContainedScroll(maxHeight: CGFloat(folderScrollMaxHeight)) {
+            if capped {
+                TextField("Filter \(total) more…", text: Binding(
+                    get: { foldQuery[cwd] ?? "" }, set: { foldQuery[cwd] = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                    .padding(.horizontal, SidebarRowChrome.leading)
+                    .padding(.vertical, 4)
+            }
+            ContainedScroll(maxHeight: capped ? CGFloat(foldCap) * 26 + 44 : .greatestFiniteMagnitude) {
                 VStack(spacing: 0) {
-                    ForEach(Array(sessions.enumerated()), id: \.element.id) { index, meta in
-                        scrollRow(meta, in: group, divider: dividerFirst || index > 0)
+                    if !opened.idle.isEmpty {
+                        foldHeader("IDLE · \(group.idle.count)")
+                        ForEach(Array(opened.idle.enumerated()), id: \.element.id) { index, meta in
+                            scrollRow(meta, in: group, divider: dividerFirst || index > 0)
+                        }
+                    }
+                    if !opened.done.isEmpty {
+                        foldHeader("DONE · \(group.done.count)") {
+                            Button("Archive all") {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    for meta in group.done { model.setArchived(meta.id, true) }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                            .pointerCursor()
+                            .help("Archive the \(group.done.count) sessions whose PR merged")
+                        }
+                        ForEach(Array(opened.done.enumerated()), id: \.element.id) { index, meta in
+                            scrollRow(meta, in: group, divider: index > 0)
+                        }
                     }
                 }
             }
-            // Drag the divider down to grow the box / up to shrink it (persisted).
-            DragResizeHandle(axis: .horizontal,
-                             value: Binding(get: { folderScrollMaxHeight },
-                                            set: { folderScrollUserHeight = $0 }),
-                             min: 120, max: folderScrollCap, invert: false)
-            foldButton("Show less", systemImage: "chevron.up.circle") {
-                _ = expandedFolders.remove(cwd)
+            HStack {
+                foldButton("Show less") {
+                    expandedFolders.remove(cwd)
+                    foldQuery[cwd] = nil
+                }
+                if capped, !closable.isEmpty {
+                    Button("Close \(closable.count) done") { confirmingDoneClose = closable }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .pointerCursor()
+                        .padding(.trailing, SidebarRowChrome.trailing)
+                        .help("Delete the done sessions with nothing uncommitted or unpushed")
+                }
             }
-            .id("fold:" + cwd).panelRowFocus(.sessions, id: "fold:" + cwd)
         }
-        .modifier(SidebarListRow())
-        .selectionDisabled()
+    }
+
+    /// "IDLE · N" / "DONE · N": a small caps group label, with an optional action.
+    private func foldHeader(_ title: String,
+                            @ViewBuilder action: () -> some View = { EmptyView() }) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Spacer()
+            action().font(.system(size: 11))
+        }
+        .padding(.leading, SidebarRowChrome.leading + 6)
+        .padding(.trailing, SidebarRowChrome.trailing)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 
     /// A row rendered as a native List cell (selection + keyboard nav via `.tag`).
@@ -2274,7 +2355,7 @@ private struct FolderHeader: View {
     /// Live sessions here that are waiting on you or working: the one number the
     /// header shows (0 shows nothing).
     private var activeCount: Int {
-        group.sessions.filter {
+        group.allSessions.filter {
             model.isLive($0.id) && [.busy, .waitingInput].contains(model.activity($0.id))
         }.count
     }
@@ -2288,13 +2369,13 @@ private struct FolderHeader: View {
     /// Sessions here carrying a colour the "Mark Read" item would clear: an unread
     /// dot, an unseen done check, or a work-at-risk notice.
     private var clearableCount: Int {
-        model.unreadOrNoticed(sessionIds: group.sessions.map(\.id))
+        model.unreadOrNoticed(sessionIds: group.allSessions.map(\.id))
     }
 
     /// Own sessions we can close in bulk. Discovered/external sessions aren't ours
     /// to delete (their row only offers "Resume"), so they're excluded.
     private var closableSessions: [SessionMeta] {
-        group.sessions.filter { !model.isExternal($0.id) }
+        group.allSessions.filter { !model.isExternal($0.id) }
     }
 
     private var closeAllLabel: String {
@@ -2304,7 +2385,7 @@ private struct FolderHeader: View {
     /// Per-project spend rollup (juancode-qoc): summed estimated cost across this
     /// folder's sessions, as a short "$0.42" — nil when no session reports a cost.
     private var folderCost: String? {
-        SessionUsageFormat.cost(group.sessions.aggregateUsage()?.costUsd)
+        SessionUsageFormat.cost(group.allSessions.aggregateUsage()?.costUsd)
     }
 
     /// Whether this folder has a bd tracker, so the header offers its board.
@@ -2578,7 +2659,7 @@ private struct FolderHeader: View {
             // neutral so the next colour means something (juancode).
             if clearableCount > 0 {
                 Button("Mark Read (\(clearableCount))") {
-                    model.markRead(sessionIds: group.sessions.map(\.id))
+                    model.markRead(sessionIds: group.allSessions.map(\.id))
                 }
             }
             if !closableSessions.isEmpty {
