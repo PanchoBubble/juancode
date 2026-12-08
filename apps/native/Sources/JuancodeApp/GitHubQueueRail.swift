@@ -54,6 +54,11 @@ struct RightRailPanels: View {
     @AppStorage(RightRailPrefs.visibleKey) private var visibleRaw: String?
     @AppStorage(RightRailPrefs.stackOrderKey) private var stackOrderRaw: String?
     @AppStorage(RightRailPrefs.stackSizesKey) private var sizesRaw = "{}"
+    @AppStorage(RightRailPrefs.followKey) private var follow = false
+    @AppStorage(RightRailPrefs.panelCollapsedKey) private var panelCollapsed = false
+    @AppStorage(RightRailPrefs.scopeKey("chains")) private var chainsScopeRaw: String?
+    @AppStorage(RightRailPrefs.scopeKey("prs")) private var prsScopeRaw: String?
+    @AppStorage(RightRailPrefs.scopeKey("tickets")) private var ticketsScopeRaw: String?
     /// Commit / Push / Create PR on the selected checkout. Here so a write's note
     /// outlives a tab switch.
     @State private var gitStore = WorktreeGitStore()
@@ -110,8 +115,18 @@ struct RightRailPanels: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if stacked { Text("Panels").font(.system(size: 11, weight: .semibold)).padding(.leading, 10) }
-                else { tabBar(p) }
+                else { panelSwitch(p) }
                 Spacer(minLength: 0)
+                // Follow selection and collapse store their state here; what they do
+                // lands with juancode-gxoe.12 and juancode-gxoe.14.
+                headButton("scope", on: follow,
+                           help: follow ? "Stop following the selected session" : "Follow the selected session") {
+                    follow.toggle()
+                }
+                headButton("sidebar.right", on: panelCollapsed,
+                           help: panelCollapsed ? "Expand the panel" : "Collapse the panel") {
+                    panelCollapsed.toggle()
+                }
                 Button { stacked.toggle() } label: {
                     Image(systemName: stacked ? "rectangle.split.1x2.fill" : "rectangle.split.1x2")
                         .foregroundStyle(stacked ? Color.accentColor : Color.secondary)
@@ -125,8 +140,8 @@ struct RightRailPanels: View {
             if stacked {
                 stackSelector
                 Divider()
-            } else if p.view == .overview {
-                queueSelector(p, active: visible[0])
+            } else if visible[0].isQueue {
+                scopeLine(visible[0])
                 Divider()
             }
             panelLayout(visible)
@@ -300,43 +315,47 @@ struct RightRailPanels: View {
         .modifier(RailPanelReordering(panel: panel, order: stack.order, move: move))
     }
 
-    // MARK: Tabs
+    // MARK: Panel head
 
-    private func tabBar(_ p: RightRailPrefs.State) -> some View {
+    /// The switch's order, from the design: the three queues, then Worktree.
+    private static let switchOrder: [RightRailPanel] = [.chains, .prs, .tickets, .worktree]
+
+    private func panelSwitch(_ p: RightRailPrefs.State) -> some View {
         HStack(spacing: 2) {
-            tab(.overview, selected: p.view == .overview) {
-                overviewBadge
+            ForEach(Self.switchOrder) { panel in
+                let selected = p.destination == panel.rawValue
+                Button { show(panel) } label: {
+                    ViewThatFits(in: .horizontal) {
+                        selectorLabel(panel, selected: selected, titled: true)
+                        selectorLabel(panel, selected: selected, titled: false)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(selected ? Color.appSelection : Color.clear))
+                }
+                .buttonStyle(.plain)
+                .clickCursor()
+                .help(panel == .worktree ? worktreeHelp : panel.title)
+                .accessibilityLabel(panel.title)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }
         .padding(.horizontal, 6).padding(.vertical, 5)
-        .background(Color.appBand)
     }
 
-    private func tab<Badge: View>(_ view: RightRailPrefs.View, selected: Bool,
-                                  @ViewBuilder badge: () -> Badge) -> some View {
-        let title = view == .worktree ? "Worktree" : "Overview"
-        let icon = view == .worktree ? "folder" : "square.grid.2x2"
-        return Button {
-            show(view == .worktree ? .worktree : (RightRailPanel(rawValue: prefs.queue) ?? .prs))
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 10))
-                Text(title).font(.system(size: 11, weight: selected ? .semibold : .regular))
-                    .lineLimit(1)
-                badge()
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(selected ? Color.appSelection : Color.clear))
-            .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+    private func headButton(_ icon: String, on: Bool, help: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .foregroundStyle(on ? Color.accentColor : Color.secondary)
         }
         .buttonStyle(.plain)
-        .clickCursor()
-        .help(view == .worktree ? worktreeHelp : "The global queues: Assistant chats, PRs, Tickets and Chains")
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .padding(.horizontal, 5).padding(.vertical, 8)
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
     /// The checkout Worktree shows, named in the tab's tooltip so the scope is never
@@ -348,51 +367,81 @@ struct RightRailPanels: View {
         return "Worktree: \(ctx.checkout)" + (branch.map { " on \($0)" } ?? "")
     }
 
-    /// What across the queues needs you, so Overview says so from the Worktree tab.
-    @ViewBuilder private var overviewBadge: some View {
-        let n = model.viewerPrQueueTally.actionable + chainsNeedingYou
-        if n > 0 {
-            Text("\(n)")
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(Capsule().fill(Color.orange.opacity(0.22)))
-                .foregroundStyle(.orange)
-                .help("\(n) waiting on you across PRs and Chains")
+    /// The orange counts, from the right panel's attention model (juancode-gxoe.4).
+    private var counts: RightPanelCounts {
+        let live = RightPanelLive(
+            handoffs: model.chainHandoffs.handoffs,
+            sessions: Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+            activity: model.activities,
+            prChecks: model.tracked.mapValues(\.snapshot.checks))
+        return rightPanelCounts(model.chains, live: live, prs: model.viewerPrs,
+                                decisions: model.viewerPrDecisionIDs)
+    }
+
+    // MARK: Scope line
+
+    private func scope(_ panel: RightRailPanel) -> RightRailPrefs.Scope {
+        switch panel {
+        case .chains: RightRailPrefs.Scope(raw: chainsScopeRaw)
+        case .prs: RightRailPrefs.Scope(raw: prsScopeRaw)
+        case .tickets: RightRailPrefs.Scope(raw: ticketsScopeRaw)
+        case .worktree: .all
         }
     }
 
-    private var chainsNeedingYou: Int {
-        // A chain's attention already counts the chains nested under it.
-        model.chains.activeRoots
-            .reduce(0) { $0 + model.chainAttention($1).total }
+    /// Repo roots of the agent sessions in the sidebar.
+    private var scopeProjects: [String] {
+        Array(Set(model.sessions.filter { $0.kind == .agent && !$0.archived }
+            .map { model.repoRoot(forSession: $0) })).sorted()
     }
 
-    // MARK: Overview selector
+    /// Epics that live chains drive (`Chain.epic`).
+    private var scopeEpics: [String] {
+        Array(Set(model.chains.activeRoots.compactMap(\.epic))).sorted()
+    }
 
-    private func queueSelector(_ p: RightRailPrefs.State, active: RightRailPanel) -> some View {
-        let queues = p.order.compactMap(RightRailPanel.init(rawValue:))
-        return HStack(spacing: 2) {
-            ForEach(queues) { q in
-                let selected = q == active
-                Button { show(q) } label: {
-                    ViewThatFits(in: .horizontal) {
-                        selectorLabel(q, selected: selected, titled: true)
-                        selectorLabel(q, selected: selected, titled: false)
+    private func scopeTitle(_ scope: RightRailPrefs.Scope) -> String {
+        switch scope {
+        case .all: "All projects"
+        case .project(let path): URL(fileURLWithPath: path).lastPathComponent
+        case .epic(let id): id
+        }
+    }
+
+    private func scopeLine(_ panel: RightRailPanel) -> some View {
+        let current = scope(panel)
+        let set = { (s: RightRailPrefs.Scope) in RightRailPrefs.setScope(s, for: panel.rawValue) }
+        return HStack(spacing: 0) {
+            Menu {
+                Button("All projects") { set(.all) }
+                if !scopeProjects.isEmpty {
+                    Section("Projects") {
+                        ForEach(scopeProjects, id: \.self) { path in
+                            Button(scopeTitle(.project(path))) { set(.project(path)) }.help(path)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(selected ? Color.appSelection : Color.clear))
                 }
-                .buttonStyle(.plain)
-                .clickCursor()
-                .help(q.title)
-                .accessibilityLabel(q.title)
-                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                if !scopeEpics.isEmpty {
+                    Section("Epics") {
+                        ForEach(scopeEpics, id: \.self) { id in Button(id) { set(.epic(id)) } }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(scopeTitle(current)).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Scope of \(panel.title)")
+            .accessibilityLabel("\(panel.title) scope: \(scopeTitle(current))")
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 6).padding(.vertical, 4)
+        .padding(.horizontal, 10).padding(.vertical, 5)
     }
 
     private func selectorLabel(_ q: RightRailPanel, selected: Bool, titled: Bool) -> some View {
@@ -410,21 +459,13 @@ struct RightRailPanels: View {
         .fixedSize()
     }
 
-    /// Actionable counts in orange; totals quiet.
+    /// Orange counts for what needs you; Tickets never has one, by design.
     @ViewBuilder private func count(_ q: RightRailPanel) -> some View {
+        let c = counts
         switch q {
-        case .prs:
-            let t = model.viewerPrQueueTally
-            if t.actionable > 0 { actionable(t.actionable) } else if t.total > 0 { quiet("\(t.total)") }
-        case .chains:
-            if chainsNeedingYou > 0 { actionable(chainsNeedingYou) }
-            else if !model.chains.activeRoots.isEmpty { quiet("\(model.chains.activeRoots.count)") }
-        case .tickets:
-            if !ticketsStore.tickets.isEmpty {
-                quiet("\(ticketsStore.tickets.count)\(ticketsStore.hasMore ? "+" : "")")
-            }
-        case .worktree:
-            EmptyView()
+        case .prs: if c.prs > 0 { actionable(c.prs) }
+        case .chains: if c.chains > 0 { actionable(c.chains) }
+        case .tickets, .worktree: EmptyView()
         }
     }
 
@@ -434,10 +475,6 @@ struct RightRailPanels: View {
             .padding(.horizontal, 4).padding(.vertical, 1)
             .background(Capsule().fill(Color.orange.opacity(0.22)))
             .foregroundStyle(.orange)
-    }
-
-    private func quiet(_ s: String) -> some View {
-        Text(s).font(.system(size: 9, weight: .medium).monospacedDigit()).foregroundStyle(.tertiary)
     }
 
     // MARK: Destinations

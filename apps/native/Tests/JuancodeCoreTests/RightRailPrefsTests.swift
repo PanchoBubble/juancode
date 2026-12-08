@@ -165,4 +165,21 @@ import Testing
         #expect(empty.setting("garbage", shown: true) == empty)
     }
 
+    @Test func scopeIsStoredPerTabAndDefaultsToAllProjects() throws {
+        let (d, done) = try defaults()
+        defer { done() }
+        #expect(P.scope("chains", in: d) == .all)
+        P.setScope(.epic("juancode-gxoe"), for: "tickets", in: d)
+        P.setScope(.project("/r/a:b"), for: "prs", in: d)
+        #expect(P.scope("tickets", in: d) == .epic("juancode-gxoe"))
+        #expect(P.scope("prs", in: d) == .project("/r/a:b"))
+        #expect(P.scope("chains", in: d) == .all)
+        P.setScope(.all, for: "prs", in: d)
+        #expect(d.string(forKey: P.scopeKey("prs")) == nil)
+        for garbage in ["", "epic:", "nope:x", "plain"] { #expect(P.Scope(raw: garbage) == .all) }
+    }
+
+    @Test func panelCollapseDoesNotCollideWithTheAccordionMigration() {
+        #expect(P.panelCollapsedKey != P.legacyCollapsedKey)
+    }
 }

@@ -16,6 +16,13 @@ public enum RightRailPrefs {
     public static let stackSizesKey = "rightRail.stack.sizes"
     public static let schemaKey = "rightRail.schema"
     public static let schema = 3
+    /// Follow selection (crosshair): off by default (juancode-gxoe.5).
+    public static let followKey = "rightRail.follow"
+    /// The panel collapsed to its strip. Not `rightRail.collapsed`: that key is the
+    /// accordion's, which the migration still reads and removes.
+    public static let panelCollapsedKey = "rightRail.panelCollapsed"
+    /// Prefix of each tab's scope line key: `rightRail.scope.<tab>`.
+    public static let scopeKeyPrefix = "rightRail.scope."
     /// Whether the rail itself is up; shared with the window's toolbar toggle.
     public static let railShownKey = "oracle.sessionRail.shown"
 
@@ -218,6 +225,45 @@ public enum RightRailPrefs {
     public static func storeStack(_ stack: Stack, in d: UserDefaults = .standard) {
         d.set(stack.order.joined(separator: ","), forKey: stackOrderKey)
         d.set(stack.shown.joined(separator: ","), forKey: visibleKey)
+    }
+
+    // MARK: - Scope line
+
+    /// What a tab's scope line narrows it to, stored per tab.
+    public enum Scope: Equatable, Sendable, Hashable {
+        case all
+        case project(String)
+        case epic(String)
+
+        /// The stored form; nil for `all`, so a fresh install reads All projects.
+        public var raw: String? {
+            switch self {
+            case .all: nil
+            case .project(let path): "project:" + path
+            case .epic(let id): "epic:" + id
+            }
+        }
+
+        /// Anything unreadable or empty reads as `all`.
+        public init(raw: String?) {
+            guard let raw, let colon = raw.firstIndex(of: ":") else { self = .all; return }
+            let value = String(raw[raw.index(after: colon)...])
+            switch (raw[..<colon], value.isEmpty) {
+            case ("project", false): self = .project(value)
+            case ("epic", false): self = .epic(value)
+            default: self = .all
+            }
+        }
+    }
+
+    public static func scopeKey(_ tab: String) -> String { scopeKeyPrefix + tab }
+
+    public static func scope(_ tab: String, in d: UserDefaults = .standard) -> Scope {
+        Scope(raw: d.string(forKey: scopeKey(tab)))
+    }
+
+    public static func setScope(_ scope: Scope, for tab: String, in d: UserDefaults = .standard) {
+        if let raw = scope.raw { d.set(raw, forKey: scopeKey(tab)) } else { d.removeObject(forKey: scopeKey(tab)) }
     }
 
     // MARK: - Shortcut entry points

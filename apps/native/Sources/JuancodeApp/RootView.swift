@@ -60,7 +60,7 @@ private struct WindowContent: View {
     /// Whether the right rail is shown (`RightRailPrefs.railShownKey`).
     @AppStorage("oracle.sessionRail.shown") private var oracleRailShown = true
     /// The rail's width — drag its left edge to adjust; persisted.
-    @AppStorage("oracle.sessionRail.width") private var oracleRailWidth: Double = 220
+    @AppStorage("oracle.sessionRail.width") private var oracleRailWidth: Double = 340
     /// Height of the PR queue under the Oracles in the rail — drag the divider; persisted.
 
     var body: some View {
