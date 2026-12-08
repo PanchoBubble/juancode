@@ -1498,6 +1498,9 @@ final class AppModel {
     /// path, so mark it a layout transition — the coordinators hold the intermediate
     /// grids and settle once. 500ms spans the split-view slide plus both settle
     /// windows, matching the bottom-terminal toggle.
+    /// Bumped by `revealInSidebar` so the sidebar re-expands and scrolls to the selection
+    /// even when it did not change (an `onChange` of `selection` would not fire).
+    var sidebarRevealToken = 0
     var projectsSidebarVisible = true {
         didSet {
             guard oldValue != projectsSidebarVisible else { return }

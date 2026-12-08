@@ -1256,6 +1256,18 @@ struct SidebarView: View {
         }
     }
 
+    /// Expand the selection's folder and scroll to it; also run for `sidebarRevealToken`.
+    private func revealAndScroll(_ proxy: ScrollViewProxy) {
+        guard let sel = model.selection else { return }
+        // Deferred: a click-driven change arrives via the table's own
+        // selection-did-change delegate, and scrolling the same table
+        // while that callback is on the stack is a reentrant operation.
+        Task { @MainActor in
+            revealSelection()
+            withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(sel, anchor: .center) }
+        }
+    }
+
     /// Expand the project holding the selected session (the selection never folds as
     /// idle or done), so the session you are in is always on screen —
     /// at launch, and when the selection jumps from the palette or a notification.
@@ -1583,16 +1595,8 @@ struct SidebarView: View {
             // hides it) so it mounts and claims the ask.
             .onChange(of: model.newSessionPopover.pending) { _, _ in revealNewSessionPopoverHeader(proxy, groups) }
             // Keep the moved selection on-screen (g/G can jump far).
-            .onChange(of: model.selection) { _, sel in
-                guard let sel else { return }
-                // Deferred: a click-driven change arrives via the table's own
-                // selection-did-change delegate, and scrolling the same table
-                // while that callback is on the stack is a reentrant operation.
-                Task { @MainActor in
-                    revealSelection()
-                    withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(sel, anchor: .center) }
-                }
-            }
+            .onChange(of: model.selection) { _, _ in revealAndScroll(proxy) }
+            .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
             }
             // Claude plan usage — weekly + 5-hour, as `/usage` shows them.
             ClaudePlanUsageFooter()

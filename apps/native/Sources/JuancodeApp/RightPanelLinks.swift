@@ -27,11 +27,13 @@ extension AppModel {
         }
     }
 
-    /// Reveal in sidebar: show the sidebar and select the row; the sidebar's selection
-    /// hook scrolls it into view.
+    /// Reveal in sidebar: show the sidebar and select the row; the sidebar scrolls to it
+    /// and expands its folder on the selection change or on `sidebarRevealToken`, so an
+    /// already-selected session reveals too.
     func revealInSidebar(_ id: String) {
         projectsSidebarVisible = true
         openFromPanel(session: id)
+        sidebarRevealToken += 1
     }
 
     /// Open the chat that started `chain` in the main pane, if it has one.

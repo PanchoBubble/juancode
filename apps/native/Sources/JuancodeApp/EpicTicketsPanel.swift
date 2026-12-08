@@ -219,9 +219,9 @@ struct EpicTicketsPanel: View {
             .contentShape(Rectangle())
             .onTapGesture { expanded = open ? nil : id }
             .background(open ? Color.accentColor.opacity(0.12) : .clear)
-            // Not on Ready rows: the pill would cover "Work on it".
-            .panelRowLinks(session: section == .ready ? nil : session(working: id)?.id,
-                           chain: section == .ready ? nil : model.chain(of: .beads, ref: id))
+            // Not on Ready or Blocked rows: the pill would cover "Work on it" / "after …".
+            .panelRowLinks(session: section == .ready || section == .blocked ? nil : session(working: id)?.id,
+                           chain: section == .ready || section == .blocked ? nil : model.chain(of: .beads, ref: id))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(open ? "Collapse" : "Show what it waits on and who works it")
