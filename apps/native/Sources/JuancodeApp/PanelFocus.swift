@@ -1,4 +1,5 @@
 import AppKit
+import JuancodeCore
 import SwiftUI
 
 extension PanelFocusTarget {
@@ -172,7 +173,7 @@ func focusAdjacentPane(_ direction: PaneFocusDirection, window: NSWindow, model:
               view.visibleRect.width > 1, view.visibleRect.height > 1 else { return }
         if let panel = view as? PanelKeyView, let target = panel.target {
             if let rail = target.railPanel {
-                if model.isRailPanelOpen(rail) { views.append(panel) }
+                if RightRailPrefs.isFocusable(rail.rawValue) { views.append(panel) }
             } else if model.projectsSidebarVisible { views.append(panel) }
         } else if view is JuancodeTerminalResponder {
             let center = view.convert(NSPoint(x: view.visibleRect.midX, y: view.visibleRect.midY), to: content.superview)

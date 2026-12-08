@@ -449,7 +449,7 @@ struct RightRailPanels: View {
         if panel == .prs, c.ciFailing {
             Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 1, y: -1)
         } else {
-            count(panel).scaleEffect(0.9).offset(x: 6, y: -4)
+            count(panel).scaleEffect(0.9).offset(x: 3, y: -4) // keeps the badge inside the 36 px strip
         }
     }
 

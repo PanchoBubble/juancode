@@ -301,6 +301,12 @@ public enum RightRailPrefs {
             : state(Stored(d)).isVisible(destination))
     }
 
+    /// Whether `destination` is open AND on screen. A collapsed panel stays mounted but
+    /// invisible (state G), so pane focus navigation must not treat it as a target.
+    public static func isFocusable(_ destination: String, in d: UserDefaults = .standard) -> Bool {
+        isOpen(destination, in: d) && !d.bool(forKey: panelCollapsedKey)
+    }
+
     static func railShown(_ d: UserDefaults) -> Bool {
         d.object(forKey: railShownKey) as? Bool ?? true
     }

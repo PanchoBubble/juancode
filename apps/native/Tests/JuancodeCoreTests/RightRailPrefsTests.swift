@@ -110,6 +110,18 @@ import Testing
         #expect(!P.isOpen("tickets", in: d))
     }
 
+    @Test func aCollapsedPanelIsOpenButNotFocusable() throws {
+        let (d, done) = try defaults()
+        defer { done() }
+        P.setOpen("tickets", true, in: d)
+        #expect(P.isFocusable("tickets", in: d))
+        P.toggleCollapsed(in: d)
+        #expect(P.isOpen("tickets", in: d))
+        #expect(!P.isFocusable("tickets", in: d))
+        P.toggleCollapsed(in: d)
+        #expect(P.isFocusable("tickets", in: d))
+    }
+
     @Test func collapseTogglesAndAHiddenRailComesBackExpanded() throws {
         let (d, done) = try defaults()
         defer { done() }
