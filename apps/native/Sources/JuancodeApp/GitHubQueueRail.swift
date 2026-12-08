@@ -56,6 +56,8 @@ struct RightRailPanels: View {
     @AppStorage(RightRailPrefs.stackSizesKey) private var sizesRaw = "{}"
     @AppStorage(RightRailPrefs.followKey) private var follow = false
     @AppStorage(RightRailPrefs.panelCollapsedKey) private var panelCollapsed = false
+    /// RootView's drag width: the collapsed panel keeps laying out at it, hidden.
+    @AppStorage("oracle.sessionRail.width") private var railWidth: Double = 340
     @AppStorage(RightRailPrefs.scopeKey("chains")) private var chainsScopeRaw: String?
     @AppStorage(RightRailPrefs.scopeKey("prs")) private var prsScopeRaw: String?
     @AppStorage(RightRailPrefs.scopeKey("tickets")) private var ticketsScopeRaw: String?
@@ -110,21 +112,44 @@ struct RightRailPanels: View {
     }
 
     var body: some View {
+        // Collapsed, the panel stays mounted (hidden, at its width) under the strip, so
+        // filters, scroll positions and review drafts survive the fold (state G).
+        ZStack(alignment: .topLeading) {
+            panel
+                .frame(width: panelCollapsed ? railWidth : nil)
+                .opacity(panelCollapsed ? 0 : 1)
+                .allowsHitTesting(!panelCollapsed)
+                .accessibilityHidden(panelCollapsed)
+            if panelCollapsed { collapsedStrip }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+        .onChange(of: panelCollapsed) { _, collapsed in
+            if collapsed, model.panelNavigation.target?.railPanel != nil { model.focusTerminal() }
+        }
+        // ⌘⇧C / ⌘⇧P / ⌘⇧L open their tab: a pending request for a rail panel expands.
+        .onChange(of: model.panelFocusRequest?.serial, initial: true) {
+            if let request = model.panelFocusRequest, request.target.railPanel != nil,
+               model.consumedPanelFocusSerial != request.serial { panelCollapsed = false }
+        }
+    }
+
+    private var panel: some View {
         let p = prefs
         let visible = visiblePanels
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 if stacked { Text("Panels").font(.system(size: 11, weight: .semibold)).padding(.leading, 10) }
                 else { panelSwitch(p) }
                 Spacer(minLength: 0)
-                // Follow selection and collapse store their state here; what they do
-                // lands with juancode-gxoe.12 and juancode-gxoe.14.
+                // Follow selection stores its state here; what it does lands with
+                // juancode-gxoe.12.
                 headButton("scope", on: follow,
                            help: follow ? "Stop following the selected session" : "Follow the selected session") {
                     follow.toggle()
                 }
                 headButton("sidebar.right", on: panelCollapsed,
-                           help: panelCollapsed ? "Expand the panel" : "Collapse the panel") {
+                           help: panelCollapsed ? "Expand the panel (⌥⌘0)" : "Collapse the panel (⌥⌘0)") {
                     panelCollapsed.toggle()
                 }
                 Button { stacked.toggle() } label: {
@@ -367,15 +392,83 @@ struct RightRailPanels: View {
         return "Worktree: \(ctx.checkout)" + (branch.map { " on \($0)" } ?? "")
     }
 
-    /// The orange counts, from the right panel's attention model (juancode-gxoe.4).
-    private var counts: RightPanelCounts {
-        let live = RightPanelLive(
+    private var live: RightPanelLive {
+        RightPanelLive(
             handoffs: model.chainHandoffs.handoffs,
             sessions: Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
             activity: model.activities,
             prChecks: model.tracked.mapValues(\.snapshot.checks))
-        return rightPanelCounts(model.chains, live: live, prs: model.viewerPrs,
-                                decisions: model.viewerPrDecisionIDs)
+    }
+
+    /// The orange counts, from the right panel's attention model (juancode-gxoe.4).
+    private var counts: RightPanelCounts {
+        rightPanelCounts(model.chains, live: live, prs: model.viewerPrs,
+                         decisions: model.viewerPrDecisionIDs)
+    }
+
+    // MARK: Collapsed strip (state G)
+
+    private var collapsedStrip: some View {
+        let c = counts
+        return VStack(spacing: 6) {
+            ForEach(Self.switchOrder.filter(\.isQueue)) { panel in
+                Button {
+                    show(panel)
+                    panelCollapsed = false
+                } label: {
+                    Image(systemName: panel.icon)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .topTrailing) { stripBadge(panel, c) }
+                }
+                .buttonStyle(.plain)
+                .clickCursor()
+                .help(stripHelp(panel, c))
+                .accessibilityLabel(stripHelp(panel, c))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 8)
+        .frame(width: 36)
+        .frame(maxHeight: .infinity)
+        .background(Color.appSurface)
+    }
+
+    /// The tab's count; on PRs a red dot replaces it while a PR's CI fails.
+    @ViewBuilder private func stripBadge(_ panel: RightRailPanel, _ c: RightPanelCounts) -> some View {
+        if panel == .prs, c.ciFailing {
+            Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 1, y: -1)
+        } else {
+            count(panel).scaleEffect(0.9).offset(x: 6, y: -4)
+        }
+    }
+
+    /// The hover text: the tab and what needs you, then its top item.
+    private func stripHelp(_ panel: RightRailPanel, _ c: RightPanelCounts) -> String {
+        switch panel {
+        case .chains:
+            let row = chainsPanel(model.chains, live: live).needsYou.first
+            let top = row.map { r in
+                r.questions.first.map { "\($0.summary) · \(Self.age($0.createdAt))" }
+                    ?? "\(r.chain.name): CI failing"
+            }
+            return ["Chains · \(c.chains) need\(c.chains == 1 ? "s" : "") you", top].compactMap { $0 }.joined(separator: "\n")
+        case .prs:
+            let g = prPanelGroups(model.viewerPrs, slice: .all, decisions: model.viewerPrDecisionIDs)
+            let top = (g.decisionNeeded + g.reviewRequested + g.mineWaiting).first
+            return ["PRs · \(c.prs) need\(c.prs == 1 ? "s" : "") you" + (c.ciFailing ? " · CI failing" : ""),
+                    top.map { "#\($0.pr.number) \($0.pr.title)" }].compactMap { $0 }.joined(separator: "\n")
+        case .tickets, .worktree:
+            return panel.title
+        }
+    }
+
+    /// "4 m", "2 h", "3 d" since an epoch-ms stamp.
+    private static func age(_ ms: Int) -> String {
+        let m = max(0, (Int(Date().timeIntervalSince1970 * 1000) - ms) / 60_000)
+        return m < 60 ? "\(m) m" : m < 1440 ? "\(m / 60) h" : "\(m / 1440) d"
     }
 
     // MARK: Scope line

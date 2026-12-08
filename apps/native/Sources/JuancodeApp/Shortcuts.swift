@@ -10,6 +10,7 @@ import Foundation
 import Observation
 import SwiftUI
 import AppKit
+import JuancodeCore
 import JuancodeDesktop
 
 /// One rebindable app command. The raw value is the stable persistence key, so
@@ -56,6 +57,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case focusChainsPanel
     case hintMode
     case closeSession
+    case toggleRightPanelCollapsed
 
     var id: String { rawValue }
 
@@ -103,6 +105,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .focusChainsPanel: return "Focus Chains"
         case .hintMode: return "Show Keyboard Hints"
         case .closeSession: return "Close Session (keep history)"
+        case .toggleRightPanelCollapsed: return "Collapse / Expand Right Panel"
         }
     }
 
@@ -179,6 +182,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .hintMode: return KeyBinding(key: "f", control: true)
         // Replaces the window's ⌘W: the app is single-window, a session is what you close.
         case .closeSession: return KeyBinding(key: "w", command: true)
+        // ⌥⌘0 folds the right panel to its strip (juancode-gxoe.14); ⌘0 is font reset.
+        case .toggleRightPanelCollapsed: return KeyBinding(key: "0", command: true, option: true)
         }
     }
 
@@ -475,6 +480,8 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
          .focusChainsPanel:
         if let target = action.panelFocusTarget { model.requestPanelFocus(target) }
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
+    case .toggleRightPanelCollapsed:
+        RightRailPrefs.toggleCollapsed()
     case .closeSession:
         if SessionKeyGate.closesSession(.keyboard(main: model.hostWindow)),
            let id = model.selection, !model.isExternal(id) {

@@ -110,6 +110,21 @@ import Testing
         #expect(!P.isOpen("tickets", in: d))
     }
 
+    @Test func collapseTogglesAndAHiddenRailComesBackExpanded() throws {
+        let (d, done) = try defaults()
+        defer { done() }
+        P.toggleCollapsed(in: d)
+        #expect(d.bool(forKey: P.panelCollapsedKey))
+        P.toggleCollapsed(in: d)
+        #expect(!d.bool(forKey: P.panelCollapsedKey))
+        // Collapsed, then the rail hidden: ⌥⌘0 shows it expanded, not as a strip.
+        P.toggleCollapsed(in: d)
+        d.set(false, forKey: P.railShownKey)
+        P.toggleCollapsed(in: d)
+        #expect(!d.bool(forKey: P.panelCollapsedKey))
+        #expect(d.bool(forKey: P.railShownKey))
+    }
+
     @Test func hidingTheVisibleDestinationHidesTheRailAndNothingElseDoes() throws {
         let (d, done) = try defaults()
         defer { done() }

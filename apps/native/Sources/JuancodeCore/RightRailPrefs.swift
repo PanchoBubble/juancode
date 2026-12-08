@@ -286,6 +286,14 @@ public enum RightRailPrefs {
         }
     }
 
+    /// ⌥⌘0: fold the panel to its strip or unfold it. A hidden rail is shown expanded,
+    /// so the key never leaves you staring at nothing.
+    public static func toggleCollapsed(in d: UserDefaults = .standard) {
+        let collapse = railShown(d) && !d.bool(forKey: panelCollapsedKey)
+        d.set(collapse, forKey: panelCollapsedKey)
+        d.set(true, forKey: railShownKey)
+    }
+
     /// Whether `destination` is what the rail shows right now.
     public static func isOpen(_ destination: String, in d: UserDefaults = .standard) -> Bool {
         railShown(d) && (d.bool(forKey: stackedKey)

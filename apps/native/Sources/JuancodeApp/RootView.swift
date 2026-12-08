@@ -61,6 +61,7 @@ private struct WindowContent: View {
     @AppStorage("oracle.sessionRail.shown") private var oracleRailShown = true
     /// The rail's width — drag its left edge to adjust; persisted.
     @AppStorage("oracle.sessionRail.width") private var oracleRailWidth: Double = 340
+    @AppStorage(RightRailPrefs.panelCollapsedKey) private var railCollapsed = false
     /// Height of the PR queue under the Oracles in the rail — drag the divider; persisted.
 
     var body: some View {
@@ -186,10 +187,12 @@ private struct WindowContent: View {
             // Preview-only drag: the split view to the
             // left hosts live terminals, and reflowing them at every intermediate width
             // garbles the CLIs' TUIs — commit once on release for a single clean reflow.
-            DragResizeHandle(axis: .vertical, value: $oracleRailWidth,
-                             min: 170, max: 480, invert: true, previewOnly: true)
+            if !railCollapsed {
+                DragResizeHandle(axis: .vertical, value: $oracleRailWidth,
+                                 min: 170, max: 480, invert: true, previewOnly: true)
+            }
             RightRailPanels()
-            .frame(width: oracleRailWidth)
+            .frame(width: railCollapsed ? 36 : oracleRailWidth)
         }
         }
         .overlay { EditorSpawnOverlay(center: model.editorSpawn) }
