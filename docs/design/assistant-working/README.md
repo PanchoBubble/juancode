@@ -1,0 +1,109 @@
+# Assistant pane: working state and context %
+
+Ticket juancode-pki4. Designed in OpenPencil, document "assistant", new page
+"pki4 · assistant working + context %". No approved frame was changed.
+
+- `pki4-A-working-line.png`: frame "pki4 · A · Working line + Stop (recommended)" (`559876354:24548`)
+- `pki4-B-context-motion.png`: frame "pki4 · B · Context %, Reduce Motion, motion spec" (`559876354:25509`)
+- `pki4-C-alternatives.png`: frame "pki4 · C · Alternatives considered (not recommended)" (`559876354:25787`)
+
+The owner has not approved this design yet. Nothing gets built until they do.
+
+## What the ask means
+
+The owner asked: "can we also get a loading state designed for the assistant when
+an agent is running and session %?" I read it as two things, both about the
+Assistant chat pane (`AssistantChatView.swift`):
+
+1. A working state while the assistant's own agent runs a turn. It should show
+   that a reply is coming and roughly what the agent is doing.
+2. The assistant session's context % in a calm place, plus what happens near the
+   limit.
+
+The code agrees with this reading. The pane already has one status line under the
+last message. Today it shows a generic `ProgressView` with "Working…" when
+`activity == .busy` or a message is pending. It shows no context % anywhere.
+`AssistantModel`/`AssistantViews` (the brief and inbox) are not involved.
+
+## Decisions
+
+- **A: one working line under the conversation (recommended).** It replaces
+  today's "Working…" line. It shows the sidebar's working mark (juancode-1nrs A:
+  a 10 pt ring with an orbiting green arc, one shared clock), a phase label and
+  the elapsed time. Phases:
+  - Waiting for reply
+  - Thinking
+  - Running ‹tool› ‹first line of input›
+  - Writing
+
+  Because the mark is the sidebar's, the sidebar row and the pane read as one
+  system.
+- **Stop takes the send slot** while a turn runs and the draft is empty. Esc does
+  the same thing. Stop sends Esc to the pty, which is the CLI's own interrupt. With
+  text in the draft the slot stays Send (the CLI queues the message), and Esc
+  still stops. After a stop the line reads "Stopped after Ns".
+- **Waiting on dispatched sessions** is not a busy state: the assistant's turn is
+  over. The line becomes a quiet list, "Waiting on N sessions", with each child's
+  working mark and %. The composer stays usable.
+- **Error or exit** is a red inline card with Resume. This is the existing
+  paused/Resume path, with a reason added.
+- **Context %** sits in the composer bar, left of Send. It is a 12 pt gauge with
+  the % in caption grey, and uses the session badge's numbers and tints
+  (`ContextPressure`):
+  - Under every line: grey.
+  - Past the handoff line: purple.
+  - 80%: orange.
+  - 95%: red, plus a banner above the composer with a "New chat" button
+    (`newAssistantChat()`).
+
+  When no window is known it shows the tokens ("68k") with no gauge. The tooltip
+  shows tokens, the window, the model and the estimated cost.
+- **Reduce Motion, or an inactive window:** the sidebar's still mark (a solid
+  ring with a centre dot). The label and the elapsed time still update.
+- **Motion:** the same as 1nrs A (1.2 s per turn, linear, shared clock, 30 fps
+  only while working). The label swaps without a transition. Phases shorter than
+  400 ms are skipped so the line doesn't flicker.
+- **Rejected:** C1, a ghost reply with skeleton bars. It promises text that may
+  never come, and it has no room for the phase. C2, the composer edge. It reads
+  as focus and pulls the eye away from the conversation.
+
+## Data: what exists and what needs wiring
+
+Already available in the pane:
+
+- `model.activity(sessionId)`: busy / idle / waitingInput.
+- The `/api/sessions/{id}/messages` feed (polled every 1 s while busy) carries
+  `user`, `assistant`, `thinking`, `toolCall` (with `tool` and input text) and
+  `toolResult`. The phase is the newest entry's kind. `AssistantChatView.rows()`
+  currently drops `thinking`/`toolResult`; the phase reader needs them.
+- `SessionMeta.usage` (`contextTokens`, `contextWindow`, `model`, `costUsd`) and
+  `contextPressure(handoffTokens:)`, both used by the session badge today.
+
+Needs wiring (small):
+
+- **Turn start time:** a local timestamp taken when activity turns busy, for the
+  elapsed counter.
+- **Stop:** `session.write("\u{1b}")`, plus a "stopping" flag until activity is
+  idle.
+- **Child sessions of the assistant chat:** the "Waiting on" list needs sessions
+  whose `parentSessionId` is this chat. Check that Oracle dispatches set
+  `parentSessionId` to the assistant session. The sidecar passes one through in
+  `session-notifications.ts`, but I did not confirm the dispatch path sets it.
+- **Exit reason** for the error card: the exit code from `SessionMeta.exitCode`.
+
+Not available: token-by-token streaming. Replies arrive a message at a time, so
+"Writing" means the latest narration message is shown dimmed while the turn is
+still running.
+
+## Open questions
+
+1. Should "New chat" at 95% carry over the last few messages, the way the headless
+   rotation does (`oracle-rotation.ts`), or start empty as `newAssistantChat()`
+   does today?
+2. Should the "Waiting on" list stay under the last message until every child
+   finishes, or fold away once you send a new message?
+3. Should the tool line show the raw command (`bd create --title=…`), or only the
+   tool name for tools with noisy inputs, such as MCP calls with JSON input?
+4. The OpenPencil document could not be saved into the repo: `save_document`
+   refused the worktree path as forbidden. It lives only in the open app tab,
+   like the earlier pages. The PNG exports into the repo worked.
