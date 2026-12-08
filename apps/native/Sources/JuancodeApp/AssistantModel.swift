@@ -338,9 +338,9 @@ import JuancodeCore
         return brief
     }
     static func briefMessages(_ messages: [AssistantMessage], conversationId: String, since: Date?,
-                              now: Date = .now) -> [AssistantMessage] {
+                              now: Date = .now, calendar: Calendar = .current) -> [AssistantMessage] {
         // Never before today, so a stale brief's `since` can't show yesterday's chat.
-        let startOfDay = Calendar.current.startOfDay(for: now)
+        let startOfDay = calendar.startOfDay(for: now)
         let start = max(since ?? startOfDay, startOfDay)
         return messages.filter { m in
             m.conversationId == conversationId && (date(m.createdAt).map { $0 >= start } ?? false)

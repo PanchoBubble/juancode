@@ -12,26 +12,30 @@ import Testing
         #expect(AssistantChatView.note("draft something on slack") == nil)
     }
 
+    /// A fixed "now" and an explicit UTC calendar, so neither the real clock nor the host time zone matters.
+    private static let now = AssistantModel.date("2026-12-08T10:00:00Z")!
+    private static var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+    private static func message(_ id: String, _ at: String, conversation: String = "c") -> AssistantMessage {
+        AssistantMessage(id: id, conversationId: conversation, role: "user", text: id, createdAt: at)
+    }
+
     @Test func briefChatStartsFreshEachMorning() {
-        func m(_ id: String, _ at: String, conversation: String = "c") -> AssistantMessage {
-            AssistantMessage(id: id, conversationId: conversation, role: "user", text: id, createdAt: at)
-        }
-        let all = [m("yesterday", "2026-12-07T18:00:00Z"), m("today", "2026-12-08T09:00:00Z"),
-                   m("other", "2026-12-08T09:30:00Z", conversation: "x")]
+        let all = [Self.message("yesterday", "2026-12-07T18:00:00Z"), Self.message("today", "2026-12-08T09:00:00Z"),
+                   Self.message("other", "2026-12-08T09:30:00Z", conversation: "x")]
         let brief = AssistantModel.date("2026-12-08T08:02:00Z")
-        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: brief).map(\.id) == ["today"])
+        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: brief, now: Self.now, calendar: Self.utc)
+            .map(\.id) == ["today"])
     }
 
     @Test func staleBriefDoesNotReopenYesterdaysChat() {
-        func m(_ id: String, _ at: Date) -> AssistantMessage {
-            AssistantMessage(id: id, conversationId: "c", role: "user", text: id,
-                             createdAt: ISO8601DateFormatter().string(from: at))
-        }
-        let now = Date()
-        let today = Calendar.current.startOfDay(for: now)
-        let all = [m("yesterday", today.addingTimeInterval(-3600)), m("today", today.addingTimeInterval(60))]
-        let stale = today.addingTimeInterval(-86400)
-        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: stale, now: now).map(\.id) == ["today"])
+        let all = [Self.message("yesterday", "2026-12-07T23:00:00Z"), Self.message("today", "2026-12-08T00:01:00Z")]
+        let stale = AssistantModel.date("2026-12-07T08:00:00Z")
+        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: stale, now: Self.now, calendar: Self.utc)
+            .map(\.id) == ["today"])
     }
 
     @Test func chatRepliesSplitIntoProseAndCodeBlocks() {
