@@ -1,0 +1,121 @@
+import Testing
+@testable import JuancodeCore
+
+/// The right panel's ordering, progress buckets and counts (juancode-gxoe.4).
+@Suite struct RightPanelModelTests {
+    private func session(_ id: String, status: SessionStatus = .running) -> SessionMeta {
+        SessionMeta(id: id, provider: .claude, cwd: "/tmp", title: id, status: status,
+                    exitCode: nil, createdAt: 0, updatedAt: 0, cliSessionId: nil,
+                    skipPermissions: false, worktreePath: nil, usage: nil, dormant: false)
+    }
+
+    private func member(_ ref: String, role: String?, kind: ChainMemberKind = .session,
+                        done: Bool? = nil) -> ChainMember {
+        var m = ChainMember(kind: kind, ref: ref, role: role)
+        m.done = done
+        return m
+    }
+
+    private func question(chain: String, from session: String) -> ChainHandoff {
+        ChainHandoff(id: "q-\(session)", chainSlug: chain, source: .session(session),
+                     target: .human, summary: "❓ ship it?")
+    }
+
+    private func pr(_ n: Int, _ reason: ViewerPrReason, checks: PrChecks = .passing,
+                    attention: PrAttentionReason? = nil) -> ViewerPr {
+        ViewerPr(pr: PullRequest(number: n, title: "t\(n)", url: "u", branch: "b", draft: false,
+                                 checks: checks, author: "me"),
+                 repo: "o/r", reason: reason, attention: attention)
+    }
+
+    @Test func chainsOrderNeedsYouThenRunningThenInactive() {
+        let book = ChainBook([
+            Chain(slug: "quiet", members: [member("a", role: "implementer")]),
+            Chain(slug: "asks", members: [member("b", role: "implementer")]),
+            Chain(slug: "red", members: [member("o/r#1", role: nil, kind: .trackedPr)]),
+            Chain(slug: "old", state: .inactive, closedAt: 5),
+        ])
+        let live = RightPanelLive(handoffs: [question(chain: "asks", from: "b")],
+                                  prChecks: ["o/r#1": .failing])
+        let panel = chainsPanel(book, live: live)
+        #expect(panel.needsYou.map(\.chain.slug) == ["asks", "red"])
+        #expect(panel.running.map(\.chain.slug) == ["quiet"])
+        #expect(panel.inactive.map(\.chain.slug) == ["old"])
+    }
+
+    @Test func closedQuestionsAndNonQuestionsDoNotNeedYou() {
+        var closed = question(chain: "c", from: "a")
+        closed.state = .closed
+        let notQuestion = ChainHandoff(id: "h", chainSlug: "c", source: .human, target: .session("a"), summary: "go")
+        let row = chainPanelRow(Chain(slug: "c", members: [member("a", role: "implementer")]),
+                                live: RightPanelLive(handoffs: [closed, notQuestion]))
+        #expect(!row.needsYou)
+    }
+
+    @Test func progressBucketsAndCaption() {
+        let chain = Chain(slug: "c", members: [
+            member("orch", role: "orchestrator"),
+            member("p", role: "planner", done: true),
+            member("i1", role: "implementer"),   // exited -> done
+            member("i2", role: "implementer"),   // busy
+            member("i3", role: "implementer"),   // waiting_input
+            member("t", role: "tester"),         // never heard of
+            member("i4", role: "implementer"),   // asked a question
+            member("o/r#1", role: nil, kind: .trackedPr),
+        ])
+        let live = RightPanelLive(
+            handoffs: [question(chain: "c", from: "i4")],
+            sessions: ["i1": session("i1", status: .exited)],
+            activity: ["i2": .busy, "i3": .waitingInput, "orch": .busy])
+        let row = chainPanelRow(chain, live: live)
+        #expect(row.progress == ChainProgress(done: 2, working: 1, waiting: 2, notStarted: 1))
+        #expect(row.progress.caption == "2 of 6 done · 1 working · 2 waiting on you")
+        #expect(row.plan == RoleStage(total: 1, done: 1))
+        #expect(row.build == RoleStage(total: 4, done: 1))
+        #expect(row.test == RoleStage(total: 1, done: 0))
+    }
+
+    @Test func unroledChainCountsEverySession() {
+        let row = chainPanelRow(Chain(slug: "c", members: [member("a", role: nil), member("b", role: nil)]),
+                                live: RightPanelLive(activity: ["a": .busy]))
+        #expect(row.progress.caption == "0 of 2 done · 1 working")
+        #expect(chainPanelRow(Chain(slug: "e"), live: RightPanelLive()).progress.caption == "no sessions yet")
+    }
+
+    @Test func prGroupsFollowTheDesign() {
+        let rows = [pr(1, .mine), pr(2, .reviewRequested, attention: .reviewRequested),
+                    pr(3, .mine, checks: .failing, attention: .ciFailing), pr(4, .mine)]
+        let result = ViewerPrResult(available: true, rows: rows, viewer: "me")
+        let merged = [pr(9, .mine)]
+        let all = prPanelGroups(result, slice: .all, decisions: ["o/r#4"], mergedToday: merged)
+        #expect(all.decisionNeeded.map(\.pr.number) == [4])
+        #expect(all.reviewRequested.map(\.pr.number) == [2])
+        #expect(all.mineWaiting.map(\.pr.number) == [3, 1])  // wanting you first
+        #expect(all.mergedToday.map(\.pr.number) == [9])
+
+        let review = prPanelGroups(result, slice: .review, mergedToday: merged)
+        #expect(review.reviewRequested.map(\.pr.number) == [2])
+        #expect(review.mineWaiting.isEmpty && review.mergedToday.isEmpty)
+        let needs = prPanelGroups(result, slice: .needsYou, decisions: ["o/r#4"], mergedToday: merged)
+        #expect(needs.decisionNeeded.map(\.pr.number) == [4])
+        #expect(needs.mineWaiting.map(\.pr.number) == [3] && needs.mergedToday.isEmpty)
+    }
+
+    @Test func tabCountsAndRedDot() {
+        let book = ChainBook([Chain(slug: "asks", members: [member("b", role: "implementer")]),
+                              Chain(slug: "quiet")])
+        let live = RightPanelLive(handoffs: [question(chain: "asks", from: "b")])
+        let rows = [pr(1, .mine), pr(2, .reviewRequested, attention: .reviewRequested)]
+        let result = ViewerPrResult(available: true, rows: rows, viewer: "me")
+        #expect(rightPanelCounts(book, live: live, prs: result)
+                == RightPanelCounts(chains: 1, prs: 1, ciFailing: false))
+        // decision on #1 adds a PR; a red PR of mine lights the strip dot
+        let red = ViewerPrResult(available: true, rows: [pr(3, .mine, checks: .failing, attention: .ciFailing)])
+        #expect(rightPanelCounts(book, live: live, prs: red).ciFailing)
+        #expect(rightPanelCounts(book, live: live, prs: result, decisions: ["o/r#1"]).prs == 2)
+        // chains with a failing member PR light it too, even when the queue is unavailable
+        let failing = RightPanelLive(prChecks: ["o/r#7": .failing])
+        let b2 = ChainBook([Chain(slug: "x", members: [member("o/r#7", role: nil, kind: .trackedPr)])])
+        #expect(rightPanelCounts(b2, live: failing, prs: ViewerPrResult(available: false)).ciFailing)
+    }
+}
