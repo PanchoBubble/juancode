@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import JuancodeCore
 import JuancodeClient
@@ -247,11 +248,15 @@ struct AssistantChatView: View {
                 .font(.system(size: 13))
                 .lineLimit(1...8)
                 .focused($composerFocused)
-                // A vertical TextField submits on ⇧⏎ too; make it a newline like chat apps.
-                // shortcut: appends at the end, not the caret; use an NSTextView if mid-text breaks matter.
+                // A vertical TextField submits on ⇧⏎ too; make it a newline like chat apps,
+                // inserted at the caret by the focused field editor (not appended to the end).
                 .onKeyPress(.return, phases: .down) { press in
                     guard press.modifiers.contains(.shift) else { return .ignored }
-                    draft += "\n"
+                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                        editor.insertNewlineIgnoringFieldEditor(nil)
+                    } else {
+                        draft += "\n"
+                    }
                     return .handled
                 }
                 .onSubmit(send)
