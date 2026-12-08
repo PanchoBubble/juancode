@@ -113,7 +113,7 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
     expect(frame.model).toBe("gpt-6.1-sol");
     expect(frame.cwd).toBe("/abs/repo");
     expect(frame.initialInput).toMatch(
-      /^seed it\n\nWhen you finish, end your final message with exactly this block[\s\S]*RESULT\nstatus:/,
+      /^seed it\n\n[\s\S]*call the chain_ask tool[\s\S]*When you finish, end your final message with exactly this block[\s\S]*RESULT\nstatus:/,
     );
     expect(frame.skipPermissions).toBe(true);
     expect(frame.isolateWorktree).toBe(true);

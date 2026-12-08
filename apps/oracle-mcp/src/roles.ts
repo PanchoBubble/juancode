@@ -27,9 +27,7 @@ const DUTIES: Record<Role, string> = {
 - Pass: close the ticket and report status: done. Fail: leave it open and report status: blocked with the failing evidence an implementer can act on.`,
 };
 
-const QUESTION_FORMAT = `If you are blocked on a decision only the human can make, call the chain_ask tool (question, 2-4 options, the one you recommend, what stays blocked), then stop; the answer arrives as your next input.`;
-
 /** The role's template, to follow the dispatch's task text. */
 export function rolePrompt(role: Role): string {
-  return `${DUTIES[role]}\n\n${QUESTION_FORMAT}`;
+  return DUTIES[role];
 }
