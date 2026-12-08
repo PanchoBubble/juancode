@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import JuancodeApp
 
@@ -42,6 +42,28 @@ import Testing
         }
         #expect(shape == ["user 1", "assistant Dispatched. final", "background [3, 4, 5, 6]",
                           "assistant The fix landed. final", "background [8, 9]", "user 10"])
+    }
+
+    /// oracle-uic: a pasted screenshot or copied file reaches the chat as a file the CLI can
+    /// attach; pasted text stays text.
+    @Test func pastedImageOrFileBecomesAnAttachment() throws {
+        let board = NSPasteboard(name: .init("juancode-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+
+        board.clearContents(); board.setString("hello", forType: .string)
+        #expect(AssistantChatView.pastedFiles(from: board).isEmpty)
+
+        let file = URL(fileURLWithPath: "/Users/me/Desktop/shot one.png")
+        board.clearContents(); board.writeObjects([file as NSURL])
+        #expect(AssistantChatView.pastedFiles(from: board) == [file])
+
+        let image = NSImage(size: NSSize(width: 2, height: 2))
+        image.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 2, height: 2).fill(); image.unlockFocus()
+        board.clearContents(); board.writeObjects([image])
+        let saved = try #require(AssistantChatView.pastedFiles(from: board).first)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        #expect(saved.pathExtension == "png")
+        #expect(NSImage(contentsOf: saved) != nil)
     }
 
     /// A fixed "now" and an explicit UTC calendar, so neither the real clock nor the host time zone matters.

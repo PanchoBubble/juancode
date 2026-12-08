@@ -254,7 +254,7 @@ final class GhosttyHostView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let paths = droppedPaths(sender)
         guard let onDrop, !paths.isEmpty else { return false }
-        onDrop(paths.map(ghosttyShellQuote).joined(separator: " ") + " ")
+        onDrop(paths.map(shellQuote).joined(separator: " ") + " ")
         return true
     }
 
@@ -262,11 +262,6 @@ final class GhosttyHostView: NSView {
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
         return urls.map(\.path)
     }
-}
-
-private func ghosttyShellQuote(_ path: String) -> String {
-    if path.range(of: "[^A-Za-z0-9_./-]", options: .regularExpression) == nil { return path }
-    return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
 /// Move a live Ghostty surface to the global terminal font-zoom level (juancode-fry),

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import JuancodeCore
 import JuancodeClient
 
@@ -17,6 +18,10 @@ struct AssistantChatView: View {
     @State private var draft = ""
     /// What was just sent, shown until the transcript catches up with it.
     @State private var pending: String?
+    /// Files to hand the agent with the next message: dropped, picked or pasted.
+    @State private var attachments: [URL] = []
+    @State private var pickingFiles = false
+    @State private var pasteMonitor: Any?
     @FocusState private var composerFocused: Bool
 
     struct ChatMessage: Decodable, Identifiable, Equatable {
@@ -77,11 +82,15 @@ struct AssistantChatView: View {
         }
         .background(Color.appPanel)
         .task(id: sessionId) { await follow(sessionId) }
-        .onChange(of: sessionId) { _, _ in composerFocused = true; pending = nil; draft = "" }
+        .onChange(of: sessionId) { _, _ in composerFocused = true; pending = nil; draft = ""; attachments = [] }
         .onChange(of: oracle.chatFocusToken) { _, _ in composerFocused = true }
-        .onAppear { composerFocused = true }
+        .onAppear { composerFocused = true; installPasteMonitor() }
         .onChange(of: composerFocused) { _, focused in oracle.composerFocused = focused }
-        .onDisappear { oracle.composerFocused = false }
+        .onDisappear {
+            oracle.composerFocused = false
+            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            pasteMonitor = nil
+        }
     }
 
     // MARK: Conversation
@@ -275,6 +284,7 @@ struct AssistantChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !attachments.isEmpty { attachmentChips }
             TextField("Message the assistant", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
@@ -304,6 +314,15 @@ struct AssistantChatView: View {
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .help("This chat and the sessions it starts run on \(oracle.oracleProvider.rawValue.capitalized), with its default model. A chat can't change CLI; pick one to start a new chat.")
+                Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
+                .buttonStyle(.borderless)
+                .help("Attach images or files")
+                .accessibilityLabel("Attach files")
+                .clickCursor()
+                .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.image, .item],
+                              allowsMultipleSelection: true) { result in
+                    if case let .success(urls) = result { attachments += urls }
+                }
                 Button { oracle.showTerminal = true } label: { Image(systemName: "apple.terminal") }
                 .buttonStyle(.borderless)
                 .help("Show the terminal")
@@ -312,7 +331,7 @@ struct AssistantChatView: View {
                 Spacer()
                 Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
                     .buttonStyle(.borderless)
-                    .disabled(trimmed.isEmpty || session == nil)
+                    .disabled((trimmed.isEmpty && attachments.isEmpty) || session == nil)
                     .help("Send (Return). Option-Return adds a line.")
                     .accessibilityLabel("Send")
                     .clickCursor()
@@ -322,18 +341,84 @@ struct AssistantChatView: View {
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
             .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            attachments += files
+            return !files.isEmpty
+        }
+    }
+
+    private var attachmentChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(attachments, id: \.self) { url in
+                    HStack(spacing: 4) {
+                        Image(systemName: "photo").font(.system(size: 10))
+                        Text(url.lastPathComponent).font(.caption).lineLimit(1)
+                        Button { attachments.removeAll { $0 == url } } label: { Image(systemName: "xmark").font(.system(size: 9)) }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(url.lastPathComponent)")
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.appDivider.opacity(0.5), in: Capsule())
+                }
+            }
+        }
+    }
+
+    /// ⌘V while the composer has focus: an image or a copied file becomes an attachment;
+    /// plain text falls through to the field. A SwiftUI TextField pastes text only.
+    private func installPasteMonitor() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard composerFocused,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v" else { return event }
+            let files = Self.pastedFiles(from: .general)
+            guard !files.isEmpty else { return event }
+            attachments += files
+            return nil
+        }
+    }
+
+    /// File URLs on the pasteboard, else its image saved to a temporary PNG; empty for text.
+    static func pastedFiles(from pasteboard: NSPasteboard) -> [URL] {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !urls.isEmpty { return urls }
+        guard let image = NSImage(pasteboard: pasteboard), let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return [] }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("juancode-paste-\(UUID().uuidString.prefix(8)).png")
+        do { try png.write(to: url) } catch { return [] }
+        return [url]
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func send() {
         let text = trimmed
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !attachments.isEmpty else { return }
         // Not running: keep the draft; the status line offers Start/Resume.
         guard let session else { return }
-        session.submit(text)
-        pending = text
+        // Each file goes in as its own pasted path, exactly what a drop on the session
+        // terminal types; the CLI turns an image path into an image. Then the message.
+        let paths = attachments.map { shellQuote($0.path) + " " }
+        func deliver(_ rest: ArraySlice<String>) {
+            guard let next = rest.first else {
+                if text.isEmpty { session.write("\r") } else { session.submit(text) }
+                return
+            }
+            session.insert(next) { outcome in
+                guard outcome == .delivered else { return }
+                // A beat for the CLI to read the file and show it as attached before the Enter.
+                Task { @MainActor in try? await Task.sleep(for: .milliseconds(300)); deliver(rest.dropFirst()) }
+            }
+        }
+        deliver(paths[...])
+        pending = text.isEmpty ? nil : text
         draft = ""
+        attachments = []
     }
 
     // MARK: Feed

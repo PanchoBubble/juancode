@@ -812,8 +812,9 @@ final class TerminalHostView: NSView {
 extension TerminalView: JuancodeTerminalResponder {}
 
 /// Shell-quote a path so a dropped file with spaces/specials is inserted as one
-/// argument. Bare paths (only safe chars) are left as-is.
-private func shellQuote(_ path: String) -> String {
+/// argument. Bare paths (only safe chars) are left as-is. Shared by every surface
+/// that hands a file to the agent CLI as a path (terminal drops, the assistant chat).
+func shellQuote(_ path: String) -> String {
     if path.range(of: "[^A-Za-z0-9_./-]", options: .regularExpression) == nil { return path }
     return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
