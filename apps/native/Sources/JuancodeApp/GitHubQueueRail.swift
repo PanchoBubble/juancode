@@ -502,7 +502,7 @@ struct RightRailPanels: View {
         case .chains:
             ChainsRailPanel()
         case .tickets:
-            LinearTicketsRail(store: ticketsStore, root: root)
+            EpicTicketsPanel(linearStore: ticketsStore, root: root)
         }
     }
 
