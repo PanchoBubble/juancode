@@ -27,9 +27,18 @@ struct PrsPanel: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if groups.decisionNeeded.isEmpty && groups.reviewRequested.isEmpty
                             && groups.mineWaiting.isEmpty && groups.mergedToday.isEmpty {
-                            Text(emptyText).font(.system(size: 12)).foregroundStyle(.secondary)
-                                .padding(.horizontal, 10).padding(.vertical, 8)
-                                .fixedSize(horizontal: false, vertical: true)
+                            if queue.available && slice == .needsYou {
+                                let n = queue.rows.count
+                                EmptyPanelState(icon: "arrow.triangle.pull", title: "Nothing needs you",
+                                                text: n > 0 ? "\(n) PR\(n == 1 ? " is" : "s are") waiting on others; CI is green."
+                                                            : "No open PRs of yours, no reviews waiting.") {
+                                    if n > 0 { EmptyPanelLink(title: "Show all \(n)") { slice = .all } }
+                                }
+                            } else {
+                                Text(emptyText).font(.system(size: 12)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10).padding(.vertical, 8)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         section("Decision needed", groups.decisionNeeded) { DecisionCard(row: $0, open: open) }
                         section("Review requested", groups.reviewRequested) { PrLine(row: $0, open: open) }

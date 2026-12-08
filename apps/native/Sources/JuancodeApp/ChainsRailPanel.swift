@@ -11,6 +11,7 @@ import JuancodeDesktop
 
 struct ChainsRailPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
     @AppStorage("chains.rail.showInactive") private var showInactive = false
 
     var body: some View {
@@ -20,10 +21,13 @@ struct ChainsRailPanel: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if !model.supportsChains {
                         note("This core doesn't keep chains.")
-                    } else if panel.needsYou.isEmpty && panel.running.isEmpty {
-                        note(panel.inactive.isEmpty
-                             ? "No chains yet. Tag sessions, PRs and tickets into one to group related work."
-                             : "No active chains.")
+                    } else if noneRunning(panel) {
+                        EmptyPanelState(icon: "link", title: "No chains running",
+                                        text: "Ask an assistant chat to dispatch work, or start a loop on an epic.") {
+                            Button("Start loop…", systemImage: "arrow.triangle.2.circlepath") { model.startLoop() }
+                                .help("Start an orchestrator on a goal; it gets its own chain")
+                            Button("New chat", systemImage: "bubble.left") { oracle.newAssistantChat() }
+                        }
                     }
                     if !panel.needsYou.isEmpty {
                         header("Needs you", panel.needsYou.count)
@@ -42,7 +46,7 @@ struct ChainsRailPanel: View {
                 }
                 .padding(.vertical, 4)
             }
-            if model.supportsChains {
+            if model.supportsChains && !noneRunning(panel) {
                 HStack {
                     Button("Start loop…", systemImage: "arrow.triangle.2.circlepath") { model.startLoop() }
                         .buttonStyle(.bordered).controlSize(.small).font(.system(size: 11))
@@ -54,6 +58,8 @@ struct ChainsRailPanel: View {
             }
         }
     }
+
+    private func noneRunning(_ panel: ChainsPanel) -> Bool { panel.needsYou.isEmpty && panel.running.isEmpty }
 
     private func header(_ title: String, _ count: Int) -> some View {
         Text("\(title) · \(count)")

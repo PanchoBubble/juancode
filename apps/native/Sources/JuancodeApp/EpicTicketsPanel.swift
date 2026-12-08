@@ -17,6 +17,8 @@ struct EpicTicketsPanel: View {
     @State private var all: [BeadsIssue] = []
     @State private var children: [BeadsIssue] = []
     @State private var loaded = false
+    /// The folder has no bd tracker (state F, "No beads here").
+    @State private var noBeads = false
     @State private var expanded: String?
     @State private var showDone = false
 
@@ -72,10 +74,12 @@ struct EpicTicketsPanel: View {
     }
 
     private func load() async {
-        guard source == "beads", let cwd else { all = []; children = []; loaded = true; return }
+        guard source == "beads", let cwd else { all = []; children = []; noBeads = false; loaded = true; return }
         let everything = await getBeadsAll(cwd)
         guard !Task.isCancelled else { return }
         all = everything
+        // An empty listing is either an empty tracker or none: only getBeads can tell.
+        noBeads = everything.isEmpty ? !(await getBeads(cwd).available) : false
         // Read after `all` lands, so the default epic is the one just listed.
         if let epic = epicId {
             let kids = await getEpicTickets(cwd, epic: epic)
@@ -94,10 +98,16 @@ struct EpicTicketsPanel: View {
             empty("Select a session to see its project's tickets.")
         } else if !loaded {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 20)
+        } else if noBeads {
+            EmptyPanelState(icon: "tray", title: "No beads here",
+                            text: "This project has no .beads. Linear tickets show if it is linked.") {
+                EmptyPanelLink(title: "Use Linear") { source = "linear" }
+            }
         } else if let epicId {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header(epicId)
+                    if !children.isEmpty && children.allSatisfy(\.isClosed) { epicDone(epicId) }
                     let sections = EpicTickets.sections(epic: epicId, children: children)
                     if sections.isEmpty { empty("No tickets under \(epicId).") }
                     ForEach(sections, id: \.0) { section, tickets in
@@ -128,6 +138,26 @@ struct EpicTicketsPanel: View {
                 .progressViewStyle(.linear).tint(.green).controlSize(.small)
         }
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+    }
+
+    private func epicDone(_ epicId: String) -> some View {
+        let others = EpicTickets.progress(all: all, except: epicId)
+        return EmptyPanelState(icon: "checklist", title: "Epic done · \(children.count)/\(children.count)",
+                               text: "Every ticket under \(epicId) is closed. Close the epic, or pick another.") {
+            Button("Close epic", systemImage: "checkmark.circle") {
+                guard let cwd else { return }
+                Task { _ = await closeBeadsIssue(cwd, id: epicId); await load() }
+            }
+            Menu("Pick epic") {
+                ForEach(others, id: \.epic.id) { p in
+                    Button("\(p.epic.title) · \(p.done)/\(p.total)") {
+                        RightRailPrefs.setScope(.epic(p.epic.id), for: RightRailPanel.tickets.rawValue)
+                        expanded = nil
+                    }
+                }
+            }
+            .menuIndicator(.visible).fixedSize().disabled(others.isEmpty)
+        }
     }
 
     private func sectionTitle(_ s: EpicSection) -> String {

@@ -207,6 +207,15 @@ public func deleteBeadsIssues(_ cwd: String, ids: [String]) async -> Bool {
     return result?.ok == true
 }
 
+/// Close one issue (`bd close <id>`): the Tickets tab's "Close epic". Returns whether
+/// bd accepted it. Never throws.
+public func closeBeadsIssue(_ cwd: String, id: String) async -> Bool {
+    guard !id.isEmpty else { return false }
+    let result = try? await ProcessRunner.capture(
+        bdBin(), ["--sandbox", "close", id], cwd: cwd, timeout: beadsTimeoutSec, maxBytes: beadsMaxBuffer)
+    return result?.ok == true
+}
+
 /// One issue in full (`bd show <id> --json`): description, both directions of
 /// its dependency edges, and comments. `nil` when bd is missing or the id is
 /// unknown.
