@@ -18,6 +18,17 @@
             surface?.sendText(text)
         }
 
+        /// juancode patch (oracle-cpg): the word under a window-space point, as
+        /// Ghostty's own word selection bounds it, so the host can resolve a
+        /// ⌘-clicked id. Nil when the surface has not been created yet.
+        public func word(atWindowPoint windowPoint: NSPoint) -> String? {
+            let point = convert(windowPoint, from: nil)
+            surface?.sendMousePos(x: point.x, y: bounds.height - point.y,
+                                  mods: TerminalInputModifiers(from: []).ghosttyMods)
+            guard let word = surface?.quicklookWord()?.word, !word.isEmpty else { return nil }
+            return word
+        }
+
         /// Invoke a named Ghostty binding action (e.g. "copy_to_clipboard",
         /// "clear_screen"). Returns true when the action dispatched.
         @discardableResult

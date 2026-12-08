@@ -3762,7 +3762,8 @@ struct SessionContainer: View {
                                     onFocused: {
                                         if isPartner { model.activatePairedPane(entry.sessionId) }
                                         else if visible { model.editorTabs.select(.agent, for: meta.id) }
-                                    })
+                                    },
+                                    onOpenRef: { model.openTerminalRef($0) })
                             .frame(width: rect.width, height: rect.height)
                             .offset(x: rect.minX, y: rect.minY)
                             .opacity(visible ? 1 : 0)
@@ -3790,6 +3791,7 @@ struct SessionContainer: View {
                           autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus,
                           topHitInset: terminalTopHitInset,
                           onOpenPath: { path, line in model.openEditorSession(meta.id, file: path, line: line) },
+                          onOpenRef: { model.openTerminalRef($0) },
                           onFocused: { if agentShown { model.editorTabs.select(.agent, for: meta.id) } })
                 .id(TerminalIdentity(session: session, refresh: model.terminalRefreshToken))
                 .opacity(agentShown ? 1 : 0)

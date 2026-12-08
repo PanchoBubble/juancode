@@ -122,6 +122,9 @@ final class CopyOnSelectTerminalView: AltScreenTrackingTerminalView {
     /// lands on a `path:line` token — routed to the in-app editor pane. Set by the
     /// representable; the path is resolved against the session cwd downstream.
     var onOpenPath: ((String, Int?) -> Void)?
+    /// Called with the ⌘-clicked word (a session id, chain slug or ticket id?); true
+    /// when the host opened something for it. See `AppModel.openTerminalRef`.
+    var onOpenRef: ((String) -> Bool)?
 
     /// A ⌘-click / ⌘⇧-click at a window-space point: if a `path:line` sits under it,
     /// fire `onOpenPath` and report handled (the caller then swallows the event). We
@@ -134,6 +137,9 @@ final class CopyOnSelectTerminalView: AltScreenTrackingTerminalView {
         if let link = TerminalPathLink.url(in: line, preferColumn: cell.col),
            let url = URL(string: link) {
             NSWorkspace.shared.open(url)
+            return true
+        }
+        if let onOpenRef, let word = TerminalRefLink.word(in: line, column: cell.col), onOpenRef(word) {
             return true
         }
         guard let onOpenPath else { return false } // no handler (e.g. Oracle dock): don't swallow
@@ -309,6 +315,26 @@ func installPathClickOpen(on tv: CopyOnSelectTerminalView) -> Any? {
         let windowNumber = event.windowNumber
         let mods = event.modifierFlags
         let consumed = MainActor.assumeIsolated { handle(location, windowNumber, mods) }
+        return consumed ? nil : event
+    }
+}
+
+/// ⌘-click over `view` in the key window: `handle` gets the window point and reports
+/// whether it opened something (then the click is swallowed). Plain clicks, drags and
+/// misses pass through untouched. Used by the Ghostty panes for session/chain/ticket ids.
+func installRefClickOpen(on view: NSView, handle: @escaping @MainActor (NSPoint) -> Bool) -> Any? {
+    let check: @MainActor (CGPoint, Int, NSEvent.ModifierFlags) -> Bool = { [weak view] location, windowNumber, mods in
+        guard let view, let window = view.window, window.isKeyWindow, window.windowNumber == windowNumber,
+              mods.intersection([.command, .shift, .control, .option]) == .command,
+              let hit = window.contentView?.hitTest(location), hit === view || hit.isDescendant(of: view)
+        else { return false }
+        return handle(location)
+    }
+    return NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+        let location = event.locationInWindow
+        let windowNumber = event.windowNumber
+        let mods = event.modifierFlags
+        let consumed = MainActor.assumeIsolated { check(location, windowNumber, mods) }
         return consumed ? nil : event
     }
 }
@@ -838,6 +864,8 @@ struct SwiftTermLive: View {
     /// ⌘-click / ⌘⇧-click on a `path:line` in the terminal calls this with the path
     /// and optional line, so the host can open it (see `AppModel.openEditorSession`).
     var onOpenPath: ((String, Int?) -> Void)? = nil
+    /// ⌘-click on a session id / chain slug / ticket id (see `AppModel.openTerminalRef`).
+    var onOpenRef: ((String) -> Bool)? = nil
     /// Reports every grid the view applies to the pty. The Oracle dock persists the
     /// last one (`rememberDockGrid`) so the next agent spawn boots at the drawer's
     /// real size — mirrors GhosttyLive's `onGrid`, which this backend lacked, leaving
@@ -852,7 +880,7 @@ struct SwiftTermLive: View {
                                    resyncToken: resyncToken,
                                    autoFocusOnAppear: autoFocusOnAppear,
                                    topHitInset: topHitInset,
-                                   onOpenPath: onOpenPath,
+                                   onOpenPath: onOpenPath, onOpenRef: onOpenRef,
                                    onGrid: onGrid, onFocused: onFocused)
         }
     }
@@ -875,6 +903,7 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
     var autoFocusOnAppear: Bool = true
     var topHitInset: CGFloat = 0
     var onOpenPath: ((String, Int?) -> Void)? = nil
+    var onOpenRef: ((String) -> Bool)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
     var onFocused: (() -> Void)? = nil
 
@@ -900,6 +929,7 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
         // stays alive via `installWheelForwarding`, which sends button events directly.
         tv.allowMouseReporting = false
         tv.onOpenPath = onOpenPath
+        tv.onOpenRef = onOpenRef
         context.coordinator.onOpenPath = onOpenPath
         SwiftTermTheme.apply(to: tv)
         context.coordinator.attach(to: tv)

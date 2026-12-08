@@ -2050,6 +2050,31 @@ final class AppModel {
         }
     }
 
+    /// ⌘-click on a word in any terminal pane (the Assistant dock included): a session
+    /// id reveals that session, a chain slug opens the chain, a ticket id opens it in
+    /// Beads with its actions. False when the word is none of those, so the click
+    /// falls through to path / normal handling.
+    func openTerminalRef(_ word: String) -> Bool {
+        let tickets = beadsByCwd.flatMap { cwd, result in result.issues.map { (id: $0.id, cwd: cwd) } }
+        let ref = TerminalRefLink.resolve(word, sessionIds: sessions.map(\.id),
+                                          chainSlugs: chains.chains.map(\.slug),
+                                          ticketIds: tickets.map(\.id))
+        switch ref {
+        case let .session(id)?:
+            revealSession(id)
+        case let .chain(slug)?:
+            openChain(slug: slug)
+        case let .ticket(id)?:
+            guard let cwd = tickets.first(where: { $0.id == id })?.cwd else { return false }
+            beadsBoard.openProject(cwd)
+            beadsBoard.ticket = id
+            openBeads()
+        case nil:
+            return false
+        }
+        return true
+    }
+
     /// The most recently-created live session rooted in `cwd`, if any. Used to find
     /// the pinned Oracle agent session by its unique control-dir cwd.
     func liveSession(inCwd cwd: String) -> (any LiveSession)? {

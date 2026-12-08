@@ -131,6 +131,8 @@ struct GhosttyLive: View {
     /// which can't use the shared `TerminalGrid` (that's the main panes') and must
     /// respawn into a grid Ghostty actually rendered, not a hand-estimated one.
     var onGrid: ((Int, Int) -> Void)? = nil
+    /// ⌘-click on a session id / chain slug / ticket id (see `AppModel.openTerminalRef`).
+    var onOpenRef: ((String) -> Bool)? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -139,7 +141,7 @@ struct GhosttyLive: View {
                                  resyncToken: resyncToken,
                                  autoFocusOnAppear: autoFocusOnAppear,
                                  hidden: hidden, passive: passive, topHitInset: topHitInset,
-                                 onFocused: onFocused, onGrid: onGrid)
+                                 onFocused: onFocused, onGrid: onGrid, onOpenRef: onOpenRef)
         }
     }
 }
@@ -298,11 +300,13 @@ private struct GhosttyRepresentable: NSViewRepresentable {
     var topHitInset: CGFloat = 0
     var onFocused: (() -> Void)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
+    var onOpenRef: ((String) -> Bool)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session, remembersSize: remembersSize) }
 
     func makeNSView(context: Context) -> GhosttyHostView {
         context.coordinator.onGrid = onGrid
+        context.coordinator.onOpenRef = onOpenRef
         // Seed the token caches with the current values. The model's tokens count
         // requests made against EARLIER terminals; a fresh coordinator starting at 0
         // would treat any past ⌃L / ⌃⇧R as pending and replay it on first update —
@@ -323,6 +327,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: GhosttyHostView, context: Context) {
         context.coordinator.remembersSize = remembersSize
         context.coordinator.onGrid = onGrid
+        context.coordinator.onOpenRef = onOpenRef
         nsView.topHitInset = topHitInset
         nsView.onTerminalFocused = onFocused
         // Hide/reveal first: on hide the freeze must land before this pass's
@@ -378,6 +383,9 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         private var feedCoalescer: TerminalFeedCoalescer?
         /// Window-level keyDown monitor mapping Shift+Enter → `\`+CR (soft newline).
         private var shiftEnterMonitor: Any?
+        /// Window-level leftMouseDown monitor for ⌘-click on a session/chain/ticket id.
+        private var refClickMonitor: Any?
+        var onOpenRef: ((String) -> Bool)?
         private var resizeWork: DispatchWorkItem?
         private var lastSent: (cols: Int, rows: Int)?
         /// The most recent grid the surface actually reported, recorded on EVERY
@@ -456,6 +464,10 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             tv.configuration = TerminalSurfaceOptions(backend: .inMemory(gs))
             tv.delegate = self
             shiftEnterMonitor = installShiftEnterNewline(view: tv, session: session)
+            refClickMonitor = installRefClickOpen(on: tv) { [weak self, weak tv] point in
+                guard let open = self?.onOpenRef, let word = tv?.word(atWindowPoint: point) else { return false }
+                return open(word)
+            }
             // On each return to the front, verify the grid instead of nudging
             // blindly: `repairWakeDrift` reads the grid the pty actually applied
             // and fires a SIGWINCH only on true drift, so a clean pane's TUI never
@@ -718,6 +730,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             // viewer (web / phone) can take control of the pty size (juancode-1th.1).
             session.releaseGrid(owner: GridArbiter.localOwner)
             if let m = shiftEnterMonitor { NSEvent.removeMonitor(m); shiftEnterMonitor = nil }
+            if let m = refClickMonitor { NSEvent.removeMonitor(m); refClickMonitor = nil }
             if let z = zoomObserver { NotificationCenter.default.removeObserver(z); zoomObserver = nil }
             activeObservers.forEach { NotificationCenter.default.removeObserver($0) }
             activeObservers.removeAll()
