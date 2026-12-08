@@ -278,6 +278,12 @@ describe("locked skills and Bash: route-arounds (juancode-f09d)", () => {
       const chunk = (await reader.read()).value!;
       const id = gate.approvals("pending")[0]!.id;
       expect(chunk).toBe(`event: gate\ndata: ${JSON.stringify({ type: "pending", id })}\n\n`);
+      const detail = (await (await fetch(`http://127.0.0.1:${port}/approvals/${id}`)).json()) as {
+        args: string;
+      };
+      expect(detail).toMatchObject({ id, state: "pending" });
+      expect(JSON.parse(detail.args)).toEqual({ channel_id: "C1", text: "hi" });
+      expect((await fetch(`http://127.0.0.1:${port}/approvals/nope`)).status).toBe(404);
       gate.resolve(id, "deny");
       await call;
     } finally {

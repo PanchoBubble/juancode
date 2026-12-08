@@ -96,6 +96,9 @@ private struct WindowContent: View {
         // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
         // in the sidebar group: RootView is the one view that is always mounted.
         .background(AssistantPolling().frame(width: 0, height: 0))
+        .sheet(item: Binding(get: { oracle.assistant.approvalSheet }, set: { oracle.assistant.approvalSheet = $0 })) {
+            ApprovalSheet(approval: $0)
+        }
         .sheet(isPresented: $model.showingAttention) { AttentionInbox() }
         .sheet(isPresented: $model.showingWorktrees) {
             WorktreesSheet()

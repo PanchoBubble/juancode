@@ -167,11 +167,11 @@ struct NeedsYouPanel: View {
         }
     }
 
-    /// Sessions open in place; approvals need the Today card's choices; items run their
+    /// Sessions open in place; approvals open their sheet over the current view; items run their
     /// Today action (review a dispatch, open anything else).
     private func review(_ entry: Entry) {
         switch entry.source {
-        case .approval: model.openToday()
+        case let .approval(a): oracle.assistant.approvalSheet = a
         case let .question(q): if let id = q.source.sessionId { open(id) }
         case let .session(s): open(s.id)
         case let .item(item):

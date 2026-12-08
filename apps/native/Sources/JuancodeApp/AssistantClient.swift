@@ -190,6 +190,8 @@ enum AssistantAction: Equatable {
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot
     /// decision: approve | always | deny. Throws when the approval is no longer pending.
     func resolveApproval(id: String, decision: String) async throws
+    /// The exact call an approval holds (pretty JSON when it parses).
+    func approvalArgs(id: String) async throws -> String
     func activity() async throws -> [AssistantActivityEntry]
     /// Calls `onEvent` once per trust-gate approval opened or resolved, until the stream ends.
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws
@@ -198,6 +200,7 @@ enum AssistantAction: Equatable {
 /// The fixture has no trust gate.
 extension AssistantService {
     func resolveApproval(id: String, decision: String) async throws { throw AssistantFailure.invalidAction }
+    func approvalArgs(id: String) async throws -> String { throw AssistantFailure.invalidAction }
     func activity() async throws -> [AssistantActivityEntry] { [] }
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws {}
 }
@@ -381,6 +384,14 @@ enum AssistantFailure: LocalizedError {
         struct Resolved: Decodable { let state: String }
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { throw AssistantFailure.invalidAction }
         let _: Resolved = try await request(path: "approvals/\(id)", body: JSONSerialization.data(withJSONObject: ["decision": decision]))
+    }
+    func approvalArgs(id: String) async throws -> String {
+        struct Detail: Decodable { let args: String }
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { throw AssistantFailure.invalidAction }
+        let detail: Detail = try await request(path: "approvals/\(id)")
+        guard let object = try? JSONSerialization.jsonObject(with: Data(detail.args.utf8)),
+              let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return detail.args }
+        return String(decoding: pretty, as: UTF8.self)
     }
     func activity() async throws -> [AssistantActivityEntry] {
         struct Log: Decodable { let activity: [AssistantActivityEntry] }

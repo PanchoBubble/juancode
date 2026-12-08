@@ -513,6 +513,8 @@ struct AssistantViews: View {
                 Button("Always allow") { Task { await assistant.answer(approval, decision: "always") } }
                     .help("Allow it and add a rule for these exact arguments")
                 Button("Deny", role: .destructive) { Task { await assistant.answer(approval, decision: "deny") } }
+                Button("Details…") { assistant.approvalSheet = approval }
+                    .help("The exact call, the session that asked, and the Assistant chat")
             }
             .controlSize(.small).disabled(assistant.answering.contains(approval.id)).clickCursor()
         }

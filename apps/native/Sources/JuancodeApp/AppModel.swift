@@ -729,7 +729,10 @@ final class AppModel {
                 // An approval toast is answered from its own Approve/Deny buttons; a click
                 // only brings the app forward and leaves the view alone (Today's badge
                 // counts it). Swapping to Today here lost the owner's place.
-                if id.hasPrefix(AssistantModel.approvalToastPrefix) { NSApp.activate(ignoringOtherApps: true) }
+                if id.hasPrefix(AssistantModel.approvalToastPrefix) {
+                    NSApp.activate(ignoringOtherApps: true)
+                    self?.openApprovalSheet?(String(id.dropFirst(AssistantModel.approvalToastPrefix.count)))
+                }
                 else if id.hasPrefix(AgentNotifier.routerPrefix) {
                     if let session = self?.agentNotifier.routerSession(id) { self?.revealSession(session) }
                     else { NSApp.activate(ignoringOtherApps: true) }
@@ -6077,6 +6080,8 @@ final class AppModel {
     @ObservationIgnored private var chainDrivesSelection = false
     /// Opens an assistant chat in the main pane; set by `OracleModel` (juancode-i2hv.9).
     @ObservationIgnored var openAssistantChat: ((String) -> Void)?
+    /// Opens the in-place approval sheet for a trust-gate approval id (set by AssistantPolling).
+    @ObservationIgnored var openApprovalSheet: ((String) -> Void)?
 
     /// Open `slug`'s chain overview, or a requested member tab. A no-op
     /// for a slug the book does not have. Opening another chain over an open one keeps

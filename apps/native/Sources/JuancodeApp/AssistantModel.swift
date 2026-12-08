@@ -191,6 +191,13 @@ import JuancodeCore
     static let approvalWait: TimeInterval = 570
     static let approvalToastPrefix = "assistant-approval."
     @ObservationIgnored private var toasted: Set<String> = []
+    /// The approval shown in the in-place sheet (ApprovalSheet), wherever it was opened from.
+    var approvalSheet: AssistantApproval?
+    /// Opens the sheet for a pending approval; an answered or unknown id opens nothing.
+    func reviewApproval(id: String) {
+        if let approval = approvals.first(where: { $0.id == id }) { approvalSheet = approval }
+    }
+    func approvalArgs(_ id: String) async -> String? { try? await service.approvalArgs(id: id) }
 
     /// Approve / Always allow / Deny. Not `perform`: its busy guard would drop the click during a poll.
     func answer(_ approval: AssistantApproval, decision: String) async {
@@ -468,10 +475,13 @@ struct NotifyFeedEntry: Decodable, Equatable, Identifiable, Sendable {
     let kind: String
     let title: String
     let body: String
+    let key: String
     let sessionId: String?
     /// ms since epoch.
     let at: Double
     /// Handled elsewhere; the row stays until cleared.
     let resolved: Bool
-    enum CodingKeys: String, CodingKey { case id, kind = "class", title, body, sessionId, at, resolved }
+    enum CodingKeys: String, CodingKey { case id, kind = "class", key, title, body, sessionId, at, resolved }
+    /// The trust-gate approval this row is about, if any (router key `approval:<id>`).
+    var approvalId: String? { key.hasPrefix("approval:") ? String(key.dropFirst("approval:".count)) : nil }
 }

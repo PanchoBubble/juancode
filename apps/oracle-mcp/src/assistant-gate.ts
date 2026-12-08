@@ -171,15 +171,22 @@ const RISKY_BASH: [RegExp, string][] = [
 // leaves it to the "with a body" rule.
 const JUANCODE_URL =
   /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):(?:4280|4281)(?:[/?#][^\s\\]*)?$/i;
-const FETCH_OPTS: Record<string, { flags: string; valued: string; long: Set<string>; longValued: Set<string> }> = {
+const FETCH_OPTS: Record<
+  string,
+  { flags: string; valued: string; long: Set<string>; longValued: Set<string> }
+> = {
   curl: {
     flags: "sSfLkviIgGN#q",
     valued: "dHXomAwFTuebc",
     long: new Set(
-      "silent show-error fail fail-with-body location insecure verbose include compressed globoff get no-progress-meter no-buffer http1.1".split(" "),
+      "silent show-error fail fail-with-body location insecure verbose include compressed globoff get no-progress-meter no-buffer http1.1".split(
+        " ",
+      ),
     ),
     longValued: new Set(
-      "data data-binary data-raw data-urlencode data-ascii json header request output max-time connect-timeout user-agent write-out form form-string upload-file url cookie user retry referer".split(" "),
+      "data data-binary data-raw data-urlencode data-ascii json header request output max-time connect-timeout user-agent write-out form form-string upload-file url cookie user retry referer".split(
+        " ",
+      ),
     ),
   },
   wget: {
@@ -187,7 +194,9 @@ const FETCH_OPTS: Record<string, { flags: string; valued: string; long: Set<stri
     valued: "OoTtU",
     long: new Set("quiet no-verbose".split(" ")),
     longValued: new Set(
-      "post-data post-file body-data body-file method header output-document timeout tries user-agent".split(" "),
+      "post-data post-file body-data body-file method header output-document timeout tries user-agent".split(
+        " ",
+      ),
     ),
   },
 };
@@ -213,7 +222,8 @@ function shellCommands(cmd: string): string[][] | undefined {
     } else if (c === '"') {
       let j = i + 1;
       let s = "";
-      for (; j < cmd.length && cmd[j] !== '"'; j++) s += cmd[j] === "\\" ? (cmd[++j] ?? "") : cmd[j];
+      for (; j < cmd.length && cmd[j] !== '"'; j++)
+        s += cmd[j] === "\\" ? (cmd[++j] ?? "") : cmd[j];
       if (j >= cmd.length) return undefined;
       word = (word ?? "") + s;
       i = j;
@@ -682,6 +692,16 @@ export class TrustGate {
           .all()) as unknown as Approval[];
   }
 
+  /** One approval with the exact call it holds, for the Mac's approval sheet. Never sent to
+   *  the phone, which only gets the minimized list (assistant-mobile.ts). */
+  approval(id: string): (Approval & { args: string }) | undefined {
+    return this.db
+      .prepare(
+        "SELECT id, hash, tool, args, summary, session_id AS sessionId, state, created_at AS createdAt, resolved_at AS resolvedAt FROM trust_approvals WHERE id=?",
+      )
+      .get(id) as unknown as (Approval & { args: string }) | undefined;
+  }
+
   private setState(id: string, from: Approval["state"], to: Approval["state"]): boolean {
     const changed =
       Number(
@@ -833,6 +853,14 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
   router.get("/approvals", (req, res) => {
     const state = typeof req.query.state === "string" ? req.query.state : undefined;
     res.json({ approvals: gate().approvals(state as Approval["state"] | undefined) });
+  });
+  router.get("/approvals/:id", (req, res) => {
+    const approval = gate().approval(req.params.id);
+    if (!approval) {
+      res.status(404).json({ error: "No such approval" });
+      return;
+    }
+    res.json(approval);
   });
   router.post("/approvals/:id", (req, res) => {
     const decision = (req.body as { decision?: unknown } | undefined)?.decision;

@@ -135,6 +135,10 @@ struct BriefChatView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 6) {
+                    if let id = entry.approvalId, !entry.resolved {
+                        Button("Review…") { assistant.reviewApproval(id: id) }
+                            .buttonStyle(.borderedProminent).help("See what it wants to run, then approve or deny")
+                    }
                     if let id = entry.sessionId {
                         Button("Open") { model.showingToday = false; model.revealSession(id) }
                             .help("Go to the session")

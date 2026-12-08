@@ -60,6 +60,7 @@ struct AssistantPolling: View {
                 oracle.bootstrap()
                 oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
                 oracle.assistant.handToAgent = { oracle.receiveAsk($0) }
+                model.openApprovalSheet = { oracle.assistant.reviewApproval(id: $0) }
                 model.agentNotifier.onApprovalAnswer = { id, decision in
                     Task { await oracle.assistant.answer(id: id, decision: decision) }
                 }
