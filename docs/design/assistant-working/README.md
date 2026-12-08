@@ -34,7 +34,8 @@ last message. Today it shows a generic `ProgressView` with "Working…" when
   the elapsed time. Phases:
   - Waiting for reply
   - Thinking
-  - Running ‹tool› ‹first line of input›
+  - Running ‹tool›: the tool name only (owner decision). A chevron after it
+    expands the command or input below the line, in mono, up to three lines.
   - Writing
 
   Because the mark is the sidebar's, the sidebar row and the pane read as one
@@ -60,16 +61,18 @@ last message. Today it shows a generic `ProgressView` with "Working…" when
   1. The chat crosses 80% while a turn runs. The % turns orange and reads
      "82% · compacts after this turn". Nothing interrupts the turn.
   2. When the turn ends, the sidecar sends `/compact`. The working line shows a
-     new phase, "Compacting context", with the same mark. Stop is hidden, because
-     interrupting would leave the chat full. You can still send; the CLI queues
+     new phase, "Compacting context", with the same mark. Stop is hidden (owner
+     decision), because interrupting would leave the chat full. You can still send; the CLI queues
      the message. The composer bar reads "Compacting…".
   3. When it is done, a divider marks the spot: "Context compacted · was 82%".
      Earlier messages stay visible to you. The % reads "compacted" until the next
      turn reports a real number, then it is back to grey (for example 19%).
   4. If the compact fails, or the provider has no compact, the % turns red at
-     95% and a banner offers "Compact now".
-  5. Clicking the % opens a popover with tokens, the window, the rule ("compacts
-     itself at 80%, between turns") and Compact now.
+     95% and a notice banner says it will try again after the next turn. There
+     is nothing to press.
+  5. Clicking the % opens a popover with tokens, the window and the rule
+     ("compacts itself at 80%, between turns"). There is no "Compact now"
+     anywhere (owner decision): compaction is automatic only.
 - **Reduce Motion, or an inactive window:** the sidebar's still mark (a solid
   ring with a centre dot). The label and the elapsed time still update.
 - **Motion:** the same as 1nrs A (1.2 s per turn, linear, shared clock, 30 fps
@@ -117,12 +120,10 @@ still running.
 
 ## Open questions
 
-1. Should Stop be offered during compaction? Esc would interrupt `/compact` and
-   leave the chat full. This design hides it.
-2. Should the tool line show the raw command (`bd create --title=…`), or only the
-   tool name for tools with noisy inputs, such as MCP calls with JSON input?
-3. The OpenPencil document could not be saved into the repo: `save_document`
-   refused the worktree path as forbidden. It lives only in the open app tab,
-   like the earlier pages. The PNG exports into the repo worked.
-4. Should "Compact now" be offered below 80% (this design puts it in the
-   popover at any level), or only once the chat is near full?
+None left. The owner answered all four on 2026-12-08: Stop stays hidden during
+compaction, there is no "Compact now", the tool line shows the tool name with a
+chevron to expand the command, and the "Waiting on" list folds to a chip.
+
+The OpenPencil document could not be saved into the repo: `save_document`
+refused the worktree path as forbidden. It lives only in the open app tab, like
+the earlier pages. The PNG exports into the repo worked.
