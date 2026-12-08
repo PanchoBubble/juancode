@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import MarkdownUI
 @testable import JuancodeApp
 
 @Suite @MainActor struct AssistantTests {
@@ -92,10 +93,25 @@ import Testing
             .map(\.id) == ["today"])
     }
 
-    @Test func chatRepliesSplitIntoProseAndCodeBlocks() {
-        let blocks = AssistantChatView.blocks("Run this:\n```sh\npnpm check\n```\nThen push.\n```\nunclosed")
-        #expect(blocks.map(\.code) == [false, true, false, true])
-        #expect(blocks.map(\.text) == ["Run this:", "pnpm check", "Then push.", "unclosed"])
+    /// oracle-6pt: block markdown in a reply renders as blocks, not raw `##`, `- ` or `|` text.
+    @Test func chatRepliesParseBlockMarkdown() {
+        let reply = """
+        ## Plan
+        - first **bold**
+        1. one
+
+        | a | b |
+        |---|---|
+        | 1 | 2 |
+
+        ```sh
+        pnpm check
+        ```
+        """
+        let html = MarkdownContent(reply).renderHTML()
+        for tag in ["<h2>Plan</h2>", "<ul>", "<strong>bold</strong>", "<ol>", "<table>", "<tbody>", "<pre><code class=\"language-sh\">pnpm check"] {
+            #expect(html.contains(tag), "missing \(tag) in \(html)")
+        }
     }
 
     @Test func decodesSharedSourceFixtureContract() throws {

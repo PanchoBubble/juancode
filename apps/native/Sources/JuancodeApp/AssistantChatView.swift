@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import MarkdownUI
 import JuancodeCore
 import JuancodeClient
 
@@ -219,23 +220,10 @@ struct AssistantChatView: View {
     }
 
     private func assistantText(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, block in
-                if block.code {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(block.text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                            .padding(10)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(alignment: .leading) { Color.accentColor.frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 1.5)) }
-                } else {
-                    Text(Self.markdown(block.text)).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        Markdown(text)
+            .markdownTheme(.assistantChat)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func noteRow(_ note: Note) -> some View {
@@ -526,40 +514,6 @@ struct AssistantChatView: View {
         return nil
     }
 
-    /// Splits a reply on ``` fences into prose and code blocks. An unclosed fence runs to the end.
-    static func blocks(_ text: String) -> [(code: Bool, text: String)] {
-        var out: [(code: Bool, text: String)] = []
-        var lines: [Substring] = []
-        var code = false
-        func flush() {
-            let joined = lines.joined(separator: "\n")
-            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append((code, joined)) }
-            lines = []
-        }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { flush(); code.toggle() } else { lines.append(line) }
-        }
-        flush()
-        return out
-    }
-
-    private static func markdown(_ text: String) -> AttributedString {
-        guard var out = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        else { return AttributedString(text) }
-        // Inline code and bold stand out; links take the accent.
-        for run in out.runs {
-            let intent = run.inlinePresentationIntent ?? []
-            if intent.contains(.code) {
-                out[run.range].foregroundColor = .pink
-                out[run.range].backgroundColor = Color.pink.opacity(0.1)
-            } else if intent.contains(.stronglyEmphasized) {
-                out[run.range].foregroundColor = .orange
-            }
-            if run.link != nil { out[run.range].foregroundColor = .accentColor }
-        }
-        return out
-    }
-
     /// Icon and colour for a sidecar note, from the session state in its title.
     private static func noteStyle(_ title: String) -> (String, Color) {
         let t = title.lowercased()
@@ -585,4 +539,20 @@ private struct TopAlignedChatScroll: ViewModifier {
             content.defaultScrollAnchor(.top)
         }
     }
+}
+
+extension Theme {
+    /// GitHub markdown at the chat's size (headings, lists, tables, fenced code), keeping
+    /// the chat's inline look: pink inline code, orange bold, accent links.
+    @MainActor
+    static let assistantChat: Theme = Theme.gitHub
+        .text { FontSize(13) }
+        .code {
+            FontFamilyVariant(.monospaced)
+            FontSize(.em(0.9))
+            ForegroundColor(.pink)
+            BackgroundColor(Color.pink.opacity(0.1))
+        }
+        .strong { FontWeight(.semibold); ForegroundColor(.orange) }
+        .link { ForegroundColor(.accentColor) }
 }
