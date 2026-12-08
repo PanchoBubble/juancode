@@ -102,6 +102,9 @@ private struct WindowContent: View {
         // collapsing Oracle reveals the editor underneath. Both are `.overlay`s, so
         // neither reflows the split view beneath — no layout shift on open/close.
         .overlay { OracleDock() }
+        // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
+        // in the sidebar group: RootView is the one view that is always mounted.
+        .background(AssistantPolling().frame(width: 0, height: 0))
         .sheet(isPresented: $model.showingAttention) { AttentionInbox() }
         .sheet(isPresented: $model.showingWorktrees) {
             WorktreesSheet()

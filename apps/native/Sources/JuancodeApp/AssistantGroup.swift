@@ -47,6 +47,33 @@ func shortAge(_ msEpoch: Int, now: Int = Int(Date().timeIntervalSince1970 * 1000
     return "\(minutes / (24 * 60)) d"
 }
 
+/// Keeps the assistant snapshot fresh for the Brief row and chat, and wires the notifier hooks.
+/// Invisible; RootView mounts it once so it runs whether or not the sidebar or any panel is up.
+struct AssistantPolling: View {
+    @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
+
+    var body: some View {
+        Color.clear
+            .task {
+                oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
+                oracle.assistant.handToAgent = { oracle.receiveAsk($0) }
+                model.agentNotifier.onApprovalAnswer = { id, decision in
+                    Task { await oracle.assistant.answer(id: id, decision: decision) }
+                }
+                async let pushed: Void = oracle.assistant.followGateEvents(using: model.agentNotifier)
+                while !Task.isCancelled {
+                    await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
+                        model.openToday()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    await Nap.duration(.seconds(15))
+                }
+                await pushed
+            }
+    }
+}
+
 /// The sidebar's Assistant group (design column H): a tinted card with one row per
 /// assistant chat, most recent first, the rest folded behind "N older chats · Show".
 struct AssistantGroup: View {
