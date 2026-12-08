@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Hover-revealed trailing actions for a list row — ▶, pin and an ellipsis
-/// menu (the row's context-menu items, Delete included, made discoverable without a
-/// right-click).
+/// Hover-revealed trailing actions for a list row — × (close, keep history) and an
+/// ellipsis menu (the row's everyday actions, Delete included, made discoverable
+/// without a right-click).
 ///
 /// Meant to be floated by the caller (`.overlay(alignment: .trailing)`) rather than
 /// laid out inline: as inline content the buttons took width from the title, so every
@@ -21,59 +21,26 @@ struct RowHoverActions: View {
     let menuContent: (() -> AnyView)?
     let menuHelp: String
     @Binding var showingMenu: Bool
-    /// Run the project's run command in this row's checkout; nil hides the ▶.
-    var onRun: (() -> Void)? = nil
-    var runHelp: String = ""
-    /// Pin/unpin this row; nil hides the pin.
-    var onTogglePin: (() -> Void)? = nil
-    /// Whether the row is currently pinned — drives the glyph, its tint and the tooltip.
-    var pinned: Bool = false
-    /// Stop this row's running agent (kill ≠ delete: the session stays); nil hides the
-    /// button — pass nil when nothing is live.
-    var onKill: (() -> Void)? = nil
+    /// Close this row keeping its history (×); nil hides the ×.
+    var onClose: (() -> Void)? = nil
+    var closeHelp: String = "Close — hides the row, keeps its history"
     var glyphSize: CGFloat = 12
 
     private let corner: CGFloat = 7
 
     var body: some View {
         HStack(spacing: 4) {
-            if let onRun {
-                Button(action: onRun) {
-                    tile("play.fill", size: glyphSize - 3, accent: true)
+            if let onClose {
+                Button(action: onClose) {
+                    tile("xmark", size: glyphSize - 3)
                 }
                 .buttonStyle(.plain)
-                .hintTarget(onRun)
-                .help(runHelp)
-                .clickCursor()
-            }
-            if let onTogglePin {
-                Button(action: onTogglePin) {
-                    // The chip is a button, so it shows the ACTION, not the state: a
-                    // pinned row offers "unpin" (struck-through pin, tinted so the
-                    // pill also answers "is this one pinned?" at a glance), an
-                    // unpinned one the plain pin.
-                    tile(pinned ? "pin.slash.fill" : "pin", size: glyphSize - 3, accent: pinned)
-                }
-                .buttonStyle(.plain)
-                .hintTarget(onTogglePin)
-                .help(pinned ? "Unpin this session" : "Pin this session")
-                .clickCursor()
-            }
-            if let onKill {
-                // Out of the ellipsis menu so a stuck agent is one click away. Red, and
-                // after the pin, so it isn't the tile nearest ▶. Non-destructive: the
-                // session, scrollback and worktree are all kept.
-                Button(action: onKill) {
-                    tile("xmark.octagon.fill", size: glyphSize - 3, tint: .red)
-                }
-                .buttonStyle(.plain)
-                .hintTarget(onKill)
-                .help("Kill agent — stops it, keeps the session")
+                .hintTarget(onClose)
+                .help(closeHelp)
                 .clickCursor()
             }
             if let menuContent {
-                // Last, so the destructive Delete lives one click deeper than the
-                // everyday actions instead of as a ✕ a pixel from ▶ and the pin.
+                // Last, so the destructive Delete lives one click deeper than the ×.
                 Button { showingMenu = true } label: {
                     tile("ellipsis", size: glyphSize - 2)
                 }

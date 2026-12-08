@@ -4377,6 +4377,13 @@ final class AppModel {
         refresh()
     }
 
+    /// Stop the agent (if running) and hide the row; scrollback and worktree are kept.
+    /// The row's × and ⌘W.
+    func closeKeepingHistory(_ id: String) {
+        killSession(id)
+        setArchived(id, true)
+    }
+
     // MARK: - Recurring tasks (juancode-dgp)
 
     /// Recurring tasks, keyed by `RecurringTask.id`. A fixed-interval tick spawns a
@@ -6501,6 +6508,17 @@ final class AppModel {
         if let wt = meta.worktreePath,
            let hit = workAtRiskByPath[normalizedPath(wt)] { return hit }
         return workAtRiskByPath[normalizedPath(meta.cwd)]
+    }
+
+    /// Why deleting this session (and its worktree) must wait, nil when it is safe. Only
+    /// a worktree session loses files on delete; a main-checkout one keeps its folder.
+    func deleteBlockReason(forSession meta: SessionMeta) -> String? {
+        guard meta.worktreePath != nil, let risk = workAtRisk(forSession: meta),
+              risk.dirtyFiles > 0 || risk.ahead > 0 else { return nil }
+        var parts: [String] = []
+        if risk.dirtyFiles > 0 { parts.append("\(risk.dirtyFiles) uncommitted file\(risk.dirtyFiles == 1 ? "" : "s")") }
+        if risk.ahead > 0 { parts.append("\(risk.ahead) unpushed commit\(risk.ahead == 1 ? "" : "s")") }
+        return "Blocked: its worktree has " + parts.joined(separator: " and ")
     }
 
     /// A raised "this session's work is about to be forgotten" notice, listed in

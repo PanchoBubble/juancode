@@ -429,6 +429,12 @@ struct JuancodeApp: App {
                 .appShortcut(.sessionTemplates, shortcuts)
                 Button("Start Loop…") { model.startLoop() }
             }
+            CommandGroup(replacing: .saveItem) {
+                Button("Close Session (keep history)") {
+                    performShortcut(.closeSession, model: model, oracle: oracle)
+                }
+                .appShortcut(.closeSession, shortcuts)
+            }
             CommandGroup(after: .toolbar) {
                 // ⌘⇧ + a panel's letter reveals that panel and gives it the keyboard
                 // (juancode-2wp): Sessions, PRs, Linear Tickets, Chains, Oracles.

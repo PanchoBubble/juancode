@@ -1653,6 +1653,13 @@ struct SidebarView: View {
                 renaming = nil
             }
         }
+        .background {
+            // Hosted here, not in the app menu: ⌘⌫ is also "delete line" in a terminal, so
+            // it only acts while the sidebar, not a terminal, has the keyboard.
+            Button("Delete selected session", action: requestDeleteOfSelection)
+                .keyboardShortcut(.delete, modifiers: .command)
+                .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false)
+        }
         .alert("Delete \"\(confirmingClose?.title ?? "session")\"?", isPresented: Binding(
             get: { confirmingClose != nil },
             set: { if !$0 { confirmingClose = nil } }
@@ -1956,7 +1963,7 @@ struct SidebarView: View {
                            onToggleFold: {
                                if openFolds.contains(meta.id) { openFolds.remove(meta.id) } else { openFolds.insert(meta.id) }
                            },
-                           menu: { AnyView(rowContextMenu(meta)) })
+                           hoverMenu: { AnyView(rowHoverMenu(meta)) })
         }
         // A dispatched child: indented 14 px per level under its dispatcher, with a
         // tree guide in the chain's colour (design G option 3).
@@ -2144,6 +2151,49 @@ struct SidebarView: View {
         }
     }
 
+    /// The hover ⋯ menu (design F): the short list. The right-click menu keeps everything.
+    /// "Fork with other provider…" is left out: `handOffSession` always reuses the
+    /// session's own provider (see the follow-up ticket).
+    @ViewBuilder
+    private func rowHoverMenu(_ meta: SessionMeta) -> some View {
+        Button("Rename…") { beginRename(meta) }
+        let chains = model.chains.active
+        Menu("Add to chain…") {
+            ForEach(chains) { chain in
+                Button(chain.name) {
+                    Task { await model.setChain(chain.slug, for: .session, ref: meta.id) }
+                }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .disabled(chains.isEmpty)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        Button(model.isPinned(meta.id) ? "Unpin" : "Pin to top") { model.togglePinned(meta.id) }
+        if let cmd = model.runCommand(forSession: meta) {
+            Button("Run `\(cmd)`") { model.runInSession(meta) }
+        }
+        if model.isLive(meta.id) {
+            Button("Kill Agent", role: .destructive) { model.killSession(meta.id) }
+        }
+        Divider()
+        Button("Close (keep history)  ⌘W") { model.closeKeepingHistory(meta.id) }
+        let blocked = model.deleteBlockReason(forSession: meta)
+        Button("Delete session + worktree  ⌘⌫", role: .destructive) { confirmingClose = meta }
+            .disabled(blocked != nil)
+        if let blocked {
+            Text(blocked).font(.system(size: 10)).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).padding(.bottom, 4)
+        }
+    }
+
+    /// ⌘⌫ on the selected row: the same gate as the menu's Delete.
+    private func requestDeleteOfSelection() {
+        guard let id = model.selection, !model.isExternal(id),
+              let meta = model.sessions.first(where: { $0.id == id }),
+              model.deleteBlockReason(forSession: meta) == nil else { return }
+        confirmingClose = meta
+    }
+
     private func beginRename(_ meta: SessionMeta) {
         renameText = meta.title
         renaming = meta
@@ -2244,12 +2294,8 @@ private struct SessionRowHost: View {
     /// This level-2 row's folded subtree, and the click that opens/closes it.
     var fold: DispatchTree.Fold? = nil
     var onToggleFold: () -> Void = {}
-    /// The hover ellipsis menu's content (the context menu's items).
-    let menu: () -> AnyView
-
-    /// What this row's hover ▶ would run, nil when the project has nothing set for
-    /// this session's checkout.
-    private var runCommand: String? { model.runCommand(forSession: meta) }
+    /// The hover ellipsis menu's content (the short F list, not the context menu's).
+    let hoverMenu: () -> AnyView
 
     var body: some View {
         if let bodySnippet {
@@ -2301,14 +2347,9 @@ private struct SessionRowHost: View {
                    worktreeBranch: meta.worktreePath != nil ? model.folderGitState(meta.cwd)?.branch : nil,
                    changeBadge: external ? nil : model.changeBadge(meta.id),
                    onResume: external ? { model.importExternalSession(meta.id) } : nil,
-                   menuContent: external ? nil : menu,
+                   menuContent: external ? nil : hoverMenu,
                    pinned: !external && model.isPinned(meta.id),
-                   onTogglePin: external ? nil : { model.togglePinned(meta.id) },
-                   onRun: external || runCommand == nil ? nil : { model.runInSession(meta) },
-                   runHelp: runCommand.map {
-                       "Run `\($0)` in \(URL(fileURLWithPath: meta.cwd).lastPathComponent)"
-                   } ?? "",
-                   onKill: external || !model.isLive(meta.id) ? nil : { model.killSession(meta.id) },
+                   onClose: external ? nil : { model.closeKeepingHistory(meta.id) },
                    selected: selected,
                    activating: model.isActivating(meta.id))
             // Wheel click stops the agent; its session remains available to resume.
@@ -2855,13 +2896,8 @@ struct SessionRow: View {
     var menuContent: (() -> AnyView)? = nil
     /// The user pinned this session — shows a pin ornament at rest.
     var pinned: Bool = false
-    /// Pin/unpin this session — the hover chip's pin. Nil for external rows.
-    var onTogglePin: (() -> Void)? = nil
-    /// Run the project's run command in this session's checkout — the hover chip's ▶.
-    var onRun: (() -> Void)? = nil
-    var runHelp: String = ""
-    /// Kill the running agent, keeping the session. Nil when not live / external.
-    var onKill: (() -> Void)? = nil
+    /// Close the session keeping its history — the hover chip's ×. Nil for external rows.
+    var onClose: (() -> Void)? = nil
     /// Whether this row is the current selection — shows the external resume button.
     var selected: Bool = false
     /// The session's exited pane is being resumed right now — a spinner in the dot's slot.
@@ -3007,23 +3043,18 @@ struct SessionRow: View {
     }
 
     /// Hover-revealed row actions for own sessions — the shared `RowHoverActions` chip
-    /// (▶, pin and the ellipsis menu, whose Delete confirms first), floated over the
+    /// (× and the ellipsis menu, whose Delete confirms first), floated over the
     /// row's trailing edge.
     @ViewBuilder
     private var hoverActions: some View {
         if !external,
            HintController.shared.isActive || hovering || showingActionsMenu
                || model.panelNavigation.isFocused(.sessions, row: meta.id),
-           menuContent != nil || onTogglePin != nil
-               || onRun != nil || onKill != nil {
+           menuContent != nil || onClose != nil {
             RowHoverActions(menuContent: menuContent,
                             menuHelp: "Session actions",
                             showingMenu: $showingActionsMenu,
-                            onRun: onRun,
-                            runHelp: runHelp,
-                            onTogglePin: onTogglePin,
-                            pinned: pinned,
-                            onKill: onKill)
+                            onClose: onClose)
         }
     }
 

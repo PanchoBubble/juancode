@@ -55,6 +55,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case focusLinearTicketsPanel
     case focusChainsPanel
     case hintMode
+    case closeSession
 
     var id: String { rawValue }
 
@@ -101,6 +102,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .focusLinearTicketsPanel: return "Focus Linear Tickets"
         case .focusChainsPanel: return "Focus Chains"
         case .hintMode: return "Show Keyboard Hints"
+        case .closeSession: return "Close Session (keep history)"
         }
     }
 
@@ -175,6 +177,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         // terminal it shadows readline's forward-char; from the editor it is nvim's
         // page-down, so there the key stays the pty's (see `HintActivation`).
         case .hintMode: return KeyBinding(key: "f", control: true)
+        // Replaces the window's ⌘W: the app is single-window, a session is what you close.
+        case .closeSession: return KeyBinding(key: "w", command: true)
         }
     }
 
@@ -471,6 +475,9 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
          .focusChainsPanel:
         if let target = action.panelFocusTarget { model.requestPanelFocus(target) }
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
+    case .closeSession:
+        if let id = model.selection, !model.isExternal(id) { model.closeKeepingHistory(id) }
+        else { model.hostWindow?.performClose(nil) }
     }
 }
 
