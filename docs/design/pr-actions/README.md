@@ -21,10 +21,18 @@ Not approved yet. The owner reviews it before anything is built.
 3. **The toggle doesn't move when opened.** It turns into "Show less · 36 idle and done"
    with a ⌄ chevron, so its letter and click target stay where they were. IDLE / DONE
    groups and the capped, filterable box work as they do today.
-4. **PR row hover = two labelled buttons, Review and Session.** They replace the trailing
-   facts while hovered. Review opens the in-app diff review, the same path as a pasted
-   URL. Session opens the popover in frame 3. Both buttons have the same weight, and
-   neither is blue, because a list row should not shout.
+4. **PR row hover = three actions: Review, Session, GitHub.** They replace the trailing
+   facts while hovered.
+   - Review opens the in-app diff review, the same path as a pasted URL.
+   - Session opens the popover in frame 3.
+   - GitHub opens the PR in the browser.
+
+   Review and Session are labelled buttons of equal weight, and neither is blue,
+   because a list row should not shout. GitHub comes last, after a hairline, as an
+   outlined icon-only button:
+   - it leaves the app, so it sits apart from the two in-app actions;
+   - the GitHub mark needs no label;
+   - icon-only keeps about 120 pt for the title at 340 pt panel width.
 5. **What leaves the row**, and why: the row had too many small glyphs, each with an
    unclear meaning.
    - The reveal-in-sidebar / open-chat pill on the title goes.
@@ -40,7 +48,7 @@ Not approved yet. The owner reviews it before anything is built.
    #…" in the context menu still starts a separate session.
 7. **No checkout open:** Session stays visible but disabled, and its tooltip says why
    (2·D). The popover shows the reason, "Open a checkout…", and a disabled Start (3·D).
-   Review always works, because it needs only the URL.
+   Review and GitHub always work, because they need only the URL.
 8. **The popover, not a sheet**, grows out of today's `PrSessionPopover`. It has:
    - a PR header (title, repo · branch → base, +/−);
    - a Claude / Codex / opencode segmented picker and a model menu, remembered per
@@ -51,14 +59,14 @@ Not approved yet. The owner reviews it before anything is built.
    - a line that always says what the session does by default (check out, summarize,
      wait);
    - Start session ⌘↩.
-9. **Context menu:**
+9. **Context menu:** the three row actions first, with the row keys, then the rest.
    - Review diff (R)
    - Session / Ask agent (S)
+   - Open on GitHub (G)
    - New session
    - Reveal watching session
    - Open dispatching chat
    - Track / Stop tracking
-   - Open on GitHub
    - Copy URL
 
 ## Open questions
@@ -67,7 +75,7 @@ Not approved yet. The owner reviews it before anything is built.
    them. The other option keeps the CI glyph and squeezes the title further.
 2. Should "Ask agent" on a tracked PR stay, or should Session always start a new
    session, with "ask the watching agent" moved to the popover as an option?
-3. Should row keys R and S apply only to a keyboard-focused row, or should hint mode
+3. Should row keys R, S and G apply only to a keyboard-focused row, or should hint mode
    also give PR rows letters?
 4. The subtitle for "Request new review" depends on the repo: a `/review` comment where
    one is configured, otherwise re-request earlier reviewers. Is showing the actual
