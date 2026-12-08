@@ -45,7 +45,10 @@ last message. Today it shows a generic `ProgressView` with "Working…" when
   still stops. After a stop the line reads "Stopped after Ns".
 - **Waiting on dispatched sessions** is not a busy state: the assistant's turn is
   over. The line becomes a quiet list, "Waiting on N sessions", with each child's
-  working mark and %. The composer stays usable.
+  working mark and %. The composer stays usable. When you send the next message
+  the list folds into a "N running" chip in the composer bar, left of the context
+  %, with the working mark (owner decision). Clicking the chip unfolds the list
+  above the composer; the chip leaves when the last child finishes.
 - **Error or exit** is a red inline card with Resume. This is the existing
   paused/Resume path, with a reason added.
 - **Context %** sits in the composer bar, left of Send. It is a 12 pt gauge with
@@ -116,12 +119,10 @@ still running.
 
 1. Should Stop be offered during compaction? Esc would interrupt `/compact` and
    leave the chat full. This design hides it.
-2. Should the "Waiting on" list stay under the last message until every child
-   finishes, or fold away once you send a new message?
-3. Should the tool line show the raw command (`bd create --title=…`), or only the
+2. Should the tool line show the raw command (`bd create --title=…`), or only the
    tool name for tools with noisy inputs, such as MCP calls with JSON input?
-4. The OpenPencil document could not be saved into the repo: `save_document`
+3. The OpenPencil document could not be saved into the repo: `save_document`
    refused the worktree path as forbidden. It lives only in the open app tab,
    like the earlier pages. The PNG exports into the repo worked.
-5. Should "Compact now" be offered below 80% (this design puts it in the
+4. Should "Compact now" be offered below 80% (this design puts it in the
    popover at any level), or only once the chat is near full?
