@@ -40,3 +40,10 @@ Terminal sizing regression check (from `apps/ios`):
 swiftc Juancode/Connection/TerminalSizing.swift Tests/TerminalSizingCheck.swift -o /tmp/juancode-terminal-sizing-check
 /tmp/juancode-terminal-sizing-check
 ```
+
+Tracked-PR frame parsing check (from `apps/ios`):
+
+```sh
+swiftc Juancode/Models/TrackedPrs.swift Tests/TrackedPrsCheck.swift -o /tmp/juancode-prs-check
+/tmp/juancode-prs-check
+```
