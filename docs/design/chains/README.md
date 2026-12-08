@@ -7,7 +7,7 @@ Ticket juancode-2nru. Designed in OpenPencil, document "assistant", page
 - `chains-A-quiet-tags.png`: frame "chains · A · Quiet tags"
 - `chains-B-nested.png`: frame "chains · B · Work nested under the chain" (recommended)
 
-This design is not approved yet. The owner reviews it before anything is built.
+The owner approved B on 2026-12-08. It is built (juancode-cjfb).
 
 ## The problem
 
@@ -66,7 +66,7 @@ agent is typing, or a tool or subagent call is open. B therefore uses:
   the two apart, and the count stays text, never a dot.
 - Green is then free to mean "done".
 
-Frame A still shows today's green dots. Read them as these marks.
+Frame A uses these marks too.
 
 ## Recommendation: B
 
