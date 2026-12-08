@@ -202,6 +202,10 @@ pub struct GitState {
     /// Whether the repo has any remote at all. A tree with none can be committed to
     /// and never pushed, and the panel says so instead of offering a push that fails.
     pub remote: bool,
+    /// The repo's default branch name (`main`), so a caller can dim a checkout that
+    /// sits on it. Optional on the wire: older daemons omit it, older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 /// One linked worktree of a repo.
@@ -488,6 +492,18 @@ fn build_file(path: &str, old_path: Option<&str>, status: FileStatus, patch: &st
     }
 }
 
+/// The default branch name: what `origin/HEAD` points at, else `init.defaultBranch`.
+/// Not [`crate::worktree::default_base_branch`], which returns a ref (`origin/main`)
+/// and guesses main/master/develop; this answers only from what git was told.
+fn default_branch(cwd: &str) -> Option<String> {
+    git_line(
+        cwd,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .map(|r| r.strip_prefix("origin/").unwrap_or(&r).to_string())
+    .or_else(|| git_line(cwd, &["config", "init.defaultBranch"]))
+}
+
 /// Branch, upstream, ahead/behind and dirtiness for `cwd`.
 ///
 /// With no upstream every local commit counts as ahead, which is what the Swift core
@@ -554,6 +570,7 @@ pub fn state(cwd: &str) -> GitState {
         behind,
         dirty,
         remote,
+        default_branch: default_branch(cwd),
     }
 }
 
@@ -1039,6 +1056,28 @@ pub(crate) mod tests {
 
         std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
         assert!(state(cwd).dirty);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn state_reports_the_default_branch_from_origin_head_then_config() {
+        let dir = repo("defbranch");
+        let cwd = dir.to_str().unwrap();
+        // No remote: only `init.defaultBranch` can answer.
+        run(&dir, &["config", "init.defaultBranch", "trunk"]);
+        assert_eq!(state(cwd).default_branch.as_deref(), Some("trunk"));
+
+        // A published origin/HEAD wins over the config, and loses its `origin/` prefix.
+        let remote = dir.parent().unwrap().join("origin.git");
+        run(
+            dir.parent().unwrap(),
+            &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+        );
+        run(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&dir, &["push", "--quiet", "origin", "main"]);
+        run(&dir, &["fetch", "--quiet", "origin"]);
+        run(&dir, &["remote", "set-head", "origin", "main"]);
+        assert_eq!(state(cwd).default_branch.as_deref(), Some("main"));
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
     }
 

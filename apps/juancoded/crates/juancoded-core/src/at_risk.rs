@@ -113,6 +113,7 @@ pub fn probe(path: &str) -> Option<Probe> {
         ahead: summary.ahead,
         behind: summary.behind,
         dirty: summary.dirty_files > 0,
+        default_branch: None,
     };
 
     let mut ahead_of_base = None;

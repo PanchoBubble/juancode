@@ -317,11 +317,15 @@ public struct GitState: Codable, Sendable, Equatable {
     public var behind: Int
     public var dirty: Bool
     public var remote: Bool
+    /// The repo's default branch (`main`), absent from older daemons or when git was
+    /// never told one. Lets a caller tell a checkout on the default branch from one off it.
+    public var defaultBranch: String?
 
     public init(git: Bool, branch: String?, detached: Bool, upstream: String?,
-                ahead: Int, behind: Int, dirty: Bool, remote: Bool) {
+                ahead: Int, behind: Int, dirty: Bool, remote: Bool, defaultBranch: String? = nil) {
         self.git = git; self.branch = branch; self.detached = detached; self.upstream = upstream
         self.ahead = ahead; self.behind = behind; self.dirty = dirty; self.remote = remote
+        self.defaultBranch = defaultBranch
     }
 }
 

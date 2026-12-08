@@ -119,6 +119,8 @@ export interface SessionGitState {
   behind: number;
   dirty: boolean;
   remote: boolean;
+  /** The repo's default branch; absent from older daemons. */
+  defaultBranch?: string;
 }
 
 /** One linked worktree of the repo a session's cwd belongs to. */
