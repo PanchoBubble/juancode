@@ -205,7 +205,7 @@ private struct PrLine: View {
 }
 
 /// The trailing facts a row and the decision card share.
-private struct PrFacts: View {
+struct PrFacts: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     let tracked: TrackedPr?

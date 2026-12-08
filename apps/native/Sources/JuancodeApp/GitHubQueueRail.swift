@@ -82,6 +82,7 @@ struct RightRailPanels: View {
     }
 
     private func show(_ panel: RightRailPanel) {
+        follow = false // picking a tab means you want the tab, not the selection
         RightRailPrefs.stored(prefs.showing(panel.rawValue)).write(to: .standard)
     }
 
@@ -130,7 +131,7 @@ struct RightRailPanels: View {
         // ⌘⇧C / ⌘⇧P / ⌘⇧L open their tab: a pending request for a rail panel expands.
         .onChange(of: model.panelFocusRequest?.serial, initial: true) {
             if let request = model.panelFocusRequest, request.target.railPanel != nil,
-               model.consumedPanelFocusSerial != request.serial { panelCollapsed = false }
+               model.consumedPanelFocusSerial != request.serial { panelCollapsed = false; follow = false }
         }
     }
 
@@ -142,8 +143,6 @@ struct RightRailPanels: View {
                 if stacked { Text("Panels").font(.system(size: 11, weight: .semibold)).padding(.leading, 10) }
                 else { panelSwitch(p) }
                 Spacer(minLength: 0)
-                // Follow selection stores its state here; what it does lands with
-                // juancode-gxoe.12.
                 headButton("scope", on: follow,
                            help: follow ? "Stop following the selected session" : "Follow the selected session") {
                     follow.toggle()
@@ -162,14 +161,23 @@ struct RightRailPanels: View {
                 .accessibilityLabel(stacked ? "Use tabs" : "Stack panels together")
             }
             Divider()
-            if stacked {
+            if follow {
+                followLine
+                Divider()
+            } else if stacked {
                 stackSelector
                 Divider()
             } else if visible[0].isQueue {
                 scopeLine(visible[0])
                 Divider()
             }
+            // Following covers the tabs without unmounting them, so turning it off
+            // finds the tab, scope and scroll as they were.
             panelLayout(visible)
+                .opacity(follow ? 0 : 1)
+                .allowsHitTesting(!follow)
+                .accessibilityHidden(follow)
+                .overlay(alignment: .top) { if follow { followed } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.appSurface)
@@ -535,6 +543,31 @@ struct RightRailPanels: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
+    }
+
+    // MARK: Follow selection (state E)
+
+    private var followLine: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "scope").font(.system(size: 10))
+            Text("Following: " + (selectedMeta.map { $0.title.isEmpty ? $0.id : $0.title } ?? "nothing selected"))
+                .lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.tint)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+    }
+
+    @ViewBuilder private var followed: some View {
+        if let meta = selectedMeta {
+            FollowSelectionPanel(meta: meta).id(meta.id)
+        } else {
+            EmptyPanelState(icon: "scope", title: "Nothing selected",
+                            text: "Select a session in the sidebar to see its chain, ticket and PR here.") {
+                EmptyPanelLink(title: "Stop following") { follow = false }
+            }
+        }
     }
 
     private func selectorLabel(_ q: RightRailPanel, selected: Bool, titled: Bool) -> some View {
