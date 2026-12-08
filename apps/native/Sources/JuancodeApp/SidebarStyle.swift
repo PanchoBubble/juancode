@@ -21,6 +21,9 @@ enum SidebarStyle {
     static let statusSlot: CGFloat = 10
     static let contextWidth: CGFloat = 28
     static let cornerRadius: CGFloat = 6
+    /// Opened fold rows past this many scroll inside a capped box with a filter field
+    /// (design F): a project's idle and done sessions, the Assistant's older chats.
+    static let foldCap = 8
     /// Where a row's title starts: titles, the fold line and group labels share it.
     static let titleInset: CGFloat = margin + rowPadX + iconSize + rowSpacing
 

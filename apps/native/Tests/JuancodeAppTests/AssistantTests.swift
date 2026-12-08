@@ -78,6 +78,17 @@ import MarkdownUI
         #expect(NSImage(contentsOf: saved) != nil)
     }
 
+    /// oracle-xky: a drop anywhere on the chat pane attaches its files, each once; a
+    /// non-file URL (a dragged web link) is not an attachment.
+    @Test func droppedFilesAttachOnceAndSkipNonFiles() {
+        let shot = URL(fileURLWithPath: "/tmp/shot.png")
+        let notes = URL(fileURLWithPath: "/tmp/notes.txt")
+        let web = URL(string: "https://example.com/a.png")!
+        let once = AssistantChatView.adding([shot, web], to: [])
+        #expect(once == [shot])
+        #expect(AssistantChatView.adding([shot, notes], to: once) == [shot, notes])
+    }
+
     /// A fixed "now" and an explicit UTC calendar, so neither the real clock nor the host time zone matters.
     private static let now = AssistantModel.date("2026-12-08T10:00:00Z")!
     private static var utc: Calendar {

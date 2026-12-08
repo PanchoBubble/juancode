@@ -237,7 +237,7 @@ private struct WindowBackground: NSViewRepresentable {
 /// which yanked the whole sidebar ("pushes content in a weird way"). It also sizes
 /// itself: intrinsic height = content height, capped at `maxContentHeight`, so a short
 /// folder stays short and a long one scrolls internally.
-private final class ContainingScrollView: NSScrollView {
+final class ContainingScrollView: NSScrollView {
     var maxContentHeight: CGFloat = 220 {
         didSet { if maxContentHeight != oldValue { invalidateIntrinsicContentSize() } }
     }
@@ -269,7 +269,7 @@ private final class ContainingScrollView: NSScrollView {
 
 /// SwiftUI wrapper around `ContainingScrollView`, hosting arbitrary SwiftUI content.
 /// Height is driven by the content (capped at `maxHeight`), so `.frame` isn't needed.
-private struct ContainedScroll<Content: View>: NSViewRepresentable {
+struct ContainedScroll<Content: View>: NSViewRepresentable {
     var maxHeight: CGFloat
     @ViewBuilder var content: Content
 
@@ -854,9 +854,7 @@ struct SidebarView: View {
     /// The folder header currently under a drag (by cwd), for the drop highlight.
     @State private var dropTarget: String?
 
-    /// Opened idle and done rows past this many scroll inside a capped box and get a
-    /// filter field (design F).
-    private let foldCap = 8
+    private let foldCap = SidebarStyle.foldCap
     @State private var managingSessionAlerts: SessionMeta?
     /// The session currently being renamed (drives the rename alert).
     @State private var renaming: SessionMeta?

@@ -76,7 +76,9 @@ struct AssistantGroup: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @State private var showOlder = false
+    @State private var olderQuery = ""
     private static let recent = 5
+    private static let rowHeight: CGFloat = 24
 
     private static let cardFill = Color(nsColor: .appAdaptive(
         light: NSColor(calibratedRed: 0.95, green: 0.93, blue: 0.99, alpha: 1),
@@ -95,8 +97,9 @@ struct AssistantGroup: View {
         for q in model.assistantQuestions {
             if let asker = q.source.sessionId, let chat = lineage.origin[asker] { asks[chat, default: 0] += 1 }
         }
-        let shown = showOlder ? chats : Array(chats.prefix(Self.recent))
-        let older = chats.count - min(chats.count, Self.recent)
+        let recent = chats.prefix(Self.recent)
+        let olderChats = chats.dropFirst(Self.recent)
+        let older = olderChats.count
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
@@ -117,27 +120,48 @@ struct AssistantGroup: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             briefRow
-            ForEach(shown, id: \.id) { chat in
-                let kids = lineage.descendants(of: chat.id)
-                row(chat, asks: asks[chat.id] ?? 0, kids: kids)
+            ForEach(recent, id: \.id) { chat in
+                row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
             }
             if older > 0 {
                 HStack {
                     Text("\(older) older chat\(older == 1 ? "" : "s")")
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
-                    Button(showOlder ? "Show less" : "Show") { showOlder.toggle() }
+                    Button(showOlder ? "Show less" : "Show") { showOlder.toggle(); olderQuery = "" }
                         .buttonStyle(.plain)
                         .foregroundStyle(Color.accentColor)
                         .clickCursor()
                 }
                 .font(.system(size: 10))
                 .padding(.horizontal, 8).padding(.vertical, 4)
+                if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks) }
             }
         }
         .padding(.bottom, 4)
         .background(RoundedRectangle(cornerRadius: 8).fill(Self.cardFill))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.cardStroke, lineWidth: 1))
+    }
+
+    /// The opened older chats, capped and filtered like a project's opened fold (design F).
+    @ViewBuilder
+    private func olderBox(_ chats: [SessionMeta], lineage: AssistantLineage, asks: [String: Int]) -> some View {
+        let capped = chats.count > SidebarStyle.foldCap
+        let query = olderQuery.trimmingCharacters(in: .whitespaces)
+        let shown = query.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        if capped {
+            TextField("Filter \(chats.count) older…", text: $olderQuery)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+        }
+        ContainedScroll(maxHeight: capped ? CGFloat(SidebarStyle.foldCap) * (Self.rowHeight + 1) : .greatestFiniteMagnitude) {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(shown, id: \.id) { chat in
+                    row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+                }
+            }
+        }
     }
 
     /// The pinned Today chat (juancode-i2hv.11, juancode-la7e): always first.
@@ -224,7 +248,7 @@ struct AssistantGroup: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(height: 24)
+            .frame(height: Self.rowHeight)
             .background(RoundedRectangle(cornerRadius: 5)
                 .fill(selected ? Color.purple.opacity(0.22) : Color.clear))
             .contentShape(Rectangle())

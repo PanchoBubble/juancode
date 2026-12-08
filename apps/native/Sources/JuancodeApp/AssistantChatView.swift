@@ -22,6 +22,8 @@ struct AssistantChatView: View {
     /// Files to hand the agent with the next message: dropped, picked or pasted.
     @State private var attachments: [URL] = []
     @State private var pickingFiles = false
+    /// A file drag is over the pane: shows the drop overlay.
+    @State private var dropTargeted = false
     @State private var pasteMonitor: Any?
     @FocusState private var composerFocused: Bool
 
@@ -82,6 +84,13 @@ struct AssistantChatView: View {
                 .frame(maxWidth: .infinity)
         }
         .background(Color.appPanel)
+        // The whole pane takes a file drop, not just the composer.
+        .dropDestination(for: URL.self) { urls, _ in
+            let before = attachments.count
+            attachments = Self.adding(urls, to: attachments)
+            return attachments.count > before
+        } isTargeted: { dropTargeted = $0 }
+        .overlay { if dropTargeted { dropOverlay } }
         .task(id: sessionId) { await follow(sessionId) }
         .onChange(of: sessionId) { _, _ in composerFocused = true; pending = nil; draft = ""; attachments = [] }
         .onChange(of: oracle.chatFocusToken) { _, _ in composerFocused = true }
@@ -309,7 +318,7 @@ struct AssistantChatView: View {
                 .clickCursor()
                 .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.image, .item],
                               allowsMultipleSelection: true) { result in
-                    if case let .success(urls) = result { attachments += urls }
+                    if case let .success(urls) = result { attachments = Self.adding(urls, to: attachments) }
                 }
                 Button { oracle.showTerminal = true } label: { Image(systemName: "apple.terminal") }
                 .buttonStyle(.borderless)
@@ -329,11 +338,26 @@ struct AssistantChatView: View {
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
             .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
-        .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(\.isFileURL)
-            attachments += files
-            return !files.isEmpty
-        }
+    }
+
+    private var dropOverlay: some View {
+        RoundedRectangle(cornerRadius: 12)
+            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.08)))
+            .overlay {
+                Label("Drop to attach", systemImage: "paperclip")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .padding(8)
+            .allowsHitTesting(false)
+    }
+
+    /// `urls`' files appended to `existing`, each file once.
+    static func adding(_ urls: [URL], to existing: [URL]) -> [URL] {
+        var result = existing
+        for url in urls where url.isFileURL && !result.contains(url) { result.append(url) }
+        return result
     }
 
     private var attachmentChips: some View {
@@ -341,7 +365,14 @@ struct AssistantChatView: View {
             HStack(spacing: 6) {
                 ForEach(attachments, id: \.self) { url in
                     HStack(spacing: 4) {
-                        Image(systemName: "photo").font(.system(size: 10))
+                        if let thumb = Self.thumbnail(url) {
+                            Image(nsImage: thumb).resizable().scaledToFill()
+                                .frame(width: 28, height: 28)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        } else {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                .resizable().frame(width: 16, height: 16)
+                        }
                         Text(url.lastPathComponent).font(.caption).lineLimit(1)
                         Button { attachments.removeAll { $0 == url } } label: { Image(systemName: "xmark").font(.system(size: 9)) }
                             .buttonStyle(.borderless)
@@ -354,6 +385,17 @@ struct AssistantChatView: View {
         }
     }
 
+    /// The image itself for an image file, else nil (the chip shows the file's icon).
+    private static func thumbnail(_ url: URL) -> NSImage? {
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return nil }
+        // The composer re-renders per keystroke; don't reread the file each time.
+        if let hit = thumbnails.object(forKey: url as NSURL) { return hit }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        thumbnails.setObject(image, forKey: url as NSURL)
+        return image
+    }
+    private static let thumbnails = NSCache<NSURL, NSImage>()
+
     /// ⌘V while the composer has focus: an image or a copied file becomes an attachment;
     /// plain text falls through to the field. A SwiftUI TextField pastes text only.
     private func installPasteMonitor() {
@@ -364,7 +406,7 @@ struct AssistantChatView: View {
                   event.charactersIgnoringModifiers == "v" else { return event }
             let files = Self.pastedFiles(from: .general)
             guard !files.isEmpty else { return event }
-            attachments += files
+            attachments = Self.adding(files, to: attachments)
             return nil
         }
     }
