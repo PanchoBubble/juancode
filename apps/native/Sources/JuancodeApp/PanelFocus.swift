@@ -9,7 +9,6 @@ extension PanelFocusTarget {
         case .prs: .prs
         case .linearTickets: .tickets
         case .chains: .chains
-        case .oracles: .oracle
         }
     }
 }

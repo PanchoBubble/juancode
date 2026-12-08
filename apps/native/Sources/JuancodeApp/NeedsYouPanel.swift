@@ -182,6 +182,6 @@ struct NeedsYouPanel: View {
 
     private func open(_ sessionId: String) {
         model.showingToday = false
-        if model.isOracleSession(sessionId) { model.revealOracle?(sessionId) } else { model.revealSession(sessionId) }
+        if model.isOracleSession(sessionId) { model.openAssistantChat?(sessionId) } else { model.revealSession(sessionId) }
     }
 }

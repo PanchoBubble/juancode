@@ -47,7 +47,8 @@ func shortAge(_ msEpoch: Int, now: Int = Int(Date().timeIntervalSince1970 * 1000
     return "\(minutes / (24 * 60)) d"
 }
 
-/// Keeps the assistant snapshot fresh for the Brief row and chat, and wires the notifier hooks.
+/// Bootstraps the Oracle (its dispatch/ask mailbox loop), keeps the assistant snapshot fresh
+/// for the Brief row and chat, and wires the notifier hooks.
 /// Invisible; RootView mounts it once so it runs whether or not the sidebar or any panel is up.
 struct AssistantPolling: View {
     @Environment(AppModel.self) private var model
@@ -56,6 +57,7 @@ struct AssistantPolling: View {
     var body: some View {
         Color.clear
             .task {
+                oracle.bootstrap()
                 oracle.assistant.enableNotifications = { model.agentNotifier.enableNotifications() }
                 oracle.assistant.handToAgent = { oracle.receiveAsk($0) }
                 model.agentNotifier.onApprovalAnswer = { id, decision in
@@ -184,7 +186,7 @@ struct AssistantGroup: View {
     }
 
     private func row(_ chat: SessionMeta, asks: Int, kids: [String]) -> some View {
-        let selected = model.selection == chat.id && !oracle.expanded && !model.showingToday
+        let selected = model.selection == chat.id && !model.showingToday
         let running = kids.filter { model.isLive($0) }.count
         // The chat's own chain, else the chain its dispatches joined.
         let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first

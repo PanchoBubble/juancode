@@ -718,8 +718,8 @@ final class AppModel {
         restoreLaunchSelection() // land back on the pane you were in (juancode restore)
         reviveLaunchPlan()       // ...and bring every other open session back with it
         // Route a clicked agent notification back to its session (juancode-bao):
-        // activate the app and select that pane (or open the Oracle dock for its
-        // sidebar-hidden sessions). Same landing path as the ⌘K jump palette.
+        // activate the app and select that pane (an assistant chat opens in the
+        // main pane). Same landing path as the ⌘K jump palette.
         agentNotifier.onSelect = { [weak self] id in
             Task { @MainActor in
                 // An approval toast is answered from its own Approve/Deny buttons; a click
@@ -802,21 +802,6 @@ final class AppModel {
     /// shouldn't hide the sidebar state vocabulary.
     private(set) var unseenCompletions: Set<String> = []
 
-    /// Whether the Oracle dock is currently expanded. Oracle's own sessions are hidden
-    /// from the sidebar, so their unread can never clear by selection (the Dock badge
-    /// would stay stuck). Instead the dock acts as their "viewer": while it's open we
-    /// suppress + clear their notifications, mirroring how selecting a session clears it.
-    var oracleDockExpanded = false {
-        willSet { beginNavigationChange() }
-        didSet {
-            defer { endNavigationChange() }
-            if oracleDockExpanded { markOracleRead() }
-        }
-    }
-    /// Set by `OracleModel`, which owns the dock: closes it so a revealed pane is visible.
-    @ObservationIgnored var collapseOracleDock: (() -> Void)?
-    @ObservationIgnored var restoreOracleDock: ((Bool) -> Void)?
-
     /// Unread sessions surfaced in the notification list / bell — excludes Oracle's own
     /// sessions (handled by the dock) since they aren't selectable from the sidebar.
     var unreadSessionMetas: [SessionMeta] {
@@ -866,12 +851,6 @@ final class AppModel {
     /// Is this one of Oracle's own sessions (rooted in its control dir)?
     func isOracleSession(_ id: String) -> Bool {
         (liveSession(id)?.meta.cwd ?? sessions.first { $0.id == id }?.cwd) == OraclePaths.controlDir
-    }
-
-    /// Clear any pending unread for every live/known Oracle session — called when the
-    /// Oracle dock is opened (its sessions are never the sidebar `selection`).
-    private func markOracleRead() {
-        for id in unreadSessions where isOracleSession(id) { clearUnread(id) }
     }
 
     /// Reflect the unread count on the Dock tile — a number badge, hidden at zero.
@@ -1189,7 +1168,6 @@ final class AppModel {
         var review: Bool
         var reviewId: String?
         var chain: ChainViewState?
-        var oracle: Bool
         var beadsProject: String?
         var beadsTicket: String?
         var today = false
@@ -1202,7 +1180,7 @@ final class AppModel {
                               githubScope: showingGitHub ? githubScope : nil,
                               beads: showingBeads, review: showingDiffReview,
                               reviewId: showingDiffReview ? diffReviewPrId : nil,
-                              chain: chainView, oracle: oracleDockExpanded,
+                              chain: chainView,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
                               beadsTicket: showingBeads ? beadsBoard.ticket : nil,
                               today: showingToday)
@@ -1228,7 +1206,7 @@ final class AppModel {
               previous != navigationDestination else { return }
         // The empty startup window is not a destination to revisit.
         guard previous.session != nil || previous.github || previous.beads || previous.today
-                || previous.review || previous.chain != nil || previous.oracle else { return }
+                || previous.review || previous.chain != nil else { return }
         navHistory.record(leaving: previous)
     }
 
@@ -1269,10 +1247,10 @@ final class AppModel {
         if target.review, let id = diffReviewTargetId {
             loadDiffReview(id)
             diffReviewFocusToken &+= 1
-        } else if !target.oracle {
+        } else if !(target.session.map(isOracleSession) ?? false) {
+            // An assistant chat focuses its own composer.
             focusTerminal()
         }
-        restoreOracleDock?(target.oracle)
         flashFocusRim()
     }
 
@@ -2024,9 +2002,6 @@ final class AppModel {
     private func notifyTurnEnd(sessionId: String, state: SessionActivity) {
         guard notifyOnTurnEnd else { return }
         if NSApp.isActive, selection == sessionId { return }
-        // The open Oracle dock is the "viewer" for Oracle's own (sidebar-hidden)
-        // sessions — don't accrue an unclearable unread while you're looking at it.
-        if NSApp.isActive, oracleDockExpanded, isOracleSession(sessionId) { return }
         // Only a session blocked on you goes in the bell/unread list; a finished turn keeps
         // just its green done-unseen check (`unseenCompletions`).
         if state == .waitingInput {
@@ -2044,13 +2019,9 @@ final class AppModel {
     /// Deliver (or replace) the OS notification for a background session at a turn
     /// boundary (juancode-bao). Whether to fire at all is already decided by
     /// `agentNotificationEffect` at the call site; this only builds the copy, applies
-    /// the same global mute (`notifyOnTurnEnd`) and Oracle-dock suppression the Dock
-    /// bounce respects, and hands off to the thin `AgentNotifier`.
+    /// the same global mute (`notifyOnTurnEnd`) the Dock bounce respects, and hands off to the thin `AgentNotifier`.
     private func postAgentNotification(sessionId: String, kind: AgentNotificationKind) {
         guard notifyOnTurnEnd else { return }
-        // The open Oracle dock is the "viewer" for Oracle's own (sidebar-hidden)
-        // sessions — mirror `notifyTurnEnd`'s suppression.
-        if NSApp.isActive, oracleDockExpanded, isOracleSession(sessionId) { return }
         let meta = (sessions + externalSessions).first { $0.id == sessionId }
         let folder = meta.map { ($0.cwd as NSString).lastPathComponent } ?? ""
         agentNotifier.post(
@@ -2062,15 +2033,14 @@ final class AppModel {
     }
 
     /// Land on the session a clicked notification points at (juancode-bao): bring the
-    /// app forward and select that pane, or open the Oracle dock for its own
-    /// sidebar-hidden sessions. Selection clears the pending unread + OS notification
+    /// app forward and select that pane, or open an assistant chat in the main pane.
+    /// Selection clears the pending unread + OS notification
     /// through `clearUnread`.
     func revealSession(_ id: String) {
         NSApp.activate(ignoringOtherApps: true)
         if isOracleSession(id) {
-            oracleDockExpanded = true
+            openAssistantChat?(id)
         } else {
-            collapseOracleDock?()
             selection = id
             flashFocusRim() // land the eye on the pane the notification pointed at
         }
@@ -6005,7 +5975,7 @@ final class AppModel {
     // pane is the same keep-alive pooled pane the sidebar shows and no terminal is
     // ever mounted twice or torn down by a tab switch. A PR or ticket tab draws a
     // card over the detail area and leaves the selection (and its pane) where it was.
-    // An Oracle tab shows that Oracle live in the Oracle dock, its one surface.
+    // An Oracle tab opens that chat in the main pane.
 
     /// The open chain view, if any.
     struct ChainViewState: Equatable {
@@ -6026,8 +5996,6 @@ final class AppModel {
     /// Set while the chain view itself moves `selection`, so the `selection` hook
     /// below can tell a tab switch from the user navigating somewhere else.
     @ObservationIgnored private var chainDrivesSelection = false
-    /// Points the Oracle dock at an Oracle and slides it in. Set by `OracleModel`.
-    @ObservationIgnored var revealOracle: ((String) -> Void)?
     /// Opens an assistant chat in the main pane; set by `OracleModel` (juancode-i2hv.9).
     @ObservationIgnored var openAssistantChat: ((String) -> Void)?
 
@@ -6080,9 +6048,8 @@ final class AppModel {
         chainView?.openedTabs.select(member, in: chain)
         guard member.kind == .session else { return }
         if isOracleSession(member.ref) {
-            revealOracle?(member.ref)
+            openAssistantChat?(member.ref)
         } else if sessions.contains(where: { $0.id == member.ref }) {
-            collapseOracleDock?()
             guard selection != member.ref else { return }
             chainDrivesSelection = true
             selection = member.ref

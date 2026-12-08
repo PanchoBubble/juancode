@@ -401,7 +401,7 @@ struct JuancodeApp: App {
                 .appShortcut(.navigateBack, shortcuts)
                 .disabled(!model.canGoBack && !model.showingGitHub && !model.showingBeads && !model.showingToday && !model.showingFindBar
                           && !model.showingDiffReview && model.chainView == nil
-                          && model.editing == nil && !oracle.expanded)
+                          && model.editing == nil)
                 Button("Forward") {
                     performShortcut(.navigateForward, model: model, oracle: oracle)
                 }

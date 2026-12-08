@@ -615,7 +615,7 @@ private struct ChainOracleCard: View {
         Text("This chat runs in the Assistant panel.")
             .font(.callout)
             .foregroundStyle(.secondary)
-        Button("Open chat") { model.revealOracle?(member.ref) }
+        Button("Open chat") { model.openAssistantChat?(member.ref) }
             .clickCursor()
     }
 }

@@ -79,8 +79,7 @@ struct AttentionInbox: View {
         model.unhideProject(meta.cwd)
         model.unhideProject(projectCwd(for: meta.cwd))
         if model.isOracleSession(item.sessionId) {
-            oracle.reveal()
-            oracle.selectOracle(item.sessionId)
+            oracle.openAssistantChat(item.sessionId)
         } else {
             model.revealSession(item.sessionId)
             model.focusTerminal()

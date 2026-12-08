@@ -54,7 +54,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case focusPrsPanel
     case focusLinearTicketsPanel
     case focusChainsPanel
-    case focusOraclesPanel
     case hintMode
 
     var id: String { rawValue }
@@ -101,7 +100,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .focusPrsPanel: return "Focus PRs"
         case .focusLinearTicketsPanel: return "Focus Linear Tickets"
         case .focusChainsPanel: return "Focus Chains"
-        case .focusOraclesPanel: return "Focus Assistant Chats"
         case .hintMode: return "Show Keyboard Hints"
         }
     }
@@ -173,7 +171,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .focusPrsPanel: return KeyBinding(key: "p", command: true, shift: true)
         case .focusLinearTicketsPanel: return KeyBinding(key: "l", command: true, shift: true)
         case .focusChainsPanel: return KeyBinding(key: "c", command: true, shift: true)
-        case .focusOraclesPanel: return KeyBinding(key: "o", command: true, shift: true)
         // ⌃F labels every visible control with letters to type (Vimium-style). From a
         // terminal it shadows readline's forward-char; from the editor it is nvim's
         // page-down, so there the key stays the pty's (see `HintActivation`).
@@ -195,7 +192,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
 
     /// The ⌘⇧ panel shortcuts, in menu order.
     static let panelFocusActions: [ShortcutAction] = [
-        .focusSessionsPanel, .focusPrsPanel, .focusLinearTicketsPanel, .focusChainsPanel, .focusOraclesPanel,
+        .focusSessionsPanel, .focusPrsPanel, .focusLinearTicketsPanel, .focusChainsPanel,
     ]
 
     /// The panel this action focuses, if it is one of the ⌘⇧ panel shortcuts.
@@ -205,7 +202,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .focusPrsPanel: .prs
         case .focusLinearTicketsPanel: .linearTickets
         case .focusChainsPanel: .chains
-        case .focusOraclesPanel: .oracles
         default: nil
         }
     }
@@ -423,14 +419,10 @@ extension View {
 func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleModel) {
     switch action {
     case .newSessionSameProject:
-        // With the Oracle dock open, "new" means a new Oracle session — the dock is
-        // the surface you're looking at (⌘N and ⌃N both land here via the monitor).
-        if oracle.expanded { oracle.newOracle() } else { model.quickNewSession() }
+        model.quickNewSession()
     case .newSessionSplit: model.quickNewSplitSession()
     case .newSessionSheet:
-        // Same rule as ⌘N: with the Oracle dock open the surface is the Oracle, so
-        // ⌘⇧N asks which provider the new Oracle should run on.
-        if oracle.expanded { oracle.showingNewOracle = true } else { model.showingNewSession = true }
+        model.showingNewSession = true
     case .jumpPalette: model.showingJumpPalette = true
     case .quickOpen: model.openQuickOpen()
     case .promptTemplates: model.showingPromptPalette = true
@@ -447,13 +439,11 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         if let sel = model.selection { model.toggleSplitEditor(sel) }
     case .togglePin:
         if let id = pinShortcutTarget(model: model, oracle: oracle) { model.togglePinned(id) }
-    case .oracle: oracle.toggleChatFocused()
+    case .oracle: oracle.openLastChat()
     case .globalIssues: model.openOracleBeads()
     case .focusSessionSearch: model.focusSessionSearch()
     case .refreshTerminal:
-        // Refresh whichever terminal you're looking at: the Oracle chat when the
-        // dock is open, else the selected session's pane.
-        if oracle.expanded { oracle.refreshChat() } else { model.deepRefreshSelectedTerminal() }
+        model.deepRefreshSelectedTerminal()
     case .toggleChanges: model.toggleChangesPanel()
     case .openChangesForCurrentSession:
         if let id = model.selection { model.openChanges(for: id) }
@@ -478,19 +468,17 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .nextChainTab: model.stepChainTab(by: 1)
     case .previousChainTab: model.stepChainTab(by: -1)
     case .focusSessionsPanel, .focusPrsPanel, .focusLinearTicketsPanel,
-         .focusChainsPanel, .focusOraclesPanel:
+         .focusChainsPanel:
         if let target = action.panelFocusTarget { model.requestPanelFocus(target) }
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
     }
 }
 
-/// The session ⇧⌃P acts on: the Oracle showing in the dock when it's open, else the
-/// sidebar's selected session. Shared by the shortcut and its menu item so the title
+/// The session ⇧⌃P acts on: the selected one. Shared by the shortcut and its menu item so the title
 /// always names what the key will actually do.
 @MainActor
 func pinShortcutTarget(model: AppModel, oracle: OracleModel) -> String? {
-    if oracle.expanded, let id = oracle.oracleSessionId { return id }
-    return model.selection
+    model.selection
 }
 
 /// Menu title for the pin command, flipped to "Unpin" once its target is pinned.

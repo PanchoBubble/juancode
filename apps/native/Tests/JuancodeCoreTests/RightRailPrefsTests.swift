@@ -27,7 +27,7 @@ import Testing
                                     selected: "prs", pinned: "tickets"))
         #expect(s.view == .overview)
         #expect(s.queue == "prs")
-        #expect(s.order == ["tickets", "prs", "oracle", "chains"])
+        #expect(s.order == ["tickets", "prs", "chains"])
     }
 
     @Test func accordionWithWorktreeOpenStaysOnWorktreeAndRemembersTheQueue() {
@@ -66,8 +66,10 @@ import Testing
     @Test func garbageHealsToAValidDestination() {
         let s = P.state(P.Stored(view: "files", queue: "diff", order: "x,prs,prs", schema: 3))
         #expect(s.view == .worktree)
-        #expect(s.order == ["prs", "oracle", "tickets", "chains"])
+        #expect(s.order == ["prs", "tickets", "chains"])
         #expect(s.queue == "prs")
+        // The retired Assistant queue (juancode-i2hv.12) heals to the first queue.
+        #expect(P.state(P.Stored(view: "overview", queue: "oracle", schema: 3)).queue == "prs")
     }
 
     @Test func showingAQueueSwitchesToOverviewAndWorktreeSwitchesBack() {
@@ -127,11 +129,11 @@ import Testing
     @Test func stackRestoresVisibilityAndOrderIndependentlyOfTabs() throws {
         let (d, done) = try defaults()
         defer { done() }
-        let stack = P.Stack().setting("tickets", shown: true).moving("tickets", before: "oracle")
+        let stack = P.Stack().setting("tickets", shown: true).moving("tickets", before: "prs")
         P.storeStack(stack, in: d)
         P.stored(P.State().showing("chains")).write(to: d)
         #expect(P.stack(in: d) == stack)
-        #expect(P.stack(in: d).shown == ["tickets", "oracle", "prs"])
+        #expect(P.stack(in: d).shown == ["tickets", "prs"])
         #expect(P.state(P.Stored(d)).destination == "chains")
     }
 
@@ -141,7 +143,6 @@ import Testing
         d.set(true, forKey: P.stackedKey)
         P.setOpen("worktree", true, in: d)
         #expect(P.isOpen("worktree", in: d))
-        #expect(P.isOpen("oracle", in: d))
         #expect(P.isOpen("prs", in: d))
         P.setOpen("worktree", false, in: d)
         #expect(!P.isOpen("worktree", in: d))
@@ -159,8 +160,8 @@ import Testing
         let empty = P.Stack(order: ["tickets", "garbage", "tickets"], visible: [])
         P.storeStack(empty, in: d)
         #expect(P.stack(in: d).shown.isEmpty)
-        #expect(P.stack(in: d).order == ["tickets", "worktree", "oracle", "prs", "chains"])
-        #expect(empty.moving("garbage", before: "oracle") == empty)
+        #expect(P.stack(in: d).order == ["tickets", "worktree", "prs", "chains"])
+        #expect(empty.moving("garbage", before: "prs") == empty)
         #expect(empty.setting("garbage", shown: true) == empty)
     }
 

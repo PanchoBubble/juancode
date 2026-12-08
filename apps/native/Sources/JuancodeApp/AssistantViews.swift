@@ -520,7 +520,7 @@ struct AssistantViews: View {
     }
 
     private func open(_ sessionId: String) {
-        if model.isOracleSession(sessionId) { model.revealOracle?(sessionId) } else { model.revealSession(sessionId) }
+        if model.isOracleSession(sessionId) { model.openAssistantChat?(sessionId) } else { model.revealSession(sessionId) }
     }
 
     private func card(_ item: AssistantItem) -> some View {

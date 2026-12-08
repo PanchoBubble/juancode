@@ -28,13 +28,13 @@ struct RootView: View {
                     // Three items, and each one owns a whole family: how much is
                     // running (with the list, a kill for each and the global pause),
                     // what wants your attention,
-                    // and the utilities. The GitHub queue lives under the Oracles in
-                    // the right rail. Everything else moved —
+                    // and the utilities. The GitHub queue lives in the right rail.
+                    // Everything else moved —
                     // Keep Awake / Recurring Tasks / Kill Port / MCP
                     // status / AI settings into Tools; Open in Editor into the
                     // session-row hover menu; Tracked Issues into the sidebar;
-                    // Appearance into the ⌘, Settings window. The Oracle has the
-                    // right-edge rail and ⌃Space, so it does not need a slot here too.
+                    // Appearance into the ⌘, Settings window. The Assistant has its
+                    // sidebar group and ⌃Space, so it does not need a slot here too.
                     ChainQuestionsBadge()
                     RunningSessionsBadge()
                     NotificationsBell()
@@ -57,8 +57,7 @@ private struct WindowContent: View {
     /// Shown once at launch when the on-disk database failed to open and the app
     /// fell back to an in-memory store (juancode-4zk).
     @State private var showDbRecovery = false
-    /// Whether the always-visible Oracle session rail on the right edge is shown.
-    /// Shared with the dock header's toggle via the same @AppStorage key.
+    /// Whether the right rail is shown (`RightRailPrefs.railShownKey`).
     @AppStorage("oracle.sessionRail.shown") private var oracleRailShown = true
     /// The rail's width — drag its left edge to adjust; persisted.
     @AppStorage("oracle.sessionRail.width") private var oracleRailWidth: Double = 220
@@ -66,7 +65,6 @@ private struct WindowContent: View {
 
     var body: some View {
         @Bindable var model = model
-        @Bindable var oracle = oracle
         // Screen-size-proportional default sidebar width (~20% of the window,
         // capped). `ideal` only applies until the user drags the split divider —
         // macOS autosaves manual column widths, so "manual wins" holds natively.
@@ -74,9 +72,7 @@ private struct WindowContent: View {
                                                fraction: 0.20, min: 280, max: 380)
         // Column visibility is bridged through AppModel so ⌃S can toggle the projects
         // sidebar; the native toolbar toggle writes back through the same binding.
-        // The split view sits in an HStack with the always-visible Oracle session
-        // rail on the right edge; the Oracle chat drawer (an overlay on the split
-        // view only) slides in flush against the rail's left edge.
+        // The split view sits in an HStack with the right rail on the right edge.
         return HStack(spacing: 0) {
         NavigationSplitView(columnVisibility: Binding(
             get: { model.projectsSidebarVisible ? .all : .detailOnly },
@@ -96,12 +92,6 @@ private struct WindowContent: View {
         // The file editor opens as a large, resizable floating window over the whole
         // window (not the narrow Changes side panel a sheet was confined near).
         .overlay { EditorHost() }
-        // The Oracle helper opens as a docked overlay over the whole window, from the
-        // toolbar or ⌃Space (juancode-wjg / juancode-6sw). Mounted LAST so it layers
-        // above the editor: opening Oracle over an open editor draws on top of it, and
-        // collapsing Oracle reveals the editor underneath. Both are `.overlay`s, so
-        // neither reflows the split view beneath — no layout shift on open/close.
-        .overlay { OracleDock() }
         // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
         // in the sidebar group: RootView is the one view that is always mounted.
         .background(AssistantPolling().frame(width: 0, height: 0))
@@ -126,17 +116,6 @@ private struct WindowContent: View {
         }
         .sheet(isPresented: $model.showingNewSession) {
             NewSessionSheet()
-        }
-        .sheet(isPresented: $oracle.showingNewOracle) {
-            ProviderChooserView(
-                title: "New chat",
-                caption: "Sessions it starts use the same CLI",
-                initial: oracle.oracleProvider,
-                onStart: { p in
-                    oracle.reveal()
-                    oracle.newOracle(provider: p)
-                }
-            )
         }
         .sheet(isPresented: $model.showingPromptPalette) {
             PromptPaletteView()
@@ -204,7 +183,7 @@ private struct WindowContent: View {
                 + "Turn this question off in Settings → Worktrees.")
         }
         if oracleRailShown {
-            // Preview-only drag (like the Oracle drawer's edge): the split view to the
+            // Preview-only drag: the split view to the
             // left hosts live terminals, and reflowing them at every intermediate width
             // garbles the CLIs' TUIs — commit once on release for a single clean reflow.
             DragResizeHandle(axis: .vertical, value: $oracleRailWidth,

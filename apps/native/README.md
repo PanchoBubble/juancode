@@ -256,7 +256,7 @@ come back through the `write` callback, and grid changes arrive on the resize
 delegate → our SIGWINCH. Ghostty spawns no process of its own.
 
 `TerminalBackend.shared.useGhostty` picks the surface at every call site
-(`RootView` main session, `OracleDock` chat, `BottomTerminalPanel` shell):
+(`RootView` main session, `BottomTerminalPanel` shell):
 
 - **default** → `GhosttyLive` / `GhosttyEphemeral`, always GPU
 - toggled off → `SwiftTermLive` / `SwiftTermEphemeral`, with the Metal path
@@ -294,8 +294,9 @@ The `apps/web` panels are now ported to SwiftUI, keyed per work dir off `AppMode
 
 ## Oracle — global orchestrator (`juancode-wjg`)
 
-A persistent global helper docked bottom-right (`OracleDock`), independent of the
-focused session/workdir. Two surfaces in one floating panel:
+A persistent global helper, independent of the focused session/workdir. Its chats
+live in the sidebar's Assistant group and open in the main pane (⌃Space opens the
+last one). Two surfaces:
 
 - **Issues** — a global bd tracker living in its own control dir
   (`~/.juancode/oracle`, a git repo with a `.beads` tracker, prefix `oracle-`). It's
@@ -303,17 +304,16 @@ focused session/workdir. Two surfaces in one floating panel:
   plumbing. Each item offers **Dispatch…** (spawn an agent in a project) and **Ask
   Oracle**.
 - **Chat** — a real pinned `claude` session (cwd = the control dir, so it gets
-  native bd access + reads `AGENTS.md`). Identified by its unique cwd and hidden
-  from the per-project sidebar; restored across launches.
+  native bd access + reads `AGENTS.md`). Identified by its unique cwd and listed in
+  the sidebar's Assistant group, not under a project; restored across launches.
 
 | `Sources/…`                     | role                                                                                                                                                                                              |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `JuancodeServices/Oracle.swift` | control-dir bootstrap (`git init` + `bd init`), the `dispatch.jsonl` mailbox (append/tail with offset + partial-line safety), the `state.json` snapshot, and the agent's `AGENTS.md` instructions |
 | `JuancodeApp/OracleModel.swift` | owns the agent session, tails the mailbox to spawn project agents, keeps `state.json` fresh, exposes the global tracker                                                                           |
-| `JuancodeApp/OracleDock.swift`  | the bottom-right overlay: Issues view + dispatch picker + the agent chat terminal                                                                                                                 |
 
 **Dispatch bridge.** Rather than scraping a TUI pty stream, the Oracle agent (and
-the dock UI) append one `OracleDispatch` JSON line to `dispatch.jsonl`; the app
+the app) append one `OracleDispatch` JSON line to `dispatch.jsonl`; the app
 tails it and turns each line into a real session via `AppModel.create` (reusing
 worktree isolation). Deterministic, observable, and faithful — the agent uses its
 normal file tools, no new network surface. The mailbox doubles as the sidecar's

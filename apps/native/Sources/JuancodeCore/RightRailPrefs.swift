@@ -29,8 +29,9 @@ public enum RightRailPrefs {
     /// The selection-scoped destination.
     public static let worktree = "worktree"
     /// Overview's queues in their default order. Today left the rail for its own
-    /// main-area view (juancode-kpnx); a stored "today" is dropped on read.
-    public static let queues = ["oracle", "prs", "tickets", "chains"]
+    /// main-area view (juancode-kpnx) and the Assistant for the sidebar
+    /// (juancode-i2hv.12); a stored "today" or "oracle" is dropped on read.
+    public static let queues = ["prs", "tickets", "chains"]
     /// Schema 1's standalone Diff panel, folded into Worktree.
     static let retiredDiff = "diff"
 
@@ -185,7 +186,7 @@ public enum RightRailPrefs {
         public var visible: Set<String>
         public var shown: [String] { order.filter(visible.contains) }
 
-        public init(order: [String] = [], visible: [String] = ["oracle", "prs"]) {
+        public init(order: [String] = [], visible: [String] = ["prs"]) {
             let all = [RightRailPrefs.worktree] + RightRailPrefs.queues
             var unique: [String] = []
             for name in order where all.contains(name) && !unique.contains(name) { unique.append(name) }
@@ -211,7 +212,7 @@ public enum RightRailPrefs {
 
     public static func stack(in d: UserDefaults = .standard) -> Stack {
         Stack(order: names(d.string(forKey: stackOrderKey) ?? ""),
-              visible: d.string(forKey: visibleKey).map(names) ?? ["oracle", "prs"])
+              visible: d.string(forKey: visibleKey).map(names) ?? ["prs"])
     }
 
     public static func storeStack(_ stack: Stack, in d: UserDefaults = .standard) {

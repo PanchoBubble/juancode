@@ -293,9 +293,8 @@ private struct ChainQuestionDetail: View {
                 model.openChain(slug: question.chainSlug, member: member)
             }
         } else if model.isOracleSession(id) {
-            model.revealOracle?(id)
+            model.openAssistantChat?(id)
         } else {
-            model.collapseOracleDock?()
             model.selectSidebarSession(id)
         }
     }

@@ -439,15 +439,6 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             TerminalZoom.shared.zoomIn()
             return true
         }
-        // ⌃N mirrors ⌘N while the Oracle dock is open: start a new Oracle session.
-        // Only intercepted with the dock up — otherwise ⌃N stays the pty's (readline
-        // next-history / cursor-down).
-        if oracle.expanded,
-           event.modifierFlags.intersection([.command, .shift, .control, .option]) == .control,
-           (event.charactersIgnoringModifiers ?? "").lowercased() == "n" {
-            oracle.newOracle()
-            return true
-        }
         return false
     }
     let handle: @MainActor (UInt16, NSEvent.ModifierFlags) -> Bool = { [weak host] keyCode, mods in
@@ -462,9 +453,6 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             editingText: window.firstResponder is NSTextView,
             editorFocused: editorHasFocus(window.firstResponder, model: model)),
            focusAdjacentPane(direction, window: window, model: model) { return true }
-        // Oracle sits above the review and the other detail panels. Their fallback
-        // handlers must not redirect keys away from its terminal.
-        guard !oracle.expanded else { return false }
         // While the Changes panel holds the keyboard, let its own `.onKeyPress` see
         // every plain key — don't pre-empt j/k/n/p as sidebar nav.
         if model.changesKeyboardActive { return false }

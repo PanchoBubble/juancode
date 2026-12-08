@@ -7,7 +7,7 @@ import JuancodeCore
 
 /// A panel a ⌘⇧ shortcut can focus.
 enum PanelFocusTarget: String, CaseIterable, Sendable {
-    case sessions, prs, linearTickets, chains, oracles
+    case sessions, prs, linearTickets, chains
 }
 
 /// One focus request. `serial` grows with every request, so pressing the same

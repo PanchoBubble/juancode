@@ -8,7 +8,7 @@ import JuancodeCore
 import JuancodeClient
 
 enum RightRailPanel: String, CaseIterable, Identifiable {
-    case worktree, oracle, prs, tickets, chains
+    case worktree, prs, tickets, chains
     /// The retired Diff panel's name for Worktree.
     static var diff: RightRailPanel { .worktree }
     var id: String { rawValue }
@@ -16,7 +16,6 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
     var isQueue: Bool { self != .worktree }
     var focusTarget: PanelFocusTarget? {
         switch self {
-        case .oracle: .oracles
         case .prs: .prs
         case .chains: .chains
         case .tickets: .linearTickets
@@ -26,7 +25,6 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .worktree: "Worktree"
-        case .oracle: "Assistant"
         case .prs: "PRs"
         case .chains: "Chains"
         case .tickets: "Tickets"
@@ -35,7 +33,6 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .worktree: "folder"
-        case .oracle: "sparkles"
         case .prs: "arrow.triangle.pull"
         case .chains: "link"
         case .tickets: "checklist"
@@ -45,7 +42,6 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
 
 struct RightRailPanels: View {
     @Environment(AppModel.self) private var model
-    @Environment(OracleModel.self) private var oracle
     /// Shared with the old popover's key, so the chip you lived on carries over; a
     /// fresh install (nothing stored) opens on what needs you.
     @AppStorage(ViewerPrSlice.storageKey) private var filterRaw: String?
@@ -427,7 +423,7 @@ struct RightRailPanels: View {
             if !ticketsStore.tickets.isEmpty {
                 quiet("\(ticketsStore.tickets.count)\(ticketsStore.hasMore ? "+" : "")")
             }
-        case .oracle, .worktree:
+        case .worktree:
             EmptyView()
         }
     }
@@ -456,8 +452,6 @@ struct RightRailPanels: View {
                 }
                 WorktreeRailPanel()
             }
-        case .oracle:
-            OracleGlobalRail()
         case .prs:
             GitHubQueueBadge.GitHubQueuePopover(
                 slice: Binding(get: { ViewerPrSlice(storedRaw: filterRaw) },

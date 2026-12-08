@@ -76,8 +76,7 @@ struct AssistantChatView: View {
 
     // MARK: Conversation
 
-    /// The reading column. The dock's default width is this plus the 16pt padding each side,
-    /// so the column fills the panel unless it is dragged wider (`OracleDock.panelWidth`).
+    /// The reading column.
     static let columnWidth: CGFloat = 760
 
     @ViewBuilder private var conversation: some View {
@@ -260,7 +259,7 @@ struct AssistantChatView: View {
                 Menu {
                     Section("This chat runs on \(oracle.oracleProvider.rawValue.capitalized)") {
                         ForEach([ProviderId.claude, .codex], id: \.self) { provider in
-                            Button("New chat on \(provider.rawValue.capitalized)") { oracle.newOracle(provider: provider) }
+                            Button("New chat on \(provider.rawValue.capitalized)") { oracle.newAssistantChat(provider: provider) }
                         }
                     }
                 } label: {

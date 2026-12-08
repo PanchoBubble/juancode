@@ -256,7 +256,7 @@ struct DiffReviewPanel: View {
         .background(Color.appSurface)
         .background {
             ReviewKeyCatcher(token: keyToken &+ model.diffReviewFocusToken,
-                             enabled: !model.oracleDockExpanded && draft == nil && prompt == nil
+                             enabled: draft == nil && prompt == nil
                                  && reply == nil && globalCommentDraft == nil && generalDraft == nil,
                              onKey: handle).frame(width: 0, height: 0)
         }
