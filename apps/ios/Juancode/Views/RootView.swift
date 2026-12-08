@@ -18,7 +18,7 @@ struct RootView: View {
     @State private var lifted = false
     @State private var keyboardUp = false
 
-    enum Panel: String, Identifiable { case projects, search, chains; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case projects, search, chains, prs; var id: String { rawValue } }
     enum Popover { case new, active, keys }
 
     @State private var assistant = false
@@ -116,6 +116,7 @@ struct RootView: View {
                 case .projects: ProjectsView(core: core, open: open)
                 case .search: SearchView(core: core, open: open)
                 case .chains: ChainsView(core: core, open: open)
+                case .prs: NavigationStack { PrListView(core: core, open: open).navigationTitle("Tracked PRs") }
                 }
             }
             .preferredColorScheme(.dark)
@@ -188,6 +189,7 @@ struct RootView: View {
             case .projects: popover = nil; panel = .projects
             case .search: popover = nil; panel = .search
             case .chains: popover = nil; panel = .chains
+            case .prs: popover = nil; panel = .prs
             }
         }
     }
@@ -228,15 +230,25 @@ struct ActionDock: View {
     let expanded: Bool
     let tap: (Item) -> Void
 
-    enum Item { case chains, search, active, projects, keys, new }
+    enum Item { case chains, prs, search, active, projects, keys, new }
 
     var body: some View {
         let waiting = core.sessions.filter(core.isWaiting).count
-        let n = hasSession ? 5 : 4 // pill items; stagger order counts up from the + button
+        let prAlerts = core.trackedPrs.filter(\.needsAttention).count
+        let n = hasSession ? 6 : 5 // pill items; stagger order counts up from the + button
         VStack(spacing: 10) {
             VStack(spacing: 4) {
                 button(.chains, "link", "Chains").emerge(expanded, order: n, travel: 44)
-                button(.search, "magnifyingglass", "Search").emerge(expanded, order: n - 1, travel: 44)
+                button(.prs, "arrow.triangle.pull", "Tracked PRs, \(prAlerts) need attention")
+                    .overlay(alignment: .topTrailing) {
+                        if prAlerts > 0 {
+                            Text("\(prAlerts)").font(.caption2.bold()).foregroundStyle(.black)
+                                .padding(.horizontal, 5).background(Tok.waiting, in: Capsule())
+                                .offset(x: 4, y: -2)
+                        }
+                    }
+                    .emerge(expanded, order: n - 1, travel: 44)
+                button(.search, "magnifyingglass", "Search").emerge(expanded, order: n - 2, travel: 44)
                 button(.active, "bolt.fill", "Active sessions, \(waiting) waiting for input", selected: popover == .active)
                     .overlay(alignment: .topTrailing) {
                         if waiting > 0 {
@@ -247,8 +259,8 @@ struct ActionDock: View {
                         }
                     }
                     .animation(.spring, value: waiting)
-                    .emerge(expanded, order: n - 2, travel: 44)
-                button(.projects, "line.3.horizontal", "Projects").emerge(expanded, order: n - 3, travel: 44)
+                    .emerge(expanded, order: n - 3, travel: 44)
+                button(.projects, "line.3.horizontal", "Projects").emerge(expanded, order: n - 4, travel: 44)
                 if hasSession {
                     button(.keys, "command", "Keys", selected: popover == .keys).emerge(expanded, order: 1, travel: 44)
                 }
