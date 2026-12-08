@@ -13,10 +13,26 @@ struct ChainsRailPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @AppStorage("chains.rail.showInactive") private var showInactive = false
+    /// The chain drilled into (state B). The list stays mounted under it, so back
+    /// finds it scrolled where it was.
+    @State private var openSlug: String?
 
     var body: some View {
+        let detail = openSlug.flatMap { model.chains[$0] }
+        ZStack {
+            list
+                .opacity(detail == nil ? 1 : 0)
+                .allowsHitTesting(detail == nil)
+                .accessibilityHidden(detail != nil)
+            if let detail {
+                ChainPanelDetail(chain: detail) { openSlug = nil }
+            }
+        }
+    }
+
+    private var list: some View {
         let panel = chainsPanel(model.chains, live: model.rightPanelLive)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if !model.supportsChains {
@@ -31,16 +47,16 @@ struct ChainsRailPanel: View {
                     }
                     if !panel.needsYou.isEmpty {
                         header("Needs you", panel.needsYou.count)
-                        ForEach(panel.needsYou) { ChainRailRow(row: $0, expanded: true) }
+                        ForEach(panel.needsYou) { ChainRailRow(row: $0, expanded: true) { openSlug = $0 } }
                     }
                     if !panel.running.isEmpty {
                         header("Running", panel.running.count)
-                        ForEach(panel.running) { ChainRailRow(row: $0) }
+                        ForEach(panel.running) { ChainRailRow(row: $0) { openSlug = $0 } }
                     }
                     if !panel.inactive.isEmpty {
                         inactiveToggle(count: panel.inactive.count)
                         if showInactive {
-                            ForEach(panel.inactive) { ChainRailRow(row: $0) }
+                            ForEach(panel.inactive) { ChainRailRow(row: $0) { openSlug = $0 } }
                         }
                     }
                 }
@@ -103,6 +119,8 @@ private struct ChainRailRow: View {
     @Environment(AppModel.self) private var model
     let row: ChainPanelRow
     var expanded = false
+    /// A click on the title drills into the chain in place.
+    var drill: (String) -> Void = { _ in }
     @State private var hovering = false
     @State private var targeted = false
 
@@ -114,6 +132,8 @@ private struct ChainRailRow: View {
             HStack(spacing: 6) {
                 // The row is the click target; the badge only labels it.
                 ChainBadge(chain: chain, opens: false, size: 10)
+                    .onTapGesture { drill(chain.slug) }
+                    .help("Open \(chain.name) here")
                 Spacer(minLength: 0)
                 if expanded {
                     let asks = row.questions.count + row.failingPrs.count
@@ -336,15 +356,21 @@ private struct ChainRailQuestion: View {
 /// The chain's sessions as the sidebar's one-line rows (`SessionRowHost`), nested under
 /// the orchestrator with tree guides in the chain colour. Without an orchestrator they
 /// sit flat, in the order they joined.
-private struct ChainRailSessions: View {
+struct ChainRailSessions: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
+    /// Children ordered planner, implementer, tester (the opened chain's "by role").
+    var byRole = false
 
     var body: some View {
         let byId = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let members = chain.members.filter { $0.kind == .session && byId[$0.ref] != nil }
         let root = members.first { $0.role == "orchestrator" }
-        let children = members.filter { $0 != root }
+        let order = ["planner", "implementer", "tester"]
+        let rank = { (m: ChainMember) in order.firstIndex(of: m.role ?? "") ?? order.count }
+        let unsorted = members.filter { $0 != root }
+        // Stable: same-role sessions keep the order they joined.
+        let children = byRole ? unsorted.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element) : unsorted
         if !members.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 if let root, let meta = byId[root.ref] { row(meta, role: root.role, nested: false) }
@@ -438,18 +464,11 @@ private struct ChainRailFooter: View {
         return (beads.filter { $0.done == true }.count, beads.count, 0)
     }
 
-    /// bd runs where the chain's orchestrator (else its first session) works.
-    private var beadsCwd: String? {
-        let sessions = chain.members.filter { $0.kind == .session }
-        let ref = (sessions.first { $0.role == "orchestrator" } ?? sessions.first)?.ref
-        return model.sessions.first { $0.id == ref }?.cwd
-    }
-
     private func poll() async {
         while !Task.isCancelled {
             let notes = ChainNotes.read(chainId: chain.id)
             lastNote = notes.last { !$0.isSummary }
-            if let epic = chain.epic, let cwd = beadsCwd {
+            if let epic = chain.epic, let cwd = model.beadsCwd(for: chain) {
                 let kids = await getEpicTickets(cwd, epic: epic)
                 guard !Task.isCancelled else { return }
                 epicTickets = kids
@@ -461,7 +480,7 @@ private struct ChainRailFooter: View {
 
 /// Done green, working dark green, waiting on you blue, not started grey, each segment
 /// as wide as its share of the chain's worker sessions.
-private struct ChainProgressBar: View {
+struct ChainProgressBar: View {
     let progress: ChainProgress
 
     var body: some View {

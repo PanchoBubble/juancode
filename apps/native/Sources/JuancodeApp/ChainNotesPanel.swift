@@ -8,6 +8,8 @@ import JuancodeCore
 struct ChainNotesPanel: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
+    /// Off where the host shows the summary itself (the right panel's opened chain).
+    var showsSummary = true
     @State private var notes: [ChainNote] = []
     @State private var draft = ""
     @State private var asSummary = false
@@ -23,7 +25,7 @@ struct ChainNotesPanel: View {
                 Spacer()
             }
             .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 6)
-            if let summary {
+            if showsSummary, let summary {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Summary", systemImage: "text.badge.star")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
