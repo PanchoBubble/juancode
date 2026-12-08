@@ -6028,6 +6028,8 @@ final class AppModel {
     @ObservationIgnored private var chainDrivesSelection = false
     /// Points the Oracle dock at an Oracle and slides it in. Set by `OracleModel`.
     @ObservationIgnored var revealOracle: ((String) -> Void)?
+    /// Opens an assistant chat in the main pane; set by `OracleModel` (juancode-i2hv.9).
+    @ObservationIgnored var openAssistantChat: ((String) -> Void)?
 
     /// Open `slug`'s chain overview, or a requested member tab. A no-op
     /// for a slug the book does not have. Opening another chain over an open one keeps

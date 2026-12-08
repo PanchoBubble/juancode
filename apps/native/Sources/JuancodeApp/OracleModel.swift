@@ -232,6 +232,7 @@ final class OracleModel {
         app.collapseOracleDock = { [weak self] in self?.expanded = false }
         // A chain's Oracle tab: the same reveal-then-switch as a rail tap.
         app.revealOracle = { [weak self] id in self?.reveal(); self?.selectOracle(id) }
+        app.openAssistantChat = { [weak self] id in self?.openAssistantChat(id) }
     }
 
     deinit { loop?.cancel() }
@@ -398,6 +399,16 @@ final class OracleModel {
             // routing decision is `.none`, but focus is sitting on the rail, so take it.
             self.focusChat()
         }
+    }
+
+    /// Open an assistant chat as messages in the main pane (juancode-i2hv.9): select it
+    /// there, make it the active Oracle, and revive it if it has exited. The one entry
+    /// point for the sidebar's Assistant group and every other caller.
+    func openAssistantChat(_ id: String) {
+        expanded = false
+        showTerminal = false
+        app.selection = id
+        apply(OracleChatRouting.select(id, active: oracleSessionId, isLive: app.liveSession(id) != nil))
     }
 
     /// Carry out a routing decision: point the chat at the chosen Oracle and, when it

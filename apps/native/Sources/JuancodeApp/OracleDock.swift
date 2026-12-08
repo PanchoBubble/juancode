@@ -617,7 +617,8 @@ struct OracleGlobalRail: View {
             onSelect: { oracle.reveal(); oracle.selectOracle(meta.id) },
             onKill: model.isLive(meta.id) ? { model.killSession(meta.id) } : nil,
             onRename: { renameText = meta.title; renaming = meta },
-            onDeleteRequested: { confirmingDelete = meta })
+            onDeleteRequested: { confirmingDelete = meta },
+            onOpenInMain: { oracle.openAssistantChat(meta.id) })
             .id(meta.id).panelRowFocus(.oracles, id: meta.id)
     }
 
@@ -675,6 +676,7 @@ private struct OracleRailRow: View {
     let onRename: () -> Void
     /// Ask to delete this Oracle — the caller owns the confirmation alert.
     let onDeleteRequested: () -> Void
+    var onOpenInMain: (() -> Void)?
     @State private var hovering = false
     @State private var showingActionsMenu = false
 
@@ -776,6 +778,7 @@ private struct OracleRailRow: View {
     }
 
     @ViewBuilder private var menuItems: some View {
+        if let onOpenInMain { Button("Open in Main Pane", action: onOpenInMain) }
         Button("Rename…", action: onRename)
         Button(pinned ? "Unpin" : "Pin", action: onTogglePin)
         if let onKill {

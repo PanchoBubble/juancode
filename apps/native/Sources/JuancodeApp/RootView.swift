@@ -3154,6 +3154,7 @@ func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
 
 struct DetailView: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
 
     /// The open chain and its showing member, while a chain view is open.
     private var openChain: (chain: Chain, member: ChainMember?)? {
@@ -3214,6 +3215,23 @@ struct DetailView: View {
             }
             if let pending {
                 PendingSessionCard(pending: pending)
+            }
+            // An assistant chat reads as messages over its session pane (juancode-i2hv.9);
+            // the pane stays mounted beneath as the raw terminal, for prompts and repaints.
+            if pending == nil, let id = shownId, model.isOracleSession(id) {
+                if oracle.showTerminal {
+                    Button { oracle.showTerminal = false } label: {
+                        Label("Chat", systemImage: "bubble.left.and.text.bubble.right")
+                    }
+                    .controlSize(.small)
+                    .help("Show this assistant chat as messages")
+                    .clickCursor()
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                } else {
+                    AssistantChatView(sessionId: id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             if let chainCard {
                 ChainMemberCard(member: chainCard)

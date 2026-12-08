@@ -1,11 +1,14 @@
 import SwiftUI
 import JuancodeCore
+import JuancodeClient
 
-/// The dock's chat: the assistant agent's conversation as messages, not a terminal.
+/// An assistant chat in the main pane: the Oracle session's conversation as messages,
+/// not a terminal. Opened with `OracleModel.openAssistantChat(id)`.
 /// Reads the daemon's chat projection of the session transcript
 /// (`GET /api/sessions/{id}/messages`) and sends through the session's own input path,
 /// so it is the same real CLI session the terminal shows.
 struct AssistantChatView: View {
+    let sessionId: String
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
     @State private var messages: [ChatMessage] = []
@@ -43,23 +46,30 @@ struct AssistantChatView: View {
         var detail: String
     }
 
-    private var sessionId: String? { oracle.oracleSessionId }
-    private var activity: SessionActivity? { sessionId.flatMap { model.activity($0) } }
+    private var activity: SessionActivity? { model.activity(sessionId) }
+    private var session: (any LiveSession)? { model.liveSession(sessionId) }
+    /// Paused (true) or never started (false) when nothing runs this chat. The Oracle
+    /// state machine only speaks for the active chat; any other one is paused if not live.
+    private var startState: Bool? {
+        if oracle.oracleSessionId == sessionId {
+            if case let .start(resume) = oracle.chatState { return resume }
+            return nil
+        }
+        return session == nil ? true : nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if oracle.showTerminal {
-                OracleTerminalView()
-            } else {
-                conversation
-            }
+            conversation
             composer.frame(maxWidth: Self.columnWidth)
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
         }
+        .background(Color.appPanel)
         .task(id: sessionId) { await follow(sessionId) }
-        .onChange(of: oracle.chatFocusToken) { _, _ in if !oracle.showTerminal { composerFocused = true } }
-        .onAppear { if !oracle.showTerminal { composerFocused = true } }
+        .onChange(of: sessionId) { _, _ in composerFocused = true; pending = nil; draft = "" }
+        .onChange(of: oracle.chatFocusToken) { _, _ in composerFocused = true }
+        .onAppear { composerFocused = true }
         .onChange(of: composerFocused) { _, focused in oracle.composerFocused = focused }
         .onDisappear { oracle.composerFocused = false }
     }
@@ -97,7 +107,7 @@ struct AssistantChatView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Spacer()
-            if !loaded && sessionId != nil {
+            if !loaded {
                 ProgressView().controlSize(.small)
             } else {
                 Image(systemName: "sparkles").font(.system(size: 28)).foregroundStyle(.tint)
@@ -115,19 +125,21 @@ struct AssistantChatView: View {
 
     /// The one line under the last message: what the agent is doing right now.
     @ViewBuilder private var status: some View {
-        if case let .start(resume) = oracle.chatState {
+        if let resume = startState {
             HStack(spacing: 8) {
                 Text(resume ? "This chat is paused." : "The assistant isn't running.").foregroundStyle(.secondary)
-                Button(resume ? "Resume" : "Start") { oracle.startAgent() }.controlSize(.small).clickCursor()
+                Button(resume ? "Resume" : "Start") {
+                    if oracle.oracleSessionId == sessionId { oracle.startAgent() } else { oracle.openAssistantChat(sessionId) }
+                }.controlSize(.small).clickCursor()
             }.font(.system(size: 13))
-        } else if oracle.chatState == .starting || sessionId == nil {
+        } else if oracle.oracleSessionId == sessionId && oracle.chatState == .starting {
             working("Starting…")
         } else if activity == .waitingInput {
             HStack(spacing: 10) {
                 Image(systemName: "questionmark.bubble").foregroundStyle(.orange)
                 Text("The assistant is asking you something in the terminal.").font(.system(size: 13))
                 Spacer(minLength: 8)
-                Button("Answer") { oracle.showTerminal = true; oracle.focusChat() }.controlSize(.small).clickCursor()
+                Button("Answer") { oracle.showTerminal = true }.controlSize(.small).clickCursor()
             }
             .padding(12)
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
@@ -256,20 +268,15 @@ struct AssistantChatView: View {
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .help("This chat and the sessions it starts run on \(oracle.oracleProvider.rawValue.capitalized), with its default model. A chat can't change CLI; pick one to start a new chat.")
-                Button {
-                    oracle.showTerminal.toggle()
-                    oracle.focusChat()
-                } label: {
-                    Image(systemName: oracle.showTerminal ? "bubble.left.and.text.bubble.right" : "apple.terminal")
-                }
+                Button { oracle.showTerminal = true } label: { Image(systemName: "apple.terminal") }
                 .buttonStyle(.borderless)
-                .help(oracle.showTerminal ? "Show the chat" : "Show the terminal")
-                .accessibilityLabel(oracle.showTerminal ? "Show the chat" : "Show the terminal")
+                .help("Show the terminal")
+                .accessibilityLabel("Show the terminal")
                 .clickCursor()
                 Spacer()
                 Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
                     .buttonStyle(.borderless)
-                    .disabled(trimmed.isEmpty)
+                    .disabled(trimmed.isEmpty || session == nil)
                     .help("Send (Return). Option-Return adds a line.")
                     .accessibilityLabel("Send")
                     .clickCursor()
@@ -286,7 +293,9 @@ struct AssistantChatView: View {
     private func send() {
         let text = trimmed
         guard !text.isEmpty else { return }
-        if let session = oracle.session { session.submit(text) } else { oracle.receiveAsk(text) }
+        // Not running: keep the draft; the status line offers Start/Resume.
+        guard let session else { return }
+        session.submit(text)
         pending = text
         draft = ""
     }
@@ -295,9 +304,8 @@ struct AssistantChatView: View {
 
     /// Re-read the conversation while the view is up. Local and cheap; the daemon keeps
     /// the records, so a missed tick is caught by the next one.
-    private func follow(_ id: String?) async {
+    private func follow(_ id: String) async {
         messages = []; loaded = false
-        guard let id else { return }
         let url = URL(string: "\(Config.rustCoreBaseURL)/api/sessions/\(id)/messages?limit=400")!
         struct Body: Decodable { let messages: [ChatMessage] }
         while !Task.isCancelled {
@@ -308,7 +316,7 @@ struct AssistantChatView: View {
                 if let p = pending, body.messages.contains(where: { $0.role == "user" && $0.text.contains(p) }) { pending = nil }
                 loaded = true
             }
-            try? await Task.sleep(for: .seconds(activity == .busy || pending != nil ? 1 : 3))
+            await Nap.duration(.seconds(activity == .busy || pending != nil ? 1 : 3))
         }
     }
 
