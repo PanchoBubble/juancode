@@ -1444,6 +1444,12 @@ struct SidebarView: View {
                     model.selectSidebarSession(newValue)
                 }
             )) {
+                // Needs you tops the sidebar (juancode-i2hv.8).
+                NeedsYouPanel()
+                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
+                    .background(NativeListSelectionSuppressor())
                 // The Assistant group sits above the projects (juancode-i2hv.10).
                 AssistantGroup()
                     .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 6, trailing: 6))

@@ -1,0 +1,187 @@
+import SwiftUI
+import JuancodeCore
+import JuancodeWire
+
+/// The sidebar's Needs you panel (juancode-i2hv.8, design columns A–C): what waits on
+/// the owner, in the Today board's order (approvals, questions, waiting terminals, then
+/// the items TodayColumn places in Needs you). Expanded shows every item, the top one
+/// with its why and actions; all clear and collapsed are one line each.
+struct NeedsYouPanel: View {
+    @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
+    @AppStorage("sidebar.needsYou.collapsed") private var collapsed = false
+
+    /// One waiting thing, already in priority order.
+    private struct Entry: Identifiable {
+        enum Source { case approval(AssistantApproval), question(ChainHandoff), session(SessionMeta), item(AssistantItem) }
+        var id: String
+        var title: String
+        var why: String?
+        var due: Date?
+        var ageMs: Int?
+        var source: Source
+    }
+
+    private var entries: [Entry] {
+        let assistant = oracle.assistant
+        let items = TodayColumn.columns(items: assistant.snapshot?.items ?? [],
+                                        ranked: assistant.snapshot?.brief?.itemIds ?? [],
+                                        seenOpen: assistant.seenOpen)[.needsYou] ?? []
+        return assistant.approvals.map {
+            Entry(id: "a:" + $0.id, title: "Approve \($0.tool)", why: $0.summary,
+                  due: AssistantModel.date($0.createdAt)?.addingTimeInterval(AssistantModel.approvalWait),
+                  source: .approval($0))
+        } + model.assistantQuestions.map { q in
+            let asker = model.sessions.first { $0.id == q.source.sessionId }
+            return Entry(id: "q:" + q.id, title: "\(asker?.title ?? "A session") asks a question", why: q.summary,
+                         ageMs: q.createdAt, source: .question(q))
+        } + model.assistantWaitingSessions.map {
+            Entry(id: "s:" + $0.id, title: $0.title, why: "Waiting for your answer in the terminal",
+                  ageMs: $0.updatedAt, source: .session($0))
+        } + items.map {
+            Entry(id: "i:" + $0.id, title: TodayText.card($0).title, why: TodayText.clean($0.whyNow),
+                  due: AssistantModel.date($0.dueAt), source: .item($0))
+        }
+    }
+
+    var body: some View {
+        let entries = entries
+        VStack(alignment: .leading, spacing: 8) {
+            header(entries)
+            if !collapsed, let top = entries.first {
+                topCard(top)
+                ForEach(entries.dropFirst()) { row($0) }
+                footer
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.appHairline(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.appHairline(0.12)))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func header(_ entries: [Entry]) -> some View {
+        HStack(spacing: 6) {
+            Text("Needs you").font(.system(size: 12, weight: .semibold))
+            Text("\(entries.count)").font(.system(size: 10, weight: .bold).monospacedDigit())
+                .foregroundStyle(entries.isEmpty ? Color.secondary : Color.black)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(Capsule().fill(entries.isEmpty ? Color.appHairline(0.12) : Color.orange))
+            // Collapsed: the top item's deadline stays in view.
+            if collapsed, let top = entries.first {
+                Text("· " + (top.due.map { "\(top.title) by \(Self.time($0))" } ?? top.title))
+                    .font(.system(size: 11)).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
+            }
+            Spacer(minLength: 4)
+            if entries.isEmpty {
+                briefButton
+            } else {
+                Button { withAnimation(.snappy(duration: 0.2)) { collapsed.toggle() } } label: {
+                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).clickCursor()
+                .accessibilityLabel(collapsed ? "Expand Needs you" : "Collapse Needs you")
+            }
+        }
+    }
+
+    private func topCard(_ entry: Entry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Text(entry.title).font(.system(size: 12, weight: .semibold)).lineLimit(2)
+                Spacer(minLength: 4)
+                when(entry)
+            }
+            if let why = entry.why, !why.isEmpty, why != entry.title {
+                Text(why).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 12)
+            }
+            HStack(spacing: 6) {
+                Button("Review") { review(entry) }.buttonStyle(.borderedProminent)
+                if case let .item(item) = entry.source {
+                    Button("Done") { Task { await oracle.assistant.done(item) } }
+                    Button("Snooze") {
+                        Task {
+                            await oracle.assistant.itemAction(item, .snooze(itemId: item.id,
+                                until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600))), state: "snoozed")
+                        }
+                    }
+                    .help("Snooze for 1 hour")
+                }
+            }
+            .controlSize(.small).clickCursor().padding(.leading, 12)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func row(_ entry: Entry) -> some View {
+        Button { review(entry) } label: {
+            HStack(spacing: 6) {
+                Circle().fill(Self.dot(entry)).frame(width: 6, height: 6)
+                Text(entry.title).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                when(entry)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).clickCursor().help(entry.why ?? entry.title)
+    }
+
+    private var footer: some View {
+        HStack {
+            let fyi = oracle.assistant.snapshot?.fyi?.count ?? 0
+            if fyi > 0 { Text("\(fyi) FYI").font(.system(size: 11)).foregroundStyle(.secondary) }
+            Spacer()
+            briefButton
+        }
+    }
+
+    private var briefButton: some View {
+        Button("Brief ›") { model.openToday() }
+            .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
+            .accessibilityLabel("Open the Brief")
+    }
+
+    /// A deadline in orange, else how long it has waited.
+    @ViewBuilder private func when(_ entry: Entry) -> some View {
+        if let due = entry.due {
+            Text(Self.time(due)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.orange)
+        } else if let age = entry.ageMs, age > 0 {
+            Text(shortAge(age)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+
+    private static func time(_ date: Date) -> String {
+        date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
+    }
+
+    private static func dot(_ entry: Entry) -> Color {
+        switch entry.source {
+        case .approval: .orange
+        case .question, .session: .blue
+        case .item: .secondary
+        }
+    }
+
+    /// Sessions open in place; approvals need the Today card's choices; items run their
+    /// Today action (review a dispatch, open anything else).
+    private func review(_ entry: Entry) {
+        switch entry.source {
+        case .approval: model.openToday()
+        case let .question(q): if let id = q.source.sessionId { open(id) }
+        case let .session(s): open(s.id)
+        case let .item(item):
+            let action: AssistantAction = item.kind == "dispatch" ? .reviewDispatch(itemId: item.id) : .open(itemId: item.id)
+            Task { await oracle.assistant.perform(action) }
+        }
+    }
+
+    private func open(_ sessionId: String) {
+        model.showingToday = false
+        if model.isOracleSession(sessionId) { model.revealOracle?(sessionId) } else { model.revealSession(sessionId) }
+    }
+}
