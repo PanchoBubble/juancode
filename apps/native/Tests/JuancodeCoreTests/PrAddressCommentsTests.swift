@@ -62,4 +62,29 @@ import Testing
         // #1 must not match #12's agent.
         #expect(!id.hasPrefix(PrAddressComments.dispatchIdPrefix(repo: "acme/widgets", number: 1)))
     }
+
+    /// The PRs tab's "Start session": each toggle pair must say exactly what to do, and
+    /// "request review" must use the repo's trigger when it has one, gh otherwise.
+    @Test func sessionPromptFollowsTheToggles() {
+        let p = pr(9)
+        func prompt(_ fix: Bool, _ review: Bool, _ cmd: String = "") -> String {
+            PrAddressComments.sessionPrompt(
+                template: PrAddressComments.defaultTemplate, pr: p, repo: "acme/widgets",
+                fixComments: fix, requestReview: review, reviewCommand: cmd, stackSiblings: [])
+        }
+        let both = prompt(true, true, "/review")
+        #expect(both.contains("Address the unresolved review comments on pull request #9"))
+        #expect(both.contains("gh pr comment 9 --body '/review'"))
+        let fixOnly = prompt(true, false, "/review")
+        #expect(fixOnly.contains("Address the unresolved"))
+        #expect(fixOnly.contains("Do not ask for a new review."))
+        #expect(!fixOnly.contains("gh pr comment"))
+        let reviewOnly = prompt(false, true)
+        #expect(!reviewOnly.contains("Address the unresolved"))
+        #expect(reviewOnly.contains("gh pr edit 9 --add-reviewer"))
+        let neither = prompt(false, false)
+        #expect(neither.contains("gh pr checkout 9"))
+        #expect(neither.contains("wait for my instructions"))
+        #expect(!neither.contains("review from") && !neither.contains("gh pr comment"))
+    }
 }

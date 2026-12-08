@@ -52,13 +52,15 @@ public enum PrAddressComments {
     /// `template` filled in for one PR. `reviewCommand` is the comment that makes the
     /// repo's reviewer run again (`/review` in luma-core); blank means the repo has none.
     /// `stackSiblings` are the other PR numbers of the stack this PR sits in.
+    /// `reviewStep`, when given, replaces the step derived from `reviewCommand`.
     public static func prompt(template: String, pr: PullRequest, repo: String,
-                              reviewCommand: String?, stackSiblings: [Int]) -> String {
+                              reviewCommand: String?, stackSiblings: [Int],
+                              reviewStep: String? = nil) -> String {
         let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let reviewStep = command.isEmpty
+        let reviewStep = reviewStep ?? (command.isEmpty
             ? noReviewTrigger
             : "Once every thread is answered, trigger a new review by commenting `\(command)` on the "
-                + "PR: `gh pr comment \(pr.number) --body '\(command.replacingOccurrences(of: "'", with: "'\\''"))'`."
+                + "PR: `gh pr comment \(pr.number) --body '\(command.replacingOccurrences(of: "'", with: "'\\''"))'`.")
         let stackNote = stackSiblings.isEmpty ? "" : """
 
             This PR is part of a stack with \(stackSiblings.map { "#\($0)" }.joined(separator: ", ")). \
@@ -88,6 +90,43 @@ public enum PrAddressComments {
             }
         }
         return out + rest
+    }
+
+    /// The PRs tab's "Start session" (juancode-gxoe.17): one agent on one PR, told to fix
+    /// the open review threads (the Address comments prompt), to ask for a fresh review,
+    /// both, or neither (check it out and wait). A fresh review is the repo's configured
+    /// trigger comment when it has one, else re-requesting the PR's earlier reviewers.
+    public static func sessionPrompt(template: String, pr: PullRequest, repo: String,
+                                     fixComments: Bool, requestReview: Bool,
+                                     reviewCommand: String?, stackSiblings: [Int]) -> String {
+        let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let after = fixComments ? "Once every thread is answered and your fixes are pushed, " : ""
+        let review: String
+        if !requestReview {
+            review = "Do not ask for a new review."
+        } else if command.isEmpty {
+            review = after + "re-request review from the people who already reviewed it: list them with "
+                + "`gh pr view \(pr.number) --json reviews --jq '[.reviews[].author.login] | unique | .[]'` "
+                + "and add each with `gh pr edit \(pr.number) --add-reviewer <login>` (skip bots and yourself)."
+        } else {
+            review = after + "trigger a new review by commenting `\(command)` on the PR: "
+                + "`gh pr comment \(pr.number) --body '\(command.replacingOccurrences(of: "'", with: "'\\''"))'`."
+        }
+        if fixComments {
+            return prompt(template: template, pr: pr, repo: repo, reviewCommand: command,
+                          stackSiblings: stackSiblings, reviewStep: review)
+        }
+        var lines = [
+            "Work on pull request #\(pr.number) \"\(pr.title)\" in \(repo): \(pr.url)",
+            "The PR's branch is `\(pr.branch)`.",
+            "",
+            "1. Check the PR out in this worktree: `gh pr checkout \(pr.number)`. If the branch is already "
+                + "checked out elsewhere, use `gh pr checkout \(pr.number) --detach`.",
+        ]
+        if requestReview { lines.append("2. " + review.prefix(1).uppercased() + review.dropFirst()) }
+        lines.append("Then summarise the PR's state (CI, unresolved review threads, review decision) "
+            + "and wait for my instructions. Never merge the PR and never force-push.")
+        return lines.joined(separator: "\n")
     }
 
     /// Whether the agent should be sent at this PR: it has threads to answer, and it is

@@ -5,6 +5,7 @@
 
 import AppKit
 import SwiftUI
+import JuancodeClient
 import JuancodeCore
 
 struct PrsPanel: View {
@@ -14,6 +15,9 @@ struct PrsPanel: View {
     /// group stays hidden while this is empty.
     var mergedToday: [ViewerPr] = []
     @State private var showMerged = false
+    @State private var urlText = ""
+    @State private var urlError: String?
+    @State private var opening = false
 
     private var queue: ViewerPrResult { model.viewerPrs }
 
@@ -22,6 +26,7 @@ struct PrsPanel: View {
         let groups = prPanelGroups(queue, slice: slice, decisions: decisions, mergedToday: mergedToday)
         VStack(alignment: .leading, spacing: 0) {
             chips(decisions)
+            urlField
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -53,6 +58,53 @@ struct PrsPanel: View {
         }
         // Floored to one search a minute inside `refreshViewerPrs`.
         .onAppear { model.refreshViewerPrs() }
+        // ⌘V anywhere on the tab: a pasted PR URL opens like the field's.
+        .onPasteCommand(of: [.url, .plainText]) { providers in
+            guard let p = providers.first else { return }
+            _ = p.loadObject(ofClass: NSString.self) { text, _ in
+                guard let text = text as? String else { return }
+                Task { @MainActor in urlText = text; openUrl() }
+            }
+        }
+    }
+
+    // MARK: Open by URL
+
+    /// "Review a PR by URL": any github.com PR, in any repo, opens in the diff review
+    /// (`reviewPr(at:)`, read by URL, no checkout needed).
+    private var urlField: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: "link").font(.system(size: 10)).foregroundStyle(.secondary)
+                TextField("Paste a PR URL to review", text: $urlText)
+                    .textFieldStyle(.plain).font(.system(size: 11))
+                    .disabled(opening)
+                    .onSubmit(openUrl)
+                    .onChange(of: urlText) { _, _ in urlError = nil }
+                if opening { ProgressView().controlSize(.mini) }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.appHairline(0.14)))
+            if let urlError {
+                Text(urlError).font(.system(size: 10)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 10).padding(.bottom, 4)
+    }
+
+    private func openUrl() {
+        guard !opening, !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let address = githubPrAddress(urlText) else {
+            urlError = "Not a GitHub PR URL (https://github.com/owner/repo/pull/123)."
+            return
+        }
+        opening = true
+        Task {
+            let failure = await model.reviewPr(at: address)
+            opening = false
+            if let failure { urlError = failure } else { urlText = "" }
+        }
     }
 
     // MARK: Chips
@@ -175,6 +227,7 @@ private struct PrLine: View {
     var merged = false
     let open: (ViewerPr) -> Void
     @State private var hovering = false
+    @State private var showSession = false
 
     private var pr: PullRequest { row.pr }
     private var cwd: String? { model.folder(forRepo: row.repo) }
@@ -193,6 +246,7 @@ private struct PrLine: View {
                     .panelRowLinks(session: tracked?.sessionId, hovering: hovering)
                 Spacer(minLength: 4)
                 if !merged { PrFacts(row: row, tracked: tracked, hovering: hovering) }
+                if !merged, hovering || showSession, let cwd { sessionButton(cwd) }
             }
             .padding(.horizontal, 10).frame(height: 26)
             .contentShape(Rectangle())
@@ -202,7 +256,34 @@ private struct PrLine: View {
         .modifier(SelectableRowBackground(selected: model.panelNavigation.isFocused(.prs, row: row.id)))
         .onHover { hovering = $0 }
         .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)")
+        .contextMenu {
+            Button("Start Session on #\(pr.number)…") { showSession = true }
+                .disabled(merged || cwd == nil)
+            Button("Review Diff") {
+                if let a = githubPrAddress(pr.url) { Task { _ = await model.reviewPr(at: a) } }
+            }
+        }
+        .popover(isPresented: $showSession, arrowEdge: .leading) {
+            if let cwd { PrSessionPopover(row: row, cwd: cwd) { showSession = false } }
+        }
     }
+
+    /// Start an agent on this PR; only for repos juancode has a checkout of.
+    private func sessionButton(_ cwd: String) -> some View {
+        Button { showSession = true } label: {
+            Image(systemName: "play.circle").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help("Start a session on this PR…")
+        .accessibilityLabel("Start session on PR")
+    }
+}
+
+/// A pasted PR URL, accepted only on github.com (the core also takes enterprise hosts;
+/// this field is for github.com PRs).
+private func githubPrAddress(_ text: String) -> PrAddress? {
+    guard let a = PrAddress(parsing: text), a.host.lowercased() == "github.com" else { return nil }
+    return a
 }
 
 /// The trailing facts a row and the decision card share.
