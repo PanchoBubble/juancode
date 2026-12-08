@@ -267,6 +267,10 @@ percentage below 100 to change the threshold, or `0` to disable it. Missing usag
 or window information does not trigger rotation. Idle sessions and sessions waiting
 for input are left alone. The successor keeps the provider and model and can itself
 rotate on a later threshold crossing. The sidecar logs each attempt and its outcome.
+Assistant chats (sessions in the Oracle control dir) are not rotated: once the busy
+turn ends idle, `/compact` is queued into the same session (Claude, Codex and
+opencode all take it), so the chat keeps its id and pane. A compacted chat can
+compact again after its context has dropped back under the threshold.
 There is at most one automatic attempt per source session per sidecar lifetime;
 a refusal is not retried automatically because its note request may still be queued.
 This leaves room for a note but cannot guarantee beating CLI compaction during a

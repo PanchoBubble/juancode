@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { AutoHandoff, autoHandoffFraction } from "./auto-handoff.ts";
+import type { SessionActivityEvent } from "./native-events.ts";
 import type { HandoffSource } from "./session-handoff.ts";
 
 const sample = {
@@ -8,12 +9,13 @@ const sample = {
   contextTokens: 160_000,
   contextWindow: 200_000,
 };
-function fixture(provider = "claude") {
+function fixture(provider = "claude", cwd = "/repo") {
+  const listeners: ((ev: SessionActivityEvent) => void)[] = [];
   const source: HandoffSource = {
     id: "old",
     title: "Task",
     provider,
-    cwd: "/repo",
+    cwd,
     skipPermissions: false,
     status: "running",
   };
@@ -22,8 +24,18 @@ function fixture(provider = "claude") {
     source: vi.fn(async () => source),
     handoff: vi.fn(async (_id: string) => undefined),
     report: vi.fn(),
+    assistantDir: () => "/home/.juancode/oracle",
+    subscribe: (l: (ev: SessionActivityEvent) => void) => {
+      listeners.push(l);
+      return () => listeners.splice(listeners.indexOf(l), 1);
+    },
+    queue: vi.fn(async (_id: string, _text: string) => undefined),
   };
-  return { deps, controller: new AutoHandoff(0.8, deps) };
+  const emit = (state: SessionActivityEvent["state"]) => {
+    deps.activity.mockReturnValue(state);
+    for (const l of [...listeners]) l({ sessionId: "old", state, notify: false });
+  };
+  return { deps, emit, listeners, controller: new AutoHandoff(0.8, deps) };
 }
 
 describe("automatic context handoff", () => {
@@ -36,6 +48,32 @@ describe("automatic context handoff", () => {
       expect(deps.handoff).toHaveBeenCalledExactlyOnceWith("old");
       await controller.sample({ ...sample, sessionId: "successor" });
       expect(deps.handoff).toHaveBeenCalledWith("successor");
+    },
+  );
+
+  it.each(["claude", "codex", "opencode"])(
+    "compacts a %s Assistant chat in place once its turn idles, never mid-turn",
+    async (provider) => {
+      const { deps, emit, listeners, controller } = fixture(provider, "/home/.juancode/oracle/");
+      const pending = controller.sample(sample);
+      await controller.sample(sample);
+      await vi.waitFor(() => expect(listeners).toHaveLength(1));
+      emit("waiting_input");
+      expect(deps.queue).not.toHaveBeenCalled();
+      emit("idle");
+      await pending;
+      expect(deps.queue).toHaveBeenCalledExactlyOnceWith("old", "/compact");
+      expect(deps.handoff).not.toHaveBeenCalled();
+
+      // Over again without dropping under: no second attempt. Under, then over: one more.
+      emit("busy");
+      await controller.sample(sample);
+      await controller.sample({ ...sample, contextTokens: 30_000 });
+      const again = controller.sample(sample);
+      await vi.waitFor(() => expect(listeners).toHaveLength(1));
+      emit("idle");
+      await again;
+      expect(deps.queue).toHaveBeenCalledTimes(2);
     },
   );
 
