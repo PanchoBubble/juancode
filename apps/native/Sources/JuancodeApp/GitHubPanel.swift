@@ -891,7 +891,7 @@ private struct GitHubPrDetail: View {
                 Spacer(minLength: 0)
                 if let t = tracked { TrackBadge(state: t.state) }
                 if let chain = model.chain(of: .trackedPr, ref: key) {
-                    ChainBadge(chain: chain, member: ChainMemberRef(kind: .trackedPr, ref: key))
+                    ChainBadge(chain: chain, member: ChainMemberRef(kind: .trackedPr, ref: key), tag: true)
                 }
             }
             .font(.system(size: 11))

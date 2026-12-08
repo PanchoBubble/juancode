@@ -30,13 +30,6 @@ struct AssistantLineage {
     }
 }
 
-/// The chat a session's work started from, if any: the chain tag on a session row
-/// jumps there instead of to the chain graph.
-@MainActor func originatingChat(of sessionId: String, model: AppModel) -> String? {
-    let chats = Set(model.sessions.filter { $0.cwd == OraclePaths.controlDir }.map(\.id))
-    return AssistantLineage(sessions: model.sessions, chats: chats).origin[sessionId]
-}
-
 /// "5m", "2 h", "yest.", "3 d": the last-message time on a chat row.
 func shortAge(_ msEpoch: Int, now: Int = Int(Date().timeIntervalSince1970 * 1000)) -> String {
     let minutes = max(0, now - msEpoch) / 60_000
@@ -201,7 +194,17 @@ struct AssistantGroup: View {
                     .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 if let chain {
-                    ChainBadge(chain: chain, count: running > 0 ? running : nil)
+                    // Grey link + running count, no hue (docs/design/chains, option B).
+                    Button { model.openChain(slug: chain.slug) } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "link").font(.system(size: 9, weight: .semibold))
+                            if running > 0 { Text("\(running)").font(.system(size: 10).monospacedDigit()) }
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .clickCursor()
+                    .help("Chain \(chain.name)" + (running > 0 ? " · \(running) running" : "") + " — click to open it")
                 } else if running > 0 {
                     Text("\(running) running").font(.system(size: 9)).foregroundStyle(.secondary)
                 }

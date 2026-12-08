@@ -527,7 +527,7 @@ private struct BeadsCard: View {
                         .foregroundStyle(Color.accentColor)
                     Pill(text: "P\(issue.priority)", tint: priorityTint(issue.priority))
                     if let chain = model.chain(of: .beads, ref: issue.id) {
-                        ChainBadge(chain: chain, member: ChainMemberRef(kind: .beads, ref: issue.id))
+                        ChainBadge(chain: chain, member: ChainMemberRef(kind: .beads, ref: issue.id), tag: true)
                     }
                     Spacer(minLength: 0)
                     if issue.ready { Pill(text: "ready", tint: .green) }

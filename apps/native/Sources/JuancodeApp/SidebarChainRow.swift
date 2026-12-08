@@ -1,0 +1,93 @@
+import SwiftUI
+import JuancodeCore
+
+/// A chain's row in a project (docs/design/chains, option B): chevron, a grey link
+/// glyph, the name and tickets done/total. Its kept sessions hang under it, so they
+/// carry no chain tag. Folded, it shows one status mark for the chain: the most
+/// urgent state of those sessions (waiting, then working, then idle), with how many
+/// are in it when more than one. The chevron folds; the rest of the row opens the chain.
+struct SidebarChainRow: View {
+    @Environment(AppModel.self) private var model
+    let chain: Chain
+    let members: [SessionMeta]
+    let open: Bool
+    let toggle: () -> Void
+    @State private var hovering = false
+
+    private enum Mark { case waiting, working, idle }
+
+    /// The chain's mark and how many members share it.
+    private var mark: (Mark, Int) {
+        let live = members.filter { model.isLive($0.id) }
+        let waiting = live.filter { model.activity($0.id) == .waitingInput }.count
+        if waiting > 0 { return (.waiting, waiting) }
+        let working = live.filter { model.activity($0.id) == .busy }.count
+        if working > 0 { return (.working, working) }
+        return (.idle, 0)
+    }
+
+    var body: some View {
+        let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
+        HStack(spacing: 6) {
+            Button(action: toggle) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                    .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hintTarget(toggle)
+            .pointerCursor()
+            .help(open ? "Fold \(chain.name)" : "Show the sessions in \(chain.name)")
+            Button { model.openChain(slug: chain.slug) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "link")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(SidebarStyle.textDim)
+                    Text(chain.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !open { statusMark }
+                    if progress.total > 0 {
+                        Text("\(progress.done)/\(progress.total)")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(SidebarStyle.textDim)
+                            .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
+                            .help(progress.caption)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerCursor()
+            .help("Chain \(chain.name) — click to open it")
+        }
+        .padding(.horizontal, SidebarStyle.rowPadX)
+        .frame(height: SidebarStyle.rowHeight)
+        .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
+            .fill(hovering ? SidebarStyle.hover : .clear))
+        .padding(.horizontal, SidebarStyle.margin)
+        .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder private var statusMark: some View {
+        let (mark, count) = mark
+        HStack(spacing: 4) {
+            Group {
+                switch mark {
+                case .working: WorkingSpinner()
+                case .waiting: Circle().fill(SidebarStyle.waiting).frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
+                case .idle: Circle().fill(SidebarStyle.textFaint).frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
+                }
+            }
+            .frame(width: SidebarStyle.statusSlot, height: SidebarStyle.statusSlot)
+            if count > 1 {
+                Text("\(count)").font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
+            }
+        }
+        .help(mark == .waiting ? "\(count) waiting for you" : mark == .working ? "\(count) working" : "Nothing running")
+    }
+}

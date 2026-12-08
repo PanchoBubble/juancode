@@ -30,3 +30,31 @@ private struct AgentWorkMotion<Content: View>: View {
         }
     }
 }
+
+/// The working mark (juancode-cjfb, docs/design/chains "Status marks"): a yellow
+/// 110° arc orbiting a faint ring, one turn per 1.2 s on the shared clock so every
+/// spinner points the same way. Reduce Motion or an inactive window: a still ring
+/// with a centre dot, which no other state draws.
+struct WorkingSpinner: View {
+    var size: CGFloat = 10
+
+    var body: some View {
+        AgentWorkMotion(working: true) { phase in
+            let line = size * 0.2
+            ZStack {
+                Circle().stroke(SidebarStyle.working.opacity(phase == nil ? 1 : 0.22), lineWidth: line)
+                if let phase {
+                    Circle()
+                        .trim(from: 0, to: 110.0 / 360)
+                        .stroke(SidebarStyle.working, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                        .rotationEffect(.degrees(phase * 360 - 90))
+                } else {
+                    Circle().fill(SidebarStyle.working).frame(width: size * 0.4, height: size * 0.4)
+                }
+            }
+            .padding(line / 2)
+            .frame(width: size, height: size)
+        }
+        .accessibilityLabel("Working")
+    }
+}

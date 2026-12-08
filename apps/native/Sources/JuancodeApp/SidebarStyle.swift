@@ -17,6 +17,8 @@ enum SidebarStyle {
     static let iconSize: CGFloat = 16
     static let levelIndent: CGFloat = 14     // one chain-elbow column per level
     static let dotSize: CGFloat = 6
+    /// The status column: wide enough for `WorkingSpinner`, the dot centred in it.
+    static let statusSlot: CGFloat = 10
     static let contextWidth: CGFloat = 28
     static let cornerRadius: CGFloat = 6
     /// Where a row's title starts: titles, the fold line and group labels share it.
@@ -33,7 +35,8 @@ enum SidebarStyle {
     static let textDim = tone(0x8E8E93, light: NSColor(calibratedWhite: 0.45, alpha: 1))
     static let textFaint = tone(0x636366, light: NSColor(calibratedWhite: 0.6, alpha: 1))
     static let idleDot = tone(0x3A3A3C, light: NSColor(calibratedWhite: 0.78, alpha: 1))
-    static let working = hex(0x32D74B)
+    // Yellow, drawn as `WorkingSpinner`: a still green dot read as "online" (juancode-cjfb).
+    static let working = hex(0xFFD60A)
     static let waiting = hex(0x4C8DFF)
     static let warn = hex(0xFF9F0A)
     static let danger = hex(0xFF453A)
@@ -60,7 +63,6 @@ enum SidebarStyle {
 /// colour with the glyph knocked out in white (Codex: white tile, black glyph).
 struct ProviderTile: View {
     let provider: ProviderId
-    var working = false
 
     private var colors: (tile: Color, glyph: Color) {
         switch provider {
@@ -74,7 +76,6 @@ struct ProviderTile: View {
         ProviderIcon(provider: provider, size: 10, tint: colors.glyph)
             .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(colors.tile))
-            .modifier(AgentWorkPulse(working: working))
     }
 }
 

@@ -1,22 +1,22 @@
 import SwiftUI
 import JuancodeCore
 
-/// The chain an item is in, as a pill: its name in the chain's own color, drawn on
-/// every row that can be a member (sidebar sessions, Oracles, tracked PRs, beads and
-/// Linear tickets) and on the chain view's strip. Clicking it opens the chain's
-/// graph.
+/// The chain an item is in. In lists (tracked PRs, beads, Linear tickets) it is a
+/// quiet grey tag (`tag` / `compact`); the sidebar groups sessions under a chain row
+/// instead. The coloured pill is for the chain views, where it labels the graph.
+/// Clicking it opens the chain's graph.
 ///
-/// The color comes from `ChainPalette`, so one chain is one color everywhere. A closed
-/// chain draws grey: it keeps its members, but is no longer what you are working on.
+/// The pill's color comes from `ChainPalette`. A closed chain draws grey: it keeps
+/// its members, but is no longer what you are working on.
 struct ChainBadge: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
     /// The item this badge labels. Opening the badge always shows the graph.
     var member: ChainMemberRef? = nil
-    /// The sidebar row's chain tag (design A): a small 4 pt-radius chip, 10 pt name,
-    /// capped in width so the row's title keeps its room.
+    /// A list row's quiet tag (docs/design/chains, option A): grey link glyph and
+    /// 10 pt name, no fill and no hue, capped in width so the row's title keeps its room.
     var tag = false
-    /// Just a tinted link glyph, for rows with no room for the slug.
+    /// Just a grey link glyph, for rows with no room for the name.
     var compact = false
     /// Run before the chain opens, for a surface that has to get out of the way
     /// (a popover that would otherwise sit on top of the chain view).
@@ -56,17 +56,13 @@ struct ChainBadge: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 4).padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.opacity(0.18)))
+            .foregroundStyle(SidebarStyle.textDim)
             .frame(maxWidth: 76, alignment: .leading)
             .help(help)
         } else if compact {
             Image(systemName: "link")
                 .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(glyph)
-                .padding(.horizontal, 3).padding(.vertical, 2)
-                .background(Capsule().fill(fill))
+                .foregroundStyle(SidebarStyle.textDim)
                 .help(help)
         } else {
             HStack(spacing: size / 3) {
@@ -96,8 +92,7 @@ struct ChainBadge: View {
                        startPoint: .leading, endPoint: .trailing)
     }
 
-    /// The link glyph in both hues, so the pair reads even where the badge is too
-    /// small for its background gradient to show (the sidebar's compact icon).
+    /// The pill's link glyph in both hues.
     private var glyph: LinearGradient {
         LinearGradient(colors: [tint, accent], startPoint: .topLeading, endPoint: .bottomTrailing)
     }

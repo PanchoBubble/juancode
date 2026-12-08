@@ -452,7 +452,7 @@ private struct TrackedIssueRow: View {
                 IssueTrackBadge(state: issue.state)
                 if let chain = model.chain(of: .linear, ref: issue.identifier) {
                     ChainBadge(chain: chain, member: ChainMemberRef(kind: .linear, ref: issue.identifier),
-                               willOpen: dismiss)
+                               tag: true, willOpen: dismiss)
                 }
                 Spacer(minLength: 8)
                 Text((issue.cwd as NSString).lastPathComponent)

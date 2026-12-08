@@ -399,10 +399,18 @@ private struct FolderGroup: Identifiable {
     var depth: [String: Int] = [:]
     /// Level-2 rows whose deeper subtree folds (juancode-i2hv.4).
     var folds: [String: DispatchTree.Fold] = [:]
-    /// The topmost session of each chain in this folder, after nesting: the rows
-    /// that carry the chain tag, so a chain is tagged once per project.
-    var chainTagged: Set<String> = []
+    /// Active chains with kept rows here, each a row of its own with those rows
+    /// nested under it (docs/design/chains, option B). Their members are not in
+    /// `sessions`.
+    var chainSections: [ChainSection] = []
     var id: String { cwd }
+}
+
+/// One chain's row in a project and the kept sessions that hang under it.
+private struct ChainSection: Identifiable {
+    let chain: Chain
+    let members: [SessionMeta]
+    var id: String { chain.slug }
 }
 
 /// A non-text sidebar filter, offered from the funnel dropdown next to the filter
@@ -835,6 +843,8 @@ struct SidebarView: View {
     @State private var seenFolders: Set<String> = []
     /// Folders whose idle and done sessions the user opened with "Show" (by cwd).
     @State private var expandedFolders: Set<String> = []
+    /// Chains folded to their one row, comma-joined slugs (remembered across launches).
+    @AppStorage("sidebar.foldedChains") private var foldedChains = ""
     /// Per folder, the "Filter N more…" text over its opened idle and done rows.
     @State private var foldQuery: [String: String] = [:]
     /// The done sessions "Close N done" is asking to delete.
@@ -1105,18 +1115,34 @@ struct SidebarView: View {
             // Idle and done fold away (juancode-i2hv.5); a filter hit never does.
             let buckets = DispatchTree.buckets(all, keep: { filterActive || keepsRow($0) },
                                                done: { !model.isLive($0.id) && model.prMerged(forSession: $0) })
+            // Kept rows in an active chain move under that chain's row; the rest
+            // nest again on their own, so a child whose parent left keeps no elbow.
+            let parentOf = { (m: SessionMeta) in m.kind == .agent ? m.parentSessionId : nil }
+            var chainOrder: [String] = []
+            var chainRows: [String: [SessionMeta]] = [:]
+            var loose: [SessionMeta] = []
+            for meta in buckets.shown.map(\.item) {
+                if let chain = model.chain(forSession: meta.id), chain.isActive {
+                    if chainRows[chain.slug] == nil { chainOrder.append(chain.slug) }
+                    chainRows[chain.slug, default: []].append(meta)
+                } else {
+                    loose.append(meta)
+                }
+            }
+            var chainDepth: [String: Int] = [:]
+            let chainSections = chainOrder.compactMap { slug -> ChainSection? in
+                guard let chain = model.chains[slug], let rows = chainRows[slug] else { return nil }
+                let nested = DispatchTree.nest(rows, id: \.id, parent: parentOf)
+                // One level deeper than the chain row, for the elbow under it.
+                for n in nested { chainDepth[n.item.id] = n.depth + 1 }
+                return ChainSection(chain: chain, members: nested.map(\.item))
+            }
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
-            let (shownRows, shownFolds) = foldChains(buckets.shown)
+            let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
             let (idleRows, idleFolds) = foldChains(buckets.idle)
             let (doneRows, doneFolds) = foldChains(buckets.done)
             let nested = shownRows + idleRows + doneRows
             let folds = shownFolds.merging(idleFolds) { a, _ in a }.merging(doneFolds) { a, _ in a }
-            let ordered = nested.map(\.item)
-            var seenChains = Set<String>()
-            let chainTagged = Set(ordered.filter {
-                guard let slug = model.chain(forSession: $0.id)?.slug else { return false }
-                return seenChains.insert(slug).inserted
-            }.map(\.id))
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
@@ -1125,9 +1151,9 @@ struct SidebarView: View {
                 done: doneRows.map(\.item),
                 allSessions: sessions,
                 depth: Dictionary(nested.filter { $0.depth > 0 }.map { ($0.item.id, $0.depth) },
-                                  uniquingKeysWith: { a, _ in a }),
+                                  uniquingKeysWith: { a, _ in a }).merging(chainDepth) { a, _ in a },
                 folds: folds,
-                chainTagged: chainTagged)
+                chainSections: chainSections)
         }
         .sorted { a, b in
             // Custom drag order first (folders the user has positioned); anything
@@ -1312,9 +1338,27 @@ struct SidebarView: View {
     /// A folder's session rows as they sit on screen: the kept rows, then the idle and
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
-        guard expandedFolders.contains(group.cwd) else { return group.sessions }
+        let chained = group.chainSections.filter(isChainOpen).flatMap(\.members)
+        guard expandedFolders.contains(group.cwd) else { return chained + group.sessions }
         let opened = openedFolded(group)
-        return group.sessions + opened.idle + opened.done
+        return chained + group.sessions + opened.idle + opened.done
+    }
+
+    /// A chain row shows its members unless folded; one holding the selection, or
+    /// any row while filtering, always shows them.
+    private func isChainOpen(_ section: ChainSection) -> Bool {
+        !foldedChainSlugs.contains(section.chain.slug) || filterActive
+            || section.members.contains { $0.id == model.selection }
+    }
+
+    private var foldedChainSlugs: Set<String> {
+        Set(foldedChains.split(separator: ",").map(String.init))
+    }
+
+    private func toggleChainFold(_ slug: String) {
+        var set = foldedChainSlugs
+        if set.contains(slug) { set.remove(slug) } else { set.insert(slug) }
+        withAnimation(.easeOut(duration: 0.18)) { foldedChains = set.sorted().joined(separator: ",") }
     }
 
     /// Selectable session IDs in on-screen order (folders flattened, collapsed folders
@@ -1345,6 +1389,10 @@ struct SidebarView: View {
                 isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
                 open: { toggleFolder(group.cwd) }))
             guard !isCollapsed(group.cwd) else { continue }
+            for section in group.chainSections {
+                rows.append(PanelNavigationRow(id: "chain:" + section.chain.slug,
+                                               open: { toggleChainFold(section.chain.slug) }))
+            }
             for meta in listedSessions(group) where !model.isExternal(meta.id) {
                 var actions = [
                     PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)",
@@ -1745,6 +1793,20 @@ struct SidebarView: View {
     /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
     private func sessionList(_ group: FolderGroup) -> some View {
+        ForEach(group.chainSections) { section in
+            let open = isChainOpen(section)
+            SidebarChainRow(chain: section.chain, members: section.members, open: open,
+                            toggle: { toggleChainFold(section.chain.slug) })
+                .id("chain:" + section.chain.slug).panelRowFocus(.sessions, id: "chain:" + section.chain.slug)
+                .modifier(SidebarListRow())
+                .selectionDisabled()
+            if open {
+                let guides = ChainElbows.guides(section.members.map(\.id), depth: group.depth)
+                ForEach(section.members, id: \.id) { meta in
+                    nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
+                }
+            }
+        }
         let guides = ChainElbows.guides(group.sessions.map(\.id), depth: group.depth)
         ForEach(group.sessions, id: \.id) { meta in
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
@@ -1858,7 +1920,7 @@ struct SidebarView: View {
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
-                   fold: group.folds[meta.id], chainTagged: group.chainTagged)
+                   fold: group.folds[meta.id])
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .modifier(SidebarListRow())
@@ -1882,7 +1944,7 @@ struct SidebarView: View {
     private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
-                   fold: group.folds[meta.id], chainTagged: group.chainTagged)
+                   fold: group.folds[meta.id])
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .pointerCursor(enabled: !external)
@@ -1960,13 +2022,12 @@ struct SidebarView: View {
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
     private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
-                            fold: DispatchTree.Fold? = nil,
-                            chainTagged: Set<String> = []) -> some View {
-        let guide = model.chain(forSession: meta.id).map { ChainBadge.color(for: $0.slug) }
-            ?? Color.secondary.opacity(0.35)
+                            fold: DispatchTree.Fold? = nil) -> some View {
+        // Grey: a chain's own row now says which chain, so the guide needs no hue.
+        let guide = Color.secondary.opacity(0.35)
         return HStack(alignment: .top, spacing: SidebarStyle.rowSpacing) {
             // A dispatched child: one 14 pt elbow column per level under its
-            // dispatcher, in the chain's colour (design G option 3). It takes the
+            // dispatcher (design G option 3). It takes the
             // row's leading padding, as in the design.
             if !guides.isEmpty {
                 ChainElbows(continues: guides, color: guide)
@@ -1984,7 +2045,6 @@ struct SidebarView: View {
                 SessionRowHost(meta: meta, external: external,
                                selected: isRowSelected(meta.id),
                                titleHighlight: titleHighlight,
-                               showChainTag: chainTagged.contains(meta.id),
                                bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
                                fold: fold,
                                onToggleFold: {
@@ -2271,8 +2331,6 @@ struct SessionRowHost: View {
     let selected: Bool
     /// The filter text, marked wherever it appears in the title.
     let titleHighlight: String?
-    /// This row is its chain's top session in the project: it carries the chain tag.
-    let showChainTag: Bool
     /// Where a body search matched this session, `[term]`-marked.
     let bodySnippet: String?
     /// This level-2 row's folded subtree, and the click that opens/closes it.
@@ -2323,7 +2381,6 @@ struct SessionRowHost: View {
                        ? nil : model.openPr(forSession: meta),
                    trackedIssue: external ? nil : model.trackedIssue(forSession: meta.id),
                    chain: external ? nil : model.chain(forSession: meta.id),
-                   showChainTag: showChainTag,
                    fold: fold, onToggleFold: onToggleFold,
                    unread: model.unreadSessions.contains(meta.id),
                    unseenDone: model.unseenCompletions.contains(meta.id),
@@ -2660,12 +2717,11 @@ struct TrackBadge: View {
 }
 
 /// One sidebar session, one line, fixed height (juancode-i2hv.3): provider icon ·
-/// title · worktree folder · ±uncommitted · ↑unpushed · chain tag · status dot ·
+/// title · worktree folder · ±uncommitted · ↑unpushed · status dot ·
 /// context %. It never expands; PR, issue and change details live in the title's
 /// tooltip and the detail view.
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
-    @Environment(OracleModel.self) private var oracle
     let meta: SessionMeta
     /// The handoff line the usage tooltip is read against (juancode-u5q).
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
@@ -2684,8 +2740,6 @@ struct SessionRow: View {
     var trackedIssue: TrackedIssue? = nil
     /// The chain this session is in, if any.
     var chain: Chain? = nil
-    /// Draw the chain tag: only on the chain's top session within its project.
-    var showChainTag: Bool = false
     /// The '› N' chip of a level-2 row whose deeper subtree folds (juancode-i2hv.4).
     var fold: DispatchTree.Fold? = nil
     var onToggleFold: () -> Void = {}
@@ -2734,12 +2788,12 @@ struct SessionRow: View {
     }
 
     var body: some View {
-        // One grid for every row (design A): icon · title · git · chain tag, then the
+        // One grid for every row (design A): icon · title · git, then the
         // status dot and context % in fixed columns at the trailing edge, so they line
         // up on every row whether or not the row has them.
         HStack(spacing: SidebarStyle.rowSpacing) {
             if meta.kind == .agent {
-                ProviderTile(provider: meta.provider, working: live && activity == .busy && !activating)
+                ProviderTile(provider: meta.provider)
             } else {
                 Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
             }
@@ -2750,7 +2804,7 @@ struct SessionRow: View {
                 .truncationMode(.tail)
                 .help(titleHelp)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            // Sized before the title, so a chain tag keeps its (capped) width.
+            // Sized before the title, so the git counts keep their width.
             middle.layoutPriority(1)
             statusDot
             Text(meta.usage?.contextPercent.map { "\($0)%" } ?? "")
@@ -2791,7 +2845,7 @@ struct SessionRow: View {
     }
 
     /// Between the title and the status columns: worktree folder and git counts
-    /// (gap 4), the fold chip, the pin, the chain tag and an external row's Resume.
+    /// (gap 4), the fold chip, the pin and an external row's Resume.
     @ViewBuilder
     private var middle: some View {
         HStack(spacing: SidebarStyle.rowSpacing) {
@@ -2823,18 +2877,6 @@ struct SessionRow: View {
                     .font(.system(size: 9)).foregroundStyle(SidebarStyle.textDim)
                     .help("Pinned session")
             }
-            if showChainTag, let chain {
-                ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id),
-                           tag: true,
-                           onOpen: {
-                               // A dispatched session's tag jumps to the chat that started it.
-                               if let chat = originatingChat(of: meta.id, model: model) {
-                                   oracle.openAssistantChat(chat)
-                               } else {
-                                   model.openChain(slug: chain.slug)
-                               }
-                           })
-            }
             if external, let onResume, hovering || selected {
                 Button(action: onResume) {
                     Image(systemName: "play.circle").font(.system(size: 12))
@@ -2851,12 +2893,15 @@ struct SessionRow: View {
         Group {
             if activating {
                 ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.4)
+            } else if live, activity == .busy {
+                WorkingSpinner()
             } else {
                 Circle().fill(sessionDotColor(live: live, activity: activity))
                     .frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
             }
         }
-        .frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
+        // The spinner's width in every state, so a state change never moves the title.
+        .frame(width: SidebarStyle.statusSlot, height: SidebarStyle.statusSlot)
         .help(SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
                                            unseenDone: unseenDone, activating: activating))
     }
@@ -2922,7 +2967,7 @@ struct SessionRow: View {
 
 /// The agent-state vocabulary (juancode-t9p), one glyph per state so a session
 /// list answers "who's working / who needs me / who finished" at a glance:
-/// working = pulsing orange dot, waiting = amber question mark, done-unseen =
+/// working = yellow spinner, waiting = amber question mark, done-unseen =
 /// green check (only until the session is viewed), live-but-idle = blue dot,
 /// exited = quiet grey dot. Used by the ⌘K jump palette (juancode-dr0); session
 /// rows instead tint their leading status rail with the same colors (the provider icon
@@ -2959,12 +3004,7 @@ struct SessionStateGlyph: View {
             } else {
             switch glyph {
             case .working:
-                // Pulsing reads as motion without a spinner's churn in a long list.
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 8))
-                    .foregroundStyle(.orange)
-                    .symbolEffect(.pulse)
-                    .help("Agent is working")
+                WorkingSpinner().help("Agent is working")
             case .waiting:
                 Image(systemName: "questionmark.circle.fill")
                     .font(.system(size: 12))
@@ -2997,7 +3037,7 @@ struct SessionStateGlyph: View {
 }
 
 /// Status-dot color for a session (sidebar redesign, juancode-i2hv.3): working =
-/// green, waiting for you = blue, live-but-idle = grey, exited = dimmer grey. Shared
+/// yellow (drawn as `WorkingSpinner` where there is room), waiting for you = blue, live-but-idle = grey, exited = dimmer grey. Shared
 /// by the sidebar `SessionRow`, its status rail and the chain graph so they agree.
 func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
     guard live else { return SidebarStyle.idleDot }

@@ -388,7 +388,7 @@ struct ChainRailSessions: View {
     private func row(_ meta: SessionMeta, role: String?, nested: Bool, last: Bool = false) -> some View {
         SessionRowHost(meta: meta, external: false,
                        selected: model.selection == meta.id,
-                       titleHighlight: nil, showChainTag: false, bodySnippet: nil,
+                       titleHighlight: nil, bodySnippet: nil,
                        hoverMenu: { AnyView(Button("Show in Sidebar") {
                            model.selectSidebarSession(meta.id)
                            model.focusTerminal()

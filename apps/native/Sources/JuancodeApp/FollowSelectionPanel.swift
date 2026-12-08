@@ -19,7 +19,7 @@ struct FollowSelectionPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 SessionRowHost(meta: meta, external: false, selected: true,
-                               titleHighlight: nil, showChainTag: false, bodySnippet: nil,
+                               titleHighlight: nil, bodySnippet: nil,
                                hoverMenu: { AnyView(EmptyView()) })
                     .padding(.vertical, 6)
                 if let chain {
@@ -86,7 +86,7 @@ struct FollowSelectionPanel: View {
             }
             ForEach(siblings, id: \.id) { s in
                 SessionRowHost(meta: s, external: false, selected: false,
-                               titleHighlight: nil, showChainTag: false, bodySnippet: nil,
+                               titleHighlight: nil, bodySnippet: nil,
                                hoverMenu: { AnyView(EmptyView()) })
                     .padding(.vertical, 4)
             }
