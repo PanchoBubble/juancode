@@ -22,6 +22,18 @@ import Testing
         #expect(AssistantModel.briefMessages(all, conversationId: "c", since: brief).map(\.id) == ["today"])
     }
 
+    @Test func staleBriefDoesNotReopenYesterdaysChat() {
+        func m(_ id: String, _ at: Date) -> AssistantMessage {
+            AssistantMessage(id: id, conversationId: "c", role: "user", text: id,
+                             createdAt: ISO8601DateFormatter().string(from: at))
+        }
+        let now = Date()
+        let today = Calendar.current.startOfDay(for: now)
+        let all = [m("yesterday", today.addingTimeInterval(-3600)), m("today", today.addingTimeInterval(60))]
+        let stale = today.addingTimeInterval(-86400)
+        #expect(AssistantModel.briefMessages(all, conversationId: "c", since: stale, now: now).map(\.id) == ["today"])
+    }
+
     @Test func chatRepliesSplitIntoProseAndCodeBlocks() {
         let blocks = AssistantChatView.blocks("Run this:\n```sh\npnpm check\n```\nThen push.\n```\nunclosed")
         #expect(blocks.map(\.code) == [false, true, false, true])

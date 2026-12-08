@@ -331,10 +331,17 @@ import JuancodeCore
         return Self.briefMessages(snapshot.messages, conversationId: snapshot.conversationId,
                                   since: Self.date(snapshot.brief?.generatedAt))
     }
+    /// The brief, only if it landed today; yesterday's is "no brief yet today".
+    var todaysBrief: AssistantBrief? {
+        guard let brief = snapshot?.brief, let at = Self.date(brief.generatedAt),
+              at >= Calendar.current.startOfDay(for: .now) else { return nil }
+        return brief
+    }
     static func briefMessages(_ messages: [AssistantMessage], conversationId: String, since: Date?,
                               now: Date = .now) -> [AssistantMessage] {
-        // No brief yet: today only.
-        let start = since ?? Calendar.current.startOfDay(for: now)
+        // Never before today, so a stale brief's `since` can't show yesterday's chat.
+        let startOfDay = Calendar.current.startOfDay(for: now)
+        let start = max(since ?? startOfDay, startOfDay)
         return messages.filter { m in
             m.conversationId == conversationId && (date(m.createdAt).map { $0 >= start } ?? false)
         }

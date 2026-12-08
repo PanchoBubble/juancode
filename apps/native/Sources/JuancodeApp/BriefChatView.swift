@@ -73,7 +73,7 @@ struct BriefChatView: View {
     // MARK: Brief and messages
 
     @ViewBuilder private var briefBlock: some View {
-        if let brief = assistant.snapshot?.brief {
+        if let brief = assistant.todaysBrief {
             VStack(alignment: .leading, spacing: 8) {
                 stamp("Brief", AssistantModel.date(brief.generatedAt))
                 let items = assistant.briefToDo

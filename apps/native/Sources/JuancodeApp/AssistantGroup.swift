@@ -122,7 +122,7 @@ struct AssistantGroup: View {
         let assistant = oracle.assistant
         let selected = model.showingToday && !assistant.showBoard
         let needsYou = assistant.briefToDo.count
-        let date = AssistantModel.date(assistant.snapshot?.brief?.generatedAt) ?? .now
+        let date = AssistantModel.date(assistant.todaysBrief?.generatedAt) ?? .now
         return Button {
             assistant.showBoard = false
             model.showingToday = true
