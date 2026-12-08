@@ -13,7 +13,7 @@ struct NeedsYouPanel: View {
 
     /// One waiting thing, already in priority order.
     private struct Entry: Identifiable {
-        enum Source { case approval(AssistantApproval), question(ChainHandoff), session(SessionMeta), item(AssistantItem) }
+        enum Source { case approval(AssistantApproval), question(ChainHandoff), prose(SessionMeta), session(SessionMeta), item(AssistantItem) }
         var id: String
         var title: String
         var why: String?
@@ -35,6 +35,9 @@ struct NeedsYouPanel: View {
             let asker = model.sessions.first { $0.id == q.source.sessionId }
             return Entry(id: "q:" + q.id, title: "\(asker?.title ?? "A session") asks a question", why: q.summary,
                          ageMs: q.createdAt, source: .question(q))
+        } + model.sessionProseQuestions.map { s, q in
+            Entry(id: "prose:" + s.id, title: "\(s.title) asks a question", why: q.questions.joined(separator: " "),
+                  ageMs: q.at, source: .prose(s))
         } + model.assistantWaitingSessions.map {
             Entry(id: "s:" + $0.id, title: $0.title, why: "Waiting for your answer in the terminal",
                   ageMs: $0.updatedAt, source: .session($0))
@@ -162,17 +165,18 @@ struct NeedsYouPanel: View {
     private static func dot(_ entry: Entry) -> Color {
         switch entry.source {
         case .approval: .orange
-        case .question, .session: .blue
+        case .question, .prose, .session: .blue
         case .item: .secondary
         }
     }
 
-    /// Sessions open in place; approvals open their sheet over the current view; items run their
+    /// Questions open the Questions window (reply there, or Open session); sessions open in place; approvals open their sheet over the current view; items run their
     /// Today action (review a dispatch, open anything else).
     private func review(_ entry: Entry) {
         switch entry.source {
         case let .approval(a): oracle.assistant.approvalSheet = a
-        case let .question(q): if let id = q.source.sessionId { open(id) }
+        case let .question(q): model.questionsWindow.show(.needsYou, select: q.id, model: model)
+        case .prose: model.questionsWindow.show(.needsYou, select: entry.id, model: model)
         case let .session(s): open(s.id)
         case let .item(item):
             let action: AssistantAction = item.kind == "dispatch" ? .reviewDispatch(itemId: item.id) : .open(itemId: item.id)

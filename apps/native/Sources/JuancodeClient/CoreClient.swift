@@ -360,6 +360,7 @@ public protocol CoreClient: AnyObject, Sendable {
     func revert(sessionId: String, cwd: String?, path: String,
                 hunkIndex: Int?) async throws -> RevertResult
     func draftCommitMessage(sessionId: String, cwd: String?) async throws -> String
+    func lastReply(sessionId: String) async throws -> String?
 
     // MARK: - Presence, diagnostics, lifecycle
 

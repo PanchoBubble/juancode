@@ -1,8 +1,9 @@
 // The short RESULT block every dispatched child ends with. Notifications carry
 // only this block instead of the child's whole last message.
-// Every dispatch carries this, so the chain_ask line reaches role-less children too: a
-// question asked only in prose never shows in the owner's Needs you panel.
-export const RESULT_CONTRACT = `If you are blocked on a decision only the human can make (including one a session you dispatched passes up to you), call the chain_ask tool (question, 2-4 options, the one you recommend, what stays blocked), then stop; the answer arrives as your next input. A question asked only in your reply or RESULT block does not reach the human's Needs you list.
+// Every dispatch carries this, so the chain_ask line reaches role-less children too.
+// The app also lists a reply ending in a "Questions for you:" list in Needs you
+// (juancode-245v), but only chain_ask carries options and pings the phone.
+export const RESULT_CONTRACT = `Every question for the human goes through the chain_ask tool (question, 2-4 options, the one you recommend, what stays blocked), including one a session you dispatched passes up to you; then stop, and the answer arrives as your next input. If chain_ask refuses because you are not in a chain, end your reply with a "Questions for you:" heading followed by a numbered list of the questions, so it still reaches the human's Needs you list.
 
 When you finish, end your final message with exactly this block (max 15 lines):
 RESULT

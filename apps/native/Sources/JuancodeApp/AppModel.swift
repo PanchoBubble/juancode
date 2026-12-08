@@ -1589,6 +1589,7 @@ final class AppModel {
                 // needs you). Bounce the Dock + bump the badge so background work is
                 // noticeable. See `notifyTurnEnd`.
                 if notify { self.notifyTurnEnd(sessionId: s.id, state: st) }
+                self.trackProseQuestion(s.id, prev: prev, next: st)
                 // Same edge, off-device surfacing: an OS notification for a session
                 // that isn't the one you're watching (juancode-bao). The pure
                 // `agentNotificationEffect` owns the suppression (watched session,
@@ -5908,6 +5909,48 @@ final class AppModel {
             guard let asker = question.source.sessionId else { return false }
             return sessionIds.contains(asker) && chains[question.chainSlug]?.isActive == true
         }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Questions a finished turn asked in prose rather than through chain_ask
+    /// (juancode-245v), by session; held until that session starts its next turn.
+    /// shortcut: in memory only, so a relaunch forgets them until the session's next turn ends.
+    private(set) var proseQuestions: [String: ProseQuestion] = [:]
+
+    struct ProseQuestion: Equatable {
+        var questions: [String]
+        var reply: String
+        var at: Int
+    }
+
+    private func trackProseQuestion(_ id: String, prev: SessionActivity?, next: SessionActivity) {
+        if next == .busy {
+            if proseQuestions[id] != nil { proseQuestions[id] = nil }
+            return
+        }
+        guard prev == .busy, next == .idle else { return }
+        Task { @MainActor in
+            guard let reply = try? await core.lastReply(sessionId: id),
+                  let questions = ProseQuestions.extract(reply),
+                  activities[id] == .idle else { return }
+            proseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs())
+        }
+    }
+
+    /// Prose questions from live sessions that have not also asked through chain_ask.
+    var sessionProseQuestions: [(session: SessionMeta, question: ProseQuestion)] {
+        let askers = Set(assistantQuestions.compactMap { $0.source.sessionId })
+        return sessions.compactMap { meta in
+            guard !askers.contains(meta.id), let q = proseQuestions[meta.id] else { return nil }
+            return (meta, q)
+        }.sorted { $0.question.at < $1.question.at }
+    }
+
+    /// Answer a prose question by sending the reply into the asking session.
+    func answerProseQuestion(_ sessionId: String, _ answer: String) async throws {
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        _ = try await core.queueMessageConfirmed(sessionId, text: text)
+        proseQuestions[sessionId] = nil
     }
 
     var unreadSessionUpdates: [ChainHandoff] {

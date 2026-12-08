@@ -68,7 +68,7 @@ extension AppModel {
     }
 
     /// The Today button's badge: what sessions are waiting on you for.
-    var todayNeedsYouCount: Int { assistantQuestions.count + assistantWaitingSessions.count }
+    var todayNeedsYouCount: Int { assistantQuestions.count + sessionProseQuestions.count + assistantWaitingSessions.count }
 }
 
 /// Where an assistant item sits on the Today board. Session cards (questions,

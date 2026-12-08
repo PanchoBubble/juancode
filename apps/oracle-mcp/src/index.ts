@@ -385,7 +385,7 @@ function buildServer(): McpServer {
     {
       title: "Ask the human a question",
       description:
-        "Ask the human a decision question from inside a chain: records a pending handoff to the human in your chain and pings their phone (Telegram) once. Use it when you are blocked on a choice only they can make, then stop and wait; their answer arrives as your next input. Refuses, changing nothing, when your session is not in a chain.",
+        "Ask the human a decision question from inside a chain: records a pending handoff to the human in your chain and pings their phone (Telegram) once. Use it when you are blocked on a choice only they can make, then stop and wait; their answer arrives as your next input. Refuses, changing nothing, when your session is not in a chain; then end your reply with a \"Questions for you:\" heading and a numbered list instead, which the human's Needs you list picks up.",
       inputSchema: {
         sessionId: z
           .string()

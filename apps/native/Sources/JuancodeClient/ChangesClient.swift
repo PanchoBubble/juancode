@@ -116,6 +116,11 @@ public extension CoreClient {
         throw changesUnsupported
     }
 
+    /// The agent's reply in the session's latest turn, nil when it has none yet.
+    func lastReply(sessionId: String) async throws -> String? {
+        throw changesUnsupported
+    }
+
     /// One spelling of "this core has no working tree to answer about", so a greyed
     /// button and the Settings capability list cannot disagree.
     private var changesUnsupported: any Error {

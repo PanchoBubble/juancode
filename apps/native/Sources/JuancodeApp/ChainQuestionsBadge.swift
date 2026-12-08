@@ -5,6 +5,34 @@ import JuancodeCore
 enum ChainQuestionsScope {
     case toolbar
     case chain(String)
+    /// Everything Needs you lists as a question: chain_ask handoffs and prose questions.
+    case needsYou
+}
+
+/// One question the window shows: a chain_ask handoff, or a question a session's
+/// last reply asked in prose (juancode-245v), answered by sending into that session.
+struct QuestionItem: Identifiable {
+    enum Source { case handoff(ChainHandoff), prose }
+    var id: String
+    var sessionId: String?
+    var chainSlug: String?
+    var text: String
+    /// The whole reply a prose question came from, shown under it for context.
+    var context: String?
+    var options: [String]
+    var source: Source
+
+    init(_ handoff: ChainHandoff) {
+        id = handoff.id; sessionId = handoff.source.sessionId; chainSlug = handoff.chainSlug
+        text = handoff.questionText; options = handoff.questionOptions; source = .handoff(handoff)
+    }
+
+    init(sessionId: String, _ question: AppModel.ProseQuestion) {
+        id = "prose:" + sessionId; self.sessionId = sessionId
+        text = question.questions.count == 1 ? question.questions[0]
+            : question.questions.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        context = question.reply; options = []; source = .prose
+    }
 }
 
 struct ChainQuestionsBadge: View {
@@ -33,13 +61,16 @@ struct ChainQuestionsBadge: View {
 @MainActor @Observable
 final class ChainQuestionsWindow: NSObject, NSWindowDelegate {
     private(set) var scope: ChainQuestionsScope = .toolbar
+    /// The question shown; nil shows the first.
+    var selection: String?
     private(set) var isAttached = false
     private(set) var canAttach = false
     @ObservationIgnored private weak var parent: NSWindow?
     @ObservationIgnored private var panel: NSPanel?
 
-    func show(_ scope: ChainQuestionsScope, model: AppModel) {
+    func show(_ scope: ChainQuestionsScope, select: String? = nil, model: AppModel) {
         self.scope = scope
+        selection = select
         let source = NSApp.mainWindow ?? model.hostWindow
         if let source, source !== parent {
             stopObservingParent()
@@ -118,24 +149,26 @@ final class ChainQuestionsWindow: NSObject, NSWindowDelegate {
 
 private struct ChainQuestionsView: View {
     @Environment(AppModel.self) private var model
-    @State private var selection: String?
     @State private var replies: [String: QuestionReply] = [:]
 
-    private var questions: [ChainHandoff] {
+    private var questions: [QuestionItem] {
         switch model.questionsWindow.scope {
-        case .toolbar: model.toolbarQuestions
-        case .chain(let slug): model.openQuestions(in: slug)
+        case .toolbar: model.toolbarQuestions.map(QuestionItem.init)
+        case .chain(let slug): model.openQuestions(in: slug).map(QuestionItem.init)
+        case .needsYou:
+            model.assistantQuestions.map(QuestionItem.init)
+                + model.sessionProseQuestions.map { QuestionItem(sessionId: $0.session.id, $0.question) }
         }
     }
 
     var body: some View {
         let questions = questions
-        let selected = questions.first { $0.id == selection } ?? questions.first
         let window = model.questionsWindow
+        let selected = questions.first { $0.id == window.selection } ?? questions.first
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 if let selected, questions.count > 1 {
-                    Picker("Question", selection: Binding(get: { selected.id }, set: { selection = $0 })) {
+                    Picker("Question", selection: Binding(get: { selected.id }, set: { window.selection = $0 })) {
                         ForEach(Array(questions.enumerated()), id: \.element.id) { index, question in
                             Text("\(index + 1) of \(questions.count) · \(askerTitle(for: question))").tag(question.id)
                         }
@@ -169,8 +202,8 @@ private struct ChainQuestionsView: View {
         .preferredColorScheme(model.themePreference.colorScheme)
     }
 
-    private func askerTitle(for question: ChainHandoff) -> String {
-        model.sessions.first { $0.id == question.source.sessionId }?.title ?? "Session unavailable"
+    private func askerTitle(for question: QuestionItem) -> String {
+        model.sessions.first { $0.id == question.sessionId }?.title ?? "Session unavailable"
     }
 }
 
@@ -185,25 +218,25 @@ struct AssistantQuestionCard: View {
     @State private var reply = QuestionReply()
 
     var body: some View {
-        ChainQuestionDetail(question: question, reply: $reply, insidePanel: false)
+        ChainQuestionDetail(question: QuestionItem(question), reply: $reply, insidePanel: false)
             .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
 private struct ChainQuestionDetail: View {
     @Environment(AppModel.self) private var model
-    let question: ChainHandoff
+    let question: QuestionItem
     @Binding var reply: QuestionReply
     var insidePanel = true
     @FocusState private var composing: Bool
 
     private var asker: SessionMeta? {
-        model.sessions.first { $0.id == question.source.sessionId }
+        model.sessions.first { $0.id == question.sessionId }
     }
 
     var body: some View {
         let asker = asker
-        let options = question.questionOptions
+        let options = question.options
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -211,7 +244,7 @@ private struct ChainQuestionDetail: View {
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                         .lineLimit(2)
-                    if let chain = model.chains[question.chainSlug] {
+                    if let slug = question.chainSlug, let chain = model.chains[slug] {
                         Text(chain.name).font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -274,23 +307,33 @@ private struct ChainQuestionDetail: View {
     }
 
     private var questionText: some View {
-        Text(question.questionText)
-            .font(.body)
-            .lineSpacing(4)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(question.text)
+                .font(.body)
+                .lineSpacing(4)
+            if let context = question.context {
+                Divider()
+                Text(context)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 
     private func openSession(_ id: String) {
         let member = ChainMemberRef(kind: .session, ref: id)
         if insidePanel { model.questionsWindow.returnToSession() }
-        if model.chains[question.chainSlug]?.contains(member) == true {
-            if model.chainView?.slug == question.chainSlug {
+        model.showingToday = false
+        if let slug = question.chainSlug, model.chains[slug]?.contains(member) == true {
+            if model.chainView?.slug == slug {
                 model.selectChainMember(member)
             } else {
-                model.openChain(slug: question.chainSlug, member: member)
+                model.openChain(slug: slug, member: member)
             }
         } else if model.isOracleSession(id) {
             model.openAssistantChat?(id)
@@ -307,7 +350,10 @@ private struct ChainQuestionDetail: View {
         Task {
             defer { reply.sending = false }
             do {
-                try await model.answerQuestion(question, answer)
+                switch question.source {
+                case let .handoff(handoff): try await model.answerQuestion(handoff, answer)
+                case .prose: if let id = question.sessionId { try await model.answerProseQuestion(id, answer) }
+                }
                 reply.draft = ""
             } catch {
                 reply.failure = error.localizedDescription

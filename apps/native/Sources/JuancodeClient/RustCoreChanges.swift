@@ -102,6 +102,17 @@ public extension RustCoreClient {
                          as: AgentWorktreeWire.self).path
     }
 
+    /// The last turn's assistant messages, after the last user message, joined — what
+    /// the oracle's `latestAssistantResponse` reads for a notification.
+    func lastReply(sessionId: String) async throws -> String? {
+        let body = try await gitGet("/api/sessions/\(sessionId)/messages", [("limit", "12")],
+                                    as: SessionMessagesWire.self)
+        let current = body.messages.suffix(from: (body.messages.lastIndex { $0.role == "user" } ?? -1) + 1)
+        guard let latest = current.last(where: { $0.role == "assistant" }) else { return nil }
+        return current.filter { $0.role == "assistant" && $0.turn == latest.turn }
+            .map(\.text).joined(separator: "\n\n")
+    }
+
     // MARK: - Writes (wire)
 
     func commitAll(sessionId: String, cwd: String?, message: String) async throws -> CommitResult {
@@ -406,4 +417,9 @@ public extension RustCoreClient {
                            ?? error.localizedDescription)
         }
     }
+}
+
+private struct SessionMessagesWire: Decodable {
+    struct Message: Decodable { var role: String; var text: String; var turn: String? }
+    var messages: [Message]
 }
