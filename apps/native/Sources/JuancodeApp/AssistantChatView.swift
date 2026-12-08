@@ -27,19 +27,26 @@ struct AssistantChatView: View {
         var id: UInt64 { seq }
     }
 
-    private enum Row: Identifiable {
+    enum Row: Identifiable {
         /// `final`: the turn's last reply; the narration before it is dimmed.
         case user(ChatMessage), assistant(ChatMessage, final: Bool), tools([ChatMessage])
         /// Text the sidecar typed into the session (a finished-session update, a carried-over
         /// conversation), not something you wrote.
         case note(ChatMessage, Note)
+        /// A run of session notifications and the Assistant's reactions to them, folded.
+        case background([Row])
         var id: UInt64 {
             switch self {
             case let .user(m), let .assistant(m, _), let .note(m, _): m.seq
             case let .tools(ms): ms[0].seq
+            case let .background(rows): rows[0].id
             }
         }
     }
+
+    /// Starts an Assistant reply meant for the owner while it handles session notifications
+    /// (a result, a blocker, a question). The oracle AGENTS.md template teaches it.
+    static let ownerMarker = "[owner]"
 
     struct Note: Equatable {
         var sessionId: String?
@@ -169,6 +176,23 @@ struct AssistantChatView: View {
             }
         case let .tools(ms): toolsRow(ms)
         case let .note(_, note): noteRow(note)
+        case let .background(rows): backgroundRow(rows)
+        }
+    }
+
+    private func backgroundRow(_ rows: [Row]) -> some View {
+        let updates = rows.filter { if case .note = $0 { true } else { false } }.count
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(rows) { AnyView(rowView($0)) }
+            }.padding(.top, 4).opacity(0.8)
+        } label: {
+            Label {
+                Text("Background · \(updates == 1 ? "1 session update" : "\(updates) session updates")")
+                    .font(.caption).foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: "tray.full").foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -335,27 +359,63 @@ struct AssistantChatView: View {
     // MARK: Shaping
 
     /// Consecutive tool calls fold into one row; thinking and tool output stay out of the chat.
-    private static func rows(_ messages: [ChatMessage]) -> [Row] {
+    /// From a session notification until your next message, everything is background and
+    /// folds into one row per run, except a reply that starts with `ownerMarker`.
+    static func rows(_ messages: [ChatMessage]) -> [Row] {
         var rows: [Row] = []
-        func closeTurn() {
-            if let i = rows.lastIndex(where: { if case .assistant = $0 { true } else { false } }),
-               case let .assistant(m, _) = rows[i] { rows[i] = .assistant(m, final: true) }
+        var inner: [Row]?  // non-nil while handling notifications
+        func flush() {
+            if let group = inner, !group.isEmpty { rows.append(.background(closeTurns(group))) }
+            if inner != nil { inner = [] }
         }
-        for m in messages {
-            switch m.role {
-            case "user":
+        for var m in messages {
+            if m.role == "user" {
                 // Codex sends AGENTS.md and its environment as user turns; they are setup, not chat.
                 if m.text.hasPrefix("# AGENTS.md instructions for") || m.text.hasPrefix("<environment_context>") { continue }
-                closeTurn()
-                if let note = note(m.text) { rows.append(.note(m, note)) } else { rows.append(.user(m)) }
-            case "assistant": rows.append(.assistant(m, final: false))
-            case "toolCall":
-                if case let .tools(calls)? = rows.last { rows[rows.count - 1] = .tools(calls + [m]) }
-                else { rows.append(.tools([m])) }
-            default: break
+                let note = note(m.text)
+                if note?.title.hasPrefix("Session") == true { if inner == nil { inner = [] } } else { flush(); inner = nil }
+                append(note.map { .note(m, $0) } ?? .user(m), to: &rows, &inner)
+            } else if m.role == "assistant" {
+                let owner = m.text.hasPrefix(ownerMarker)
+                if owner {
+                    m = ChatMessage(seq: m.seq, role: m.role, tool: m.tool,
+                                    text: m.text.dropFirst(ownerMarker.count).trimmingCharacters(in: .whitespacesAndNewlines))
+                    flush()
+                }
+                if owner, inner != nil { rows.append(.assistant(m, final: false)) }
+                else { append(.assistant(m, final: false), to: &rows, &inner) }
+            } else if m.role == "toolCall" {
+                append(.tools([m]), to: &rows, &inner)
             }
         }
-        closeTurn()
+        flush()
+        return closeTurns(rows)
+    }
+
+    private static func append(_ row: Row, to rows: inout [Row], _ inner: inout [Row]?) {
+        func add(_ list: inout [Row]) {
+            if case let .tools(new) = row, case let .tools(calls)? = list.last { list[list.count - 1] = .tools(calls + new) }
+            else { list.append(row) }
+        }
+        if inner != nil { add(&inner!) } else { add(&rows) }
+    }
+
+    /// Each turn's last reply is final, so the narration before it can be dimmed.
+    private static func closeTurns(_ rows: [Row]) -> [Row] {
+        var rows = rows
+        var last: Int?
+        func close() {
+            if let j = last, case let .assistant(m, _) = rows[j] { rows[j] = .assistant(m, final: true) }
+            last = nil
+        }
+        for i in rows.indices {
+            switch rows[i] {
+            case .assistant: last = i
+            case .user, .note, .background: close()
+            case .tools: break
+            }
+        }
+        close()
         return rows
     }
 

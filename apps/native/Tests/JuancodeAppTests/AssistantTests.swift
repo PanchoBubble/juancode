@@ -16,6 +16,34 @@ import Testing
         #expect(AssistantChatView.note("draft something on slack") == nil)
     }
 
+    @Test func notificationTrafficFoldsIntoBackgroundUnlessMarkedForTheOwner() {
+        typealias M = AssistantChatView.ChatMessage
+        let notice = "[Session notification 7406e78e-b2ba-4bb6-872a-2a458c74bbef]\n"
+            + #"{"sessionId":"ac700b31","state":"idle","output":"RESULT\nstatus: done"}"#
+        let messages = [
+            M(seq: 1, role: "user", tool: nil, text: "dispatch the fix"),
+            M(seq: 2, role: "assistant", tool: nil, text: "Dispatched."),
+            M(seq: 3, role: "user", tool: nil, text: notice),
+            M(seq: 4, role: "toolCall", tool: "Bash", text: "bd show"),
+            M(seq: 5, role: "assistant", tool: nil, text: "Still running."),
+            M(seq: 6, role: "user", tool: nil, text: notice),
+            M(seq: 7, role: "assistant", tool: nil, text: "[owner] The fix landed."),
+            M(seq: 8, role: "user", tool: nil, text: notice),
+            M(seq: 9, role: "assistant", tool: nil, text: "Noted."),
+            M(seq: 10, role: "user", tool: nil, text: "thanks"),
+        ]
+        let shape = AssistantChatView.rows(messages).map { row -> String in
+            switch row {
+            case let .user(m): "user \(m.seq)"
+            case let .assistant(m, final): "assistant \(m.text)\(final ? " final" : "")"
+            case let .background(rows): "background \(rows.map(\.id))"
+            case .note, .tools: "visible internal"
+            }
+        }
+        #expect(shape == ["user 1", "assistant Dispatched. final", "background [3, 4, 5, 6]",
+                          "assistant The fix landed. final", "background [8, 9]", "user 10"])
+    }
+
     /// A fixed "now" and an explicit UTC calendar, so neither the real clock nor the host time zone matters.
     private static let now = AssistantModel.date("2026-12-08T10:00:00Z")!
     private static var utc: Calendar {

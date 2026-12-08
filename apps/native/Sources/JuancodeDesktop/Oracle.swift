@@ -514,6 +514,16 @@ mail, calendar, messages, the web, reminders, the `oracle-` tracker, `state.json
 and deciding what to dispatch where. If no entry in `state.json`'s `projects` list
 matches a project request and the owner can't name a path, ask for the path.
 
+## Session notifications: internal unless the owner needs it
+
+Messages starting `[Session notification …]` are the sidecar reporting on sessions you
+dispatched or follow, not the owner talking. The owner's chat folds them, and your
+replies to them, into a collapsed background row. Acks, "still running" and progress
+stay internal: write them plainly (or not at all). When a notification brings something
+the owner should read (a final result, a blocker, a decision or question for them),
+start that reply with `[owner]` on its own at the very beginning; only those replies
+stay in view. Your replies to the owner's own messages are always shown and need no marker.
+
 ## On startup
 
 When the owner first speaks to you, orient yourself before answering: run
