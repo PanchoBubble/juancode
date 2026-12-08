@@ -1,7 +1,8 @@
 // The right panel's Tickets tab (juancode-gxoe.10, design state D): one beads epic in
-// dependency order, with a beads | Linear source switch. Linear shows the existing
-// `LinearTicketsRail` unchanged.
+// dependency order, with a beads | Linear source switch. Linear shows the repository's
+// linked project in the same four sections (juancode-gxoe.15).
 
+import AppKit
 import SwiftUI
 import JuancodeCore
 import JuancodeClient
@@ -21,6 +22,8 @@ struct EpicTicketsPanel: View {
     @State private var noBeads = false
     @State private var expanded: String?
     @State private var showDone = false
+    @State private var linkingProject = false
+    @State private var workTicket: LinearTicket?
 
     private var scope: RightRailPrefs.Scope { RightRailPrefs.Scope(raw: scopeRaw) }
 
@@ -43,12 +46,24 @@ struct EpicTicketsPanel: View {
             sourceSwitch
             Divider()
             if source == "linear" {
-                LinearTicketsRail(store: linearStore, root: root)
+                linear
             } else {
                 beads
             }
         }
         .task(id: "\(source)\u{0}\(cwd ?? "")\u{0}\(epicId ?? "")") { await poll() }
+        // The panel lists the linked project whole, whatever the old rail left selected.
+        .onChange(of: source, initial: true) {
+            guard source == "linear" else { return }
+            linearStore.setRoot(root)
+            linearStore.setShowAll(false)
+            linearStore.setScope(.every)
+        }
+        .onChange(of: root) { if source == "linear" { linearStore.setRoot(root) } }
+        // Every page, and again whenever a refresh lands (it fetches from the top).
+        .task(id: "\(source)|\(linearStore.query?.cacheKey ?? "")|\(linearStore.fetchedAt?.timeIntervalSince1970 ?? 0)") {
+            if source == "linear" { await linearStore.loadAll() }
+        }
     }
 
     private var sourceSwitch: some View {
@@ -363,5 +378,140 @@ struct EpicTicketsPanel: View {
             await model.setChain(chain.slug, for: .beads, ref: issue.id, title: issue.title)
             await model.setChain(chain.slug, for: .session, ref: session.id)
         }
+    }
+}
+
+// MARK: - Linear source (juancode-gxoe.15)
+
+extension EpicTicketsPanel {
+    @ViewBuilder var linear: some View {
+        Group {
+            switch linearStore.source {
+            case .noProject, .all:
+                empty("Select a session to see its project's tickets.")
+            case .unmapped(let root):
+                EmptyPanelState(icon: "link", title: "No Linear project linked",
+                                text: "Link \((root as NSString).lastPathComponent) to a Linear project or team to see its tickets here.") {
+                    Button("Link a project") { linkingProject = true }
+                    EmptyPanelLink(title: "Use beads") { source = "beads" }
+                }
+            case .project(_, let target):
+                linearProject(target)
+            }
+        }
+        .popover(isPresented: $linkingProject, arrowEdge: .leading) {
+            if let root {
+                LinearTargetPicker(store: linearStore, root: root,
+                                   suggestions: suggestedLinearTargets(root: root, trackedIssues: model.trackedIssuesList,
+                                                                       known: linearStore.targets)) {
+                    linkingProject = false
+                }
+            }
+        }
+        .sheet(item: $workTicket) { ticket in
+            if let start = linearStore.startWork(for: ticket).root {
+                AgentPromptSheet(title: "Work on \(ticket.identifier)", subtitle: ticket.title, url: ticket.url,
+                                 promptHelp: "The ticket and your prompt are sent when the agent starts.") { provider, prompt in
+                    await model.workOnLinearTicket(ticket, cwd: start, provider: provider, prompt: prompt)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func linearProject(_ target: LinearTicketTarget) -> some View {
+        let tickets = linearStore.tickets
+        if tickets.isEmpty, linearStore.error == .noToken {
+            EmptyPanelState(icon: "key", title: "No Linear token", text: LinearTicketsError.noToken.message) {
+                EmptyPanelLink(title: "Use beads") { source = "beads" }
+            }
+        } else if tickets.isEmpty, let error = linearStore.error {
+            empty(error.message)
+        } else if tickets.isEmpty {
+            if linearStore.loading || linearStore.fetchedAt == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 20)
+            } else {
+                empty("No tickets assigned to you in \(target.name).")
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    linearHeader(target, tickets)
+                    ForEach(LinearEpicSections.sections(tickets), id: \.0) { section, items in
+                        linearSection(section, items)
+                    }
+                }
+                .padding(.bottom, 10)
+            }
+        }
+    }
+
+    private func linearHeader(_ target: LinearTicketTarget, _ tickets: [LinearTicket]) -> some View {
+        let (done, total) = LinearEpicSections.progress(tickets)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "flag").font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(target.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                if linearStore.hasMore || linearStore.loading { ProgressView().controlSize(.mini) }
+                Text("\(done)/\(total)").font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .help(target.label)
+            ProgressView(value: Double(done), total: Double(max(total, 1)))
+                .progressViewStyle(.linear).tint(.green).controlSize(.small)
+            if let error = linearStore.error {
+                Text(error.message).font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private func linearSection(_ section: EpicSection, _ tickets: [LinearTicket]) -> some View {
+        if section == .done {
+            HStack {
+                Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+                Text("\(tickets.count) done").foregroundStyle(.secondary)
+                Spacer()
+                Button(showDone ? "Hide" : "Show") { showDone.toggle() }.buttonStyle(.link)
+            }
+            .font(.system(size: 11))
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            if showDone { ForEach(tickets) { linearRow($0, section) } }
+        } else {
+            Text("\(sectionTitle(section)) · \(tickets.count)")
+                .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 3)
+            ForEach(tickets) { linearRow($0, section) }
+        }
+    }
+
+    private func linearRow(_ t: LinearTicket, _ section: EpicSection) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon(section)).font(.system(size: 11)).foregroundStyle(tint(section))
+            Text(t.identifier).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+            Text(t.title).font(.system(size: 11)).lineLimit(1)
+                .foregroundStyle(section == .done ? .secondary : .primary)
+            Spacer(minLength: 4)
+            switch section {
+            case .ready:
+                Button("Work on it") { workTicket = t }
+                    .buttonStyle(.link).font(.system(size: 10))
+                    .disabled(linearStore.startWork(for: t).root == nil)
+            case .blocked:
+                Text("after " + t.blockedBy.joined(separator: " "))
+                    .font(.system(size: 10)).foregroundStyle(.orange).lineLimit(1)
+            default:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .contentShape(Rectangle())
+        .onTapGesture { if let url = URL(string: t.url) { NSWorkspace.shared.open(url) } }
+        .help("\(t.identifier) · \(t.stateName)\nOpen in Linear")
+        .panelRowLinks(session: nil,
+                       chain: section == .ready || section == .blocked ? nil : model.chain(of: .linear, ref: t.identifier))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Open in Linear")
     }
 }

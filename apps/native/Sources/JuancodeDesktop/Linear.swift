@@ -211,10 +211,14 @@ public struct LinearTicket: Sendable, Equatable, Identifiable, Codable {
     /// The Linear project the issue belongs to; empty when it is in none.
     public let projectId: String
     public let projectName: String
+    /// Identifiers of the issues that block this one and are not finished yet.
+    public let blockedBy: [String]
 
     public init(id: String, identifier: String, title: String, url: String, priority: Int,
                 stateName: String, stateType: String, stateColor: String, teamKey: String,
-                branchName: String, updatedAt: Date?, projectId: String = "", projectName: String = "") {
+                branchName: String, updatedAt: Date?, projectId: String = "", projectName: String = "",
+                blockedBy: [String] = []) {
+        self.blockedBy = blockedBy
         self.id = id; self.identifier = identifier; self.title = title; self.url = url
         self.priority = priority; self.stateName = stateName; self.stateType = stateType
         self.stateColor = stateColor; self.teamKey = teamKey; self.branchName = branchName
@@ -226,6 +230,8 @@ public struct LinearTicket: Sendable, Equatable, Identifiable, Codable {
 /// ten matching tickets rather than ten that are then thinned out.
 public enum LinearTicketScope: String, CaseIterable, Identifiable, Sendable, Codable {
     case open, inProgress, todo, backlog, done
+    /// Every state: the Tickets tab's epic layout needs the finished ones for done/total.
+    case every
     public var id: String { rawValue }
     public var label: String {
         switch self {
@@ -234,17 +240,19 @@ public enum LinearTicketScope: String, CaseIterable, Identifiable, Sendable, Cod
         case .todo: "Todo"
         case .backlog: "Backlog"
         case .done: "Done"
+        case .every: "All"
         }
     }
 
     /// The `state.type` comparator for this scope.
-    var stateType: [String: [String]] {
+    var stateType: [String: [String]]? {
         switch self {
         case .open: ["nin": ["completed", "canceled"]]
         case .inProgress: ["in": ["started"]]
         case .todo: ["in": ["unstarted"]]
         case .backlog: ["in": ["backlog", "triage"]]
         case .done: ["in": ["completed", "canceled"]]
+        case .every: nil
         }
     }
 }
@@ -273,7 +281,8 @@ public enum LinearTicketsError: Error, Equatable, Sendable {
 /// contain their own identifier.
 func linearTicketFilter(scope: LinearTicketScope, search: String,
                         target: LinearTicketTarget? = nil) -> [String: Any] {
-    var filter: [String: Any] = ["state": ["type": scope.stateType]]
+    var filter: [String: Any] = [:]
+    if let type = scope.stateType { filter["state"] = ["type": type] }
     switch target {
     case .team(let key, _): filter["team"] = ["key": ["eqIgnoreCase": key]]
     case .project(let id, _): filter["project"] = ["id": ["eq": id]]
@@ -293,7 +302,11 @@ func linearTicketFilter(scope: LinearTicketScope, search: String,
 private struct RawTicketState: Decodable { var name: String?; var type: String?; var color: String? }
 private struct RawTeam: Decodable { var key: String? }
 private struct RawProject: Decodable { var id: String?; var name: String? }
+private struct RawBlocker: Decodable { var identifier: String?; var state: RawTicketState? }
+private struct RawRelation: Decodable { var type: String?; var issue: RawBlocker? }
+private struct RawRelations: Decodable { var nodes: [RawRelation]? }
 private struct RawTicket: Decodable {
+    var inverseRelations: RawRelations?
     var id: String?; var identifier: String?; var title: String?; var url: String?
     var priority: Double?; var updatedAt: String?; var branchName: String?
     var state: RawTicketState?; var team: RawTeam?; var project: RawProject?
@@ -328,17 +341,29 @@ func parseLinearTickets(_ raw: RawTicketsForTest) -> Result<LinearTicketPage, Li
             stateName: t.state?.name ?? "", stateType: t.state?.type ?? "",
             stateColor: t.state?.color ?? "", teamKey: t.team?.key ?? "",
             branchName: t.branchName ?? "", updatedAt: t.updatedAt.flatMap(iso.date(from:)),
-            projectId: t.project?.id ?? "", projectName: t.project?.name ?? "")
+            projectId: t.project?.id ?? "", projectName: t.project?.name ?? "",
+            blockedBy: openBlockers(t.inverseRelations))
     }
     let info = conn.pageInfo
     return .success(LinearTicketPage(tickets: tickets, hasNextPage: info?.hasNextPage ?? false,
                                      endCursor: info?.endCursor))
 }
 
+/// `inverseRelations` are the relations pointing at the issue; a "blocks" one names its
+/// blocker as `issue`. Finished blockers no longer block.
+private func openBlockers(_ relations: RawRelations?) -> [String] {
+    (relations?.nodes ?? []).compactMap { r in
+        guard r.type == "blocks", let id = r.issue?.identifier,
+              !["completed", "canceled"].contains(r.issue?.state?.type ?? "") else { return nil }
+        return id
+    }
+}
+
 private let TICKETS_QUERY = """
 query($first:Int!,$after:String,$filter:IssueFilter){ viewer{ assignedIssues(first:$first,after:$after,\
 filter:$filter,orderBy:updatedAt){ nodes{ id identifier title url priority updatedAt branchName \
-state{name type color} team{key} project{id name} } pageInfo{ hasNextPage endCursor } } } }
+state{name type color} team{key} project{id name} \
+inverseRelations(first:20){ nodes{ type issue{ identifier state{type} } } } } pageInfo{ hasNextPage endCursor } } } }
 """
 
 

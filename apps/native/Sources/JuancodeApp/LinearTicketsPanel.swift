@@ -244,7 +244,7 @@ private func folderName(_ path: String) -> String { (path as NSString).lastPathC
 
 /// Pick the Linear team or project a repository's Tickets list. Suggestions come from
 /// issues already tracked from it; nothing is mapped until one is clicked.
-private struct LinearTargetPicker: View {
+struct LinearTargetPicker: View {
     let store: LinearTicketsStore
     let root: String
     let suggestions: [LinearTicketTarget]

@@ -79,7 +79,7 @@ public final class LinearTicketsModel {
     static let searchKey = "linear.tickets.search"
     static let showAllKey = "linear.tickets.allProjects"
     static let mappingsKey = "linear.tickets.repoTargets.v1"
-    static let cacheKey = "linear.tickets.cache.v2"
+    static let cacheKey = "linear.tickets.cache.v3"
 
     struct Entry: Codable, Equatable {
         var tickets: [LinearTicket]
@@ -242,6 +242,17 @@ public final class LinearTicketsModel {
         }
     }
 
+    /// Page on until the list is whole (or `limit` tickets), for the epic layout's
+    /// done/total. A page already in flight just ends this; the caller runs it again
+    /// when `fetchedAt` changes.
+    public func loadAll(limit: Int = 200) async {
+        while hasMore, tickets.count < limit, !Task.isCancelled {
+            let before = tickets.count
+            await loadMore()
+            if tickets.count == before { break }
+        }
+    }
+
     // MARK: private
 
     /// Swap the list to the current query: its cached page or nothing, never the last
@@ -286,5 +297,36 @@ public final class LinearTicketsModel {
             cache = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
         }
         if let data = try? JSONEncoder().encode(cache) { defaults.set(data, forKey: Self.cacheKey) }
+    }
+}
+
+/// The Tickets tab's four epic sections for a Linear project (juancode-gxoe.15), by
+/// workflow state type: started is In progress, completed/canceled is Done, and
+/// anything not started (unstarted, backlog, triage) is Blocked while an unfinished
+/// blocker is linked, else Ready.
+public enum LinearEpicSections {
+    public static func section(of t: LinearTicket) -> EpicSection {
+        switch t.stateType {
+        case "completed", "canceled": .done
+        case "started": .inProgress
+        default: t.blockedBy.isEmpty ? .ready : .blocked
+        }
+    }
+
+    /// Sections in display order, empty ones omitted. Each is sorted urgent first
+    /// (Linear's 0 means none, so it goes last), then by identifier.
+    public static func sections(_ tickets: [LinearTicket]) -> [(EpicSection, [LinearTicket])] {
+        let buckets = Dictionary(grouping: tickets, by: section(of:))
+        return EpicSection.allCases.compactMap { s in
+            guard let items = buckets[s] else { return nil }
+            return (s, items.sorted { a, b in
+                let (pa, pb) = (a.priority == 0 ? 5 : a.priority, b.priority == 0 ? 5 : b.priority)
+                return pa != pb ? pa < pb : a.identifier.localizedStandardCompare(b.identifier) == .orderedAscending
+            })
+        }
+    }
+
+    public static func progress(_ tickets: [LinearTicket]) -> (done: Int, total: Int) {
+        (tickets.filter { section(of: $0) == .done }.count, tickets.count)
     }
 }
