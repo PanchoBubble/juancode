@@ -2,7 +2,7 @@ import JuancodeCore
 import JuancodeDesktop
 import SwiftUI
 
-/// What ⌘⇧N (and the toolbar "+") presents. With a session selected it is the
+/// What the toolbar "+" presents (and ⌘⇧N when no popover can open). With a session selected it is the
 /// compact provider chooser — pick an agent with ↑/↓, ⏎ starts it in that session's
 /// project — and "More options…" swaps in the full `NewSessionView`, pre-filled.
 /// With nothing selected there is no project to clone, so the full form opens directly.

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where a keyboard-created session lands when it clones the selected one: ⌘N
-/// (same agent) and the ⌘⇧N provider chooser (the agent you pick). Split out from
+/// (same agent) and the provider chooser sheet (the agent you pick). Split out from
 /// `AppModel` so the folder + worktree resolution both gestures share is testable
 /// without spawning ptys or touching git.
 public struct NewSessionTarget: Equatable, Sendable {

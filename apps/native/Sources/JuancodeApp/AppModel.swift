@@ -2243,10 +2243,17 @@ final class AppModel {
         Task { await create(provider: provider, cwd: cwd, skipPermissions: true, isolateWorktree: worktree, select: true) }
     }
 
-    /// ⌘N: open the new-session popover on the selected session's project header.
+    /// ⌘N: start the selected session's agent again in its project, no picker.
+    /// Nothing selected → the New Session sheet.
+    func cloneSelectedSession() {
+        guard let t = newSessionTarget() else { showingNewSession = true; return }
+        createInFolder(provider: t.provider, cwd: t.cwd, isolateWorktree: t.isolateWorktree)
+    }
+
+    /// ⌘⇧N: open the new-session popover on the selected session's project header.
     /// The request is held until that header (mounted, scrolled to, or revealed by
     /// the sidebar) claims it; if none does, the New Session sheet opens instead so
-    /// ⌘N is never a silent no-op. Nothing selected → the sheet straight away.
+    /// ⌘⇧N is never a silent no-op. Nothing selected → the sheet straight away.
     func quickNewSession() {
         guard let sel = selection,
               let meta = (sessions + externalSessions).first(where: { $0.id == sel }) else {

@@ -369,11 +369,11 @@ struct JuancodeApp: App {
             // `replacing` drops SwiftUI's default "New Window ⌘N", which otherwise
             // wins ⌘N whenever the terminal isn't focused (the app is single-window).
             CommandGroup(replacing: .newItem) {
-                // ⌘N clones the selected session's agent + cwd (sheet when nothing
-                // is selected); ⌘⇧N always opens the full New Session sheet. All
+                // ⌘N starts the selected session's agent in its project at once (sheet
+                // when nothing is selected); ⌘⇧N opens the new-session picker. All
                 // these key-equivalents are user-rebindable (juancode-oe4) — see
                 // Shortcuts.swift and the Settings → Shortcuts pane.
-                Button("New Session in This Project…") {
+                Button("New Session with This Agent") {
                     performShortcut(.newSessionSameProject, model: model, oracle: oracle)
                 }
                 .appShortcut(.newSessionSameProject, shortcuts)

@@ -65,7 +65,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .newSessionSplit: return "New Session in Split"
-        case .newSessionSameProject: return "New Session in This Project…"
+        case .newSessionSameProject: return "New Session with This Agent"
         case .newSessionSheet: return "New Session…"
         case .jumpPalette: return "Jump to Session…"
         case .quickOpen: return "Quick Open File…"
@@ -428,10 +428,10 @@ extension View {
 func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleModel) {
     switch action {
     case .newSessionSameProject:
-        model.quickNewSession()
+        model.cloneSelectedSession()
     case .newSessionSplit: model.quickNewSplitSession()
     case .newSessionSheet:
-        model.showingNewSession = true
+        model.quickNewSession()
     case .jumpPalette: model.showingJumpPalette = true
     case .quickOpen: model.openQuickOpen()
     case .promptTemplates: model.showingPromptPalette = true

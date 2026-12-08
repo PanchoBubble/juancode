@@ -1013,7 +1013,7 @@ struct SidebarView: View {
         !filterActive && collapsedFolders.contains(cwd)
     }
 
-    /// ⌘N asked for a project's popover: make sure its header can mount, then scroll to it.
+    /// ⌘⇧N asked for a project's popover: make sure its header can mount, then scroll to it.
     private func revealNewSessionPopoverHeader(_ proxy: ScrollViewProxy, _ groups: [FolderGroup]) {
         guard let project = model.newSessionPopover.pending?.project else { return }
         if filterActive && !groups.contains(where: { $0.cwd == project }) { clearFilters() }
@@ -1591,7 +1591,7 @@ struct SidebarView: View {
             // appears, then leave the user's manual toggles alone (juancode).
             .onChange(of: groups.map(\.cwd)) { _, cwds in collapseNewFolders(cwds) }
             .onAppear { collapseNewFolders(groups.map(\.cwd)); revealNewSessionPopoverHeader(proxy, groups) }
-            // ⌘N: bring the project's header into the lazy list (clearing a filter that
+            // ⌘⇧N: bring the project's header into the lazy list (clearing a filter that
             // hides it) so it mounts and claims the ask.
             .onChange(of: model.newSessionPopover.pending) { _, _ in revealNewSessionPopoverHeader(proxy, groups) }
             // Keep the moved selection on-screen (g/G can jump far).
@@ -2360,7 +2360,7 @@ private struct FolderHeader: View {
     let toggle: () -> Void
     @State private var showingAgentPicker = false
 
-    /// Take ⌘N's pending ask if it is for this project. Also run on appear: the
+    /// Take ⌘⇧N's pending ask if it is for this project. Also run on appear: the
     /// header may only mount once the sidebar scrolls to it.
     private func claimNewSessionPopover() {
         guard model.newSessionPopover.claim(for: group.cwd) else { return }
@@ -2463,7 +2463,7 @@ private struct FolderHeader: View {
         .background(
             RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
                 .fill(collapsed && headerHovering ? SidebarStyle.hover : .clear))
-        // Anchored on the header line, not the hover-only "+", so ⌘N can open it
+        // Anchored on the header line, not the hover-only "+", so ⌘⇧N can open it
         // while the "+" is hidden.
         .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
             NewSessionPopover(project: group.cwd, projectName: group.name) { showingAgentPicker = false }

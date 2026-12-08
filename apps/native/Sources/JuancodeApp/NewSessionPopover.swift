@@ -1,7 +1,7 @@
 import JuancodeCore
 import SwiftUI
 
-/// ⌘N's ask for a project header's popover, held until a header claims it or the
+/// ⌘⇧N's ask for a project header's popover, held until a header claims it or the
 /// ask expires. Pure, so the claim/expire rules are testable without a window.
 struct NewSessionPopoverSlot: Equatable {
     struct Request: Equatable {
@@ -66,7 +66,7 @@ struct NewSessionChoice: Codable, Equatable {
 
 /// "New session in <project>" (sidebar design, state E): provider tiles (keys 1…n),
 /// Model / Where / Chain rows, an optional prompt, Start ⏎. Opened by the project
-/// header's "+" and by ⌘N for the selected session's project.
+/// header's "+" and by ⌘⇧N for the selected session's project.
 struct NewSessionPopover: View {
     @Environment(AppModel.self) private var model
     let project: String
