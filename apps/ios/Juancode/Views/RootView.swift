@@ -32,19 +32,11 @@ struct RootView: View {
     /// Hidden while typing (juancode-3aq8.10), unless the Keys popover was opened on purpose.
     private var dockShown: Bool { !keyboardUp || popover == .keys }
 
-    /// Room the terminal leaves for the dock. Width is never given up: the open dock floats over the
-    /// right-hand columns (the user prefers full-width rows); only the collapsed chevron, parked at
-    /// the bottom, costs a few rows. Reflows the pty on toggle.
-    private var terminalInset: EdgeInsets {
-        guard dockShown, dockCollapsed, dockY > -40 else { return EdgeInsets() }
-        return EdgeInsets(top: 0, leading: 0, bottom: 60, trailing: 0)
-    }
-
     var body: some View {
         NavigationStack {
             Group {
                 if let id = selected {
-                    SessionView(core: core, sessionId: id, terminalInset: terminalInset, manageDevices: manageDevices,
+                    SessionView(core: core, sessionId: id, manageDevices: manageDevices,
                                 openChains: { popover = nil; panel = .chains },
                                 openAssistant: openAssistant, compact: keyboardUp).id(id)
                 } else {

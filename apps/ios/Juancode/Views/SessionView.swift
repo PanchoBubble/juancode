@@ -8,8 +8,6 @@ import SwiftUI
 struct SessionView: View {
     let core: RemoteCore
     let sessionId: String
-    /// Room left for the dock (`RootView.terminalInset`), so it never covers terminal text.
-    var terminalInset = EdgeInsets()
     var manageDevices: () -> Void = {}
     var openChains: () -> Void = {}
     var openAssistant: () -> Void = {}
@@ -28,9 +26,6 @@ struct SessionView: View {
             header
             contextBar
             TerminalPane(core: core, sessionId: sessionId)
-                .padding(terminalInset)
-                // One reflow at the final size, not a pty resize per frame of the dock's spring.
-                .transaction { $0.animation = nil }
             if let voiceError { Text(voiceError).font(.caption).foregroundStyle(.red).padding(.horizontal, 8) }
             AttachmentChips(attachments: attachments)
             recoveryBar
