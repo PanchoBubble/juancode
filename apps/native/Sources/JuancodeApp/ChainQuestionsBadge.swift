@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import JuancodeCore
+import MarkdownUI
 
 enum ChainQuestionsScope {
     case toolbar
@@ -257,8 +258,11 @@ private struct ChainQuestionDetail: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
+            .padding(.bottom, 10)
+            .background(.background)
 
             if insidePanel {
+                Divider()
                 ScrollView { questionText }
                     .frame(maxHeight: .infinity)
             } else {
@@ -308,15 +312,13 @@ private struct ChainQuestionDetail: View {
 
     private var questionText: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(question.text)
-                .font(.body)
-                .lineSpacing(4)
+            Markdown(question.text)
+                .markdownTheme(.assistantChat)
             if let context = question.context {
                 Divider()
-                Text(context)
-                    .font(.callout)
+                Markdown(context)
+                    .markdownTheme(.assistantChat)
                     .foregroundStyle(.secondary)
-                    .lineSpacing(3)
             }
         }
         .textSelection(.enabled)
