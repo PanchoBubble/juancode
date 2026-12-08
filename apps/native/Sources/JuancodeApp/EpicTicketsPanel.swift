@@ -219,6 +219,9 @@ struct EpicTicketsPanel: View {
             .contentShape(Rectangle())
             .onTapGesture { expanded = open ? nil : id }
             .background(open ? Color.accentColor.opacity(0.12) : .clear)
+            // Not on Ready rows: the pill would cover "Work on it".
+            .panelRowLinks(session: section == .ready ? nil : session(working: id)?.id,
+                           chain: section == .ready ? nil : model.chain(of: .beads, ref: id))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(open ? "Collapse" : "Show what it waits on and who works it")
@@ -232,12 +235,17 @@ struct EpicTicketsPanel: View {
             detailLine("arrow.down", "unblocks",
                        t.unblocks.isEmpty ? "nothing" : t.unblocks.map { short($0, epic) }.joined(separator: " "))
             if let s = session(working: t.issue.id) {
-                linkLine(s.provider, s.title.isEmpty ? s.id : s.title) { model.revealSession(s.id) }
+                linkLine(s.provider, s.title.isEmpty ? s.id : s.title) { model.openFromPanel(session: s.id) }
             }
             if let chat = dispatchingChat(of: t.issue.id) {
                 linkLine(chat.provider, "dispatched from \(chat.title.isEmpty ? "assistant chat" : chat.title)") {
-                    model.revealSession(chat.id)
+                    model.openFromPanel(session: chat.id)
                 }
+            }
+            if let cwd {
+                Button("Open ticket ›") { model.openTicket(t.issue.id, cwd: cwd) }
+                    .buttonStyle(.link)
+                    .help("Open \(t.issue.id) in Beads with its actions")
             }
         }
         .font(.system(size: 10))
@@ -335,11 +343,7 @@ struct EpicTicketsPanel: View {
     /// The assistant chat that dispatched work on `ticket`: its chain's orchestrator, or
     /// the chain's assistant session.
     private func dispatchingChat(of ticket: String) -> SessionMeta? {
-        guard let chain = model.chain(of: .beads, ref: ticket) else { return nil }
-        let sessions = chain.members.filter { $0.kind == .session }
-        let ref = sessions.first { $0.role == "orchestrator" }?.ref
-            ?? sessions.first { model.isOracleSession($0.ref) }?.ref
-        return ref.flatMap(meta)
+        model.chain(of: .beads, ref: ticket).flatMap(model.dispatchingChat(of:)).flatMap(meta)
     }
 
     // MARK: Work on it

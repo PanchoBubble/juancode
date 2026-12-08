@@ -393,6 +393,10 @@ struct ChainRailSessions: View {
                            model.selectSidebarSession(meta.id)
                            model.focusTerminal()
                        }) })
+            // Its own hover pill (× and menu) sits under this pair, which covers it.
+            .panelRowLinks(session: meta.id, chain: chain)
+            .contentShape(Rectangle())
+            .onTapGesture { model.openFromPanel(session: meta.id) }
             .padding(.vertical, 6)
             .help(role.map { "\(meta.title) · \($0)" } ?? meta.title)
             .padding(.leading, nested ? 14 : 0)
@@ -430,7 +434,8 @@ private struct ChainRailFooter: View {
                     Text("#\(pr.number)")
                     Image(systemName: pr.snapshot.checks.icon).foregroundStyle(pr.snapshot.checks.color)
                 }
-                .help(pr.title)
+                .onTapGesture { model.openGitHubForTrackedPr(pr) }
+                .help("Open \(pr.title)")
             }
             if let tickets {
                 HStack(spacing: 3) {

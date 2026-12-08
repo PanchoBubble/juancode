@@ -2066,9 +2066,7 @@ final class AppModel {
             openChain(slug: slug)
         case let .ticket(id)?:
             guard let cwd = tickets.first(where: { $0.id == id })?.cwd else { return false }
-            beadsBoard.openProject(cwd)
-            beadsBoard.ticket = id
-            openBeads()
+            openTicket(id, cwd: cwd)
         case nil:
             return false
         }

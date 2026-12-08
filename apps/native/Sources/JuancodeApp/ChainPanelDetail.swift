@@ -81,6 +81,8 @@ struct ChainPanelDetail: View {
         let sessions = chain.members.filter { $0.kind == .session }.count
         return VStack(alignment: .leading, spacing: 0) {
             ChainBadge(chain: chain, opens: false, size: 12)
+                .onTapGesture { model.openDispatchingChat(of: chain) }
+                .help(model.dispatchingChat(of: chain) == nil ? chain.name : "Open the chat that started \(chain.name)")
                 .padding(.horizontal, 12)
             summaryCard.padding(.horizontal, 10).padding(.top, 8)
             VStack(alignment: .leading, spacing: 4) {
@@ -103,7 +105,10 @@ struct ChainPanelDetail: View {
                     }
                     .font(.system(size: 11))
                     .padding(.horizontal, 12).padding(.vertical, 4)
-                    .help(pr.url)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.openGitHubForTrackedPr(pr) }
+                    .panelRowLinks(session: pr.sessionId, chain: chain)
+                    .help("Open #\(pr.number) \(pr.title)")
                 }
             }
             tickets

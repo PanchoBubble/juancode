@@ -190,6 +190,7 @@ private struct PrLine: View {
                     .font(.system(size: 12))
                     .foregroundStyle(pr.draft ? .secondary : .primary)
                     .lineLimit(1).truncationMode(.tail)
+                    .panelRowLinks(session: tracked?.sessionId, hovering: hovering)
                 Spacer(minLength: 4)
                 if !merged { PrFacts(row: row, tracked: tracked, hovering: hovering) }
             }
