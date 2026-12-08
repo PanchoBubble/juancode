@@ -7,7 +7,10 @@ struct AgentModelPicker: View {
     @Binding var selection: String?
     @State private var custom = false
 
-    private var models: [String] {
+    private var models: [String] { Self.models(for: provider) }
+
+    /// The models offered for `provider`; empty when there is no list to offer.
+    static func models(for provider: ProviderId) -> [String] {
         switch provider {
         case .claude: return ["opus", "sonnet", "haiku"]
         case .codex: return ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"]

@@ -2217,17 +2217,27 @@ final class AppModel {
         Task { await create(provider: provider, cwd: cwd, skipPermissions: true, isolateWorktree: worktree, select: true) }
     }
 
-    /// ⌘N: open a new session mirroring the current selection's agent + working
-    /// directory, so the common "another window on the same project" case is one
-    /// keystroke. Falls back to the New Session sheet when nothing is selected (no
-    /// context to clone from).
+    /// ⌘N: open the new-session popover on the selected session's project header.
+    /// Falls back to the New Session sheet when nothing is selected (no project).
     func quickNewSession() {
-        guard let target = newSessionTarget() else {
+        guard let sel = selection,
+              let meta = (sessions + externalSessions).first(where: { $0.id == sel }) else {
             showingNewSession = true
             return
         }
-        createInFolder(provider: target.provider, cwd: target.cwd, isolateWorktree: target.isolateWorktree)
+        let project = repoRoot(forSession: meta)
+        unhideProject(project)
+        projectsSidebarVisible = true
+        newSessionPopoverRequest = NewSessionPopoverRequest(project: project)
     }
+
+    /// The project header whose new-session popover ⌘N asked for. A fresh id per ask,
+    /// so asking twice for the same project still reaches the header.
+    struct NewSessionPopoverRequest: Equatable {
+        let project: String
+        let id = UUID()
+    }
+    var newSessionPopoverRequest: NewSessionPopoverRequest?
 
     /// Where a new session cloning the selection lands: its agent (or `provider`)
     /// in its project, honoring the project's worktree default. nil with nothing

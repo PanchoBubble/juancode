@@ -373,7 +373,7 @@ struct JuancodeApp: App {
                 // is selected); ⌘⇧N always opens the full New Session sheet. All
                 // these key-equivalents are user-rebindable (juancode-oe4) — see
                 // Shortcuts.swift and the Settings → Shortcuts pane.
-                Button("New Session (same agent & folder)") {
+                Button("New Session in This Project…") {
                     performShortcut(.newSessionSameProject, model: model, oracle: oracle)
                 }
                 .appShortcut(.newSessionSameProject, shortcuts)

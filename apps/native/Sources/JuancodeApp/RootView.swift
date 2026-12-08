@@ -2479,37 +2479,6 @@ private struct FolderHeader: View {
                         }
                         .clickCursor()
                         .onHover { plusHovering = $0 }
-                        .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                // Shown unless git has answered "not a repo": while the state is
-                                // still loading, hiding the worktree half would look like the
-                                // folder has no worktree choice at all.
-                                if model.folderGitState(group.cwd)?.git != false {
-                                    // Per-project worktree default. The rows below each say where
-                                    // they start, so this only decides what ⌘N does. Persisted per
-                                    // project, falling back to Settings → Sessions.
-                                    Toggle(isOn: Binding(
-                                        get: { model.worktreeDefault(forProject: group.cwd) },
-                                        set: { model.setWorktreeDefault($0, forProject: group.cwd) }
-                                    )) {
-                                        Text("⌘N on new worktree")
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .toggleStyle(.switch)
-                                    .controlSize(.mini)
-                                    .help("⌘N from a session here starts on a fresh git worktree")
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    Divider().padding(.vertical, 2)
-                                    splitAgentRows
-                                } else {
-                                    agentRows(worktree: false)
-                                }
-                            }
-                            .frame(width: Self.pickerWidth)
-                            .padding(4)
-                            .fixesPopoverFirstClick()
-                        }
                         // The project's run command, in the main checkout. Unset, it opens the
                         // editor instead, so the button is how you discover the feature.
                         Button {
@@ -2638,6 +2607,16 @@ private struct FolderHeader: View {
                     .background(Color.appBand)
                 }
             }
+            // Anchored on the header line, not the hover-only "+", so ⌘N can open it
+            // while the buttons are hidden.
+            .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
+                NewSessionPopover(project: group.cwd, projectName: group.name) { showingAgentPicker = false }
+            }
+            .onChange(of: model.newSessionPopoverRequest) { _, request in
+                guard request?.project == group.cwd else { return }
+                model.loadFolderGitState(group.cwd)
+                showingAgentPicker = true
+            }
         }
         // Full-width project bar: a band a step off the surface, edge to edge.
         // Trailing is wider so the badge cluster clears the overlay scrollbar.
@@ -2682,54 +2661,6 @@ private struct FolderHeader: View {
         .onAppear { model.loadBeads(group.cwd); model.loadFolderGitState(group.cwd) }
     }
 
-    private static let pickerWidth: CGFloat = 240
-    /// The current-branch end of a split row: a fifth of the popover.
-    private static let currentBranchWidth: CGFloat = pickerWidth * 0.2
-
-    /// One row per agent: the row starts it on a new worktree, its right fifth on
-    /// the folder's current branch.
-    @ViewBuilder
-    private var splitAgentRows: some View {
-        let branch = model.folderGitState(group.cwd)?.branch
-        ForEach(ProviderId.allCases, id: \.self) { p in
-            SplitAgentRow(
-                provider: p,
-                label: Providers.spec(for: p).label,
-                currentHelp: "\(Providers.spec(for: p).label) on "
-                    + (branch.map { "the current branch (\($0))" } ?? "the current branch"),
-                currentWidth: Self.currentBranchWidth,
-                onWorktree: { startAgent(p, worktree: true) },
-                onCurrent: { startAgent(p, worktree: false) })
-        }
-    }
-
-    private func startAgent(_ p: ProviderId, worktree: Bool) {
-        model.createInFolder(provider: p, cwd: group.cwd, isolateWorktree: worktree)
-        showingAgentPicker = false
-    }
-
-    private func agentRows(worktree: Bool) -> some View {
-        ForEach(ProviderId.allCases, id: \.self) { p in
-            Button {
-                startAgent(p, worktree: worktree)
-            } label: {
-                HStack(spacing: 8) {
-                    ProviderIcon(provider: p, size: 13, tint: .primary)
-                    Text(Providers.spec(for: p).label)
-                }
-                    // Explicit primary: a plain button's label paints in the
-                    // inactive-control gray whenever the popover panel isn't key,
-                    // which read as "these options are disabled".
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .clickCursor()
-        }
-    }
 }
 
 /// Edits a project's two run commands: one for the main checkout (the project's
@@ -2808,63 +2739,6 @@ private struct RunCommandEditor: View {
     private func save() {
         model.setRunCommands(.init(main: main, worktree: worktree), forProject: project)
         done()
-    }
-}
-
-/// An agent row in the "+" picker split in two: most of it starts the agent on a
-/// new worktree, the trailing segment on the folder's current branch. Each half
-/// highlights on its own hover so it's clear which one a click lands on.
-private struct SplitAgentRow: View {
-    let provider: ProviderId
-    let label: String
-    let currentHelp: String
-    let currentWidth: CGFloat
-    let onWorktree: () -> Void
-    let onCurrent: () -> Void
-    @State private var hoveringWorktree = false
-    @State private var hoveringCurrent = false
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Button(action: onWorktree) {
-                HStack(spacing: 8) {
-                    ProviderIcon(provider: provider, size: 13, tint: .primary)
-                    Text(label)
-                }
-                    // Explicit primary: a plain button's label paints in the
-                    // inactive-control gray whenever the popover panel isn't key.
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                    .background(hoverFill(hoveringWorktree))
-            }
-            .buttonStyle(.plain)
-            .help("\(label) on a new worktree")
-            .clickCursor()
-            .onHover { hoveringWorktree = $0 }
-            Rectangle().fill(Color.appHairline(0.14)).frame(width: 1).padding(.vertical, 4)
-            Button(action: onCurrent) {
-                Image(systemName: "smallcircle.filled.circle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .background(hoverFill(hoveringCurrent))
-            }
-            .buttonStyle(.plain)
-            .frame(width: currentWidth - 1)
-            .help(currentHelp)
-            .clickCursor()
-            .onHover { hoveringCurrent = $0 }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func hoverFill(_ on: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(Color.appHairline(on ? 0.14 : 0))
     }
 }
 

@@ -62,7 +62,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .newSessionSplit: return "New Session in Split"
-        case .newSessionSameProject: return "New Session (same agent & folder)"
+        case .newSessionSameProject: return "New Session in This Project…"
         case .newSessionSheet: return "New Session…"
         case .jumpPalette: return "Jump to Session…"
         case .quickOpen: return "Quick Open File…"

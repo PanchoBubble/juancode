@@ -1,0 +1,180 @@
+import JuancodeCore
+import SwiftUI
+
+/// What the popover remembers per project: the provider, the model last picked for
+/// each provider, and the chain. Where (main checkout / new worktree) is the
+/// project's worktree default, which ⌘⇧N and splits read too.
+struct NewSessionChoice: Codable, Equatable {
+    var provider: ProviderId = .claude
+    /// Provider raw value → model ID. A missing entry is the CLI's default.
+    var models: [String: String] = [:]
+    var chain: String?
+
+    private static let key = "newSessionChoiceByProject"
+
+    static func load(project: String, defaults: UserDefaults = .standard) -> NewSessionChoice {
+        all(defaults)[project] ?? NewSessionChoice()
+    }
+
+    static func save(_ choice: NewSessionChoice, project: String, defaults: UserDefaults = .standard) {
+        var next = all(defaults)
+        next[project] = choice
+        if let data = try? JSONEncoder().encode(next) { defaults.set(data, forKey: key) }
+    }
+
+    private static func all(_ defaults: UserDefaults) -> [String: NewSessionChoice] {
+        guard let data = defaults.data(forKey: key) else { return [:] }
+        return (try? JSONDecoder().decode([String: NewSessionChoice].self, from: data)) ?? [:]
+    }
+
+    /// The remembered chain, only while it is still active.
+    func chain(among active: [Chain]) -> String? {
+        chain.flatMap { slug in active.contains { $0.slug == slug } ? slug : nil }
+    }
+}
+
+/// "New session in <project>" (sidebar design, state E): provider tiles (keys 1…n),
+/// Model / Where / Chain rows, an optional prompt, Start ⏎. Opened by the project
+/// header's "+" and by ⌘N for the selected session's project.
+struct NewSessionPopover: View {
+    @Environment(AppModel.self) private var model
+    let project: String
+    let projectName: String
+    let dismiss: () -> Void
+
+    @State private var choice: NewSessionChoice
+    @State private var worktree = false
+    @State private var prompt = ""
+    @State private var started = false
+    @FocusState private var keysFocused: Bool
+
+    private let providers = ProviderId.allCases
+
+    init(project: String, projectName: String, dismiss: @escaping () -> Void) {
+        self.project = project
+        self.projectName = projectName
+        self.dismiss = dismiss
+        _choice = State(initialValue: NewSessionChoice.load(project: project))
+    }
+
+    private var isGit: Bool { model.folderGitState(project)?.git != false }
+    private var models: [String] { AgentModelPicker.models(for: choice.provider) }
+    private var selectedModel: String? { choice.models[choice.provider.rawValue] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("New session in \(projectName)")
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(Array(providers.enumerated()), id: \.element) { i, p in tile(p, key: i + 1) }
+            }
+            VStack(spacing: 0) {
+                if !models.isEmpty {
+                    row("Model") {
+                        Menu(selectedModel ?? "CLI default") {
+                            Button("CLI default") { choice.models[choice.provider.rawValue] = nil }
+                            ForEach(models, id: \.self) { m in
+                                Button(m) { choice.models[choice.provider.rawValue] = m }
+                            }
+                        }
+                    }
+                }
+                if isGit {
+                    row("Where") {
+                        Menu(worktree ? "New worktree" : "Main checkout") {
+                            Button("Main checkout") { worktree = false }
+                            Button("New worktree") { worktree = true }
+                        }
+                    }
+                }
+                if model.supportsChains {
+                    row("Chain") {
+                        Menu(model.chains.active.first { $0.slug == choice.chain }?.name ?? "None") {
+                            Button("None") { choice.chain = nil }
+                            ForEach(model.chains.active) { c in Button(c.name) { choice.chain = c.slug } }
+                        }
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
+            TextField("What should it work on? (optional)", text: $prompt, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(3...6)
+                .onSubmit(start)
+            HStack {
+                Text("1–\(providers.count) switch · remembers last per project")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                Spacer()
+                Button("Start ⏎", action: start)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(started)
+                    .clickCursor()
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+        // Keys land here until the prompt field takes focus; there digits are text.
+        .focusable()
+        .focused($keysFocused)
+        .focusEffectDisabled()
+        .onKeyPress(characters: .decimalDigits) { press in
+            guard let n = Int(press.characters), (1...providers.count).contains(n) else { return .ignored }
+            choice.provider = providers[n - 1]
+            return .handled
+        }
+        .onKeyPress(.return) { start(); return .handled }
+        .onKeyPress(.escape) { dismiss(); return .handled }
+        .onAppear {
+            worktree = model.worktreeDefault(forProject: project)
+            choice.chain = choice.chain(among: model.chains.active)
+            keysFocused = true
+        }
+        .fixesPopoverFirstClick()
+    }
+
+    private func tile(_ p: ProviderId, key: Int) -> some View {
+        let selected = p == choice.provider
+        return Button { choice.provider = p } label: {
+            VStack(spacing: 4) {
+                ProviderIcon(provider: p, size: 16, tint: selected ? .orange : .primary)
+                Text(Providers.spec(for: p).label).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                Text("\(key)").font(.system(size: 9)).foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(selected ? Color.orange : Color.appHairline(0.14), lineWidth: selected ? 1.5 : 1))
+        }
+        .buttonStyle(.plain)
+        .clickCursor()
+    }
+
+    private func row(_ label: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack {
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+            Spacer()
+            control().menuStyle(.borderlessButton).fixedSize()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private func start() {
+        guard !started else { return }
+        started = true
+        let choice = choice, worktree = isGit && worktree, project = project
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        NewSessionChoice.save(choice, project: project)
+        if isGit { model.setWorktreeDefault(worktree, forProject: project) }
+        Task {
+            guard let session = await model.create(
+                provider: choice.provider, cwd: project, skipPermissions: true,
+                isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
+                model: choice.models[choice.provider.rawValue]) else { return }
+            if let slug = choice.chain { await model.setChain(slug, for: .session, ref: session.id) }
+        }
+        dismiss()
+    }
+}
