@@ -175,4 +175,38 @@ describe("NotifyRouter", () => {
     await router.resolve("ask:h1"); // clears the escalation timer
     await router.resolve("oracle:s1:1");
   });
+
+  it("keeps routed items in the Today feed; clearing one resolves it so it never escalates", async () => {
+    vi.useFakeTimers();
+    try {
+      const presence = { isAway: async () => false, onAway: () => () => {} };
+      const router = new NotifyRouter(presence, () => DEFAULT_ROUTING);
+      const send = vi.fn(async () => {});
+      const summary = { title: "Needs your input", body: "", sessionId: "s1" };
+      await router.route({ key: "session:s1", class: "blocking", send, summary });
+      await router.route({ key: "plain", class: "blocking", send }); // nothing to show
+      await router.route({ key: "session:s1", class: "blocking", send, summary }); // replay
+      const [row, ...rest] = router.feedItems();
+      expect(rest).toEqual([]);
+      expect(row).toMatchObject({ ...summary, key: "session:s1", resolved: false });
+      expect(router.openItems()).toEqual([]); // summary is not a banner
+
+      await router.dismiss([row!.id]);
+      expect(router.feedItems()).toEqual([]);
+      expect(router.heldKeys()).toEqual(["plain"]);
+      await vi.advanceTimersByTimeAsync(DEFAULT_ROUTING.escalateMinutes * 60_000);
+      expect(send).toHaveBeenCalledTimes(1); // only "plain" escalated
+
+      await router.route({ key: "a", class: "info", send, summary, isResolved: () => true });
+      await router.route({ key: "b", class: "info", send, summary });
+      expect(router.feedItems().map((e) => [e.key, e.resolved])).toEqual([
+        ["a", true],
+        ["b", false],
+      ]);
+      await router.dismiss();
+      expect(router.feedItems()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

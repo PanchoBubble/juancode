@@ -146,7 +146,7 @@ struct AssistantGroup: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.cardStroke, lineWidth: 1))
     }
 
-    /// The pinned Brief (juancode-i2hv.11): always first, opens the Brief chat.
+    /// The pinned Today chat (juancode-i2hv.11, juancode-la7e): always first.
     private var briefRow: some View {
         let assistant = oracle.assistant
         let selected = model.showingToday && !assistant.showBoard
@@ -160,7 +160,7 @@ struct AssistantGroup: View {
                 Image(systemName: "sun.max.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
-                Text("Brief · \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
+                Text("Today · \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
                     .font(.system(size: 12, weight: selected ? .semibold : .regular))
                     .lineLimit(1)
                 Spacer(minLength: 4)

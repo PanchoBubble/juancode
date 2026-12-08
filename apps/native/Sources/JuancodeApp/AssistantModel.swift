@@ -318,7 +318,10 @@ import JuancodeCore
     var showBoard = true
     /// The Brief chat's to-do: today's ranked items not already with an agent.
     var briefToDo: [AssistantItem] {
-        orderedItems.filter { !["accepted", "dispatched", "failed"].contains($0.state) }
+        // Cards made from the Today feed are not in the brief's ranking; list them after it.
+        let ranked = orderedItems
+        let fromFeed = activeItems.filter { item in item.id.hasPrefix("feed:") && !ranked.contains { $0.id == item.id } }
+        return (ranked + fromFeed).filter { !["accepted", "dispatched", "failed"].contains($0.state) }
     }
     /// The soonest due item still ahead, for "next: …" and "Prep me for …".
     var nextDue: (item: AssistantItem, at: Date)? {
@@ -417,4 +420,58 @@ import JuancodeCore
         guard let id = snapshot?.conversationId, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         await perform(.message(conversationId: id, text: draft))
     }
+
+    // MARK: Today feed (juancode-la7e)
+
+    /// Everything the sidecar's notify router was handed (what goes, or would go, to Telegram),
+    /// oldest first, until cleared. Empty in fixture mode or when the sidecar is down.
+    private(set) var feed: [NotifyFeedEntry] = []
+
+    func loadFeed() async {
+        struct List: Decodable { let items: [NotifyFeedEntry] }
+        guard !fixtureMode,
+              let (data, response) = try? await URLSession.shared.data(from: Self.feedURL),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let list = try? JSONDecoder().decode(List.self, from: data) else { return }
+        if list.items != feed { feed = list.items }
+    }
+
+    /// Clears these rows (all when nil). The router resolves each, so none escalates to Telegram.
+    func clearFeed(_ ids: [String]? = nil) async {
+        await postFeed("clear", ids.map { ["ids": $0] } ?? [:])
+    }
+
+    /// Turns a row into a Today card; `title` names the session the row is about.
+    func feedToTask(_ entry: NotifyFeedEntry, title: String) async {
+        await postFeed("\(entry.id)/task", ["title": title])
+        await load()
+    }
+
+    private func postFeed(_ path: String, _ body: [String: Any]) async {
+        var request = URLRequest(url: Self.feedURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            if (response as? HTTPURLResponse)?.statusCode != 200 { error = "Couldn't update the feed." }
+        } catch { self.error = error.localizedDescription }
+        await loadFeed()
+    }
+
+    private static var feedURL: URL { NativeAssistantClient.ownerLocalURL.appendingPathComponent("api/notifications/feed") }
+}
+
+/// One row of the router's Today feed (`GET /api/notifications/feed`).
+struct NotifyFeedEntry: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let kind: String
+    let title: String
+    let body: String
+    let sessionId: String?
+    /// ms since epoch.
+    let at: Double
+    /// Handled elsewhere; the row stays until cleared.
+    let resolved: Bool
+    enum CodingKeys: String, CodingKey { case id, kind = "class", title, body, sessionId, at, resolved }
 }

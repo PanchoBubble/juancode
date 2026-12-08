@@ -1224,6 +1224,51 @@ app.post("/api/phone-alerts/presence", (req: Request, res: Response) => {
 app.get("/api/notifications", (_req: Request, res: Response) => {
   res.json({ items: notifyRouter.openItems() });
 });
+// The Today feed (juancode-la7e): everything routed, until the owner clears it. Clearing
+// resolves the item, so it never escalates to Telegram. `ids` absent = clear all.
+app.get("/api/notifications/feed", (_req: Request, res: Response) => {
+  res.json({ items: notifyRouter.feedItems() });
+});
+app.post("/api/notifications/feed/clear", async (req: Request, res: Response) => {
+  const ids: unknown = req.body?.ids;
+  if (ids !== undefined && !(Array.isArray(ids) && ids.every((i) => typeof i === "string"))) {
+    res.status(400).json({ error: "ids must be an array of strings" });
+    return;
+  }
+  res.json({ cleared: (await notifyRouter.dismiss(ids as string[] | undefined)).length });
+});
+// Turns one feed row into a Today card (proposed, so it shows in Today with Do it / Done)
+// and clears the row. `title` lets the app name the session the row is about.
+app.post("/api/notifications/feed/:id/task", async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const entry = notifyRouter.feedItems().find((e) => e.id === id);
+  if (!entry) {
+    res.status(404).json({ error: "no such feed item" });
+    return;
+  }
+  const title =
+    typeof req.body?.title === "string" && req.body.title.trim()
+      ? req.body.title.trim()
+      : entry.title;
+  try {
+    assistantStore.putItem({
+      version: 1,
+      id: `feed:${id}`,
+      assistantId: assistantService.assistantId,
+      kind: "suggestion",
+      state: "proposed",
+      sourceRefs: [],
+      whyNow: entry.title,
+      title,
+      body: entry.body,
+      dueAt: null,
+    });
+    await notifyRouter.dismiss([id]);
+    res.json({ itemId: `feed:${id}` });
+  } catch (e) {
+    sendErr(res, e);
+  }
+});
 app.post("/api/phone-alerts/driven", (req: Request, res: Response) => {
   if (typeof req.body?.sessionId === "string") phoneAlerts.markDriven(req.body.sessionId);
   res.json({ ok: true });

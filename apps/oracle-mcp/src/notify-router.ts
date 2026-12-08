@@ -10,7 +10,9 @@
 // remembered until it resolves, then edited to say so with their buttons dropped
 // (juancode-spvz.5, CLEARED in §3). An item with a `notice` is also listed as open
 // (openItems, GET /api/notifications) until it resolves, so the Mac can banner it and
-// withdraw the banner when it is handled anywhere (juancode-spvz.4).
+// withdraw the banner when it is handled anywhere (juancode-spvz.4). Every item with a
+// notice or summary also lands in the Today feed (feedItems, GET /api/notifications/feed)
+// until the owner clears it; clearing resolves it (juancode-la7e).
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -38,6 +40,8 @@ export interface NotifyItem {
   isResolved?: () => boolean;
   /** What the Mac shows for an item it has no banner of its own for. */
   notice?: Notice;
+  /** What the Today feed shows when there is no notice (the item has a Mac surface of its own). */
+  summary?: Notice;
 }
 
 export type Notice = { title: string; body: string; sessionId?: string };
@@ -45,6 +49,19 @@ export type Notice = { title: string; body: string; sessionId?: string };
 /** One open item as the app reads it. `id` is stable while the item stays open, so the
  *  app banners it once; `heldUntil` is when a held item escalates to Telegram (ms). */
 export type OpenItem = Notice & { id: string; class: NotifyClass; heldUntil: number | null };
+
+/** One row of the Today feed (juancode-la7e): every routed item with a notice or summary,
+ *  kept until the owner clears it. A newer item with the same key updates its row. */
+export type FeedEntry = Notice & {
+  id: string;
+  key: string;
+  class: NotifyClass;
+  at: number;
+  /** Handled elsewhere (answered, approved, closed); the row stays until cleared. */
+  resolved: boolean;
+};
+
+export const FEED_MAX = 200;
 
 /** An item that can never report itself resolved leaves the open list after this. */
 export const OPEN_TTL_MS = 60 * 60_000;
@@ -117,6 +134,8 @@ export class NotifyRouter {
   private quietHeld = new Map<string, NotifyItem>();
   private quietTimer: ReturnType<typeof setInterval> | null = null;
   private open = new Map<string, Open>();
+  // shortcut: in memory, so a sidecar restart empties the Today feed; persist if that bites.
+  private feed = new Map<string, Open>();
 
   constructor(
     private presence: PresenceSource,
@@ -134,6 +153,7 @@ export class NotifyRouter {
   async route(item: NotifyItem): Promise<RouteOutcome> {
     const { mode, escalateMinutes } = this.config();
     if (item.notice) this.markOpen(item);
+    if (item.notice ?? item.summary) this.markFeed(item);
     if (item.class === "urgent") return this.deliver(item, "sent", "urgent");
     if (mode === "never") return this.decided(item, "dropped", "mode=never");
     if (this.quiet()) {
@@ -207,6 +227,29 @@ export class NotifyRouter {
     return out;
   }
 
+  /** The Today feed, oldest first. */
+  feedItems(): FeedEntry[] {
+    return [...this.feed.entries()].map(([key, o]) => ({
+      ...(o.item.notice ?? o.item.summary)!,
+      id: o.id,
+      key,
+      class: o.item.class,
+      at: o.at,
+      resolved: o.item.isResolved?.() ?? false,
+    }));
+  }
+
+  /** The owner cleared these rows (all of them when `ids` is undefined): each is resolved,
+   *  so a held one never reaches Telegram and a sent one is marked handled there. */
+  async dismiss(ids?: string[]): Promise<FeedEntry[]> {
+    const gone = this.feedItems().filter((e) => !ids || ids.includes(e.id));
+    for (const e of gone) {
+      this.feed.delete(e.key);
+      await this.resolve(e.key);
+    }
+    return gone;
+  }
+
   /** Keys currently held, for escalation or until quiet hours end. */
   heldKeys(): string[] {
     return [...new Set([...this.held.keys(), ...this.quietHeld.keys()])];
@@ -226,6 +269,17 @@ export class NotifyRouter {
     const o = this.open.get(item.key);
     if (o) o.item = item;
     else this.open.set(item.key, { item, id: randomUUID(), at: Date.now() });
+  }
+
+  /** An update moves the row to the end (newest), keeping its id. */
+  private markFeed(item: NotifyItem) {
+    const id = this.feed.get(item.key)?.id ?? randomUUID();
+    this.feed.delete(item.key);
+    this.feed.set(item.key, { item, id, at: Date.now() });
+    for (const key of this.feed.keys()) {
+      if (this.feed.size <= FEED_MAX) break;
+      this.feed.delete(key);
+    }
   }
 
   private quiet(): boolean {

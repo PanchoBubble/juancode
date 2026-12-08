@@ -1,9 +1,10 @@
 import SwiftUI
 import JuancodeCore
 
-/// The pinned Brief as a chat in the main pane (juancode-i2hv.11, design frame 2):
-/// today's brief with its items inline, then today's messages, chips and a composer.
-/// It is the other face of the Today overlay; "Board ⌘↩" flips to the board.
+/// The pinned Today chat in the main pane (juancode-i2hv.11, design frame 2; juancode-la7e):
+/// today's brief with its items inline, then today's messages interleaved with the live
+/// notification feed (everything the notify router routes toward Telegram), chips and a
+/// composer. It is the other face of the Today overlay; "Board ⌘↩" flips to the board.
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
     @Environment(AppModel.self) private var model
@@ -20,7 +21,12 @@ struct BriefChatView: View {
                             Text(error).font(.system(size: 12)).foregroundStyle(.red)
                         }
                         briefBlock
-                        ForEach(assistant.briefMessages) { message(for: $0) }
+                        ForEach(timeline) { row in
+                            switch row {
+                            case let .message(m): message(for: m)
+                            case let .notice(entry): feedRow(entry)
+                            }
+                        }
                         if assistant.busy && !assistant.refreshing {
                             ProgressView().controlSize(.small)
                         }
@@ -30,7 +36,7 @@ struct BriefChatView: View {
                     .padding(20)
                     .frame(maxWidth: .infinity)
                 }
-                .onChange(of: assistant.briefMessages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: timeline.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 chips
@@ -42,6 +48,13 @@ struct BriefChatView: View {
         }
         .background(Color.appPanel)
         .task { if assistant.snapshot == nil { await assistant.load() } }
+        .task {
+            // Polled while open: the router is the record, so a missed poll only delays a row.
+            while !Task.isCancelled {
+                await assistant.loadFeed()
+                await Nap.duration(.seconds(3))
+            }
+        }
         .onAppear { composerFocused = true }
         .onExitCommand { model.showingToday = false }
     }
@@ -49,9 +62,13 @@ struct BriefChatView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "sun.max").foregroundStyle(.orange)
-            Text("Brief").font(.system(size: 14, weight: .semibold))
+            Text("Today").font(.system(size: 14, weight: .semibold))
             Spacer()
             Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            if !assistant.feed.isEmpty {
+                Button("Clear all") { Task { await assistant.clearFeed() } }
+                    .controlSize(.small).help("Clear every notification; none of them will go to Telegram").clickCursor()
+            }
             Button { assistant.showBoard = true } label: { Text("Board ⌘↩").font(.system(size: 11, weight: .medium)) }
                 .keyboardShortcut(.return, modifiers: .command)
                 .controlSize(.small).help("Show the Today board").clickCursor()
@@ -70,7 +87,75 @@ struct BriefChatView: View {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: Brief and messages
+    // MARK: Brief, messages and the feed
+
+    private enum Row: Identifiable {
+        case message(AssistantMessage)
+        case notice(NotifyFeedEntry)
+        var id: String {
+            switch self {
+            case let .message(m): "m:\(m.id)"
+            case let .notice(e): "n:\(e.id)"
+            }
+        }
+    }
+
+    /// Today's messages and the feed, in time order.
+    private var timeline: [Row] {
+        let dated = assistant.briefMessages.map { (AssistantModel.date($0.createdAt) ?? .distantPast, Row.message($0)) }
+            + assistant.feed.map { (Date(timeIntervalSince1970: $0.at / 1000), Row.notice($0)) }
+        // Stable for equal times: messages keep their order.
+        return dated.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
+    }
+
+    /// The session a feed row is about, by its pane title.
+    private func sessionTitle(_ entry: NotifyFeedEntry) -> String? {
+        guard let id = entry.sessionId else { return nil }
+        return (model.sessions + model.externalSessions).first { $0.id == id }?.title
+    }
+
+    private func feedRow(_ entry: NotifyFeedEntry) -> some View {
+        let session = sessionTitle(entry)
+        let icon = switch entry.kind {
+        case "urgent": "exclamationmark.triangle.fill"
+        case "blocking": "bell.badge.fill"
+        default: "bell"
+        }
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(entry.resolved ? Color.secondary : entry.kind == "info" ? .blue : .orange)
+                .accessibilityLabel(entry.kind)
+            VStack(alignment: .leading, spacing: 3) {
+                stamp([session ?? "Notification", entry.resolved ? "handled" : nil].compactMap { $0 }.joined(separator: " · "),
+                      Date(timeIntervalSince1970: entry.at / 1000))
+                Text(entry.title).font(.system(size: 13, weight: .medium))
+                if !entry.body.isEmpty {
+                    Text(entry.body).font(.system(size: 12)).foregroundStyle(.secondary)
+                        .lineLimit(6).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    if let id = entry.sessionId {
+                        Button("Open") { model.showingToday = false; model.revealSession(id) }
+                            .help("Go to the session")
+                    }
+                    Button("Task") {
+                        let title = session.map { "\($0): \(entry.title)" } ?? entry.title
+                        Task { await assistant.feedToTask(entry, title: title) }
+                    }
+                    .help("Turn this into a Today card and clear it")
+                    Button("Clear") { Task { await assistant.clearFeed([entry.id]) } }
+                        .help("Clear it here; it won't go to Telegram")
+                }
+                .controlSize(.small).padding(.top, 2)
+            }
+            Spacer(minLength: 0)
+        }
+        .opacity(entry.resolved ? 0.6 : 1)
+        .padding(10)
+        .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
+        .clickCursor()
+    }
 
     @ViewBuilder private var briefBlock: some View {
         if let brief = assistant.todaysBrief {
@@ -125,7 +210,7 @@ struct BriefChatView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                stamp("Brief", AssistantModel.date(m.createdAt))
+                stamp("Today", AssistantModel.date(m.createdAt))
                 Text(m.text).font(.system(size: 13)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -163,7 +248,7 @@ struct BriefChatView: View {
     }
 
     private var composer: some View {
-        TextField("Tell the brief what to do…", text: $assistant.draft, axis: .vertical)
+        TextField("Tell Today what to do…", text: $assistant.draft, axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
             .focused($composerFocused)
             .onSubmit { Task { await assistant.send() } }

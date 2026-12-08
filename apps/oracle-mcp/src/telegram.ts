@@ -65,11 +65,7 @@ import {
   type TriggerOrigin,
 } from "./dispatch-registry.ts";
 import { resolveObserverChatIds } from "./observer-trigger.ts";
-import {
-  approvalRefs,
-  type ApprovalRef,
-  type ApprovalRefs,
-} from "./assistant-approval-refs.ts";
+import { approvalRefs, type ApprovalRef, type ApprovalRefs } from "./assistant-approval-refs.ts";
 import { gateEvents, trustGate, type Approval, type GateEvent } from "./assistant-gate.ts";
 import { deliverReply, listSessions, queueMessages, sendKeys, type ChatReply } from "./oracle.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
@@ -1230,6 +1226,7 @@ export async function notifyGateEvent(
       key: `approval:${id}`,
       class: "blocking",
       send,
+      summary: { title: "Approval needed", body: ev.approval.summary },
       isResolved: () => !sent.has(id),
     });
     return;
@@ -1464,6 +1461,7 @@ export async function notifySessionEvent(
     key: `session:${ev.sessionId}`,
     class: kind === "needs_input" ? "blocking" : "info",
     send,
+    summary: { title: notifyText(kind), body: "", sessionId: ev.sessionId },
     isResolved: () => state.activity.get(ev.sessionId) !== "waiting_input",
   });
 }

@@ -106,6 +106,7 @@ export class OwnerNotifier {
       key: `owner:${itemId}`,
       class: CLASS[urgency],
       send: () => this.send(text, itemId).then(() => {}),
+      summary: { title: state.banner?.high ? "Urgent" : "Assistant", body: text },
       isResolved: () => this.store.getItem(itemId)?.state !== "proposed",
     });
     if (outcome !== "failed")
