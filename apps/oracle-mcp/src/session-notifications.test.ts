@@ -40,10 +40,12 @@ describe("durable session notifications", () => {
     expect(deliver.mock.calls[0]![1]).toContain("oracle_session_transcript");
     await store.publish(event("idle"));
     expect(deliver).toHaveBeenCalledTimes(1);
+    // Only a settle with a non-question RESULT block finishes a dispatch.
+    output.mockResolvedValue("The final answer\n\nRESULT\nstatus: done");
     await store.publish(event("busy"));
     await store.publish(event("idle"));
     expect(await store.list("parent")).toHaveLength(0);
-    expect((await store.inbox("parent"))[0]!.output).toBe("The final answer");
+    expect((await store.inbox("parent"))[0]!.output).toContain("status: done");
   });
 
   it("supports all transitions or completion only, intersected with explicit states", async () => {
