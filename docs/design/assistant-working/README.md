@@ -6,6 +6,7 @@ Ticket juancode-pki4. Designed in OpenPencil, document "assistant", new page
 - `pki4-A-working-line.png`: frame "pki4 · A · Working line + Stop (recommended)" (`559876354:24548`)
 - `pki4-B-context-motion.png`: frame "pki4 · B · Context %, Reduce Motion, motion spec" (`559876354:25509`)
 - `pki4-C-alternatives.png`: frame "pki4 · C · Alternatives considered (not recommended)" (`559876354:25787`)
+- `pki4-D-compact-in-place.png`: frame "pki4 · D · Compact in place near the limit (juancode-ffdj)" (`559876354:25862`)
 
 The owner has not approved this design yet. Nothing gets built until they do.
 
@@ -48,16 +49,24 @@ last message. Today it shows a generic `ProgressView` with "Working…" when
 - **Error or exit** is a red inline card with Resume. This is the existing
   paused/Resume path, with a reason added.
 - **Context %** sits in the composer bar, left of Send. It is a 12 pt gauge with
-  the % in caption grey, and uses the session badge's numbers and tints
-  (`ContextPressure`):
-  - Under every line: grey.
-  - Past the handoff line: purple.
-  - 80%: orange.
-  - 95%: red, plus a banner above the composer with a "New chat" button
-    (`newAssistantChat()`).
-
-  When no window is known it shows the tokens ("68k") with no gauge. The tooltip
-  shows tokens, the window, the model and the estimated cost.
+  the % in caption grey, and uses the session badge's numbers. When no window is
+  known it shows the tokens ("68k") with no gauge.
+- **Near full: compact in place, no handoff** (owner addition, juancode-ffdj).
+  Assistant chats get no purple handoff tint and no "New chat" banner. Frame D
+  shows the flow:
+  1. The chat crosses 80% while a turn runs. The % turns orange and reads
+     "82% · compacts after this turn". Nothing interrupts the turn.
+  2. When the turn ends, the sidecar sends `/compact`. The working line shows a
+     new phase, "Compacting context", with the same mark. Stop is hidden, because
+     interrupting would leave the chat full. You can still send; the CLI queues
+     the message. The composer bar reads "Compacting…".
+  3. When it is done, a divider marks the spot: "Context compacted · was 82%".
+     Earlier messages stay visible to you. The % reads "compacted" until the next
+     turn reports a real number, then it is back to grey (for example 19%).
+  4. If the compact fails, or the provider has no compact, the % turns red at
+     95% and a banner offers "Compact now".
+  5. Clicking the % opens a popover with tokens, the window, the rule ("compacts
+     itself at 80%, between turns") and Compact now.
 - **Reduce Motion, or an inactive window:** the sidebar's still mark (a solid
   ring with a centre dot). The label and the elapsed time still update.
 - **Motion:** the same as 1nrs A (1.2 s per turn, linear, shared clock, 30 fps
@@ -81,6 +90,14 @@ Already available in the pane:
 
 Needs wiring (small):
 
+- **Compaction state** (for D): the app has to know that a compact is queued,
+  running, done or failed. The sidecar knows when it queues and sends `/compact`;
+  it could publish that as session state. Alternatively, the transcript readers
+  could surface the CLI's compact markers. Today `juancoded-transcripts` emits
+  nothing for them (Claude writes a `compact_boundary` system entry and a
+  compact-summary user entry). Without this, the summary would also show up as a
+  user bubble in the chat. `rows()` must turn it into the divider.
+
 - **Turn start time:** a local timestamp taken when activity turns busy, for the
   elapsed counter.
 - **Stop:** `session.write("\u{1b}")`, plus a "stopping" flag until activity is
@@ -97,9 +114,8 @@ still running.
 
 ## Open questions
 
-1. Should "New chat" at 95% carry over the last few messages, the way the headless
-   rotation does (`oracle-rotation.ts`), or start empty as `newAssistantChat()`
-   does today?
+1. Should Stop be offered during compaction? Esc would interrupt `/compact` and
+   leave the chat full. This design hides it.
 2. Should the "Waiting on" list stay under the last message until every child
    finishes, or fold away once you send a new message?
 3. Should the tool line show the raw command (`bd create --title=…`), or only the
@@ -107,3 +123,5 @@ still running.
 4. The OpenPencil document could not be saved into the repo: `save_document`
    refused the worktree path as forbidden. It lives only in the open app tab,
    like the earlier pages. The PNG exports into the repo worked.
+5. Should "Compact now" be offered below 80% (this design puts it in the
+   popover at any level), or only once the chat is near full?
