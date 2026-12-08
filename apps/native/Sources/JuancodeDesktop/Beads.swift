@@ -72,6 +72,17 @@ private func idsOf(_ value: Any?) -> Set<String> {
     return ids
 }
 
+/// `bd blocked` rows as id → the ids it waits on (`blocked_by`); a row without
+/// the field still counts as blocked, with no known blockers.
+private func blockersOf(_ value: Any?) -> [String: [String]] {
+    var out: [String: [String]] = [:]
+    for item in (value as? [Any]) ?? [] {
+        guard let d = item as? [String: Any], let id = stringify(d["id"]), !id.isEmpty else { continue }
+        out[id] = ((d["blocked_by"] as? [Any]) ?? []).compactMap { stringify($0) }.filter { !$0.isEmpty }
+    }
+    return out
+}
+
 /// Coerce a JSON scalar to a string the way `String(value)` would in JS for the
 /// values bd emits (string ids, or occasionally numeric ids). Returns nil only
 /// for `null`/missing so callers can apply their own default.
@@ -115,9 +126,9 @@ public func getBeads(_ cwd: String) async -> BeadsResult {
         do { return idsOf(try await bdJson(cwd, ["ready", "--limit", "1000"])) }
         catch { return [] }
     }()
-    async let blockedTask: Set<String> = {
-        do { return idsOf(try await bdJson(cwd, ["blocked"])) }
-        catch { return [] }
+    async let blockedTask: [String: [String]] = {
+        do { return blockersOf(try await bdJson(cwd, ["blocked"])) }
+        catch { return [:] }
     }()
     let ready = await readyTask
     let blocked = await blockedTask
@@ -127,7 +138,7 @@ public func getBeads(_ cwd: String) async -> BeadsResult {
 }
 
 /// Map `bd list --json` rows onto `BeadsIssue`, flagging ready/blocked.
-private func beadsIssues(_ raw: [[String: Any]], ready: Set<String>, blocked: Set<String>) -> [BeadsIssue] {
+private func beadsIssues(_ raw: [[String: Any]], ready: Set<String>, blocked: [String: [String]]) -> [BeadsIssue] {
     raw
         // Mirror `.filter((r) => r.id)`: drop entries with a falsy id. bd ids
         // are strings, so a missing/null/empty id is the faithful falsy guard.
@@ -149,7 +160,8 @@ private func beadsIssues(_ raw: [[String: Any]], ready: Set<String>, blocked: Se
                 dependencyCount: intIfNumber(r["dependency_count"]) ?? 0,
                 dependentCount: intIfNumber(r["dependent_count"]) ?? 0,
                 ready: ready.contains(id),
-                blocked: blocked.contains(id)
+                blocked: blocked[id] != nil,
+                blockedBy: blocked[id] ?? []
             )
         }
 }
@@ -161,7 +173,27 @@ public func getBeadsRecentlyClosed(_ cwd: String, limit: Int = 20) async -> [Bea
     let value = try? await bdJson(cwd, ["list", "--status", "closed", "--sort", "closed",
                                         "--limit", String(limit)])
     let raw = (value as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-    return beadsIssues(raw, ready: [], blocked: [])
+    return beadsIssues(raw, ready: [], blocked: [:])
+}
+
+/// Every child of an epic, closed ones included (`bd list --parent <epic> --all`),
+/// with ready/blocked/blockedBy overlaid. Empty when bd is missing or the epic
+/// is unknown; the ticket sections come from `EpicTickets.sections`.
+public func getEpicTickets(_ cwd: String, epic: String) async -> [BeadsIssue] {
+    guard !epic.isEmpty,
+          let value = try? await bdJson(cwd, ["list", "--parent", epic, "--all", "--limit", "0"])
+    else { return [] }
+    async let readyTask = (try? await bdJson(cwd, ["ready", "--limit", "1000"])).map(idsOf) ?? []
+    async let blockedTask = (try? await bdJson(cwd, ["blocked"])).map(blockersOf) ?? [:]
+    let raw = (value as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+    return beadsIssues(raw, ready: await readyTask, blocked: await blockedTask)
+}
+
+/// Every issue, closed included, for `EpicTickets.progress` (the Other epics counts).
+public func getBeadsAll(_ cwd: String) async -> [BeadsIssue] {
+    let value = try? await bdJson(cwd, ["list", "--all", "--limit", "0"])
+    let raw = (value as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+    return beadsIssues(raw, ready: [], blocked: [:])
 }
 
 /// Permanently delete issues (`bd delete <ids> --force`): the Done column's Clear.

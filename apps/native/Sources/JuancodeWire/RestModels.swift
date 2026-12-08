@@ -143,13 +143,37 @@ public struct BeadsIssue: Codable, Sendable, Equatable {
     public var dependentCount: Int
     public var ready: Bool
     public var blocked: Bool
+    /// Ids of the open issues this one waits on (`bd blocked`'s `blocked_by`).
+    public var blockedBy: [String]
 
     public init(id: String, title: String, status: String, priority: Int, issueType: String,
-                parent: String?, dependencyCount: Int, dependentCount: Int, ready: Bool, blocked: Bool) {
+                parent: String?, dependencyCount: Int, dependentCount: Int, ready: Bool, blocked: Bool,
+                blockedBy: [String] = []) {
         self.id = id; self.title = title; self.status = status; self.priority = priority
         self.issueType = issueType; self.parent = parent
         self.dependencyCount = dependencyCount; self.dependentCount = dependentCount
-        self.ready = ready; self.blocked = blocked
+        self.ready = ready; self.blocked = blocked; self.blockedBy = blockedBy
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, status, priority, issueType, parent, dependencyCount, dependentCount
+        case ready, blocked, blockedBy
+    }
+
+    /// `blockedBy` is newer than the wire shape: frames without it still decode.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        status = try c.decode(String.self, forKey: .status)
+        priority = try c.decode(Int.self, forKey: .priority)
+        issueType = try c.decode(String.self, forKey: .issueType)
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        dependencyCount = try c.decode(Int.self, forKey: .dependencyCount)
+        dependentCount = try c.decode(Int.self, forKey: .dependentCount)
+        ready = try c.decode(Bool.self, forKey: .ready)
+        blocked = try c.decode(Bool.self, forKey: .blocked)
+        blockedBy = try c.decodeIfPresent([String].self, forKey: .blockedBy) ?? []
     }
 }
 
