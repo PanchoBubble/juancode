@@ -494,9 +494,14 @@ struct AssistantChatView: View {
 
     /// Recognises what the sidecar types into the session, so it isn't drawn as your words.
     static func note(_ text: String) -> Note? {
-        // Claude Code records a long typed notification wrapped as `<pasted_content …>`.
-        let body = text.hasPrefix("<pasted_content")
-            ? text.split(separator: "\n", maxSplits: 1).last.map(String.init) ?? text : text
+        // Claude Code records a long typed notification wrapped as `<pasted_content …>`, after blank lines.
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = text
+        if text.hasPrefix("<pasted_content") {
+            var lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst()
+            if lines.last?.trimmingCharacters(in: .whitespaces).hasPrefix("</pasted_content") == true { lines = lines.dropLast() }
+            body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if body.hasPrefix("[Session notification") {
             let lines = body.split(separator: "\n", maxSplits: 2)
             struct Payload: Decodable { let sessionId: String?; let state: String?; let output: String? }
