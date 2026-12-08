@@ -33,6 +33,51 @@ public enum DispatchTree {
         for i in items.indices where !seen.contains(i) { walk(i, 0) }
         return out
     }
+
+    /// How a level-2 row's deeper subtree shows in the sidebar.
+    public enum Fold: Equatable, Sendable {
+        /// Hidden behind a "› N" count.
+        case folded(Int)
+        /// Opened by the user; N rows can fold back.
+        case open(Int)
+        /// Held open: a waiting or failing descendant must never be hidden.
+        case forced
+    }
+
+    /// The sidebar's chain fold (juancode-i2hv.4, design G option 3): of `nested`
+    /// (`nest`'s output) only the first two levels show; everything below a level-2
+    /// row (depth 1) folds into a count on it, unless the user opened it (`expanded`)
+    /// or a descendant is `forced` (waiting or failing), which opens the whole subtree.
+    public static func fold<T>(_ nested: [(item: T, depth: Int)], id: (T) -> String,
+                               expanded: Set<String>, forced: (T) -> Bool)
+        -> (rows: [(item: T, depth: Int)], folds: [String: Fold]) {
+        var rows: [(item: T, depth: Int)] = []
+        var folds: [String: Fold] = [:]
+        var i = 0
+        while i < nested.count {
+            let row = nested[i]
+            rows.append(row)
+            i += 1
+            guard row.depth == 1 else { continue }
+            var end = i
+            while end < nested.count, nested[end].depth > 1 { end += 1 }
+            let subtree = nested[i..<end]
+            guard !subtree.isEmpty else { continue }
+            let key = id(row.item)
+            if subtree.contains(where: { forced($0.item) }) {
+                folds[key] = .forced
+            } else if expanded.contains(key) {
+                folds[key] = .open(subtree.count)
+            } else {
+                folds[key] = .folded(subtree.count)
+                i = end
+                continue
+            }
+            rows.append(contentsOf: subtree)
+            i = end
+        }
+        return (rows, folds)
+    }
 }
 
 /// Radial placement for the chain web: roots around the centre, each node's
