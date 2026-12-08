@@ -45,9 +45,13 @@ Not approved yet. The owner reviews it before anything is built.
      Approved (thumbs up) and changes requested stay.
 6. **On a tracked PR, Session becomes "Ask agent"** with that agent's icon. The popover
    then sends to the watching session and has no agent picker (3·C). "New session on
-   #…" in the context menu still starts a separate session.
+   #…" in the context menu still starts a separate session. There the box is labelled
+   "Message to <agent>" and is the message itself, after one line per toggle that is
+   on; Send needs text or at least one toggle.
 7. **No checkout open:** Session stays visible but disabled, and its tooltip says why
    (2·D). The popover shows the reason, "Open a checkout…", and a disabled Start (3·D).
+   The Instructions box stays editable and keeps its text, so nothing is lost while
+   the owner opens a checkout.
    Review and GitHub always work, because they need only the URL.
 8. **The popover, not a sheet**, grows out of today's `PrSessionPopover`. It has:
    - a PR header (title, repo · branch → base, +/−);
@@ -58,8 +62,14 @@ Not approved yet. The owner reviews it before anything is built.
    - "Request new review after pushing";
    - a line that always says what the session does by default (check out, summarize,
      wait);
+   - an optional **Instructions** box (owner feedback), sent with the PR context and the
+     toggles: the prompt is the PR context, one line per toggle that is on, then your
+     text. It has focus when the popover opens;
    - Start session ⌘↩.
-9. **Context menu:** the three row actions first, with the row keys, then the rest.
+9. **⌘↩ sends, Return adds a line.** Instructions often run to several lines, and an
+   accidental Return would start a session and make a worktree. ⌘↩ works from anywhere
+   in the popover, and the button and the hint under the box both show it. Esc closes.
+10. **Context menu:** the three row actions first, with the row keys, then the rest.
    - Review diff (R)
    - Session / Ask agent (S)
    - Open on GitHub (G)
