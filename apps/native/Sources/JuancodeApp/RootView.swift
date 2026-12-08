@@ -1664,24 +1664,20 @@ struct SidebarView: View {
                 renaming = nil
             }
         }
-        .background {
-            // Hosted here, not in the app menu: ⌘⌫ is also "delete line" in a terminal, so
-            // it only acts while the sidebar, not a terminal, has the keyboard.
-            Button("Delete selected session", action: requestDeleteOfSelection)
-                .keyboardShortcut(.delete, modifiers: .command)
-                .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false)
-        }
         .alert("Delete \"\(confirmingClose?.title ?? "session")\"?", isPresented: Binding(
             get: { confirmingClose != nil },
             set: { if !$0 { confirmingClose = nil } }
         ), presenting: confirmingClose) { meta in
             Button("Cancel", role: .cancel) { confirmingClose = nil }
-            Button("Delete Session", role: .destructive) {
-                model.delete(meta.id)
-                confirmingClose = nil
+            // Every delete path (⋯, right-click, 'd', ⌘⌫) lands here, so this is the gate.
+            if model.deleteBlockReason(forSession: meta) == nil {
+                Button("Delete Session", role: .destructive) {
+                    model.delete(meta.id)
+                    confirmingClose = nil
+                }
             }
         } message: { meta in
-            Text(closeWarning(meta))
+            Text(model.deleteBlockReason(forSession: meta) ?? closeWarning(meta))
         }
         .alert("Delete \(multiSelected.count) sessions?", isPresented: $confirmingBulkClose) {
             Button("Cancel", role: .cancel) {}
@@ -2195,14 +2191,6 @@ struct SidebarView: View {
             Text(blocked).font(.system(size: 10)).foregroundStyle(.secondary)
                 .padding(.horizontal, 10).padding(.bottom, 4)
         }
-    }
-
-    /// ⌘⌫ on the selected row: the same gate as the menu's Delete.
-    private func requestDeleteOfSelection() {
-        guard let id = model.selection, !model.isExternal(id),
-              let meta = model.sessions.first(where: { $0.id == id }),
-              model.deleteBlockReason(forSession: meta) == nil else { return }
-        confirmingClose = meta
     }
 
     private func beginRename(_ meta: SessionMeta) {

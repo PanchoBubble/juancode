@@ -476,8 +476,13 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         if let target = action.panelFocusTarget { model.requestPanelFocus(target) }
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
     case .closeSession:
-        if let id = model.selection, !model.isExternal(id) { model.closeKeepingHistory(id) }
-        else { model.hostWindow?.performClose(nil) }
+        if SessionKeyGate.closesSession(.keyboard(main: model.hostWindow)),
+           let id = model.selection, !model.isExternal(id) {
+            model.closeKeepingHistory(id)
+        } else {
+            // The stock Close: the key window (sheet, popover or this one) closes.
+            NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil)
+        }
     }
 }
 

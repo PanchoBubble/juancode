@@ -144,6 +144,14 @@ final class PanelKeyView: NSView {
         return super.resignFirstResponder()
     }
     override func keyDown(with event: NSEvent) {
+        // ⌘⌫ deletes the highlighted session. Handled here, not as a window-wide
+        // shortcut, so it never reaches past a text field, sheet or terminal.
+        if let model, event.keyCode == 51,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           SessionKeyGate.deletesSession(.keyboard(main: window), focused: model.panelNavigation.target) {
+            model.panelNavigation.performAction("delete")
+            return
+        }
         guard let model, window?.attachedSheet == nil,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
         else { super.keyDown(with: event); return }
