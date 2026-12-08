@@ -41,21 +41,18 @@ esac
 
 if [ -z "$APP_BIN" ]; then
 if [ "$CONFIG" = "release" ]; then
-  # Release WITHOUT whole-module optimization. SwiftPM's release default compiles
-  # each module as a single unit, so editing one file in JuancodeApp recompiles all
-  # 48 of its files: measured 212s for a one-line change against 1.2s for a no-op.
-  # `-no-whole-module-optimization` restores per-file incremental compilation while
-  # keeping -O, and `-enable-batch-mode` lets the surviving files compile in
-  # parallel batches. The cost is cross-file inlining, which matters for the
-  # SHIPPED build and not for the one you relaunch twenty times a day — so the real
-  # release bundle (scripts/bundle-app.sh, driven by the Makefile) is untouched.
-  # Put WMO back for a launch with: JUANCODE_WMO=1 juancode
-  wmo=(-Xswiftc -no-whole-module-optimization -Xswiftc -enable-batch-mode)
-  [ "${JUANCODE_WMO:-0}" = "1" ] && wmo=()
+  # Release WITH whole-module optimization. The faster per-file variant
+  # (JUANCODE_WMO=0: -no-whole-module-optimization -enable-batch-mode, 1.2s vs 212s
+  # for a one-line edit) miscompiles under Swift 6.4.2: -Xswiftc reaches every
+  # package, and swift-websocket's auto-ping loop aborts in swift_task_dealloc
+  # (Task.sleep) ~30s after a client connects (2026-12-08). Use it only for UI work
+  # where no WebSocket client attaches; recheck when the toolchain moves.
+  wmo=()
+  [ "${JUANCODE_WMO:-1}" = "0" ] && wmo=(-Xswiftc -no-whole-module-optimization -Xswiftc -enable-batch-mode)
   # shortcut: Swift 6.4.2 (Xcode 27.2) defaults to the swiftbuild backend, which fails
   # "unable to open dependencies file …-primary.d" with -no-whole-module-optimization.
   # The deprecated native backend still honours it; drop this once swiftbuild does.
-  swift build --package-path "$NATIVE" --product juancode -c release --build-system native "${wmo[@]}" >&2
+  swift build --package-path "$NATIVE" --product juancode -c release --build-system native ${wmo[@]+"${wmo[@]}"} >&2
 else
   swift build --package-path "$NATIVE" --product juancode >&2
 fi
