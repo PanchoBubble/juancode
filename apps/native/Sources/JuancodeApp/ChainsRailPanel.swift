@@ -1,5 +1,6 @@
 import SwiftUI
 import JuancodeCore
+import JuancodeDesktop
 
 // The right panel's Chains tab (state A, docs/design/right-panel/): one card per chain,
 // ordered by the attention model (`chainsPanel`): what needs you, then the running
@@ -139,6 +140,11 @@ private struct ChainRailRow: View {
                     if let epic = chain.epic { epicChip(epic) }
                 }
                 if row.plan.total + row.build.total + row.test.total > 0 { stages }
+                if let question = row.questions.first {
+                    ChainRailQuestion(question: question, more: row.questions.count - 1)
+                }
+                ChainRailSessions(chain: chain)
+                ChainRailFooter(chain: chain)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, expanded ? 8 : 5)
@@ -235,6 +241,215 @@ private struct ChainRailRow: View {
 
     private func reopen() {
         Task { await model.reopenChain(chain.slug) }
+    }
+}
+
+/// The chain's oldest open `chain_ask`, inline: who asks, the question, its numbered
+/// options as buttons, and Open (the Questions window, for a free-form reply). An
+/// answer closes the handoff through the core and posts no chain note (owner default 6);
+/// the card leaves Needs you when the core's broadcast says the question is closed.
+private struct ChainRailQuestion: View {
+    @Environment(AppModel.self) private var model
+    let question: ChainHandoff
+    /// Further open questions in this chain, answered through Open.
+    let more: Int
+    @State private var sending = false
+    @State private var failure: String?
+
+    var body: some View {
+        let asker = model.sessions.first { $0.id == question.source.sessionId }
+        let options = question.questionOptions
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Circle().fill(Color.blue).frame(width: 6, height: 6)
+                Text("\(askerName(asker)) asks").font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(relativeTime(question.createdAt)).font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            Text(question.questionText)
+                .font(.system(size: 11))
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(question.questionText)
+            // Stacks when the answers don't fit the panel's width on one line.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) { buttons(options) }
+                VStack(alignment: .leading, spacing: 5) { buttons(options) }
+            }
+            .controlSize(.small).font(.system(size: 11))
+            .disabled(sending)
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10)).foregroundStyle(.red).lineLimit(2)
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.blue.opacity(0.1)))
+        // The card opens the chain on click; a click in here must not.
+        .onTapGesture {}
+    }
+
+    @ViewBuilder
+    private func buttons(_ options: [String]) -> some View {
+        ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+            answerButton(option, primary: index == 0)
+        }
+        Button("Open", systemImage: "arrow.up.forward.square") {
+            model.questionsWindow.show(.chain(question.chainSlug), model: model)
+        }
+        .buttonStyle(.bordered)
+        .help(more > 0 ? "Answer in the Questions window (\(more) more open)" : "Answer in the Questions window")
+        .clickCursor()
+    }
+
+    private func askerName(_ asker: SessionMeta?) -> String {
+        let role = model.chains[question.chainSlug]?.members
+            .first { $0.kind == .session && $0.ref == question.source.sessionId }?.role
+        return role.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? asker?.title ?? "A session"
+    }
+
+    @ViewBuilder
+    private func answerButton(_ option: String, primary: Bool) -> some View {
+        let button = Button(option) { answer(option) }
+            .help("Reply \"\(option)\"")
+            .clickCursor()
+        if primary { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+    }
+
+    private func answer(_ option: String) {
+        guard !sending else { return }
+        sending = true
+        failure = nil
+        Task {
+            defer { sending = false }
+            do { try await model.answerQuestion(question, option) } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+/// The chain's sessions as the sidebar's one-line rows (`SessionRowHost`), nested under
+/// the orchestrator with tree guides in the chain colour. Without an orchestrator they
+/// sit flat, in the order they joined.
+private struct ChainRailSessions: View {
+    @Environment(AppModel.self) private var model
+    let chain: Chain
+
+    var body: some View {
+        let byId = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let members = chain.members.filter { $0.kind == .session && byId[$0.ref] != nil }
+        let root = members.first { $0.role == "orchestrator" }
+        let children = members.filter { $0 != root }
+        if !members.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                if let root, let meta = byId[root.ref] { row(meta, role: root.role, nested: false) }
+                ForEach(Array(children.enumerated()), id: \.element.ref) { index, member in
+                    if let meta = byId[member.ref] {
+                        row(meta, role: member.role, nested: root != nil,
+                            last: index == children.count - 1)
+                    }
+                }
+            }
+            .onTapGesture {}
+        }
+    }
+
+    private func row(_ meta: SessionMeta, role: String?, nested: Bool, last: Bool = false) -> some View {
+        SessionRowHost(meta: meta, external: false,
+                       selected: model.selection == meta.id,
+                       titleHighlight: nil, showChainTag: false, bodySnippet: nil,
+                       hoverMenu: { AnyView(Button("Show in Sidebar") {
+                           model.selectSidebarSession(meta.id)
+                           model.focusTerminal()
+                       }) })
+            .padding(.vertical, 6)
+            .help(role.map { "\(meta.title) · \($0)" } ?? meta.title)
+            .padding(.leading, nested ? 14 : 0)
+            .overlay(alignment: .topLeading) {
+                if nested {
+                    // ├ for a middle child, └ for the last, in the chain's colour.
+                    let guide = ChainBadge.color(for: chain.slug)
+                    ZStack(alignment: .topLeading) {
+                        Rectangle().fill(guide).frame(width: 1, height: last ? SessionRow.height / 2 : SessionRow.height)
+                        Rectangle().fill(guide).frame(width: 6, height: 1).offset(y: SessionRow.height / 2)
+                    }
+                    .padding(.leading, 6)
+                }
+            }
+    }
+}
+
+/// The card's last line: its PR with the CI icon, ticket counts "n/m · k blocked", and
+/// the time of the last chain note. Tickets come from the chain's epic when it has one
+/// (bd, re-read every 30 s), else from its tagged beads members; notes from the
+/// sidecar's file, re-read on the same beat.
+private struct ChainRailFooter: View {
+    @Environment(AppModel.self) private var model
+    let chain: Chain
+    @State private var epicTickets: [BeadsIssue]?
+    @State private var lastNote: ChainNote?
+
+    var body: some View {
+        let pr = chain.members.lazy.filter { $0.kind == .trackedPr }.compactMap { model.tracked[$0.ref] }.first
+        let tickets = ticketCounts
+        HStack(spacing: 8) {
+            if let pr {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.triangle.pull").foregroundStyle(.secondary)
+                    Text("#\(pr.number)")
+                    Image(systemName: pr.snapshot.checks.icon).foregroundStyle(pr.snapshot.checks.color)
+                }
+                .help(pr.title)
+            }
+            if let tickets {
+                HStack(spacing: 3) {
+                    Image(systemName: "checklist").foregroundStyle(.secondary)
+                    Text("\(tickets.done)/\(tickets.total)")
+                    if tickets.blocked > 0 { Text("· \(tickets.blocked) blocked").foregroundStyle(.orange) }
+                }
+                .help(chain.epic.map { "Tickets under \($0)" } ?? "Tickets tagged into this chain")
+            }
+            Spacer(minLength: 0)
+            if let lastNote {
+                Text("note " + Date(timeIntervalSince1970: Double(lastNote.at) / 1000)
+                    .formatted(date: .omitted, time: .shortened))
+                    .foregroundStyle(.tertiary)
+                    .help(lastNote.text)
+            }
+        }
+        .font(.system(size: 10).monospacedDigit())
+        .lineLimit(1)
+        .task(id: "\(chain.id)\u{0}\(chain.epic ?? "")") { await poll() }
+    }
+
+    private var ticketCounts: (done: Int, total: Int, blocked: Int)? {
+        if let epicTickets, !epicTickets.isEmpty, let epic = chain.epic {
+            let sections = EpicTickets.sections(epic: epic, children: epicTickets)
+            let count = { (s: EpicSection) in sections.first { $0.0 == s }?.1.count ?? 0 }
+            return (count(.done), epicTickets.count, count(.blocked))
+        }
+        let beads = chain.members.filter { $0.kind == .beads }
+        guard !beads.isEmpty else { return nil }
+        return (beads.filter { $0.done == true }.count, beads.count, 0)
+    }
+
+    /// bd runs where the chain's orchestrator (else its first session) works.
+    private var beadsCwd: String? {
+        let sessions = chain.members.filter { $0.kind == .session }
+        let ref = (sessions.first { $0.role == "orchestrator" } ?? sessions.first)?.ref
+        return model.sessions.first { $0.id == ref }?.cwd
+    }
+
+    private func poll() async {
+        while !Task.isCancelled {
+            let notes = ChainNotes.read(chainId: chain.id)
+            lastNote = notes.last { !$0.isSummary }
+            if let epic = chain.epic, let cwd = beadsCwd {
+                let kids = await getEpicTickets(cwd, epic: epic)
+                guard !Task.isCancelled else { return }
+                epicTickets = kids
+            }
+            await Nap.duration(.seconds(30))
+        }
     }
 }
 

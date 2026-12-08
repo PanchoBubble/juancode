@@ -2277,7 +2277,7 @@ private struct SidebarListRow: ViewModifier {
     }
 }
 
-private struct SessionRowHost: View {
+struct SessionRowHost: View {
     @Environment(AppModel.self) private var model
     let meta: SessionMeta
     /// A discovered terminal session not yet imported. Resolved by the caller, which
