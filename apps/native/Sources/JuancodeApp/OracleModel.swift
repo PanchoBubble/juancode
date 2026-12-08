@@ -221,10 +221,21 @@ final class OracleModel {
     /// path (`receiveAsk`), where the remote question is delivered as the first turn.
     /// Start a chat and open it in the main pane (juancode-i2hv.10): the sidebar
     /// Assistant group's "+ Chat", the chat's provider menu and ⌃Space with no chats.
+    /// The CLIs an assistant chat can run on: the ones the daemon projects a transcript for.
+    static let chatProviders: [ProviderId] = [.claude, .codex, .opencode]
+
     func newAssistantChat(provider: ProviderId? = nil) {
         bootstrap()
         guard ready else { return }
         spawnAgent(provider: provider ?? oracleProvider, open: true)
+    }
+
+    /// Close an assistant chat: stop its agent and hide the row, keeping its history
+    /// (the session list's ⌘W). The sidebar row's "Close chat" and ⌘W in the chat.
+    func closeAssistantChat(_ id: String) {
+        app.closeKeepingHistory(id)
+        // Otherwise ⌃Space would reopen, and so revive, the chat just closed.
+        if oracleSessionId == id { oracleSessionId = nil }
     }
 
     private func spawnAgent(provider: ProviderId, seed: String = "", open: Bool = false) {

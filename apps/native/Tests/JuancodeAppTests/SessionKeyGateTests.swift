@@ -12,6 +12,18 @@ import Testing
         #expect(!SessionKeyGate.closesSession(K(mainWindowIsKey: true, sheetAttached: false, editingText: true)))
     }
 
+    /// oracle-9xd: an open assistant chat always focuses its composer, so ⌘W must still
+    /// close the chat from there — but only from there, and never over a sheet.
+    @Test func closeActsFromTheAssistantComposer() {
+        let typing = K(mainWindowIsKey: true, sheetAttached: false, editingText: true)
+        #expect(SessionKeyGate.closesSession(typing, inAssistantComposer: true))
+        #expect(!SessionKeyGate.closesSession(typing, inAssistantComposer: false))
+        #expect(!SessionKeyGate.closesSession(K(mainWindowIsKey: true, sheetAttached: true, editingText: true),
+                                              inAssistantComposer: true))
+        #expect(!SessionKeyGate.closesSession(K(mainWindowIsKey: false, sheetAttached: false, editingText: true),
+                                              inAssistantComposer: true))
+    }
+
     @Test func deleteAlsoNeedsTheSessionsPanelFocused() {
         #expect(SessionKeyGate.deletesSession(free, focused: .sessions))
         #expect(!SessionKeyGate.deletesSession(free, focused: nil))

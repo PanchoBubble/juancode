@@ -77,6 +77,7 @@ struct AssistantGroup: View {
     @Environment(OracleModel.self) private var oracle
     @State private var showOlder = false
     @State private var olderQuery = ""
+    @State private var choosingProvider = false
     private static let recent = 5
     private static let rowHeight: CGFloat = 24
 
@@ -109,14 +110,19 @@ struct AssistantGroup: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle))
                 Text("Assistant").font(.system(size: 12, weight: .semibold))
                 Spacer(minLength: 0)
-                Button { oracle.newAssistantChat() } label: {
+                Button { choosingProvider = true } label: {
                     Text("+ Chat").font(.system(size: 10, weight: .medium))
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Capsule().fill(Color.purple.opacity(0.22)))
                 }
                 .buttonStyle(.plain)
-                .help("Start a new assistant chat")
+                .help("Start a new assistant chat on Claude, Codex or opencode")
                 .clickCursor()
+                .popover(isPresented: $choosingProvider, arrowEdge: .bottom) {
+                    ProviderChooserView(title: "New Chat", caption: "Assistant",
+                                        initial: oracle.oracleProvider,
+                                        providers: OracleModel.chatProviders) { oracle.newAssistantChat(provider: $0) }
+                }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             briefRow
@@ -256,5 +262,8 @@ struct AssistantGroup: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 2)
         .clickCursor()
+        .contextMenu {
+            Button("Close chat  ⌘W") { oracle.closeAssistantChat(chat.id) }
+        }
     }
 }

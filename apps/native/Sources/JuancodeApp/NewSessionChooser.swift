@@ -61,11 +61,13 @@ struct ProviderChooserView: View {
     @State private var started = false
     @FocusState private var focused: Bool
 
-    private let providers = ProviderId.allCases
+    private let providers: [ProviderId]
 
     init(title: String = "New Session", caption: String, initial: ProviderId,
+         providers: [ProviderId] = ProviderId.allCases,
          moreOptions: (() -> Void)? = nil, onStart: @escaping (ProviderId) -> Void) {
         self.title = title
+        self.providers = providers
         self.caption = caption
         self.moreOptions = moreOptions
         self.onStart = onStart

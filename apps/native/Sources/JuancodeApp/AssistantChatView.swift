@@ -302,7 +302,7 @@ struct AssistantChatView: View {
             HStack(spacing: 10) {
                 Menu {
                     Section("This chat runs on \(oracle.oracleProvider.rawValue.capitalized)") {
-                        ForEach([ProviderId.claude, .codex], id: \.self) { provider in
+                        ForEach(OracleModel.chatProviders, id: \.self) { provider in
                             Button("New chat on \(provider.rawValue.capitalized)") { oracle.newAssistantChat(provider: provider) }
                         }
                     }

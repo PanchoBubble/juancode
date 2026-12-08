@@ -483,7 +483,11 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .toggleRightPanelCollapsed:
         RightRailPrefs.toggleCollapsed()
     case .closeSession:
-        if SessionKeyGate.closesSession(.keyboard(main: model.hostWindow)),
+        let chat = model.selection.flatMap { id in oracle.oracleSessions.contains { $0.id == id } ? id : nil }
+        if let chat, SessionKeyGate.closesSession(.keyboard(main: model.hostWindow),
+                                                  inAssistantComposer: oracle.composerFocused) {
+            oracle.closeAssistantChat(chat)
+        } else if SessionKeyGate.closesSession(.keyboard(main: model.hostWindow)),
            let id = model.selection, !model.isExternal(id) {
             model.closeKeepingHistory(id)
         } else {
