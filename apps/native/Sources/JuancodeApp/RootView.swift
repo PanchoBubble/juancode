@@ -1010,6 +1010,14 @@ struct SidebarView: View {
         !filterActive && collapsedFolders.contains(cwd)
     }
 
+    /// ⌘N asked for a project's popover: make sure its header can mount, then scroll to it.
+    private func revealNewSessionPopoverHeader(_ proxy: ScrollViewProxy, _ groups: [FolderGroup]) {
+        guard let project = model.newSessionPopover.pending?.project else { return }
+        if filterActive && !groups.contains(where: { $0.cwd == project }) { clearFilters() }
+        // Deferred a tick so a cleared filter has re-laid the list out first.
+        Task { @MainActor in proxy.scrollTo("folder:" + project, anchor: .center) }
+    }
+
     /// Back to an unfiltered sidebar: text and facets both.
     private func clearFilters() {
         query = ""
@@ -1566,7 +1574,10 @@ struct SidebarView: View {
             // Minimize projects by default: collapse each folder the first time it
             // appears, then leave the user's manual toggles alone (juancode).
             .onChange(of: groups.map(\.cwd)) { _, cwds in collapseNewFolders(cwds) }
-            .onAppear { collapseNewFolders(groups.map(\.cwd)) }
+            .onAppear { collapseNewFolders(groups.map(\.cwd)); revealNewSessionPopoverHeader(proxy, groups) }
+            // ⌘N: bring the project's header into the lazy list (clearing a filter that
+            // hides it) so it mounts and claims the ask.
+            .onChange(of: model.newSessionPopover.pending) { _, _ in revealNewSessionPopoverHeader(proxy, groups) }
             // Keep the moved selection on-screen (g/G can jump far).
             .onChange(of: model.selection) { _, sel in
                 guard let sel else { return }
@@ -2378,6 +2389,14 @@ private struct FolderHeader: View {
     let collapsed: Bool
     let toggle: () -> Void
     @State private var showingAgentPicker = false
+
+    /// Take ⌘N's pending ask if it is for this project. Also run on appear: the
+    /// header may only mount once the sidebar scrolls to it.
+    private func claimNewSessionPopover() {
+        guard model.newSessionPopover.claim(for: group.cwd) else { return }
+        model.loadFolderGitState(group.cwd)
+        showingAgentPicker = true
+    }
     @State private var showingProjectMenu = false
     @State private var showingRunEditor = false
     @State private var plusHovering = false
@@ -2653,11 +2672,8 @@ private struct FolderHeader: View {
             .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
                 NewSessionPopover(project: group.cwd, projectName: group.name) { showingAgentPicker = false }
             }
-            .onChange(of: model.newSessionPopoverRequest) { _, request in
-                guard request?.project == group.cwd else { return }
-                model.loadFolderGitState(group.cwd)
-                showingAgentPicker = true
-            }
+            .onChange(of: model.newSessionPopover.pending) { _, _ in claimNewSessionPopover() }
+            .onAppear { claimNewSessionPopover() }
         }
         // Full-width project bar: a band a step off the surface, edge to edge.
         // Trailing is wider so the badge cluster clears the overlay scrollbar.

@@ -2218,7 +2218,9 @@ final class AppModel {
     }
 
     /// ⌘N: open the new-session popover on the selected session's project header.
-    /// Falls back to the New Session sheet when nothing is selected (no project).
+    /// The request is held until that header (mounted, scrolled to, or revealed by
+    /// the sidebar) claims it; if none does, the New Session sheet opens instead so
+    /// ⌘N is never a silent no-op. Nothing selected → the sheet straight away.
     func quickNewSession() {
         guard let sel = selection,
               let meta = (sessions + externalSessions).first(where: { $0.id == sel }) else {
@@ -2228,16 +2230,15 @@ final class AppModel {
         let project = repoRoot(forSession: meta)
         unhideProject(project)
         projectsSidebarVisible = true
-        newSessionPopoverRequest = NewSessionPopoverRequest(project: project)
+        let id = newSessionPopover.ask(project: project)
+        Task { @MainActor in
+            await Nap.ms(700)
+            if newSessionPopover.expire(id) { showingNewSession = true }
+        }
     }
 
-    /// The project header whose new-session popover ⌘N asked for. A fresh id per ask,
-    /// so asking twice for the same project still reaches the header.
-    struct NewSessionPopoverRequest: Equatable {
-        let project: String
-        let id = UUID()
-    }
-    var newSessionPopoverRequest: NewSessionPopoverRequest?
+    /// The pending ⌘N ask for a project's popover; see `NewSessionPopoverSlot`.
+    var newSessionPopover = NewSessionPopoverSlot()
 
     /// Where a new session cloning the selection lands: its agent (or `provider`)
     /// in its project, honoring the project's worktree default. nil with nothing

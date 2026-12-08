@@ -1,6 +1,37 @@
 import JuancodeCore
 import SwiftUI
 
+/// ⌘N's ask for a project header's popover, held until a header claims it or the
+/// ask expires. Pure, so the claim/expire rules are testable without a window.
+struct NewSessionPopoverSlot: Equatable {
+    struct Request: Equatable {
+        let project: String
+        let id = UUID()
+    }
+    private(set) var pending: Request?
+
+    /// Replaces any earlier ask; returns its id for `expire`.
+    mutating func ask(project: String) -> UUID {
+        let request = Request(project: project)
+        pending = request
+        return request.id
+    }
+
+    /// The header for `project` takes the ask; true means it should open its popover.
+    mutating func claim(for project: String) -> Bool {
+        guard pending?.project == project else { return false }
+        pending = nil
+        return true
+    }
+
+    /// True when ask `id` is still unclaimed (and is dropped): fall back to the sheet.
+    mutating func expire(_ id: UUID) -> Bool {
+        guard pending?.id == id else { return false }
+        pending = nil
+        return true
+    }
+}
+
 /// What the popover remembers per project: the provider, the model last picked for
 /// each provider, and the chain. Where (main checkout / new worktree) is the
 /// project's worktree default, which ⌘⇧N and splits read too.
