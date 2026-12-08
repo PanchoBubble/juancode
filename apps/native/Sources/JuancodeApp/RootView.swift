@@ -1737,7 +1737,7 @@ struct SidebarView: View {
     }
 
     /// A folder's session rows (juancode-i2hv.5, design A/D/F): live, waiting, pinned
-    /// and selected rows stay; idle and done fold into one "N more" line. "Show" opens
+    /// and selected rows stay; idle and done fold into one "N more" line, which opens
     /// them under IDLE and DONE headers, in a box that caps at `foldCap` rows, scrolls,
     /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
@@ -1748,14 +1748,21 @@ struct SidebarView: View {
         }
         let folded = group.idle.count + group.done.count
         if folded > 0 {
-            Group {
-                if expandedFolders.contains(group.cwd) {
-                    foldedBox(group)
-                } else {
-                    foldButton("\(folded) more · idle and done · Show") {
-                        _ = expandedFolders.insert(group.cwd)
+            let opened = expandedFolders.contains(group.cwd)
+            VStack(spacing: 0) {
+                // One toggle in one place, open or not, so its hint letter and click
+                // target never move (juancode-q876 design 1·D).
+                SidebarFoldToggle(count: folded, opened: opened) {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        if opened {
+                            expandedFolders.remove(group.cwd)
+                            foldQuery[group.cwd] = nil
+                        } else {
+                            expandedFolders.insert(group.cwd)
+                        }
                     }
                 }
+                if opened { foldedBox(group) }
             }
             .id("fold:" + group.cwd).panelRowFocus(.sessions, id: "fold:" + group.cwd)
             .modifier(SidebarListRow())
@@ -1764,22 +1771,6 @@ struct SidebarView: View {
             // and each folded session's branch.
             .onAppear { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
         }
-    }
-
-    /// "N more · Show" / "Show less": the same height in both places so swapping one
-    /// for the other doesn't move what's around it.
-    private func foldButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button { withAnimation(.easeOut(duration: 0.18)) { action() } } label: {
-            Text(title)
-                .font(.system(size: 12))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: SidebarStyle.rowHeight)
-                .padding(.leading, SidebarStyle.titleInset)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(SidebarStyle.textDim)
-        .pointerCursor()
     }
 
     /// The opened idle and done rows. Taps set selection by hand (List selection does
@@ -1829,20 +1820,16 @@ struct SidebarView: View {
                     }
                 }
             }
-            HStack {
-                foldButton("Show less") {
-                    expandedFolders.remove(cwd)
-                    foldQuery[cwd] = nil
-                }
-                if capped, !closable.isEmpty {
-                    Button("Close \(closable.count) done") { confirmingDoneClose = closable }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .pointerCursor()
-                        .padding(.trailing, SidebarStyle.margin + SidebarStyle.rowPadX)
-                        .help("Delete the done sessions with nothing uncommitted or unpushed")
-                }
+            if capped, !closable.isEmpty {
+                Button("Close \(closable.count) done") { confirmingDoneClose = closable }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .pointerCursor()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(height: SidebarStyle.rowHeight)
+                    .padding(.trailing, SidebarStyle.margin + SidebarStyle.rowPadX)
+                    .help("Delete the done sessions with nothing uncommitted or unpushed")
             }
         }
     }
@@ -4377,5 +4364,51 @@ struct NewSessionView: View {
             creating = false
             if started { dismiss() }
         }
+    }
+}
+
+/// The "N more · idle and done" disclosure row (juancode-q876 design 1): a chevron in
+/// the provider-icon column, the count at the title inset. Hover gives the project
+/// header's fill, a filled chevron tile and a pointer; hint mode gives it a letter.
+/// Opened, the same row reads "Show less", so neither its letter nor its target moves.
+private struct SidebarFoldToggle: View {
+    let count: Int
+    let opened: Bool
+    let toggle: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: SidebarStyle.rowSpacing) {
+                Image(systemName: opened ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                    .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
+                    .background(RoundedRectangle(cornerRadius: 4)
+                        .fill(hovering ? SidebarStyle.plusFill : .clear))
+                (Text(opened ? "Show less" : "\(count) more")
+                    .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.textDim)
+                 + Text(opened ? " · \(count) idle and done" : " · idle and done")
+                    .foregroundStyle(hovering ? SidebarStyle.textDim : SidebarStyle.textFaint))
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if hovering {
+                    Text("Space").font(.system(size: 10)).foregroundStyle(SidebarStyle.textFaint)
+                }
+            }
+            .padding(.horizontal, SidebarStyle.rowPadX)
+            .frame(height: SidebarStyle.rowHeight)
+            .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
+                .fill(hovering ? SidebarStyle.headerOpen : .clear))
+            .padding(.horizontal, SidebarStyle.margin)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hintTarget(toggle)
+        .onHover { hovering = $0 }
+        .pointerCursor()
+        .help(opened ? "Hide the \(count) idle and done sessions" : "Show \(count) idle and done sessions")
+        .accessibilityLabel(opened ? "Show less" : "Show \(count) more idle and done sessions")
     }
 }

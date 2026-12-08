@@ -87,4 +87,23 @@ import Testing
         #expect(neither.contains("wait for my instructions"))
         #expect(!neither.contains("review from") && !neither.contains("gh pr comment"))
     }
+
+    /// The popover's Instructions box: the text follows the PR context and toggles; in
+    /// Ask-agent mode the message is one line per toggle, then the text, or nothing.
+    @Test func instructionsFollowTheContextAndToggles() {
+        let p = pr(9)
+        #expect(PrAddressComments.withInstructions("ctx", "  \n ") == "ctx")
+        #expect(PrAddressComments.withInstructions("ctx", " keep the API\nas is \n") == "ctx\n\nkeep the API\nas is")
+        func ask(_ fix: Bool, _ review: Bool, _ text: String) -> String {
+            PrAddressComments.agentMessage(pr: p, fixComments: fix, requestReview: review,
+                                           reviewCommand: "/review", instructions: text)
+        }
+        #expect(ask(false, false, " ") == "")
+        #expect(ask(false, false, "rebase first") == "rebase first")
+        let both = ask(true, true, "rebase first").components(separatedBy: "\n")
+        #expect(both.count == 4)
+        #expect(both[0].contains("unresolved review thread on PR #9"))
+        #expect(both[1].contains("`/review`"))
+        #expect(both[3] == "rebase first")
+    }
 }

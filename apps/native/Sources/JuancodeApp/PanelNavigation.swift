@@ -76,6 +76,17 @@ final class PanelNavigation {
             default: action = nil
             }
             if let action { _ = performAction(action); return true }
+            // The "N more" disclosure row also toggles with Space or → (juancode-q876 1·B).
+            if key == 49 || key == 124, let row = currentRow, row.id.hasPrefix("fold:") { row.open(); return true }
+        }
+        if target == .prs {
+            let action: String? = switch key {
+            case 15: "review" // r
+            case 1: "session" // s
+            case 5: "github" // g
+            default: nil
+            }
+            if let action { _ = performAction(action); return true }
         }
         switch key {
         case 38, 125: cursor.moveRow(1) // j / ↓

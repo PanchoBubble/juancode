@@ -129,6 +129,34 @@ public enum PrAddressComments {
         return lines.joined(separator: "\n")
     }
 
+    /// The New-session popover's Instructions box (juancode-q876): the owner's text goes
+    /// after the PR context and the toggles, untouched but for surrounding blank space.
+    public static func withInstructions(_ prompt: String, _ instructions: String) -> String {
+        let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? prompt : prompt + "\n\n" + text
+    }
+
+    /// "Ask agent" on a tracked PR (juancode-q876 design 6): the watching agent already
+    /// has the PR checked out, so the message is one line per toggle that is on, then the
+    /// owner's text. Empty when there is nothing to send.
+    public static func agentMessage(pr: PullRequest, fixComments: Bool, requestReview: Bool,
+                                    reviewCommand: String?, instructions: String) -> String {
+        let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var lines: [String] = []
+        if fixComments {
+            lines.append("Fix each unresolved review thread on PR #\(pr.number): reply to it, push the fix, "
+                + "and resolve the threads you fixed.")
+        }
+        if requestReview {
+            lines.append(command.isEmpty
+                ? "Once the fix is pushed, re-request review from the people who already reviewed it "
+                    + "(`gh pr edit \(pr.number) --add-reviewer <login>`)."
+                : "Once the fix is pushed, trigger a new review by commenting `\(command)` on the PR.")
+        }
+        return withInstructions(lines.joined(separator: "\n"), instructions)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Whether the agent should be sent at this PR: it has threads to answer, and it is
     /// the viewer's own, since the agent pushes to its branch. A fork PR is out too — its
     /// branch is not ours to push to.

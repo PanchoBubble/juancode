@@ -1,6 +1,8 @@
-// The PRs tab's "Start session" on a PR (juancode-gxoe.17): a small popover in the
-// new-session popover's style with two toggles, Fix comments and Request new review.
-// The prompt is `PrAddressComments.sessionPrompt` (JuancodeCore); this is the view and
+// The PRs tab's "Session" on a PR (juancode-gxoe.17, redesigned in juancode-q876,
+// docs/design/pr-actions frame 3): agent and model, Fix comments and Request new review,
+// and an optional Instructions box. On a tracked PR it is "Ask agent": no picker, the
+// box is the message to the watching session. The prompt is
+// `PrAddressComments.sessionPrompt` / `agentMessage` (JuancodeCore); this is the view and
 // the spawn.
 
 import JuancodeClient
@@ -8,21 +10,26 @@ import JuancodeCore
 import SwiftUI
 
 extension AppModel {
-    /// One agent on `pr`. A tracked PR already has an agent owning its branch, so the
-    /// instructions go to that session's queue instead of a second writer; otherwise a
-    /// new session starts on its own worktree, selected, seeded with the prompt.
+    /// One agent on `pr`. `askAgent` sends to the tracked PR's watching session: one line
+    /// per toggle, then `instructions`. Otherwise a new session starts on its own
+    /// worktree, selected, seeded with the PR prompt and then `instructions`.
     func startPrSession(_ pr: PullRequest, repo: String, cwd: String, provider: ProviderId,
-                        model: String?, fixComments: Bool, requestReview: Bool) {
-        let siblings = PrStack.containing(pr, in: (prs(cwd)?.prs ?? []) + viewerPrs.rows.map(\.pr))?
-            .numbers.filter { $0 != pr.number } ?? []
-        let prompt = PrAddressComments.sessionPrompt(
-            template: addressCommentsTemplate, pr: pr, repo: repo,
-            fixComments: fixComments, requestReview: requestReview,
-            reviewCommand: addressCommentsReviewCommand(forRepo: repo), stackSiblings: siblings)
-        if let t = trackedPr(cwd: cwd, number: pr.number), !isTrackPending(t) {
-            Task { if await queuePrompt(sessionId: t.sessionId, text: prompt) { openTrackingSession(t) } }
+                        model: String?, fixComments: Bool, requestReview: Bool,
+                        instructions: String, askAgent: Bool) {
+        if askAgent, let t = trackedPr(cwd: cwd, number: pr.number), !isTrackPending(t) {
+            let message = PrAddressComments.agentMessage(
+                pr: pr, fixComments: fixComments, requestReview: requestReview,
+                reviewCommand: addressCommentsReviewCommand(forRepo: repo), instructions: instructions)
+            guard !message.isEmpty else { return }
+            Task { if await queuePrompt(sessionId: t.sessionId, text: message) { openTrackingSession(t) } }
             return
         }
+        let siblings = PrStack.containing(pr, in: (prs(cwd)?.prs ?? []) + viewerPrs.rows.map(\.pr))?
+            .numbers.filter { $0 != pr.number } ?? []
+        let prompt = PrAddressComments.withInstructions(PrAddressComments.sessionPrompt(
+            template: addressCommentsTemplate, pr: pr, repo: repo,
+            fixComments: fixComments, requestReview: requestReview,
+            reviewCommand: addressCommentsReviewCommand(forRepo: repo), stackSiblings: siblings), instructions)
         if fixComments && isAddressingComments(repo: repo, number: pr.number) {
             errorMessage = "An agent is already addressing PR #\(pr.number)'s comments."
             return
@@ -42,101 +49,200 @@ extension AppModel {
 struct PrSessionPopover: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
-    let cwd: String
+    /// "New session on #…" from the context menu: a separate session even when the PR
+    /// is tracked. Otherwise a tracked PR asks its watching agent.
+    var newSession = false
     let dismiss: () -> Void
 
     @State private var choice: NewSessionChoice
     @State private var fixComments: Bool
     @State private var requestReview = false
+    @State private var instructions = ""
+    @FocusState private var boxFocused: Bool
 
-    init(row: ViewerPr, cwd: String, dismiss: @escaping () -> Void) {
+    init(row: ViewerPr, newSession: Bool = false, cwd: String?, dismiss: @escaping () -> Void) {
         self.row = row
-        self.cwd = cwd
+        self.newSession = newSession
         self.dismiss = dismiss
-        _choice = State(initialValue: NewSessionChoice.load(project: cwd))
+        _choice = State(initialValue: cwd.map { NewSessionChoice.load(project: $0) } ?? NewSessionChoice())
         _fixComments = State(initialValue: row.pr.unresolvedComments > 0)
     }
 
     private var pr: PullRequest { row.pr }
-    private var tracked: TrackedPr? { model.trackedPr(cwd: cwd, number: pr.number) }
+    /// Read live: the checkout can close while the popover is open (design 3·D).
+    private var cwd: String? { model.folder(forRepo: row.repo) }
+    private var tracked: TrackedPr? { cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
+    private var askAgent: Bool { !newSession && tracked != nil }
+    private var watcher: SessionMeta? { tracked.flatMap { t in model.sessions.first { $0.id == t.sessionId } } }
     private var models: [String] { AgentModelPicker.models(for: choice.provider) }
     private var reviewCommand: String { model.addressCommentsReviewCommand(forRepo: row.repo) }
+    private var hasText: Bool { !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canStart: Bool {
+        guard cwd != nil else { return false }
+        if askAgent { return tracked.map(model.isTrackPending) == false && (hasText || fixComments || requestReview) }
+        return true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: "Session on #\(pr.number) \(pr.title)")
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1).truncationMode(.tail)
+            header
+            if askAgent { watcherCard } else { agentPicker }
             VStack(spacing: 0) {
-                if tracked == nil {
-                    row("Agent") {
-                        Menu(Providers.spec(for: choice.provider).label) {
-                            ForEach(ProviderId.allCases, id: \.self) { p in
-                                Button(Providers.spec(for: p).label) { choice.provider = p }
-                            }
-                        }
-                    }
-                    if !models.isEmpty {
-                        row("Model") {
-                            Menu(choice.models[choice.provider.rawValue] ?? "CLI default") {
-                                Button("CLI default") { choice.models[choice.provider.rawValue] = nil }
-                                ForEach(models, id: \.self) { m in
-                                    Button(m) { choice.models[choice.provider.rawValue] = m }
-                                }
-                            }
-                        }
-                    }
-                }
-                toggle("Fix comments", isOn: $fixComments,
-                       help: pr.unresolvedComments > 0
-                           ? "Address the \(pr.unresolvedComments) unresolved review thread\(pr.unresolvedComments == 1 ? "" : "s")"
-                           : "No unresolved review threads right now")
-                toggle("Request new review", isOn: $requestReview,
-                       help: reviewCommand.isEmpty
-                           ? "After pushing, re-request review from earlier reviewers (gh pr edit --add-reviewer)"
-                           : "After pushing, comment \(reviewCommand) on the PR")
+                toggle("Fix review comments", isOn: $fixComments,
+                       badge: pr.unresolvedComments > 0 ? "\(pr.unresolvedComments) unresolved" : nil,
+                       subtitle: pr.unresolvedComments == 0 ? "No unresolved review threads right now."
+                           : askAgent ? "Tell the watching agent to fix each unresolved thread and push."
+                           : "Reply to and fix each unresolved thread, push, resolve the ones it fixed.")
+                    .disabled(pr.unresolvedComments == 0)
+                Divider().opacity(0.5)
+                toggle("Request new review after pushing", isOn: $requestReview, badge: nil,
+                       subtitle: reviewCommand.isEmpty
+                           ? "Re-requests review from earlier reviewers once the fix is pushed."
+                           : "Comments \(reviewCommand) on the PR once the fix is pushed.")
             }
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
+            instructionsBox
+            if cwd == nil {
+                Label("No checkout of \(row.repo) is open in juancode, so there is nowhere to make the worktree.",
+                      systemImage: "folder.badge.questionmark")
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+            } else if !askAgent {
+                Label("With both off and no instructions it checks the PR out in a new worktree, sums up the diff, "
+                      + "CI and review state, and waits for you.", systemImage: "info.circle")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Text(tracked == nil ? "New worktree · \(row.repo)" : "Sent to the tracking agent")
+                Text(askAgent ? "Sent to the watching agent" : "New worktree · \(row.repo)")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Button("Start ⏎", action: start)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(tracked.map(model.isTrackPending) == true)
+                Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction).clickCursor()
+                Button(askAgent ? "Send ⌘↩" : "Start session ⌘↩", action: start)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canStart)
                     .clickCursor()
             }
         }
         .padding(12)
-        .frame(width: 280)
+        .frame(width: 340)
         .onKeyPress(.escape) { dismiss(); return .handled }
+        .onAppear { boxFocused = true }
         .fixesPopoverFirstClick()
     }
 
-    private func row(_ label: String, @ViewBuilder control: () -> some View) -> some View {
-        HStack {
-            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
-            Spacer()
-            control().menuStyle(.borderlessButton).fixedSize()
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label {
+                Text(verbatim: "#\(pr.number) \(pr.title)")
+                    .font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+            } icon: {
+                Image(systemName: "arrow.triangle.pull").foregroundStyle(.green)
+            }
+            Text(verbatim: "\(row.repo) · \(pr.branch) → \(pr.baseBranch ?? "main")")
+                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
-    private func toggle(_ label: String, isOn: Binding<Bool>, help: String) -> some View {
-        HStack {
-            Text(label).font(.system(size: 12))
+    private var agentPicker: some View {
+        VStack(spacing: 8) {
+            Picker("Agent", selection: $choice.provider) {
+                ForEach(ProviderId.allCases, id: \.self) { p in Text(Providers.spec(for: p).label).tag(p) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            if !models.isEmpty {
+                HStack {
+                    Text("Model").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Spacer()
+                    Menu(choice.models[choice.provider.rawValue] ?? "CLI default") {
+                        Button("CLI default") { choice.models[choice.provider.rawValue] = nil }
+                        ForEach(models, id: \.self) { m in
+                            Button(m) { choice.models[choice.provider.rawValue] = m }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                }
+            }
+        }
+    }
+
+    private var watcherCard: some View {
+        HStack(spacing: 8) {
+            if let s = watcher { ProviderIcon(provider: s.provider, size: 14, tint: s.provider.brandColor) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(watcher?.title ?? "Tracking agent").font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Text("Watching this PR").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let t = tracked {
+                Button { dismiss(); model.openTrackingSession(t) } label: { Image(systemName: "sidebar.left") }
+                    .buttonStyle(.plain).clickCursor().help("Reveal the watching session")
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.appHairline(0.14)))
+    }
+
+    /// Return adds a line, ⌘↩ starts: an accidental Return would make a worktree (design 9).
+    /// Stays editable without a checkout so nothing typed is lost (design 7).
+    private var instructionsBox: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(askAgent ? "Message to \(watcher?.title ?? "the agent")" : "Instructions")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Text("optional").font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+            TextEditor(text: $instructions)
+                .font(.system(size: 12))
+                .scrollContentBackground(.hidden)
+                .focused($boxFocused)
+                .frame(height: 64)
+                .padding(4)
+                .overlay(alignment: .topLeading) {
+                    if instructions.isEmpty {
+                        Text("Anything else the agent should know…")
+                            .font(.system(size: 12)).foregroundStyle(.tertiary)
+                            .padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false)
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(boxFocused ? Color.accentColor : Color.appHairline(0.14)))
+            Text(cwd == nil ? "Still editable · kept until a checkout is open"
+                 : askAgent ? "↩ new line · ⌘↩ send · one line per toggle goes above your text"
+                 : "↩ new line · ⌘↩ start session · sent with the PR and the toggles")
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func toggle(_ label: String, isOn: Binding<Bool>, badge: String?, subtitle: String) -> some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(label).font(.system(size: 12, weight: .medium))
+                    if let badge {
+                        Label(badge, systemImage: "bubble.left").font(.system(size: 10)).foregroundStyle(.orange)
+                    }
+                }
+                Text(subtitle).font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer()
             Toggle(label, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .help(help)
     }
 
     private func start() {
-        NewSessionChoice.save(choice, project: cwd)
+        guard canStart, let cwd else { return }
+        if !askAgent { NewSessionChoice.save(choice, project: cwd) }
         model.startPrSession(pr, repo: row.repo, cwd: cwd, provider: choice.provider,
                              model: choice.models[choice.provider.rawValue],
-                             fixComments: fixComments, requestReview: requestReview)
+                             fixComments: fixComments, requestReview: requestReview,
+                             instructions: instructions, askAgent: askAgent)
         dismiss()
     }
 }

@@ -18,6 +18,9 @@ struct PrsPanel: View {
     @State private var urlText = ""
     @State private var urlError: String?
     @State private var opening = false
+    /// The row whose Session popover is open, and whether it was "New session" (a
+    /// separate session even on a tracked PR). Here so R/S/G on a focused row reach it.
+    @State private var session: PrSessionTarget?
 
     private var queue: ViewerPrResult { model.viewerPrs }
 
@@ -46,8 +49,8 @@ struct PrsPanel: View {
                             }
                         }
                         section("Decision needed", groups.decisionNeeded) { DecisionCard(row: $0, open: open) }
-                        section("Review requested", groups.reviewRequested) { PrLine(row: $0, open: open) }
-                        section("Mine · waiting", groups.mineWaiting) { PrLine(row: $0, open: open) }
+                        section("Review requested", groups.reviewRequested) { prLine($0) }
+                        section("Mine · waiting", groups.mineWaiting) { prLine($0) }
                         if !groups.mergedToday.isEmpty { merged(groups.mergedToday) }
                     }
                     .padding(.bottom, 6)
@@ -99,12 +102,44 @@ struct PrsPanel: View {
             urlError = "Not a GitHub PR URL (https://github.com/owner/repo/pull/123)."
             return
         }
+        review(address, clearField: true)
+    }
+
+    /// The one review entry point: the pasted URL and a row's Review both land here.
+    private func review(_ address: PrAddress, clearField: Bool = false) {
+        guard !opening else { return }
         opening = true
         Task {
             let failure = await model.reviewPr(at: address)
             opening = false
-            if let failure { urlError = failure } else { urlText = "" }
+            if let failure { urlError = failure } else if clearField { urlText = "" }
         }
+    }
+
+    // MARK: Row actions
+
+    private func prLine(_ r: ViewerPr, merged: Bool = false) -> some View {
+        PrLine(row: r, merged: merged, session: $session, open: open) { act($0, r) }
+    }
+
+    private func act(_ action: PrRowAction, _ r: ViewerPr) {
+        switch action {
+        case .review:
+            if let a = githubPrAddress(r.pr.url) { review(a) }
+        case .session, .newSession:
+            guard model.folder(forRepo: r.repo) != nil else { return }
+            session = PrSessionTarget(id: r.id, newSession: action == .newSession)
+        case .github:
+            if let url = URL(string: r.pr.url) { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    /// R / S / G on the keyboard-focused row (design 2·B); Return opens it.
+    private func rowActions(_ r: ViewerPr, merged: Bool = false) -> [PanelRowAction] {
+        var out = [PanelRowAction(id: "review", label: "Review diff (r)") { act(.review, r) }]
+        if !merged { out.append(PanelRowAction(id: "session", label: "Session (s)") { act(.session, r) }) }
+        out.append(PanelRowAction(id: "github", label: "Open on GitHub (g)") { act(.github, r) })
+        return out
     }
 
     // MARK: Chips
@@ -186,18 +221,22 @@ struct PrsPanel: View {
         .buttonStyle(.plain)
         .id("merged").panelRowFocus(.prs, id: "merged")
         if showMerged {
-            ForEach(rows) { r in PrLine(row: r, merged: true, open: open).id(r.id).panelRowFocus(.prs, id: r.id) }
+            ForEach(rows) { r in prLine(r, merged: true).id(r.id).panelRowFocus(.prs, id: r.id) }
         }
     }
 
     private func navigationRows(_ g: PrPanelGroups) -> [PanelNavigationRow] {
         let open = g.decisionNeeded + g.reviewRequested + g.mineWaiting
         var rows = open.enumerated().map { i, r in
-            PanelNavigationRow(id: r.id, isInitial: i == 0, open: { self.open(r) })
+            PanelNavigationRow(id: r.id, actions: rowActions(r), isInitial: i == 0, open: { self.open(r) })
         }
         if !g.mergedToday.isEmpty {
             rows.append(PanelNavigationRow(id: "merged", open: { showMerged.toggle() }))
-            if showMerged { rows += g.mergedToday.map { r in PanelNavigationRow(id: r.id, open: { self.open(r) }) } }
+            if showMerged {
+                rows += g.mergedToday.map { r in
+                    PanelNavigationRow(id: r.id, actions: rowActions(r, merged: true), open: { self.open(r) })
+                }
+            }
         }
         return rows
     }
@@ -219,19 +258,36 @@ struct PrsPanel: View {
 
 // MARK: - Row
 
+enum PrRowAction { case review, session, newSession, github }
+
+struct PrSessionTarget: Equatable {
+    let id: String
+    let newSession: Bool
+}
+
 /// One PR, one line: state · #number title · stack position · CI · threads · review ·
-/// the watching session's provider. The eye on hover starts or stops tracking.
+/// the watching session's provider. Hovered, the facts give way to Review, Session (or
+/// "Ask agent" on a tracked PR) and an icon-only Open on GitHub (juancode-q876 design 2).
 private struct PrLine: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     var merged = false
+    @Binding var session: PrSessionTarget?
     let open: (ViewerPr) -> Void
+    let act: (PrRowAction) -> Void
     @State private var hovering = false
-    @State private var showSession = false
 
     private var pr: PullRequest { row.pr }
     private var cwd: String? { model.folder(forRepo: row.repo) }
     private var tracked: TrackedPr? { cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
+    private var watcher: SessionMeta? { tracked.flatMap { t in model.sessions.first { $0.id == t.sessionId } } }
+    private var dispatchingChat: String? {
+        tracked.flatMap { model.chain(forSession: $0.sessionId) }.flatMap(model.dispatchingChat(of:))
+    }
+    private var showingSession: Binding<Bool> {
+        Binding(get: { session?.id == row.id }, set: { if !$0, session?.id == row.id { session = nil } })
+    }
+    private var noCheckout: String { "Open a checkout of \(row.repo) in juancode to start a session on this PR. Review and GitHub work without one." }
 
     var body: some View {
         Button { open(row) } label: {
@@ -243,10 +299,12 @@ private struct PrLine: View {
                     .font(.system(size: 12))
                     .foregroundStyle(pr.draft ? .secondary : .primary)
                     .lineLimit(1).truncationMode(.tail)
-                    .panelRowLinks(session: tracked?.sessionId, hovering: hovering || showSession,
-                                   actions: merged ? [] : sessionActions)
                 Spacer(minLength: 4)
-                if !merged { PrFacts(row: row, tracked: tracked, hovering: hovering) }
+                if hovering || showingSession.wrappedValue {
+                    actions
+                } else if !merged {
+                    PrFacts(row: row, tracked: tracked)
+                }
             }
             .padding(.horizontal, 10).frame(height: 26)
             .contentShape(Rectangle())
@@ -256,32 +314,80 @@ private struct PrLine: View {
         .modifier(SelectableRowBackground(selected: model.panelNavigation.isFocused(.prs, row: row.id)))
         .onHover { hovering = $0 }
         .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)")
-        .contextMenu {
-            Button("Start Session on #\(pr.number)…") { showSession = true }
-                .disabled(merged || cwd == nil)
-            Button("Review Diff") {
-                if let a = githubPrAddress(pr.url) { Task { _ = await model.reviewPr(at: a) } }
-            }
-        }
-        .popover(isPresented: $showSession, arrowEdge: .leading) {
-            if let cwd { PrSessionPopover(row: row, cwd: cwd) { showSession = false } }
+        .contextMenu { menu }
+        .popover(isPresented: showingSession, arrowEdge: .leading) {
+            PrSessionPopover(row: row, newSession: session?.newSession ?? false, cwd: cwd) { session = nil }
         }
     }
 
-    /// The hover pill's own tiles: start an agent on this PR and, with unresolved threads,
-    /// fix its comments (the same popover, Fix comments preset on). Both need a checkout
-    /// of the repo open in juancode; without one they stay visible, disabled, saying why.
-    private var sessionActions: [RowHoverLink] {
-        let why = cwd == nil ? " (needs a checkout of \(row.repo) open in juancode)" : ""
-        var tiles = [RowHoverLink(symbol: "play.fill", help: "Start a session on #\(pr.number)…" + why,
-                                  enabled: cwd != nil) { showSession = true }]
-        if pr.unresolvedComments > 0 {
-            let n = pr.unresolvedComments
-            tiles.insert(RowHoverLink(symbol: "text.bubble",
-                                      help: "Fix \(n) unresolved comment\(n == 1 ? "" : "s")…" + why,
-                                      enabled: cwd != nil) { showSession = true }, at: 0)
+    private var actions: some View {
+        HStack(spacing: 4) {
+            actionButton("Review", help: "Review the diff in juancode (R)") {
+                Image(systemName: "doc.text.magnifyingglass")
+            } action: { act(.review) }
+            if !merged {
+                actionButton(tracked != nil ? "Ask agent" : "Session",
+                             help: cwd == nil ? noCheckout
+                                 : tracked != nil ? "Ask the watching agent… (S)" : "Start a session on #\(pr.number)… (S)") {
+                    if let w = watcher { ProviderIcon(provider: w.provider, size: 10, tint: w.provider.brandColor) }
+                    else { Image(systemName: "play") }
+                } action: { act(.session) }
+                .disabled(cwd == nil)
+            }
+            Rectangle().fill(Color.appHairline(0.14)).frame(width: 1, height: 14)
+            Button { act(.github) } label: {
+                Image(systemName: "arrow.up.right.square").font(.system(size: 10))
+                    .frame(width: 20, height: 18)
+                    .background(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.appHairline(0.2)))
+            }
+            .buttonStyle(.plain).clickCursor()
+            .help("Open #\(pr.number) on GitHub (G)")
+            .accessibilityLabel("Open on GitHub")
         }
-        return tiles
+        .fixedSize()
+    }
+
+    private func actionButton(_ title: String, help: String, @ViewBuilder icon: () -> some View,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                icon().font(.system(size: 9))
+                Text(title).font(.system(size: 11, weight: .medium))
+            }
+            .padding(.horizontal, 6).frame(height: 18)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.1)))
+        }
+        .buttonStyle(.plain).clickCursor()
+        .help(help)
+    }
+
+    /// Design decision 10: the three row actions with their keys, then the rest.
+    @ViewBuilder private var menu: some View {
+        Button("Review Diff (R)") { act(.review) }
+        Button(tracked != nil ? "Ask the Watching Agent… (S)" : "Session on #\(pr.number)… (S)") { act(.session) }
+            .disabled(merged || cwd == nil)
+        Button("Open on GitHub (G)") { act(.github) }
+        Divider()
+        Button("New Session on #\(pr.number)…") { act(.newSession) }
+            .disabled(merged || cwd == nil)
+        Button("Reveal Watching Session") { if let t = tracked { model.revealInSidebar(t.sessionId) } }
+            .disabled(tracked == nil)
+        Button("Open Dispatching Chat") { if let c = dispatchingChat { model.openFromPanel(session: c) } }
+            .disabled(dispatchingChat == nil)
+        if let cwd, !merged {
+            if let t = tracked {
+                Button("Stop Tracking") { model.untrackPr(t.id) }
+                    .disabled(!model.supports(.trackedPrs) || model.isTrackPending(t))
+            } else {
+                Button("Track PR") { model.trackPr(pr, cwd: cwd) }
+                    .disabled(!model.supports(.trackedPrs))
+            }
+        }
+        Divider()
+        Button("Copy PR URL") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(pr.url, forType: .string)
+        }
     }
 }
 
@@ -297,7 +403,6 @@ struct PrFacts: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     let tracked: TrackedPr?
-    var hovering = false
 
     private var pr: PullRequest { row.pr }
 
@@ -321,8 +426,13 @@ struct PrFacts: View {
             }
             ci
             review
-            if hovering || tracked != nil, let cwd = model.folder(forRepo: row.repo) { eye(cwd) }
-            if let provider { ProviderIcon(provider: provider, size: 11, tint: provider.brandColor) }
+            if let provider, let t = tracked {
+                Button { model.revealInSidebar(t.sessionId) } label: {
+                    ProviderIcon(provider: provider, size: 11, tint: provider.brandColor)
+                }
+                .buttonStyle(.plain).clickCursor()
+                .help("Watching this PR: reveal its session")
+            }
         }
         .fixedSize()
     }
@@ -360,26 +470,10 @@ struct PrFacts: View {
         case .changesRequested:
             Image(systemName: "plus.forwardslash.minus").font(.system(size: 10)).foregroundStyle(.red)
                 .help("Changes requested")
+        // Pending is the default; drawing it was noise (design decision 5).
         case .reviewRequired, .none:
-            Image(systemName: "eye").font(.system(size: 10)).foregroundStyle(.secondary)
-                .help("Review pending")
+            EmptyView()
         }
-    }
-
-    private func eye(_ cwd: String) -> some View {
-        let t = tracked
-        return Button {
-            if let t { model.untrackPr(t.id) } else { model.trackPr(pr, cwd: cwd) }
-        } label: {
-            Image(systemName: t == nil ? "eye.circle" : "eye.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(t == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
-        }
-        .buttonStyle(.plain)
-        .clickCursor()
-        .disabled(!model.supports(.trackedPrs) || t.map(model.isTrackPending) == true)
-        .help(model.unavailable(.trackedPrs) ?? (t == nil ? "Track: an agent watches this PR" : "Stop tracking this PR"))
-        .accessibilityLabel(t == nil ? "Track PR" : "Stop tracking PR")
     }
 }
 
