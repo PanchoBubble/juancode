@@ -68,11 +68,15 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
     /// The slug of the chain this one nests under (a sub-orchestrator's chain,
     /// juancode-8oa5.9); nil for a top-level chain.
     public var parent: String?
+    /// The beads epic this chain drives, set by the Start-loop orchestrator dispatch
+    /// that started it (juancode-gxoe.1); nil for a chain made without one.
+    public var epic: String?
 
     public var isActive: Bool { state == .active }
 
     public init(slug: String, id: String? = nil, name: String? = nil, state: ChainState = .active, createdAt: Int = 0,
-                closedAt: Int? = nil, members: [ChainMember] = [], parent: String? = nil) {
+                closedAt: Int? = nil, members: [ChainMember] = [], parent: String? = nil,
+                epic: String? = nil) {
         self.slug = slug
         self.id = id ?? slug
         self.name = name ?? slug
@@ -81,10 +85,11 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
         self.closedAt = closedAt
         self.members = members
         self.parent = parent
+        self.epic = epic
     }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, id, name, state, createdAt, closedAt, members, parent
+        case slug, id, name, state, createdAt, closedAt, members, parent, epic
     }
 
     public init(from decoder: Decoder) throws {
@@ -97,6 +102,7 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
         closedAt = try c.decodeIfPresent(Int.self, forKey: .closedAt)
         members = try c.decode([ChainMember].self, forKey: .members)
         parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        epic = try c.decodeIfPresent(String.self, forKey: .epic)
     }
 
     /// `closedAt` is written as null rather than omitted while the chain is active,
@@ -111,6 +117,7 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
         try c.encode(closedAt, forKey: .closedAt)
         try c.encode(members, forKey: .members)
         try c.encodeIfPresent(parent, forKey: .parent)
+        try c.encodeIfPresent(epic, forKey: .epic)
     }
 }
 

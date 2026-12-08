@@ -266,6 +266,24 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
     expect(received).toHaveLength(1);
   });
 
+  it("sends an orchestrator's epic to a core that advertises chainEpic, and only then", async () => {
+    capabilities = ["chains", "chainEpic"];
+    await startServer((msg, sock) => {
+      if (msg.type !== "create") return;
+      sock.send(JSON.stringify({ type: "created", session: { id: `s-${received.length}` } }));
+    });
+    const loop = { project: "/abs/repo", prompt: "drive it", role: "orchestrator" as const };
+    await dispatch({ ...loop, ticket: "juancode-gxoe" });
+    await dispatch({ project: "/abs/repo", prompt: "work it", role: "implementer", ticket: "juancode-x1" });
+    capabilities = ["chains"];
+    await dispatch({ ...loop, prompt: "older core", ticket: "juancode-y2" });
+
+    expect(received).toHaveLength(3);
+    expect(received[0]!.epic).toBe("juancode-gxoe");
+    expect(received[1]).not.toHaveProperty("epic");
+    expect(received[2]).not.toHaveProperty("epic");
+  });
+
   it("leaves the source off for a core without chainInherit, and still dispatches", async () => {
     capabilities = ["chains"];
     await startServer((msg, sock) => {

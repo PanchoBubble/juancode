@@ -1074,6 +1074,7 @@ fn handle_client_message(
             dispatch_id,
             from_session_id,
             role,
+            epic,
             successor_of,
         } => {
             let Some(provider_id) = ProviderId::parse(&provider) else {
@@ -1125,7 +1126,12 @@ fn handle_client_message(
                         if let Some(old) = successor_of.as_deref() {
                             chains.succeed(&id, old);
                         } else if meta.dispatch_id.is_some() || from_session_id.is_some() {
-                            chains.chain_dispatch(&id, from_session_id.as_deref(), role.as_deref());
+                            chains.chain_dispatch(
+                                &id,
+                                from_session_id.as_deref(),
+                                role.as_deref(),
+                                epic.as_deref(),
+                            );
                         }
                     }
                     attached.insert(id.clone());
@@ -4295,6 +4301,7 @@ mod tests {
                 dispatch_id: None,
                 from_session_id: None,
                 role: None,
+                epic: None,
                 successor_of: None,
             },
             &mut fanout,
@@ -4392,6 +4399,7 @@ mod tests {
                 dispatch_id: None,
                 from_session_id: from,
                 role: role.map(str::to_string),
+                epic: None,
                 successor_of,
             }
         };
@@ -4458,6 +4466,7 @@ mod tests {
             dispatch_id: None,
             from_session_id: from,
             role: role.map(str::to_string),
+            epic: None,
             successor_of: None,
         };
         let created_id = |frames: &[ServerMessage]| {
@@ -4587,6 +4596,7 @@ mod tests {
                     dispatch_id: Some(uuid::Uuid::new_v4().to_string()),
                     from_session_id: from,
                     role: None,
+                    epic: None,
                     successor_of: None,
                 },
                 &mut fanout,
@@ -4618,7 +4628,7 @@ mod tests {
                 })
                 .expect("publish a named chain holding the dispatched session");
             assert!(created_at < chain_at);
-            chains.chain_dispatch(&session.id, None, None);
+            chains.chain_dispatch(&session.id, None, None, None);
             assert_eq!(
                 chains.chain_of(ChainMemberKind::Session, &session.id),
                 Some(slug)

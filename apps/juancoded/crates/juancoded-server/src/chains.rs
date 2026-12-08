@@ -529,9 +529,22 @@ impl Chains {
     /// An `orchestrator` dispatched from a chained session is a sub-orchestrator: it gets
     /// a chain of its own nested under that session's chain (juancode-8oa5.9), so the
     /// work it dispatches groups under it rather than flattening into the parent.
-    pub fn chain_dispatch(&self, session_id: &str, from_session: Option<&str>, role: Option<&str>) {
+    ///
+    /// `epic` is the beads epic a Start-loop orchestrator drives (juancode-gxoe.1): the
+    /// chain this starts or nests for an `orchestrator` carries it. A chain the session
+    /// joins rather than starts keeps its own.
+    pub fn chain_dispatch(
+        &self,
+        session_id: &str,
+        from_session: Option<&str>,
+        role: Option<&str>,
+        epic: Option<&str>,
+    ) {
+        let epic = epic
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && role == Some("orchestrator"));
         if let Some(from) = from_session {
-            if role == Some("orchestrator") && self.nest(session_id, from) {
+            if role == Some("orchestrator") && self.nest(session_id, from, epic) {
                 return;
             }
             self.inherit_as(from, ChainMemberKind::Session, session_id, None, None, role);
@@ -549,6 +562,9 @@ impl Chains {
                 return Ok(Vec::new());
             }
             let slug = start_chain_for(store, &session)?;
+            if epic.is_some() {
+                store.set_chain_epic(&slug, epic).map_err(store_failed)?;
+            }
             store
                 .set_member(
                     &slug,
@@ -573,7 +589,7 @@ impl Chains {
     /// Start a chain for the just-dispatched `session_id`, nested under the chain
     /// `from_session` is in, holding only that session as `orchestrator`. `false` (and
     /// nothing written) when the source is in no chain or the session is already in one.
-    fn nest(&self, session_id: &str, from_session: &str) -> bool {
+    fn nest(&self, session_id: &str, from_session: &str, epic: Option<&str>) -> bool {
         let Some(session) = self.sessions.meta(session_id) else {
             return false;
         };
@@ -595,6 +611,9 @@ impl Chains {
             store
                 .set_chain_parent(&slug, Some(&parent.slug))
                 .map_err(store_failed)?;
+            if epic.is_some() {
+                store.set_chain_epic(&slug, epic).map_err(store_failed)?;
+            }
             store
                 .set_member(
                     &slug,
@@ -1553,28 +1572,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_loop_orchestrator_chain_carries_its_epic() {
+        let (h, chains) = engine();
+        let looped = session(&h);
+        let plain = session(&h);
+        chains.chain_dispatch(&looped, None, Some("orchestrator"), Some("juancode-gxoe"));
+        chains.chain_dispatch(&plain, None, Some("orchestrator"), None);
+        let epic_of = |id: &str| {
+            let slug = chains.chain_of(ChainMemberKind::Session, id).unwrap();
+            chains
+                .list()
+                .into_iter()
+                .find(|c| c.slug == slug)
+                .unwrap()
+                .epic
+        };
+        assert_eq!(epic_of(&looped).as_deref(), Some("juancode-gxoe"));
+        assert_eq!(epic_of(&plain), None);
+        let frame = serde_json::to_value(chains.list()).unwrap();
+        assert!(frame
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["epic"] == "juancode-gxoe"));
+        assert!(frame
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.get("epic").is_none()));
+        for id in [looped, plain] {
+            let _ = h.sessions.kill(&id);
+        }
+    }
+
+    #[tokio::test]
     async fn a_sub_orchestrator_gets_a_nested_chain_and_a_parent_never_cycles() {
         let (h, chains) = engine();
         let top = session(&h);
         let worker = session(&h);
         let sub = session(&h);
         let sub_worker = session(&h);
-        chains.chain_dispatch(&worker, Some(&top), Some("implementer"));
+        chains.chain_dispatch(&worker, Some(&top), Some("implementer"), Some("ignored"));
         let parent = chains.chain_of(ChainMemberKind::Session, &top).unwrap();
         let mut rx = chains.subscribe();
 
-        chains.chain_dispatch(&sub, Some(&top), Some("orchestrator"));
+        chains.chain_dispatch(
+            &sub,
+            Some(&top),
+            Some("orchestrator"),
+            Some("juancode-gxoe"),
+        );
         let child = chains.chain_of(ChainMemberKind::Session, &sub).unwrap();
         assert_ne!(child, parent, "an item is still in one chain: its own");
         assert_eq!(slugs_of(&drain(&mut rx)), std::slice::from_ref(&child));
         let find = |slug: &str| chains.list().into_iter().find(|c| c.slug == slug).unwrap();
         assert_eq!(find(&child).parent.as_deref(), Some(parent.as_str()));
+        assert_eq!(find(&child).epic.as_deref(), Some("juancode-gxoe"));
+        assert_eq!(
+            find(&parent).epic,
+            None,
+            "only an orchestrator's chain takes an epic"
+        );
         assert_eq!(
             find(&child).members[0].role.as_deref(),
             Some("orchestrator")
         );
         // What the sub-orchestrator dispatches joins its chain, not the parent's.
-        chains.chain_dispatch(&sub_worker, Some(&sub), Some("tester"));
+        chains.chain_dispatch(&sub_worker, Some(&sub), Some("tester"), None);
         assert_eq!(
             chains.chain_of(ChainMemberKind::Session, &sub_worker),
             Some(child.clone())

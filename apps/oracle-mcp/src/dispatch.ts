@@ -301,13 +301,15 @@ export function wsCreate(
 }
 
 /** The `create` a dispatch sends. A source session is only named to a core that
- *  advertises `chainInherit`, which is why a dispatch with one waits for the handshake. */
+ *  advertises `chainInherit`, and an orchestrator's epic (its `ticket`) only to one that
+ *  advertises `chainEpic`, which is why a dispatch with either waits for the handshake. */
 function dispatchCreateFrame(
   opts: DispatchRequest,
   dispatchId: string,
   capabilities: string[] | null,
 ): Record<string, unknown> {
   const inherit = !!opts.fromSessionId && !!capabilities?.includes("chainInherit");
+  const epic = carriesEpic(opts) && !!capabilities?.includes("chainEpic");
   return {
     type: "create",
     provider: opts.provider ?? "claude",
@@ -323,7 +325,14 @@ function dispatchCreateFrame(
     dispatchId,
     ...(inherit ? { fromSessionId: opts.fromSessionId } : {}),
     ...(opts.role ? { role: opts.role } : {}),
+    ...(epic ? { epic: opts.ticket } : {}),
   };
+}
+
+/** Start loop dispatches an orchestrator with the epic as its `ticket`; the chain it
+ *  starts stores it (juancode-gxoe.1). */
+function carriesEpic(opts: DispatchRequest): boolean {
+  return opts.role === "orchestrator" && !!opts.ticket;
 }
 
 /** In-flight dispatches by fingerprint. The registry record is only written after
@@ -485,7 +494,7 @@ async function runDispatch(
   const followUpAdvice = subscription ? subscriptionAdvice(subscription.id) : POLL_ADVICE;
   const reply = await wsCreate(
     (capabilities) => dispatchCreateFrame(opts, dispatchId, capabilities),
-    !!opts.fromSessionId,
+    !!opts.fromSessionId || carriesEpic(opts),
     timeoutMs,
   );
   // Every outcome lands in the durable dispatch registry (args + origin chat), so

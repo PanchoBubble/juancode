@@ -43,9 +43,15 @@ import Testing
         #expect(chain.members[1].role == "tester")
         #expect(chain.members[0].role == nil)
         #expect(chain.parent == nil, "a top-level chain")
+        #expect(chain.epic == nil, "an older frame without the key decodes with no epic")
         let nested = try JSONDecoder().decode(Chain.self, from: Data(
             #"{"slug":"sub","state":"active","createdAt":1,"closedAt":null,"members":[],"parent":"auth-rewrite"}"#.utf8))
         #expect(nested.parent == "auth-rewrite")
+        let looped = try JSONDecoder().decode(Chain.self, from: Data(
+            #"{"slug":"loop","state":"active","createdAt":1,"closedAt":null,"members":[],"epic":"juancode-gxoe"}"#.utf8))
+        #expect(looped.epic == "juancode-gxoe")
+        let roundTrip = try JSONDecoder().decode(Chain.self, from: JSONEncoder().encode(looped))
+        #expect(roundTrip.epic == "juancode-gxoe")
         #expect(ChainBook([chain, nested]).children(of: "auth-rewrite").map(\.slug) == ["sub"])
     }
 }

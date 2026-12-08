@@ -258,6 +258,9 @@ pub const CAPABILITIES: &[&str] = &[
     // Nested chains (juancode-8oa5.9): `setChainParent` is honoured, a chain carries
     // `parent`, and a sub-orchestrator dispatch gets a chain nested under its source's.
     "chainParent",
+    // A chain carries `epic`, and `create.epic` with role `orchestrator` sets it on the
+    // chain that dispatch starts (juancode-gxoe.1).
+    "chainEpic",
 ];
 
 /// One queued occurrence on the wire.
@@ -346,6 +349,9 @@ pub enum ClientMessage {
         /// `implementer`. Only read with a dispatch or `fromSessionId`; a blank or
         /// over-long label reads as none.
         role: Option<String>,
+        /// The beads epic a Start-loop orchestrator drives (juancode-gxoe.1): set on
+        /// the chain its dispatch starts or nests. Ignored for any other role.
+        epic: Option<String>,
         /// The session this one takes over from (a context-rollover handoff): the
         /// new session inherits its dispatcher, its chain role and the worktree it
         /// is continuing in, so deleting the predecessor neither orphans the new one
@@ -983,6 +989,8 @@ struct RawClient {
     from_session_id: Option<String>,
     #[serde(default)]
     role: Option<String>,
+    #[serde(default)]
+    epic: Option<String>,
     #[serde(rename = "successorOf", default)]
     successor_of: Option<String>,
     #[serde(rename = "sessionId", default)]
@@ -1144,6 +1152,7 @@ impl ClientMessage {
                     .role
                     .map(|r| r.trim().to_string())
                     .filter(|r| !r.is_empty() && r.len() <= 32),
+                epic: raw.epic.filter(|e| !e.trim().is_empty()),
                 successor_of: raw.successor_of.filter(|s| !s.is_empty()),
             }),
             "attach" => Ok(Self::Attach {
@@ -2315,6 +2324,7 @@ mod tests {
                 dispatch_id: None,
                 from_session_id: None,
                 role: None,
+                epic: None,
                 successor_of: None,
             }
         );
@@ -2745,6 +2755,7 @@ mod tests {
                     "chainAutoClose",
                     "chainHandoffs",
                     "chainParent",
+                    "chainEpic",
                 ]
                 .contains(advertised),
                 "unimplemented capability advertised: {advertised}"
@@ -2763,6 +2774,7 @@ mod tests {
             created_at: 1,
             closed_at: Some(2),
             parent: None,
+            epic: None,
             active_at: 0,
             idle_closed: false,
             members: vec![ChainMember {

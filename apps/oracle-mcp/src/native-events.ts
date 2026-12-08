@@ -814,6 +814,8 @@ export interface Chain {
   members: ChainMember[];
   /** The slug of the chain this one nests under (a sub-orchestrator's chain). */
   parent?: string;
+  /** The beads epic this chain drives, set by a Start-loop orchestrator dispatch. */
+  epic?: string;
 }
 
 /** The answer to one chain write. `error` is a code (`chain-exists`,
@@ -1154,6 +1156,7 @@ export function parseChain(raw: unknown): Chain | null {
       : [],
   };
   if (typeof row.parent === "string") chain.parent = row.parent;
+  if (typeof row.epic === "string") chain.epic = row.epic;
   return chain;
 }
 

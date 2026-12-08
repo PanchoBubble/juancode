@@ -370,6 +370,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE chains ADD COLUMN active_at INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE chains ADD COLUMN idle_closed INTEGER NOT NULL DEFAULT 0;
     "#,
+    // 22: the beads epic a chain drives (juancode-gxoe.1), set by the orchestrator
+    // dispatch that starts it. NULL is a chain with no epic.
+    r#"
+    ALTER TABLE chains ADD COLUMN epic TEXT;
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -415,6 +420,12 @@ mod tests {
             .unwrap();
         assert!(uuid::Uuid::parse_str(&id).is_ok());
         assert_eq!(name, "old-name");
+        let epic: Option<String> = conn
+            .query_row("SELECT epic FROM chains WHERE slug='old-name'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(epic, None, "an existing chain migrates with no epic");
         migrate(&conn).unwrap();
         let again: String = conn
             .query_row("SELECT id FROM chains", [], |r| r.get(0))

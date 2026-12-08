@@ -242,6 +242,10 @@ pub struct Chain {
     /// when set, so a client that does not know it sees a top-level chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The beads epic this chain drives (juancode-gxoe.1), set by the Start-loop
+    /// orchestrator dispatch that started it. On the wire only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic: Option<String>,
     /// Epoch ms of the last activity the daemon recorded for it (a member session
     /// working, a reopen); 0 for none. Daemon-only.
     #[serde(skip)]
@@ -440,6 +444,7 @@ mod tests {
             created_at: 1,
             closed_at: None,
             parent: None,
+            epic: None,
             members: Vec::new(),
             active_at: 0,
             idle_closed: false,
