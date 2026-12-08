@@ -401,6 +401,9 @@ private struct FolderGroup: Identifiable {
     let running: Int
     /// How deep each dispatched session nests under its dispatcher in this folder.
     var depth: [String: Int] = [:]
+    /// The topmost session of each chain in this folder, after nesting: the rows
+    /// that carry the chain tag, so a chain is tagged once per project.
+    var chainTagged: Set<String> = []
     var id: String { cwd }
 }
 
@@ -1092,13 +1095,19 @@ struct SidebarView: View {
             let nested = DispatchTree.nest(sorted, id: \.id,
                                            parent: { $0.kind == .agent ? $0.parentSessionId : nil })
             let ordered = nested.map(\.item)
+            var seenChains = Set<String>()
+            let chainTagged = Set(ordered.filter {
+                guard let slug = model.chain(forSession: $0.id)?.slug else { return false }
+                return seenChains.insert(slug).inserted
+            }.map(\.id))
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
                 sessions: ordered,
                 running: ordered.filter { model.isLive($0.id) }.count,
                 depth: Dictionary(nested.filter { $0.depth > 0 }.map { ($0.item.id, $0.depth) },
-                                  uniquingKeysWith: { a, _ in a }))
+                                  uniquingKeysWith: { a, _ in a }),
+                chainTagged: chainTagged)
         }
         .sorted { a, b in
             // Custom drag order first (folders the user has positioned); anything
@@ -1713,7 +1722,8 @@ struct SidebarView: View {
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, divider: Bool) -> some View {
         let external = model.isExternal(meta.id)
-        sessionRow(meta, external: external, depth: group.depth[meta.id] ?? 0)
+        sessionRow(meta, external: external, depth: group.depth[meta.id] ?? 0,
+                   chainTagged: group.chainTagged)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(divider: divider,
                                        selected: external ? nil : isRowSelected(meta.id),
@@ -1738,7 +1748,8 @@ struct SidebarView: View {
     @ViewBuilder
     private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, divider: Bool) -> some View {
         let external = model.isExternal(meta.id)
-        sessionRow(meta, external: external, depth: group.depth[meta.id] ?? 0)
+        sessionRow(meta, external: external, depth: group.depth[meta.id] ?? 0,
+                   chainTagged: group.chainTagged)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(divider: divider,
                                        selected: external ? nil : isRowSelected(meta.id),
@@ -1817,7 +1828,8 @@ struct SidebarView: View {
 
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
-    private func sessionRow(_ meta: SessionMeta, external: Bool, depth: Int = 0) -> some View {
+    private func sessionRow(_ meta: SessionMeta, external: Bool, depth: Int = 0,
+                            chainTagged: Set<String> = []) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let pair = model.sessionPair(for: meta.id),
                let partner = model.sessions.first(where: { $0.id == pair.partner(of: meta.id) }) {
@@ -1830,6 +1842,7 @@ struct SidebarView: View {
             SessionRowHost(meta: meta, external: external,
                            selected: isRowSelected(meta.id),
                            titleHighlight: titleHighlight,
+                           showChainTag: chainTagged.contains(meta.id),
                            bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
                            menu: { AnyView(rowContextMenu(meta)) })
         }
@@ -2111,6 +2124,8 @@ private struct SessionRowHost: View {
     let selected: Bool
     /// The filter text, marked wherever it appears in the title.
     let titleHighlight: String?
+    /// This row is its chain's top session in the project: it carries the chain tag.
+    let showChainTag: Bool
     /// Where a body search matched this session, `[term]`-marked.
     let bodySnippet: String?
     /// The hover ellipsis menu's content (the context menu's items).
@@ -2152,7 +2167,6 @@ private struct SessionRowHost: View {
 
     private var row: some View {
         SessionRow(meta: meta,
-                   programStatus: model.core.programStatus(meta.id),
                    titleHighlight: titleHighlight,
                    activity: model.activityBox(meta.id)?.activity,
                    live: model.isLive(meta.id), external: external,
@@ -2163,16 +2177,13 @@ private struct SessionRowHost: View {
                        ? nil : model.openPr(forSession: meta),
                    trackedIssue: external ? nil : model.trackedIssue(forSession: meta.id),
                    chain: external ? nil : model.chain(forSession: meta.id),
+                   showChainTag: showChainTag,
                    unread: model.unreadSessions.contains(meta.id),
                    unseenDone: model.unseenCompletions.contains(meta.id),
-                   atRisk: !external && model.workAtRisk(forSession: meta) != nil,
+                   atRisk: external ? nil : model.workAtRisk(forSession: meta),
                    worktreeBranch: meta.worktreePath != nil ? model.folderGitState(meta.cwd)?.branch : nil,
                    changeBadge: external ? nil : model.changeBadge(meta.id),
-                   prStat: external ? nil : model.prDiffCounts(forSession: meta),
-                   onOpenChanges: external ? nil : { model.openChanges(for: meta.id) },
                    onResume: external ? { model.importExternalSession(meta.id) } : nil,
-                   onOpenTrackedPr: external ? nil : { model.openGitHubForTrackedPr($0) },
-                   onOpenBranchPr: external ? nil : { model.openGitHubForSession(meta) },
                    menuContent: external ? nil : menu,
                    pinned: !external && model.isPinned(meta.id),
                    onTogglePin: external ? nil : { model.togglePinned(meta.id) },
@@ -2181,7 +2192,6 @@ private struct SessionRowHost: View {
                        "Run `\($0)` in \(URL(fileURLWithPath: meta.cwd).lastPathComponent)"
                    } ?? "",
                    onKill: external || !model.isLive(meta.id) ? nil : { model.killSession(meta.id) },
-                   tiltRuntime: external ? nil : model.tiltRuntime,
                    selected: selected,
                    activating: model.isActivating(meta.id))
             // Wheel click stops the agent; its session remains available to resume.
@@ -2828,92 +2838,66 @@ struct TrackBadge: View {
     }
 }
 
+/// One sidebar session, one line, fixed height (juancode-i2hv.3): provider icon ·
+/// title · worktree folder · ±uncommitted · ↑unpushed · chain tag · status dot ·
+/// context %. It never expands; PR, issue and change details live in the title's
+/// tooltip and the detail view.
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
     let meta: SessionMeta
     /// The handoff line the usage tooltip is read against (juancode-u5q).
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
-    var programStatus: ProgramStatusFeed? = nil
     /// Filter text to mark in the title (case-insensitive), nil for none.
     var titleHighlight: String? = nil
     let activity: SessionActivity?
     let live: Bool
-    /// A discovered terminal session not yet imported — shown with a marker and an
-    /// explicit Resume button (so it isn't triggered by hover/selection).
+    /// A discovered terminal session not yet imported — shown with an explicit
+    /// Resume button (so it isn't triggered by hover/selection).
     var external: Bool = false
-    /// The PR this session is tracking, if any — drives the PR label (juancode-kxy).
+    /// The PR this session is tracking, if any — named in the tooltip.
     var tracked: TrackedPr? = nil
-    /// The open PR on this session's branch when it isn't tracked — the same label,
-    /// drawn as a quiet outline so tracking still reads as the stronger signal. A
-    /// session that opened a PR is otherwise indistinguishable from one that didn't
-    /// until you open it.
+    /// The open PR on this session's branch when it isn't tracked — named in the tooltip.
     var branchPr: PullRequest? = nil
-    /// The Linear issue this session is tracking, if any — drives the issue label (juancode-7sa).
+    /// The Linear issue this session is tracking, if any — named in the tooltip.
     var trackedIssue: TrackedIssue? = nil
-    /// The chain this session is in, if any — drives the chain badge.
+    /// The chain this session is in, if any.
     var chain: Chain? = nil
-    /// Pending turn-end notification for this session — shows an unread dot until viewed.
+    /// Draw the chain tag: only on the chain's top session within its project.
+    var showChainTag: Bool = false
+    /// Pending turn-end notification for this session — bolds the title until viewed.
     var unread: Bool = false
-    /// The agent finished a turn while this session wasn't selected (juancode-t9p) —
-    /// shows the green "done since you last looked" check until viewed.
+    /// The agent finished a turn while this session wasn't selected — also bolds it.
     var unseenDone: Bool = false
-    /// This session's folder holds uncommitted/unpushed work (juancode-rxu) — shows
-    /// a small warning capsule on the trailing edge.
-    var atRisk: Bool = false
-    /// Branch this session's worktree is on, when it runs in a juancode-owned git
-    /// worktree (`meta.worktreePath != nil`). Drives the branch label + glyph in the
-    /// subtitle so worktree rows read distinctly from main-checkout rows. Nil for
-    /// non-worktree sessions or until the branch is loaded.
+    /// Uncommitted/unpushed work in this session's folder — the ±N / ↑N counts,
+    /// drawn on worktree rows only (the project header covers the main checkout).
+    var atRisk: WorkAtRisk? = nil
+    /// Branch this session's worktree is on, for the folder icon's tooltip.
     var worktreeBranch: String? = nil
-    /// The agent settled a turn with a dirty tree and the diff changed since it was
-    /// last viewed — a compact "N files · +X −Y" review badge. Nil when clean /
-    /// already reviewed.
+    /// Unreviewed working-tree changes since the last look — named in the tooltip.
     var changeBadge: ChangeStat? = nil
-    /// Size of the diff on this session's PR (tracked or the branch's own), when gh
-    /// has reported it — the same files/+/− badge the working tree gets, so a row
-    /// says how big the shipped change is, not just that one exists.
-    var prStat: DiffCounts? = nil
-    /// Opens this session's Changes panel on the working tree (the badge's click target).
-    var onOpenChanges: (() -> Void)? = nil
     /// Resume action for an external row; the row is otherwise non-interactive.
     var onResume: (() -> Void)? = nil
-    /// Open the tracked PR in-app (the GitHub view scoped to it) — the capsule's
-    /// click target. Nil leaves the capsule inert.
-    var onOpenTrackedPr: ((TrackedPr) -> Void)? = nil
-    /// Open the branch's untracked PR in-app — the outline capsule's click target.
-    var onOpenBranchPr: (() -> Void)? = nil
-    /// The row's action menu (same content as its context menu) — revealed on hover
-    /// as an ellipsis on the trailing edge, replacing the old pencil (Open in Editor
-    /// lives inside it, still on ⌘⇧E too). Nil for external rows.
+    /// The row's action menu (same content as its context menu), revealed on hover.
     var menuContent: (() -> AnyView)? = nil
-    /// The user pinned this session — shows a pin ornament
-    /// at rest and a filled pin in the hover chip.
+    /// The user pinned this session — shows a pin ornament at rest.
     var pinned: Bool = false
     /// Pin/unpin this session — the hover chip's pin. Nil for external rows.
     var onTogglePin: (() -> Void)? = nil
-    /// Run the project's run command in this session's checkout — the hover chip's
-    /// ▶. Nil when there is no command for it, or for external rows.
+    /// Run the project's run command in this session's checkout — the hover chip's ▶.
     var onRun: (() -> Void)? = nil
     var runHelp: String = ""
-    /// Kill the running agent, keeping the session — the hover chip's knife-ish button.
-    /// Nil when the session isn't live, and for external rows.
+    /// Kill the running agent, keeping the session. Nil when not live / external.
     var onKill: (() -> Void)? = nil
-    var tiltRuntime: TiltRuntimeMonitor? = nil
-    /// Whether this row is the current selection — drives showing the external
-    /// resume affordance alongside hover.
+    /// Whether this row is the current selection — shows the external resume button.
     var selected: Bool = false
-    /// The session's exited pane is being resumed right now (juancode click-to-open
-    /// feedback) — swaps the status glyph for a spinner until the pty is back.
+    /// The session's exited pane is being resumed right now — a spinner in the dot's slot.
     var activating: Bool = false
 
     @State private var hovering = false
     @State private var showingActionsMenu = false
 
-    /// The title renders at 13pt. A firstTextBaseline HStack pins non-text ornaments
-    /// to the title's baseline, which sits below the text's optical center — so a bare
-    /// dot reads as too low. Shifting each ornament up by half the title's cap height
-    /// re-centers it on the title line.
-    private nonisolated static let titleCenterShift = NSFont.systemFont(ofSize: 13).capHeight / 2
+    /// The row's height including `SidebarRowChrome`'s vertical padding.
+    static let height: CGFloat = 26
 
     /// The title with every case-insensitive occurrence of `titleHighlight` marked.
     private var highlightedTitle: Text {
@@ -2930,202 +2914,89 @@ struct SessionRow: View {
     }
 
     var body: some View {
-        // firstTextBaseline so the provider icon and any trailing ornament sit on the
-        // title line — a two-line row (title + usage subtitle) reads as one unit.
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(spacing: 5) {
             if meta.kind == .agent {
                 ProviderIcon(provider: meta.provider, tint: meta.provider.brandColor,
                              working: live && activity == .busy && !activating)
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Self.titleCenterShift }
             } else {
-                Color.clear
-                    .frame(width: 12, height: 12)
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Self.titleCenterShift }
+                Color.clear.frame(width: 12, height: 12)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                highlightedTitle.lineLimit(1)
-                    .font(.system(size: 13, weight: unread ? .semibold : .regular))
-                if !expanded {
-                    compactLine
-                }
-                if expanded, let programStatus {
-                    ProgramStatusBadge(feed: programStatus, source: meta.id)
-                }
-                if expanded, isWorktree || !subtitle.isEmpty {
-                    HStack(spacing: 3) {
-                        // A branch glyph marks a worktree session — the fastest way to
-                        // tell it apart from a main-checkout row.
-                        if isWorktree {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 9)).foregroundStyle(.secondary)
-                        }
-                        Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                        // Its own text so a narrow sidebar truncates the subtitle, not the
-                        // context reading; tinted only past the pressure line.
-                        if let ctx = SessionUsageFormat.context(meta.usage?.contextPercent) {
-                            Text(ctx).font(.system(size: 12).monospacedDigit())
-                                .foregroundStyle(pressureTint(
-                                    meta.usage?.contextPressure(handoffTokens: handoffTokens) ?? .ok))
-                                .fixedSize()
-                        }
-                    }
-                    .help(usageHelp)
-                }
-                // Badge line, under the subtitle: the tracking capsule sits next to the
-                // change badge on the leading edge, so the trailing edge stays free for
-                // the hover pill (which used to land on top of the PR capsule).
-                if expanded, showPr || showIssue || changeBadge != nil || chain != nil || stackRunning
-                    || dispatcher != nil {
-                    HStack(spacing: 5) {
-                        if stackRunning, let tiltRuntime {
-                            TiltRuntimeBadge(monitor: tiltRuntime, path: meta.cwd)
-                        }
-                        if let dispatcher {
-                            Button { openDispatcher(dispatcher.id) } label: {
-                                Label(dispatcher.name, systemImage: "arrow.turn.down.right")
-                                    .font(.system(size: 9)).lineLimit(1)
-                            }
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
-                            .help("Dispatched by \(dispatcher.name) — click to open it")
-                        }
-                        if let chain {
-                            ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id))
-                        }
-                        if showPr, let t = tracked {
-                            prCapsule(t)
-                        } else if showPr, let pr = branchPr {
-                            branchPrCapsule(pr)
-                        } else if showIssue, let ti = trackedIssue {
-                            issueCapsule(ti)
-                        }
-                        if let changeBadge, let onOpenChanges {
-                            changeBadgeCapsule(changeBadge, onOpen: onOpenChanges)
-                        }
-                    }
-                }
+            highlightedTitle
+                .font(.system(size: 13, weight: unread || unseenDone ? .semibold : .regular))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(titleHelp)
+            if isWorktree {
+                Image(systemName: "folder")
+                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                    .help("Worktree: " + (worktreeBranch ?? (meta.cwd as NSString).lastPathComponent))
             }
-            Spacer(minLength: 6)
-            trailingOrnament
+            Spacer(minLength: 4)
+            trailing.fixedSize()
         }
+        .frame(height: Self.height - 2 * SidebarRowChrome.vertical)
         .padding(.leading, 4)
-        .padding(.vertical, 3)
         // Floated, not laid out: see `hoverActions`.
         .overlay(alignment: .trailing) { hoverActions }
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.10), value: expanded)
     }
 
-    /// The full row (branch, date, usage, every badge) while this is the active
-    /// session or the vim-motion cursor is on it. The mouse pointer never expands it;
-    /// at rest the row is two lines — title and `compactLine`.
-    /// The session that dispatched this one (`parentSessionId` on an agent), while it
-    /// is still known.
-    private var dispatcher: (id: String, name: String)? {
-        guard meta.kind == .agent, let pid = meta.parentSessionId else { return nil }
-        if model.isOracleSession(pid) { return (pid, "Assistant") }
-        guard let parent = model.sessions.first(where: { $0.id == pid }) else { return nil }
-        return (pid, parent.title.isEmpty ? String(pid.prefix(8)) : parent.title)
-    }
-
-    private func openDispatcher(_ id: String) {
-        if model.isOracleSession(id) { model.revealSession(id) } else { model.selectSidebarSession(id) }
-    }
-
-    private var expanded: Bool {
-        selected || model.panelNavigation.isFocused(.sessions, row: meta.id)
-    }
-
-    /// The at-rest second line: only glyphs and numbers, each one a signal.
-    /// worktree glyph · chain glyph (in the chain's color) · PR · context % · diff.
     @ViewBuilder
-    private var compactLine: some View {
-        let counts = changeBadge?.counts ?? prStat
-        let pct = meta.usage?.contextPercent
-        let pressure = meta.usage?.contextPressure(handoffTokens: handoffTokens) ?? .ok
-        if isWorktree || chain != nil || showPr || showIssue || pct != nil || counts != nil
-            || dispatcher != nil {
-            HStack(spacing: 6) {
-                if let dispatcher {
-                    Image(systemName: "arrow.turn.down.right")
-                        .font(.system(size: 8)).foregroundStyle(.secondary)
-                        .help("Dispatched by \(dispatcher.name)")
+    private var trailing: some View {
+        HStack(spacing: 5) {
+            // Hidden while hovering: the hover chip covers this spot and carries the pin.
+            if pinned, !hovering {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                    .help("Pinned session")
+            }
+            if !external, isWorktree, let atRisk {
+                if atRisk.dirtyFiles > 0 {
+                    Text("±\(atRisk.dirtyFiles)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Color(red: 1, green: 0xD6 / 255.0, blue: 0x0A / 255.0))
+                        .help("\(atRisk.dirtyFiles) uncommitted file\(atRisk.dirtyFiles == 1 ? "" : "s")")
                 }
-                if isWorktree {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 9)).foregroundStyle(.secondary)
-                        .help(worktreeBranch ?? (meta.cwd as NSString).lastPathComponent)
-                }
-                if let chain {
-                    ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id),
-                               compact: true)
-                }
-                if showPr, let number = tracked?.number ?? branchPr?.number {
-                    HStack(spacing: 2) {
-                        Image(systemName: "arrow.triangle.pull").font(.system(size: 8))
-                        Text("#\(number)").font(.system(size: 9, weight: .semibold).monospacedDigit())
-                    }
-                    .foregroundStyle(tracked.map { trackColor($0.state) } ?? .secondary)
-                } else if showIssue, let ti = trackedIssue {
-                    Image(systemName: "ticket").font(.system(size: 8))
-                        .foregroundStyle(issueTrackColor(ti.state))
-                }
-                if let pct {
-                    Text("\(pct)%")
-                        .font(.system(size: 9, weight: .medium).monospacedDigit())
-                        .foregroundStyle(pressure == .ok ? Color.secondary
-                            : pressure == .critical ? Color.red : Color.orange)
-                        .help(usageHelp)
-                }
-                if let counts {
-                    DiffStatLabel(counts: counts, size: 9)
-                }
-                if stackRunning {
-                    Image(systemName: "shippingbox.fill").font(.system(size: 8))
-                        .foregroundStyle(.green)
+                if atRisk.ahead > 0 {
+                    Text("↑\(atRisk.ahead)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .help("\(atRisk.ahead) unpushed commit\(atRisk.ahead == 1 ? "" : "s")")
                 }
             }
-            .lineLimit(1)
+            if showChainTag, let chain {
+                ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id))
+            }
+            if external, let onResume, hovering || selected {
+                Button(action: onResume) {
+                    Image(systemName: "play.circle").font(.system(size: 13))
+                }
+                .buttonStyle(.borderless)
+                .help("From your terminal — resume in juancode")
+                .clickCursor()
+            }
+            statusDot
+            if let pct = meta.usage?.contextPercent {
+                Text("\(pct)%")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(pct > 85 ? Color.red : pct >= 60 ? Color.orange : Color.secondary)
+                    .help(usageHelp)
+            }
         }
     }
 
-    /// A Tilt stack is running from this row's checkout.
-    private var stackRunning: Bool { tiltRuntime.map { !$0.inCheckout(meta.cwd).isEmpty } ?? false }
-
-    /// The at-risk warning plus (for external rows) a hover-revealed resume button.
-    /// Usage moved into the subtitle and the tracking capsule moved to the leading
-    /// badge line, so the trailing edge stays quiet (juancode-341).
     @ViewBuilder
-    private var trailingOrnament: some View {
-        // Pinned rows say so at rest — the hover chip's pin is hidden the other 99%
-        // of the time, and a row sitting on top for no visible reason reads as a bug.
-        // Hidden while hovering: the chip covers this spot and carries the state there.
-        if pinned, !hovering {
-            Image(systemName: "pin.fill")
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-                .help("Pinned session")
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Self.titleCenterShift }
-        }
-        // At-risk warning only on worktree rows: an isolated worktree's uncommitted
-        // work can be orphaned/forgotten, so it's worth flagging. Main-checkout
-        // sessions all share one checkout — the dirty state is just the current
-        // branch's normal work, and the folder header already rolls that up.
-        if atRisk, !external, isWorktree {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 9))
-                .foregroundStyle(.orange)
-                .help("Uncommitted or unpushed work in this worktree")
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Self.titleCenterShift }
-        }
-        if external, let onResume, hovering || selected {
-            Button(action: onResume) {
-                Image(systemName: "play.circle").font(.system(size: 13))
+    private var statusDot: some View {
+        Group {
+            if activating {
+                ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.45)
+            } else {
+                Circle().fill(sessionDotColor(live: live, activity: activity)).frame(width: 7, height: 7)
             }
-            .buttonStyle(.borderless)
-            .help("From your terminal — resume in juancode")
-            .clickCursor()
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Self.titleCenterShift }
         }
+        .frame(width: 9, height: 9)
+        .help(SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
+                                           unseenDone: unseenDone, activating: activating))
     }
 
     /// Hover-revealed row actions for own sessions — the shared `RowHoverActions` chip
@@ -3149,127 +3020,35 @@ struct SessionRow: View {
         }
     }
 
-    /// The "N files · +X −Y" review badge shown in the subtitle line once the agent
-    /// settles a turn with unreviewed changes. A button, so the click routes through
-    /// `openChanges` — which lands on this session and opens its Changes panel — rather
-    /// than the List's own row selection.
-    private func changeBadgeCapsule(_ stat: ChangeStat, onOpen: @escaping () -> Void) -> some View {
-        Button(action: onOpen) {
-            HStack(spacing: 4) {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(.system(size: 8)).foregroundStyle(Color.accentColor)
-                DiffStatLabel(counts: stat.counts)
-            }
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .background(Color.accentColor.opacity(0.18))
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .clickCursor()
-        .help("Changed since you last looked — click to review (⌥⌘C)")
-    }
-
-    private func prCapsule(_ t: TrackedPr) -> some View {
-        var help = "Tracking PR #\(t.number) — \(t.state.rawValue)\nClick to open the PR in juancode"
-        // When an issue is also tracked but folded away, keep its id discoverable.
-        if let ti = trackedIssue, !showIssue {
-            help += "\nAlso tracking \(ti.identifier) — \(ti.state.rawValue)"
-        }
-        // A button so the click opens the PR in-app (not the row selection).
-        return Button {
-            onOpenTrackedPr?(t)
-        } label: {
-            HStack(spacing: 4) {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrow.triangle.pull").font(.system(size: 8))
-                    Text("#\(t.number)").font(.system(size: 9, weight: .semibold).monospacedDigit())
-                }
-                .foregroundStyle(trackColor(t.state))
-                if let prStat { DiffStatLabel(counts: prStat, size: 9) }
-            }
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .background(trackColor(t.state).opacity(0.2))
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .clickCursor()
-        .help(help)
-    }
-
-    /// The branch's open PR when it isn't tracked: same glyph and number as the
-    /// tracked capsule, but outlined and secondary — present enough to spot the
-    /// session that shipped something, quiet enough that a tracked PR still wins.
-    private func branchPrCapsule(_ pr: PullRequest) -> some View {
-        Button {
-            onOpenBranchPr?()
-        } label: {
-            HStack(spacing: 4) {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrow.triangle.pull").font(.system(size: 8))
-                    Text("#\(pr.number)").font(.system(size: 9, weight: .semibold).monospacedDigit())
-                }
-                .foregroundStyle(.secondary)
-                if let counts = prStat ?? pr.diffCounts { DiffStatLabel(counts: counts, size: 9) }
-            }
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.4), lineWidth: 0.5))
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .clickCursor()
-        .help("Open PR #\(pr.number) \"\(pr.title)\" on this branch — click to open it in juancode")
-    }
-
-    private func issueCapsule(_ ti: TrackedIssue) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: "ticket").font(.system(size: 8))
-            Text(ti.identifier).font(.system(size: 9, weight: .semibold).monospaced())
-        }
-        .padding(.horizontal, 5).padding(.vertical, 1)
-        .background(issueTrackColor(ti.state).opacity(0.2))
-        .foregroundStyle(issueTrackColor(ti.state))
-        .clipShape(Capsule())
-        .help("Tracking \(ti.identifier) — \(ti.state.rawValue)")
-    }
-
-    /// Which single tracking capsule to show. Prefer whichever is in a non-watching
-    /// (active) state; when a PR and an issue are both present, the PR wins unless
-    /// only the issue is active — the loser is folded into the survivor's tooltip.
-    /// An untracked branch PR counts as a PR for the capsule slot, but never as an
-    /// active one — a tracked issue mid-flight still outranks it.
-    private var hasPr: Bool { tracked != nil || branchPr != nil }
-    private var prActive: Bool { tracked.map { $0.state != .watching } ?? false }
-    private var issueActive: Bool { trackedIssue.map { $0.state != .watching } ?? false }
-    private var showPr: Bool {
-        guard hasPr else { return false }
-        guard trackedIssue != nil else { return true }
-        return !(issueActive && !prActive)
-    }
-    private var showIssue: Bool { trackedIssue != nil && !showPr }
-
     private var isWorktree: Bool { meta.worktreePath != nil }
 
-    private var subtitle: String {
-        var parts: [String] = []
-        // Worktree rows lead with the branch (e.g. `juancode/48e86fc1`) rather than
-        // the worktree dir's bare hash, so the row reads meaningfully. Falls back to
-        // the dir name until the branch loads (or on a detached HEAD). Non-worktree
-        // rows skip it — the folder/project name is redundant under the project header.
-        if isWorktree {
-            parts.append(worktreeBranch ?? (meta.cwd as NSString).lastPathComponent)
-        }
-        parts.append(SessionDateFormat.compact(msSinceEpoch: meta.createdAt))
+    /// What the old second line and badge line said, for the title's tooltip.
+    private var titleHelp: String {
+        var lines = [meta.title]
+        var meta2: [String] = []
+        if isWorktree { meta2.append(worktreeBranch ?? (meta.cwd as NSString).lastPathComponent) }
+        meta2.append(SessionDateFormat.compact(msSinceEpoch: meta.createdAt))
         if let u = meta.usage, u.totalTokens > 0 {
-            parts.append("\(SessionUsageFormat.tokens(u.totalTokens)) tok")
-            if let c = SessionUsageFormat.cost(u.costUsd) { parts.append(c) }
+            meta2.append("\(SessionUsageFormat.tokens(u.totalTokens)) tok")
+            if let c = SessionUsageFormat.cost(u.costUsd) { meta2.append(c) }
         }
-        return parts.joined(separator: " · ")
+        lines.append(meta2.joined(separator: " · "))
+        if let t = tracked {
+            lines.append("Tracking PR #\(t.number) — \(t.state.rawValue)")
+        } else if let pr = branchPr {
+            lines.append("PR #\(pr.number) \"\(pr.title)\" on this branch")
+        }
+        if let ti = trackedIssue { lines.append("Tracking \(ti.identifier) — \(ti.state.rawValue)") }
+        if let c = changeBadge?.counts {
+            lines.append("Changed since you last looked: \(c.files) files +\(c.additions) −\(c.deletions) (⌥⌘C)")
+        }
+        if let chain { lines.append("Chain: \(chain.name)") }
+        return lines.joined(separator: "\n")
     }
 
-    /// Detailed usage breakdown for the subtitle tooltip (was the trailing badge's
-    /// `.help`). Falls back to the plain subtitle when no usage is reported.
+    /// Detailed usage breakdown for the context % tooltip.
     private var usageHelp: String {
-        guard let u = meta.usage, u.totalTokens > 0 else { return subtitle }
+        guard let u = meta.usage, u.totalTokens > 0 else { return "No usage reported yet" }
         var lines = [
             "\(SessionUsageFormat.tokens(u.totalTokens)) tokens total",
             "in \(SessionUsageFormat.tokens(u.inputTokens)) · out \(SessionUsageFormat.tokens(u.outputTokens))",
@@ -3282,28 +3061,6 @@ struct SessionRow: View {
         }
         if let hint = SessionHandoff.hint(u, handoffTokens: handoffTokens) { lines.append(hint) }
         return lines.joined(separator: "\n")
-    }
-
-    private func trackColor(_ state: TrackState) -> Color {
-        switch state {
-        case .watching: return .secondary
-        case .fixing: return .blue
-        case .needsDecision: return .orange
-        }
-    }
-
-    private func issueTrackColor(_ state: IssueTrackState) -> Color {
-        switch state {
-        case .watching: return .secondary
-        case .active: return .blue
-        case .needsDecision: return .orange
-        case .done: return .green
-        }
-    }
-
-    private var statusRailColor: Color {
-        SessionStatusAppearance.color(live: live, activity: activity, unread: unread,
-                         unseenDone: unseenDone, activating: activating)
     }
 }
 
@@ -3383,17 +3140,15 @@ struct SessionStateGlyph: View {
     }
 }
 
-/// Status-dot color for a session: busy = orange, waiting = amber, live-but-idle =
-/// blue (reads as "running/ready" and stays clearly distinct from the faint grey of
-/// an exited session — green is reserved for the done-unseen check, juancode-t9p),
-/// exited = dimmer grey. Shared by the sidebar `SessionRow` and the Oracle dock's
-/// session rail (juancode-cwa) so the two stay visually in sync.
+/// Status-dot color for a session (sidebar redesign, juancode-i2hv.3): working =
+/// green, waiting for you = blue, live-but-idle = grey, exited = dimmer grey. Shared
+/// by the sidebar `SessionRow`, its status rail and the chain graph so they agree.
 func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
     guard live else { return .secondary.opacity(0.4) }
     switch activity {
-    case .busy: return .orange
-    case .waitingInput: return .yellow
-    case .idle, .none: return .blue
+    case .busy: return .green
+    case .waitingInput: return .blue
+    case .idle, .none: return .secondary
     }
 }
 
