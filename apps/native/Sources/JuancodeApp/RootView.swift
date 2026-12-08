@@ -1444,6 +1444,12 @@ struct SidebarView: View {
                     model.selectSidebarSession(newValue)
                 }
             )) {
+                // The Assistant group sits above the projects (juancode-i2hv.10).
+                AssistantGroup()
+                    .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 6, trailing: 6))
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
+                    .background(NativeListSelectionSuppressor())
                 // Flat rows, not a Section per project: the sidebar style puts a gap
                 // above every section header.
                 ForEach(groups) { group in
@@ -2844,6 +2850,7 @@ struct TrackBadge: View {
 /// tooltip and the detail view.
 struct SessionRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
     let meta: SessionMeta
     /// The handoff line the usage tooltip is read against (juancode-u5q).
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
@@ -2965,7 +2972,15 @@ struct SessionRow: View {
                 }
             }
             if showChainTag, let chain {
-                ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id))
+                ChainBadge(chain: chain, member: ChainMemberRef(kind: .session, ref: meta.id),
+                           onOpen: {
+                               // A dispatched session's tag jumps to the chat that started it.
+                               if let chat = originatingChat(of: meta.id, model: model) {
+                                   oracle.openAssistantChat(chat)
+                               } else {
+                                   model.openChain(slug: chain.slug)
+                               }
+                           })
             }
             if external, let onResume, hovering || selected {
                 Button(action: onResume) {

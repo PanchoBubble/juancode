@@ -492,7 +492,15 @@ final class OracleModel {
     /// routine live in the control dir's `AGENTS.md`, which the CLI reads on launch, so
     /// there's no seed prompt typed into the chat. `seed` is only non-empty on the ask
     /// path (`receiveAsk`), where the remote question is delivered as the first turn.
-    private func spawnAgent(provider: ProviderId, seed: String = "") {
+    /// The sidebar Assistant group's "+ Chat": start a chat and open it in the main
+    /// pane (juancode-i2hv.10), rather than in the dock like `newOracle`.
+    func newAssistantChat(provider: ProviderId? = nil) {
+        bootstrap()
+        guard ready else { return }
+        spawnAgent(provider: provider ?? oracleProvider, open: true)
+    }
+
+    private func spawnAgent(provider: ProviderId, seed: String = "", open: Bool = false) {
         // Counted so the chat shows "Starting Oracle…" rather than the start CTA
         // while the pty is coming up — a spawn costs real time here (fork+exec alone
         // is ~250ms), and a CTA over a booting agent invites a second spawn.
@@ -508,7 +516,7 @@ final class OracleModel {
             let s = await app.create(provider: provider, cwd: controlDir, skipPermissions: true,
                                      isolateWorktree: false, initialInput: seed,
                                      select: false, cols: grid.cols, rows: grid.rows)
-            oracleSessionId = s?.id
+            if open, let id = s?.id { openAssistantChat(id) } else { oracleSessionId = s?.id }
         }
     }
 

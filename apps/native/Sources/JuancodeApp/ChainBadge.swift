@@ -22,12 +22,16 @@ struct ChainBadge: View {
     var opens = true
     /// Point size of the slug; the glyph follows it.
     var size: CGFloat = 9
+    /// Sessions running in the chain, drawn after the name ("brief · 3").
+    var count: Int? = nil
+    /// Replaces opening the chain graph (a session row's tag jumps to its chat).
+    var onOpen: (() -> Void)? = nil
 
     var body: some View {
         if opens {
             Button {
                 willOpen?()
-                model.openChain(slug: chain.slug)
+                if let onOpen { onOpen() } else { model.openChain(slug: chain.slug) }
             } label: {
                 label
             }
@@ -50,7 +54,7 @@ struct ChainBadge: View {
             HStack(spacing: size / 3) {
                 Image(systemName: "link").font(.system(size: size - 1, weight: .semibold))
                     .foregroundStyle(glyph)
-                Text(chain.name).font(.system(size: size, weight: .semibold)).lineLimit(1)
+                Text(chain.name + (count.map { " · \($0)" } ?? "")).font(.system(size: size, weight: .semibold)).lineLimit(1)
             }
             .padding(.horizontal, size * 0.55).padding(.vertical, size / 9)
             .background(Capsule().fill(fill))

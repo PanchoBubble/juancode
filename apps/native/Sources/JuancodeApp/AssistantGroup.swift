@@ -1,0 +1,163 @@
+import AppKit
+import SwiftUI
+import JuancodeCore
+import JuancodeDesktop
+import JuancodeServices
+
+/// Which assistant chat each agent session's work traces back to, by walking
+/// `parentSessionId` up to an Oracle session (juancode-i2hv.10).
+struct AssistantLineage {
+    /// Session id → the chat it descends from. Chats themselves are not keys.
+    private(set) var origin: [String: String] = [:]
+
+    init(sessions: [SessionMeta], chats: Set<String>) {
+        // Editors also carry a parent (the agent they were opened from); they are not work.
+        let parent = Dictionary(
+            sessions.compactMap { m in m.kind == .agent ? m.parentSessionId.map { (m.id, $0) } : nil },
+            uniquingKeysWith: { a, _ in a })
+        for id in parent.keys where !chats.contains(id) {
+            var seen: Set<String> = [id]
+            var cur = parent[id]
+            while let p = cur, seen.insert(p).inserted {
+                if chats.contains(p) { origin[id] = p; break }
+                cur = parent[p]
+            }
+        }
+    }
+
+    func descendants(of chat: String) -> [String] {
+        origin.compactMap { $0.value == chat ? $0.key : nil }
+    }
+}
+
+/// The chat a session's work started from, if any: the chain tag on a session row
+/// jumps there instead of to the chain graph.
+@MainActor func originatingChat(of sessionId: String, model: AppModel) -> String? {
+    let chats = Set(model.sessions.filter { $0.cwd == OraclePaths.controlDir }.map(\.id))
+    return AssistantLineage(sessions: model.sessions, chats: chats).origin[sessionId]
+}
+
+/// "5m", "2 h", "yest.", "3 d": the last-message time on a chat row.
+func shortAge(_ msEpoch: Int, now: Int = Int(Date().timeIntervalSince1970 * 1000)) -> String {
+    let minutes = max(0, now - msEpoch) / 60_000
+    if minutes < 1 { return "now" }
+    if minutes < 60 { return "\(minutes)m" }
+    if minutes < 24 * 60 { return "\(minutes / 60) h" }
+    if minutes < 48 * 60 { return "yest." }
+    return "\(minutes / (24 * 60)) d"
+}
+
+/// The sidebar's Assistant group (design column H): a tinted card with one row per
+/// assistant chat, most recent first, the rest folded behind "N older chats · Show".
+struct AssistantGroup: View {
+    @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
+    @State private var showOlder = false
+    private static let recent = 5
+
+    private static let cardFill = Color(nsColor: .appAdaptive(
+        light: NSColor(calibratedRed: 0.95, green: 0.93, blue: 0.99, alpha: 1),
+        dark: NSColor(calibratedRed: 0x18 / 255.0, green: 0x15 / 255.0, blue: 0x1F / 255.0, alpha: 1)))
+    private static let cardStroke = Color(nsColor: .appAdaptive(
+        light: NSColor(calibratedRed: 0.84, green: 0.80, blue: 0.93, alpha: 1),
+        dark: NSColor(calibratedRed: 0x2E / 255.0, green: 0x26 / 255.0, blue: 0x40 / 255.0, alpha: 1)))
+    private static let sparkle = LinearGradient(colors: [.purple, .blue],
+                                                startPoint: .topLeading, endPoint: .bottomTrailing)
+
+    var body: some View {
+        let chats = oracle.oracleSessions
+        let lineage = AssistantLineage(sessions: model.sessions, chats: Set(chats.map(\.id)))
+        // Open questions from dispatched sessions, counted against the chat they came from.
+        var asks: [String: Int] = [:]
+        for q in model.assistantQuestions {
+            if let asker = q.source.sessionId, let chat = lineage.origin[asker] { asks[chat, default: 0] += 1 }
+        }
+        let shown = showOlder ? chats : Array(chats.prefix(Self.recent))
+        let older = chats.count - min(chats.count, Self.recent)
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 16, height: 16)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle))
+                Text("Assistant").font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                Button { oracle.newAssistantChat() } label: {
+                    Text("+ Chat").font(.system(size: 10, weight: .medium))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.purple.opacity(0.22)))
+                }
+                .buttonStyle(.plain)
+                .help("Start a new assistant chat")
+                .clickCursor()
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            ForEach(shown, id: \.id) { chat in
+                let kids = lineage.descendants(of: chat.id)
+                row(chat, asks: asks[chat.id] ?? 0, kids: kids)
+            }
+            if older > 0 {
+                HStack {
+                    Text("\(older) older chat\(older == 1 ? "" : "s")")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button(showOlder ? "Show less" : "Show") { showOlder.toggle() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .clickCursor()
+                }
+                .font(.system(size: 10))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+            }
+        }
+        .padding(.bottom, 4)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Self.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.cardStroke, lineWidth: 1))
+    }
+
+    private func row(_ chat: SessionMeta, asks: Int, kids: [String]) -> some View {
+        let selected = model.selection == chat.id && !oracle.expanded
+        let running = kids.filter { model.isLive($0) }.count
+        // The chat's own chain, else the chain its dispatches joined.
+        let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first
+        return Button { oracle.openAssistantChat(chat.id) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "bubble.left")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text(chat.title.isEmpty ? "New chat" : chat.title)
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                if let chain {
+                    ChainBadge(chain: chain, count: running > 0 ? running : nil)
+                } else if running > 0 {
+                    Text("\(running) running").font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+                if asks > 0 {
+                    Text("\(asks)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .frame(minWidth: 14, minHeight: 14)
+                        .background(Circle().fill(Color.orange))
+                        .help("\(asks) open question\(asks == 1 ? "" : "s") from work this chat dispatched")
+                } else if model.unreadSessions.contains(chat.id) {
+                    Circle().fill(Color.purple).frame(width: 6, height: 6).help("Unread")
+                } else {
+                    Text(shortAge(chat.updatedAt))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 5)
+                .fill(selected ? Color.purple.opacity(0.22) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 2)
+        .clickCursor()
+    }
+}
