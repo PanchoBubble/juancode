@@ -444,6 +444,10 @@ struct JuancodeApp: App {
                     }
                     .appShortcut(action, shortcuts)
                 }
+                Button(ShortcutAction.toggleRightPanelCollapsed.title) {
+                    performShortcut(.toggleRightPanelCollapsed, model: model, oracle: oracle)
+                }
+                .appShortcut(.toggleRightPanelCollapsed, shortcuts)
                 Divider()
                 // ⌥⌘P shows the performance HUD (⌘⇧P is Focus PRs).
                 Button("Toggle Performance HUD") {
