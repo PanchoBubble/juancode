@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import JuancodeCore
 
@@ -99,6 +100,39 @@ import Testing
         let needs = prPanelGroups(result, slice: .needsYou, decisions: ["o/r#4"], mergedToday: merged)
         #expect(needs.decisionNeeded.map(\.pr.number) == [4])
         #expect(needs.mineWaiting.map(\.pr.number) == [3] && needs.mergedToday.isEmpty)
+    }
+
+    @Test func flatSortsPinDecisionsAndOrderNewestFirst() {
+        func row(_ n: Int, updated: String?, created: String?, threads: Int) -> ViewerPr {
+            var r = pr(n, .mine)
+            r.pr.updatedAt = updated; r.pr.createdAt = created; r.pr.unresolvedComments = threads
+            return r
+        }
+        let result = ViewerPrResult(available: true, rows: [
+            row(1, updated: "2026-12-01T10:00:00Z", created: "2026-11-01T00:00:00Z", threads: 2),
+            row(2, updated: nil, created: "2026-11-20T00:00:00.500Z", threads: 0),
+            row(3, updated: "2026-12-08T10:00:00Z", created: "2026-10-01T00:00:00Z", threads: 5),
+            row(4, updated: "2026-11-30T10:00:00Z", created: nil, threads: 2),
+            row(5, updated: "2026-12-07T10:00:00Z", created: "2026-11-25T00:00:00Z", threads: 9),
+        ], viewer: "me")
+        let nums = { (s: PrSort) in prPanelFlat(result, slice: .all, sort: s, decisions: ["o/r#5"]).map(\.pr.number) }
+        #expect(nums(.recentlyUpdated) == [5, 3, 1, 4, 2])  // decision pinned, nil stamp last
+        #expect(nums(.recentlyOpened) == [5, 2, 1, 3, 4])   // fractional stamp parses
+        #expect(nums(.mostThreads) == [5, 3, 1, 4, 2])      // ties keep queue order
+        #expect(PrSort(rawValue: PrSort.mostThreads.rawValue) == .mostThreads)
+    }
+
+    @Test func freshnessStates() {
+        let now = Date(timeIntervalSince1970: 10_000)
+        #expect(prQueueFreshness(fetchedAt: now, now: now, loading: true, error: "x") == .refreshing)
+        #expect(prQueueFreshness(fetchedAt: now.addingTimeInterval(-120), now: now, loading: false, error: nil)
+                == .updated(age: 120, stale: false))
+        #expect(prQueueFreshness(fetchedAt: now.addingTimeInterval(-840), now: now, loading: false, error: nil)
+                == .updated(age: 840, stale: true))
+        #expect(prQueueFreshness(fetchedAt: now.addingTimeInterval(-360), now: now, loading: false, error: "no")
+                == .failed(age: 360, reason: "no"))
+        #expect(prQueueFreshness(fetchedAt: nil, now: now, loading: false, error: nil) == .never)
+        #expect(freshnessAgo(30) == "just now" && freshnessAgo(840) == "14m ago")
     }
 
     @Test func tabCountsAndRedDot() {

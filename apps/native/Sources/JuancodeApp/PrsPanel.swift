@@ -2,6 +2,8 @@
 // grouped by how much it needs you — a decision card for each tracked PR whose agent
 // stopped on you, then review requested, mine · waiting, and merged today folded.
 // Grouping is `prPanelGroups` (JuancodeCore/RightPanelModel.swift); this is the view.
+// Under the URL field, the "Sort:" pull-down and the queue's freshness (juancode-bgji):
+// any sort but Needs you is one flat list (`prPanelFlat`) with a trailing age.
 
 import AppKit
 import SwiftUI
@@ -21,20 +23,25 @@ struct PrsPanel: View {
     /// The row whose Session popover is open, and whether it was "New session" (a
     /// separate session even on a tracked PR). Here so R/S/G on a focused row reach it.
     @State private var session: PrSessionTarget?
+    /// ⌘1–⌘4 write the same key from `PanelKeyView` while the panel has focus.
+    @AppStorage(PrSort.storageKey) private var sortRaw = PrSort.needsYou.rawValue
+    private var sort: PrSort { PrSort(rawValue: sortRaw) ?? .needsYou }
 
     private var queue: ViewerPrResult { model.viewerPrs }
 
     var body: some View {
         let decisions = model.viewerPrDecisionIDs
         let groups = prPanelGroups(queue, slice: slice, decisions: decisions, mergedToday: mergedToday)
+        let flat = sort == .needsYou ? nil : prPanelFlat(queue, slice: slice, sort: sort, decisions: decisions)
         VStack(alignment: .leading, spacing: 0) {
             chips(decisions)
             urlField
+            sortBar
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if groups.decisionNeeded.isEmpty && groups.reviewRequested.isEmpty
-                            && groups.mineWaiting.isEmpty && groups.mergedToday.isEmpty {
+                        if flat?.isEmpty ?? (groups.decisionNeeded.isEmpty && groups.reviewRequested.isEmpty
+                            && groups.mineWaiting.isEmpty && groups.mergedToday.isEmpty) {
                             if queue.available && slice == .needsYou {
                                 let n = queue.rows.count
                                 EmptyPanelState(icon: "arrow.triangle.pull", title: "Nothing needs you",
@@ -48,14 +55,24 @@ struct PrsPanel: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        section("Decision needed", groups.decisionNeeded) { DecisionCard(row: $0, open: open) }
-                        section("Review requested", groups.reviewRequested) { prLine($0) }
-                        section("Mine · waiting", groups.mineWaiting) { prLine($0) }
-                        if !groups.mergedToday.isEmpty { merged(groups.mergedToday) }
+                        if let flat {
+                            ForEach(flat) { r in
+                                Group {
+                                    if decisions.contains(r.id) { DecisionCard(row: r, open: open) }
+                                    else { prLine(r, stamp: sort.stamp(r.pr)) }
+                                }
+                                .id(r.id).panelRowFocus(.prs, id: r.id)
+                            }
+                        } else {
+                            section("Decision needed", groups.decisionNeeded) { DecisionCard(row: $0, open: open) }
+                            section("Review requested", groups.reviewRequested) { prLine($0) }
+                            section("Mine · waiting", groups.mineWaiting) { prLine($0) }
+                            if !groups.mergedToday.isEmpty { merged(groups.mergedToday) }
+                        }
                     }
                     .padding(.bottom, 6)
                 }
-                .panelNavigationRows(navigationRows(groups))
+                .panelNavigationRows(flat.map(flatNavigationRows) ?? navigationRows(groups))
                 .panelNavigationScroll(.prs, proxy: proxy)
             }
         }
@@ -96,6 +113,83 @@ struct PrsPanel: View {
         .padding(.horizontal, 10).padding(.bottom, 4)
     }
 
+    // MARK: Sort and freshness
+
+    private var sortBar: some View {
+        HStack(spacing: 6) {
+            Menu {
+                ForEach(Array(PrSort.allCases.enumerated()), id: \.element) { i, s in
+                    Button { sortRaw = s.rawValue } label: {
+                        if s == sort { Image(systemName: "checkmark") }
+                        Text(sortTitle(s))
+                        Text(verbatim: "\(sortSubtitle(s)) · ⌘\(i + 1)")
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
+                    Text("Sort:").foregroundStyle(.secondary)
+                    Text(sortTitle(sort))
+                }
+                .font(.system(size: 11))
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+            .help("Order the list (⌘1–⌘4 while the panel has focus)")
+            Spacer(minLength: 4)
+            TimelineView(.periodic(from: .now, by: 30)) { ctx in freshness(at: ctx.date) }
+        }
+        .padding(.horizontal, 10).padding(.bottom, 4)
+    }
+
+    private func sortTitle(_ s: PrSort) -> String {
+        switch s {
+        case .needsYou: "Needs you"
+        case .recentlyUpdated: "Recently updated"
+        case .recentlyOpened: "Recently opened"
+        case .mostThreads: "Most unresolved threads"
+        }
+    }
+
+    private func sortSubtitle(_ s: PrSort) -> String {
+        switch s {
+        case .needsYou: "Grouped by what's waiting on you"
+        case .recentlyUpdated: "Newest push, comment or CI change"
+        case .recentlyOpened: "Newest PR first"
+        case .mostThreads: "Most open review threads first"
+        }
+    }
+
+    @ViewBuilder private func freshness(at now: Date) -> some View {
+        let state = prQueueFreshness(fetchedAt: model.viewerPrsFetchedAt, now: now,
+                                     loading: model.viewerPrsLoading, error: queue.error)
+        let (text, warn): (String, Bool) = switch state {
+        case .refreshing: ("Refreshing…", false)
+        case let .updated(age, stale): ("Updated \(freshnessAgo(age))", stale)
+        case let .failed(age, reason): ((age.map { "\(freshnessAgo($0)) · " } ?? "") + reason, true)
+        case .never: ("", false)
+        }
+        HStack(spacing: 5) {
+            Text(text).font(.system(size: 10)).foregroundStyle(warn ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .lineLimit(1).truncationMode(.middle)
+                .help(freshnessHelp)
+            Button { model.refreshViewerPrs(force: true) } label: {
+                if state == .refreshing { ProgressView().controlSize(.mini).frame(width: 12, height: 12) }
+                else { Image(systemName: "arrow.clockwise").font(.system(size: 10)) }
+            }
+            .buttonStyle(.borderless).clickCursor()
+            .disabled(state == .refreshing)
+            .help(warn ? "Retry now (⌘R)" : "Refresh now (⌘R)")
+        }
+    }
+
+    private var freshnessHelp: String {
+        let cadence = "Refreshes every \(Int(viewerPrRefreshInterval / 60)) min while the app is in front, "
+            + "every \(Int(viewerPrBackgroundRefreshInterval / 60)) in the background."
+        guard let at = model.viewerPrsFetchedAt else { return cadence }
+        let n = queue.rows.count
+        return "Fetched \(at.formatted(date: .omitted, time: .standard)) · \(n) PR\(n == 1 ? "" : "s")\n\(cadence)"
+    }
+
     private func openUrl() {
         guard !opening, !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let address = githubPrAddress(urlText) else {
@@ -118,8 +212,8 @@ struct PrsPanel: View {
 
     // MARK: Row actions
 
-    private func prLine(_ r: ViewerPr, merged: Bool = false) -> some View {
-        PrLine(row: r, merged: merged, session: $session, open: open) { act($0, r) }
+    private func prLine(_ r: ViewerPr, merged: Bool = false, stamp: String? = nil) -> some View {
+        PrLine(row: r, merged: merged, stamp: stamp, session: $session, open: open) { act($0, r) }
     }
 
     private func act(_ action: PrRowAction, _ r: ViewerPr) {
@@ -241,6 +335,12 @@ struct PrsPanel: View {
         return rows
     }
 
+    private func flatNavigationRows(_ rows: [ViewerPr]) -> [PanelNavigationRow] {
+        rows.enumerated().map { i, r in
+            PanelNavigationRow(id: r.id, actions: rowActions(r), isInitial: i == 0, open: { self.open(r) })
+        }
+    }
+
     /// The GitHub view when juancode has the repo open, github.com otherwise — as the
     /// queue popover does.
     private func open(_ row: ViewerPr) {
@@ -272,6 +372,8 @@ private struct PrLine: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     var merged = false
+    /// ISO8601 stamp a flat sort ends the row with ("4m", "2h"); nil in the grouped view.
+    var stamp: String?
     @Binding var session: PrSessionTarget?
     let open: (ViewerPr) -> Void
     let act: (PrRowAction) -> Void
@@ -304,6 +406,12 @@ private struct PrLine: View {
                     actions
                 } else if !merged {
                     PrFacts(row: row, tracked: tracked)
+                    if let age = prAgeLabel(stamp) {
+                        // Under an hour ("4m") reads a little brighter.
+                        Text(verbatim: age).font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(age.hasSuffix("m") ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                            .frame(minWidth: 22, alignment: .trailing)
+                    }
                 }
             }
             .padding(.horizontal, 10).frame(height: 26)

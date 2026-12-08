@@ -386,7 +386,7 @@ pub const GH_PR_LIST_LIMIT: usize = 100;
 /// tree does.
 const LIST_FIELDS: &str =
     "number,title,url,headRefName,baseRefName,isCrossRepository,isDraft,statusCheckRollup,author,\
-assignees,createdAt,reviewDecision,reviewRequests,latestReviews,additions,deletions,changedFiles";
+assignees,createdAt,updatedAt,reviewDecision,reviewRequests,latestReviews,additions,deletions,changedFiles";
 
 /// One open pull request as a client renders it. The field names are the Swift core's,
 /// because the phone console and the desktop decode the same JSON off both cores.
@@ -426,6 +426,10 @@ pub struct PullRequest {
     pub assignees: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// ISO8601 time of the PR's last change (push, comment, CI), for the PRs panel's
+    /// "Recently updated" sort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
     /// GitHub's rolled-up verdict, raw: an unrecognised value must never fail the
     /// decode of a whole list, so the string is carried and interpreted at the edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1075,6 +1079,7 @@ pub fn parse_prs(raw: Vec<RawPr>) -> Vec<PullRequest> {
                     .filter_map(|a| a.login)
                     .collect(),
                 created_at: p.created_at,
+                updated_at: p.updated_at,
                 review_decision: p.review_decision,
                 review_requests: p
                     .review_requests
@@ -1140,6 +1145,7 @@ pub struct RawPr {
     pub author: Option<RawListAuthor>,
     pub assignees: Option<Vec<RawListAuthor>>,
     pub created_at: Option<String>,
+    pub updated_at: Option<String>,
     pub review_decision: Option<String>,
     pub review_requests: Option<Vec<RawReviewRequest>>,
     pub latest_reviews: Option<Vec<RawReviewer>>,
@@ -2065,7 +2071,7 @@ query($mine: String!, $reviews: String!, $first: Int!) {
   reviews: search(query: $reviews, type: ISSUE, first: $first) { nodes { ...prBits } }
 }
 fragment prBits on PullRequest {
-  number title url isDraft createdAt headRefName baseRefName isCrossRepository additions deletions changedFiles
+  number title url isDraft createdAt updatedAt headRefName baseRefName isCrossRepository additions deletions changedFiles
   repository { nameWithOwner }
   author { login }
   assignees(first: 10) { nodes { login } }
@@ -2178,6 +2184,7 @@ struct RawViewerPr {
     url: Option<String>,
     is_draft: Option<bool>,
     created_at: Option<String>,
+    updated_at: Option<String>,
     head_ref_name: Option<String>,
     base_ref_name: Option<String>,
     is_cross_repository: Option<bool>,
@@ -2312,6 +2319,7 @@ fn viewer_pull_request(raw: &RawViewerPr) -> Option<PullRequest> {
             .map(|n| n.iter().filter_map(|a| a.login.clone()).collect())
             .unwrap_or_default(),
         created_at: raw.created_at.clone(),
+        updated_at: raw.updated_at.clone(),
         review_decision: raw.review_decision.clone(),
         review_requests: raw
             .review_requests
@@ -3351,7 +3359,7 @@ mod viewer_tests {
     fn node(number: i64, repo: &str, author: &str) -> String {
         format!(
             r#"{{"number":{number},"title":"t","url":"https://github.com/{repo}/pull/{number}",
-                 "isDraft":false,"createdAt":"2026-09-01T09:00:00Z","headRefName":"b",
+                 "isDraft":false,"createdAt":"2026-09-01T09:00:00Z","updatedAt":"2026-09-02T09:00:00Z","headRefName":"b",
                  "additions":1,"deletions":2,"changedFiles":3,
                  "repository":{{"nameWithOwner":"{repo}"}},"author":{{"login":"{author}"}},
                  "assignees":{{"nodes":[]}},"reviewDecision":null,
@@ -3370,6 +3378,7 @@ mod viewer_tests {
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.repo, "o/r");
+        assert_eq!(row.pr.updated_at.as_deref(), Some("2026-09-02T09:00:00Z"));
         assert_eq!(row.reason, ViewerPrReason::Mine);
         // One green and one red is a red PR with passed_count 1, same rollup as the list.
         assert_eq!(row.pr.checks, PrChecks::Failing);

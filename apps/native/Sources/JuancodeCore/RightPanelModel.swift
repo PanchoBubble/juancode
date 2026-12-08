@@ -160,6 +160,83 @@ public func prPanelGroups(_ result: ViewerPrResult, slice: ViewerPrSlice,
     return groups
 }
 
+/// The PRs panel's "Sort:" pull-down (juancode-bgji). `needsYou` is the grouped view
+/// above; every other order is one flat list.
+public enum PrSort: String, Sendable, CaseIterable, Identifiable {
+    case needsYou, recentlyUpdated, recentlyOpened, mostThreads
+    public var id: String { rawValue }
+    /// Remembered app-wide, not per filter chip.
+    public static let storageKey = "prs.panel.sort"
+
+    /// The stamp a flat row shows at its end: when it opened for that sort, when it last
+    /// changed for the rest.
+    public func stamp(_ pr: PullRequest) -> String? {
+        self == .recentlyOpened ? pr.createdAt : pr.updatedAt
+    }
+}
+
+/// The flat list for a sort other than `needsYou`: the rows in `slice`, decision rows
+/// pinned on top (a stopped agent outranks any sort), the rest newest / most threads
+/// first. Ties and missing stamps keep the queue's own order, missing stamps last.
+public func prPanelFlat(_ result: ViewerPrResult, slice: ViewerPrSlice, sort: PrSort,
+                        decisions: Set<String> = []) -> [ViewerPr] {
+    let rows = viewerPrRows(result, slice: slice, decisions: decisions)
+    let pinned = rows.filter { decisions.contains($0.id) }
+    func key(_ r: ViewerPr) -> Double? {
+        switch sort {
+        case .needsYou: nil
+        case .mostThreads: Double(r.pr.unresolvedComments)
+        case .recentlyUpdated, .recentlyOpened:
+            sort.stamp(r.pr).flatMap(parseIso8601)?.timeIntervalSince1970
+        }
+    }
+    let rest = rows.filter { !decisions.contains($0.id) }.enumerated()
+        .map { (i: $0.offset, row: $0.element, key: key($0.element)) }
+        .sorted { a, b in
+            switch (a.key, b.key) {
+            case let (x?, y?) where x != y: x > y
+            case (_?, nil): true
+            case (nil, _?): false
+            default: a.i < b.i
+            }
+        }
+        .map(\.row)
+    return pinned + rest
+}
+
+/// The queue's age older than this reads as stale: two foreground intervals, so a
+/// missed tick or a sleep shows.
+public let viewerPrStaleAfter: TimeInterval = 2 * viewerPrRefreshInterval
+
+/// What the PRs panel's "Updated …" label says about the queue it is showing.
+public enum PrQueueFreshness: Equatable, Sendable {
+    case refreshing
+    /// `stale` once the last good fetch is older than `viewerPrStaleAfter`.
+    case updated(age: TimeInterval, stale: Bool)
+    /// The last fetch failed; `age` is the last good one's, nil when there never was one.
+    case failed(age: TimeInterval?, reason: String)
+    /// Nothing fetched yet and nothing in flight.
+    case never
+}
+
+public func prQueueFreshness(fetchedAt: Date?, now: Date, loading: Bool,
+                             error: String?) -> PrQueueFreshness {
+    if loading { return .refreshing }
+    let age = fetchedAt.map { max(0, now.timeIntervalSince($0)) }
+    if let error { return .failed(age: age, reason: error) }
+    guard let age else { return .never }
+    return .updated(age: age, stale: age > viewerPrStaleAfter)
+}
+
+/// "just now", "4m ago", "2h ago", "3d ago".
+public func freshnessAgo(_ age: TimeInterval) -> String {
+    let minutes = Int(age / 60)
+    if minutes < 1 { return "just now" }
+    if minutes < 60 { return "\(minutes)m ago" }
+    if minutes < 24 * 60 { return "\(minutes / 60)h ago" }
+    return "\(minutes / (24 * 60))d ago"
+}
+
 // MARK: - tab counts
 
 /// The orange counts on the tabs and the collapsed strip. Tickets has no count, by design.

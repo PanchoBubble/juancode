@@ -144,6 +144,22 @@ final class PanelKeyView: NSView {
         }
         return super.resignFirstResponder()
     }
+    /// ⌘R refreshes and ⌘1–⌘4 pick the PRs panel's sort, only while it has focus
+    /// (juancode-bgji). Here rather than as menu shortcuts so they never shadow ⌘-digits
+    /// anywhere else; the sort's `@AppStorage` picks the write up.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard target == .prs, let model, window?.firstResponder === self,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+              let key = event.charactersIgnoringModifiers?.lowercased()
+        else { return super.performKeyEquivalent(with: event) }
+        if key == "r" { model.refreshViewerPrs(force: true); return true }
+        if let n = Int(key), PrSort.allCases.indices.contains(n - 1) {
+            UserDefaults.standard.set(PrSort.allCases[n - 1].rawValue, forKey: PrSort.storageKey)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         // ⌘⌫ deletes the highlighted session. Handled here, not as a window-wide
         // shortcut, so it never reaches past a text field, sheet or terminal.

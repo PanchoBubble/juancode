@@ -262,6 +262,9 @@ public struct PullRequest: Codable, Sendable, Equatable {
     /// a compact age ("2d") on the row — how long a PR has been sitting is what says
     /// whether it's rotting, and the PR number alone can't tell you.
     public var createdAt: String?
+    /// ISO8601 time of the PR's last change (push, comment, CI), nil from older
+    /// daemons. Drives the PRs panel's "Recently updated" sort.
+    public var updatedAt: String?
     /// GitHub's rolled-up review verdict, raw. Kept as a string so an unrecognised
     /// value can never fail decoding of the whole list; read `reviewDecisionKind`.
     public var reviewDecision: String?
@@ -301,7 +304,7 @@ public struct PullRequest: Codable, Sendable, Equatable {
     public init(number: Int, title: String, url: String, branch: String,
                 draft: Bool, checks: PrChecks, author: String, assignees: [String] = [],
                 checkCount: Int = 0, passedCount: Int = 0, unresolvedComments: Int = 0,
-                createdAt: String? = nil, reviewDecision: String? = nil,
+                createdAt: String? = nil, updatedAt: String? = nil, reviewDecision: String? = nil,
                 reviewRequests: [String] = [], reviewers: [String] = [], additions: Int? = nil,
                 deletions: Int? = nil, changedFiles: Int? = nil,
                 baseBranch: String? = nil, isCrossRepository: Bool? = nil,
@@ -312,7 +315,7 @@ public struct PullRequest: Codable, Sendable, Equatable {
         self.draft = draft; self.checks = checks; self.author = author; self.assignees = assignees
         self.checkCount = checkCount; self.passedCount = passedCount
         self.unresolvedComments = unresolvedComments
-        self.createdAt = createdAt; self.reviewDecision = reviewDecision
+        self.createdAt = createdAt; self.updatedAt = updatedAt; self.reviewDecision = reviewDecision
         self.reviewRequests = reviewRequests; self.reviewers = reviewers
         self.additions = additions; self.deletions = deletions
         self.changedFiles = changedFiles

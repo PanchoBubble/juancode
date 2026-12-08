@@ -48,7 +48,7 @@ public func prAgeLabel(_ iso: String?, now: Date = Date()) -> String? {
 }
 
 /// gh emits `2026-08-05T12:34:56Z`; some fields carry fractional seconds. Try both.
-private func parseIso8601(_ s: String) -> Date? {
+func parseIso8601(_ s: String) -> Date? {
     let plain = ISO8601DateFormatter()
     if let d = plain.date(from: s) { return d }
     let fractional = ISO8601DateFormatter()
