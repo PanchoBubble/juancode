@@ -53,12 +53,15 @@ extension AppModel {
 /// chat that dispatched it (from `chain`, else the session's own chain). Floats over the
 /// row's trailing edge like the sidebar's `RowHoverActions`; hidden when the row links
 /// to nothing. Pass `hovering` when the row already tracks it (the pill then sits on a
-/// part of the row, the PR title, and must follow the whole row's hover).
+/// part of the row, the PR title, and must follow the whole row's hover). `actions` are
+/// the row's own tiles (a PR's start-session / fix-comments), drawn before the pair; the
+/// pair is left out when it would link to nothing.
 private struct PanelRowLinks: ViewModifier {
     @Environment(AppModel.self) private var model
     let session: String?
     let chain: Chain?
     let hovering: Bool?
+    let actions: [RowHoverLink]
     @State private var ownHover = false
     @State private var menu = false
 
@@ -66,8 +69,9 @@ private struct PanelRowLinks: ViewModifier {
         let chat = (chain ?? session.flatMap(model.chain(forSession:))).flatMap(model.dispatchingChat(of:))
         content
             .overlay(alignment: .trailing) {
-                if hovering ?? ownHover, session != nil || chat != nil {
-                    RowHoverActions(menuContent: nil, menuHelp: "", showingMenu: $menu, links: [
+                let linked = session != nil || chat != nil
+                if hovering ?? ownHover, linked || !actions.isEmpty {
+                    RowHoverActions(menuContent: nil, menuHelp: "", showingMenu: $menu, links: actions + (!linked ? [] : [
                         RowHoverLink(symbol: "sidebar.left", help: "Reveal in sidebar",
                                      enabled: session != nil) {
                             if let session { model.revealInSidebar(session) }
@@ -76,7 +80,7 @@ private struct PanelRowLinks: ViewModifier {
                                      enabled: chat != nil) {
                             if let chat { model.openFromPanel(session: chat) }
                         },
-                    ])
+                    ]))
                 }
             }
             .onHover { if hovering == nil { ownHover = $0 } }
@@ -84,7 +88,8 @@ private struct PanelRowLinks: ViewModifier {
 }
 
 extension View {
-    func panelRowLinks(session: String?, chain: Chain? = nil, hovering: Bool? = nil) -> some View {
-        modifier(PanelRowLinks(session: session, chain: chain, hovering: hovering))
+    func panelRowLinks(session: String?, chain: Chain? = nil, hovering: Bool? = nil,
+                       actions: [RowHoverLink] = []) -> some View {
+        modifier(PanelRowLinks(session: session, chain: chain, hovering: hovering, actions: actions))
     }
 }

@@ -243,10 +243,10 @@ private struct PrLine: View {
                     .font(.system(size: 12))
                     .foregroundStyle(pr.draft ? .secondary : .primary)
                     .lineLimit(1).truncationMode(.tail)
-                    .panelRowLinks(session: tracked?.sessionId, hovering: hovering)
+                    .panelRowLinks(session: tracked?.sessionId, hovering: hovering || showSession,
+                                   actions: merged ? [] : sessionActions)
                 Spacer(minLength: 4)
                 if !merged { PrFacts(row: row, tracked: tracked, hovering: hovering) }
-                if !merged, hovering || showSession, let cwd { sessionButton(cwd) }
             }
             .padding(.horizontal, 10).frame(height: 26)
             .contentShape(Rectangle())
@@ -268,14 +268,20 @@ private struct PrLine: View {
         }
     }
 
-    /// Start an agent on this PR; only for repos juancode has a checkout of.
-    private func sessionButton(_ cwd: String) -> some View {
-        Button { showSession = true } label: {
-            Image(systemName: "play.circle").font(.system(size: 11)).foregroundStyle(.secondary)
+    /// The hover pill's own tiles: start an agent on this PR and, with unresolved threads,
+    /// fix its comments (the same popover, Fix comments preset on). Both need a checkout
+    /// of the repo open in juancode; without one they stay visible, disabled, saying why.
+    private var sessionActions: [RowHoverLink] {
+        let why = cwd == nil ? " (needs a checkout of \(row.repo) open in juancode)" : ""
+        var tiles = [RowHoverLink(symbol: "play.fill", help: "Start a session on #\(pr.number)…" + why,
+                                  enabled: cwd != nil) { showSession = true }]
+        if pr.unresolvedComments > 0 {
+            let n = pr.unresolvedComments
+            tiles.insert(RowHoverLink(symbol: "text.bubble",
+                                      help: "Fix \(n) unresolved comment\(n == 1 ? "" : "s")…" + why,
+                                      enabled: cwd != nil) { showSession = true }, at: 0)
         }
-        .buttonStyle(.plain)
-        .help("Start a session on this PR…")
-        .accessibilityLabel("Start session on PR")
+        return tiles
     }
 }
 
@@ -370,6 +376,7 @@ struct PrFacts: View {
                 .foregroundStyle(t == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
         }
         .buttonStyle(.plain)
+        .clickCursor()
         .disabled(!model.supports(.trackedPrs) || t.map(model.isTrackPending) == true)
         .help(model.unavailable(.trackedPrs) ?? (t == nil ? "Track: an agent watches this PR" : "Stop tracking this PR"))
         .accessibilityLabel(t == nil ? "Track PR" : "Stop tracking PR")
