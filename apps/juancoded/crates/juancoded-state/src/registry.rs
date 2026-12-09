@@ -1831,7 +1831,11 @@ impl SessionRegistry {
 
     /// Record the session that dispatched this one, so a result its subscriber can no
     /// longer receive can be walked up to the nearest running ancestor (juancode-25kc).
+    /// Only a session this registry holds is recorded: an unknown id is no parent.
     pub fn set_parent_session(&self, id: &str, parent: &str) -> bool {
+        if id == parent || self.get(parent).is_none() {
+            return false;
+        }
         let Some(live) = self.get(id) else {
             return false;
         };
