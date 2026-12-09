@@ -54,7 +54,11 @@ struct AssistantItem: Codable, Identifiable {
     var title: String?
     var body: String?
     var link: String?
+    /// Set once the owner turned it into a task; nil = still in the Today inbox.
+    var triagedAt: String?
     var headline: String { title ?? whyNow }
+    /// Untriaged: a proposal waiting for '→ Task' or 'Ignore'. Agent tasks go to Needs you instead.
+    var inInbox: Bool { triagedAt == nil && state == "proposed" && kind != "dispatch" }
 }
 
 struct AssistantMemory: Codable, Identifiable {
@@ -179,6 +183,8 @@ enum AssistantAction: Equatable {
     case done(itemId: String)
     /// 'Do it': the card was handed to the Assistant chat, so it is in progress.
     case start(itemId: String)
+    /// Triage '→ Task': the inbox card becomes one of the owner's tasks; its state is kept.
+    case task(itemId: String)
     case correct(memoryId: String, value: String)
     case forget(memoryId: String)
     case reviewDispatch(itemId: String)
@@ -242,7 +248,7 @@ extension AssistantService {
         default:
             let id: String
             switch action {
-            case let .open(itemId), let .dismiss(itemId), let .done(itemId), let .start(itemId), let .reviewDispatch(itemId): id = itemId
+            case let .open(itemId), let .dismiss(itemId), let .done(itemId), let .start(itemId), let .task(itemId), let .reviewDispatch(itemId): id = itemId
             case let .snooze(itemId, _): id = itemId
             default: throw AssistantFailure.invalidAction
             }
@@ -251,6 +257,7 @@ extension AssistantService {
             case .dismiss: snapshot.items[index].state = "dismissed"
             case .done: snapshot.items[index].state = "completed"
             case .start: snapshot.items[index].state = "accepted"
+            case .task: snapshot.items[index].triagedAt = FixtureAssistantClient.instant(Date())
             case let .snooze(_, until):
                 guard ISO8601DateFormatter().date(from: until) != nil else { throw AssistantFailure.invalidAction }
                 snapshot.items[index].state = "snoozed"
@@ -361,6 +368,7 @@ enum AssistantFailure: LocalizedError {
             case let .dismiss(value): id = value; verb = "dismiss"
             case let .done(value): id = value; verb = "done"
             case let .start(value): id = value; verb = "start"
+            case let .task(value): id = value; verb = "task"
             default: throw AssistantFailure.invalidAction
             }
             payload.merge(["type": "item", "itemId": id, "action": verb]) { _, new in new }

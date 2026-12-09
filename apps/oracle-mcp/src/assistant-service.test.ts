@@ -255,7 +255,13 @@ describe("owner-local assistant composition", () => {
     const slow = s.mutate(refresh("slow-refresh"));
     await new Promise((r) => setTimeout(r, 10)); // the refresh is now inside the model call
     const started = performance.now();
-    const done = await s.mutate({ version: 1, key: "done", type: "item", itemId: card.id, action: "done" });
+    const done = await s.mutate({
+      version: 1,
+      key: "done",
+      type: "item",
+      itemId: card.id,
+      action: "done",
+    });
     const ms = performance.now() - started;
     expect(done.items.find((i) => i.id === card.id)?.state).toBe("completed");
     expect(ms).toBeLessThan(250); // juancode-c41p: queued behind the refresh it waited for the model
@@ -263,6 +269,27 @@ describe("owner-local assistant composition", () => {
     release();
     await slow;
     expect(s.store.getItem(card.id)?.state).toBe("completed");
+  });
+
+  it("'→ Task' moves a card out of the inbox, keeps its state, and survives a refresh", async () => {
+    const s = setup();
+    await enable(s);
+    await s.mutate(chat());
+    await s.mutate(refresh());
+    const card = s.snapshot().items.find((i) => i.kind === "suggestion" && i.state === "proposed")!;
+    expect(card.triagedAt).toBeUndefined();
+    const after = await s.mutate({
+      version: 1,
+      key: "task",
+      type: "item",
+      itemId: card.id,
+      action: "task",
+    });
+    const triaged = after.items.find((i) => i.id === card.id)!;
+    expect(triaged.state).toBe("proposed");
+    expect(triaged.triagedAt).toBeDefined();
+    await s.mutate(refresh("again"));
+    expect(s.store.getItem(card.id)?.triagedAt).toBe(triaged.triagedAt);
   });
 
   it("round trips correction, forget, snooze/done/dismiss, schedule and idempotency conflict without resurrection", async () => {

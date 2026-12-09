@@ -180,7 +180,7 @@ struct AssistantGroup: View {
     private var briefRow: some View {
         let assistant = oracle.assistant
         let selected = model.showingToday && !assistant.showBoard
-        let needsYou = assistant.briefToDo.count
+        let needsYou = assistant.inbox.count
         let date = AssistantModel.date(assistant.todaysBrief?.generatedAt) ?? .now
         return Button {
             assistant.showBoard = false
@@ -200,7 +200,7 @@ struct AssistantGroup: View {
                         .foregroundStyle(.black)
                         .frame(minWidth: 14, minHeight: 14)
                         .background(Circle().fill(Color.orange))
-                        .help("\(needsYou) to do in today's brief")
+                        .help("\(needsYou) new in Today to make a task or ignore")
                 }
             }
             .padding(.horizontal, 8)

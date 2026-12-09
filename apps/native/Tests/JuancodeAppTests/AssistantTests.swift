@@ -402,8 +402,9 @@ import MarkdownUI
 }
 
 @Suite struct TodayBoardTests {
-    private func item(_ id: String, _ state: String, kind: String = "reminder") -> AssistantItem {
-        AssistantItem(id: id, assistantId: "a", kind: kind, state: state, sourceRefs: [], whyNow: id)
+    private func item(_ id: String, _ state: String, kind: String = "reminder", triaged: Bool = true) -> AssistantItem {
+        AssistantItem(id: id, assistantId: "a", kind: kind, state: state, sourceRefs: [], whyNow: id,
+                      triagedAt: triaged ? "2026-12-09T09:00:00Z" : nil)
     }
 
     @Test func itemsLandInOneColumnByStateRankedThenSnoozedLast() {
@@ -411,13 +412,14 @@ import MarkdownUI
             item("snoozed", "snoozed"), item("unranked", "proposed"), item("ranked", "proposed"), item("started", "accepted"),
             item("review", "proposed", kind: "dispatch"), item("running", "dispatched", kind: "dispatch"),
             item("doneToday", "completed"), item("failedSeen", "failed"), item("doneLongAgo", "completed"),
-            item("gone", "dismissed"),
+            item("gone", "dismissed"), item("inbox", "proposed", triaged: false),
         ]
         let c = TodayColumn.columns(items: items, ranked: ["ranked", "doneToday"], seenOpen: ["failedSeen"])
         #expect(c[.todo]?.map(\.id) == ["ranked", "unranked", "snoozed"])
         #expect(c[.needsYou]?.map(\.id) == ["review"])
         #expect(c[.working]?.map(\.id) == ["started", "running"])
         #expect(c[.done]?.map(\.id) == ["doneToday", "failedSeen"])
-        #expect(c.values.joined().count == 8) // dismissed and old completions are off the board
+        #expect(c.values.joined().count == 8) // dismissed, old completions and the inbox are off the board
+        #expect(items.filter(\.inInbox).map(\.id) == ["inbox"])
     }
 }

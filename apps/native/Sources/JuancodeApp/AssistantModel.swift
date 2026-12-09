@@ -323,13 +323,22 @@ import JuancodeCore
     }
     /// The Today overlay shows the board (true) or the Brief chat (false); ⌘↩ flips it.
     var showBoard = true
-    /// The Brief chat's to-do: today's ranked items not already with an agent.
+    /// The Brief chat's to-do: today's ranked tasks not already with an agent.
     var briefToDo: [AssistantItem] {
-        // Cards made from the Today feed are not in the brief's ranking; list them after it.
+        // Tasks outside the brief's ranking (feed rows, triaged notify cards) follow it.
         let ranked = orderedItems
-        let fromFeed = activeItems.filter { item in item.id.hasPrefix("feed:") && !ranked.contains { $0.id == item.id } }
-        return (ranked + fromFeed).filter { !["accepted", "dispatched", "failed"].contains($0.state) }
+        let rest = activeItems.filter { item in item.triagedAt != nil && !ranked.contains { $0.id == item.id } }
+        return (ranked + rest).filter { !$0.inInbox && !["accepted", "dispatched", "failed"].contains($0.state) }
     }
+    /// Today's inbox: inbound proposals the owner has not yet made a task or ignored. The Today badge.
+    var inbox: [AssistantItem] { activeItems.filter(\.inInbox) }
+    /// My tasks: everything triaged and still open, with an agent or not (Needs you holds agent tasks).
+    var tasks: [AssistantItem] {
+        let columns = TodayColumn.columns(items: snapshot?.items ?? [], ranked: snapshot?.brief?.itemIds ?? [], seenOpen: seenOpen)
+        return (columns[.todo] ?? []) + (columns[.working] ?? [])
+    }
+    func triage(_ item: AssistantItem) async { await itemAction(item, .task(itemId: item.id), state: item.state) }
+    func ignore(_ item: AssistantItem) async { await itemAction(item, .dismiss(itemId: item.id), state: "dismissed") }
     /// The soonest due item still ahead, for "next: …" and "Prep me for …".
     var nextDue: (item: AssistantItem, at: Date)? {
         briefToDo.compactMap { item in Self.date(item.dueAt).map { (item, $0) } }

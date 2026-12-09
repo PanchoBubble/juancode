@@ -107,6 +107,7 @@ struct AssistantViews: View {
             }
         }
         .frame(maxWidth: 640, alignment: .leading)
+        inbox
         board
         if let fyi = assistant.snapshot?.fyi, !fyi.isEmpty { fyiList(fyi) }
         if assistant.snapshot != nil {
@@ -377,7 +378,7 @@ struct AssistantViews: View {
         let todo = items[.todo]?.count ?? 0, working = items[.working]?.count ?? 0
         let done = items[.done] ?? []
         let live = needsYou + todo + working
-        if live == 0, assistant.snapshot?.brief != nil {
+        if live == 0, assistant.inbox.isEmpty, assistant.snapshot?.brief != nil {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle").font(.title3).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
@@ -414,6 +415,20 @@ struct AssistantViews: View {
                 .padding(.bottom, 4)
             }
             .scrollIndicators(.never)
+        }
+    }
+
+    /// Triage: what came in and still needs a decision. '→ Task' moves it to My tasks, 'Ignore' drops it.
+    @ViewBuilder private var inbox: some View {
+        let items = assistant.inbox
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionHeader("Inbox", count: items.count, tint: .orange)
+                ForEach(items) { item in
+                    card(item).padding(12).cardBackground(tint: .orange)
+                }
+            }
+            .frame(maxWidth: 640, alignment: .leading)
         }
     }
 
@@ -597,7 +612,13 @@ struct AssistantViews: View {
     private func actions(_ item: AssistantItem) -> some View {
         let snooze: () -> Void = { Task { await assistant.itemAction(item, .snooze(itemId: item.id, until: FixtureAssistantClient.instant(Date().addingTimeInterval(3600))), state: "snoozed") } }
         return HStack(spacing: 14) {
-            if item.kind == "dispatch" {
+            if item.inInbox {
+                Button { Task { await assistant.triage(item) } } label: { Label("Task", systemImage: "arrow.right") }
+                    .foregroundStyle(Color.accentColor)
+                    .help("Make this one of your tasks").accessibilityLabel("Make it a task")
+                Button { Task { await assistant.ignore(item) } } label: { Label("Ignore", systemImage: "xmark") }
+                    .help("Drop it; nothing is sent").accessibilityLabel("Ignore")
+            } else if item.kind == "dispatch" {
                 Button("Review…") { run(.reviewDispatch(itemId: item.id)) }.accessibilityLabel("Review agent task")
                     .foregroundStyle(Color.accentColor)
             } else {

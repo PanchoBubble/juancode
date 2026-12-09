@@ -391,7 +391,7 @@ function buildServer(): McpServer {
     {
       title: "Ask the human a question",
       description:
-        "Ask the human a decision question from inside a chain: records a pending handoff to the human in your chain and pings their phone (Telegram) once. Use it when you are blocked on a choice only they can make, then stop and wait; their answer arrives as your next input. Refuses, changing nothing, when your session is not in a chain; then end your reply with a \"Questions for you:\" heading and a numbered list instead, which the human's Needs you list picks up.",
+        'Ask the human a decision question from inside a chain: records a pending handoff to the human in your chain and pings their phone (Telegram) once. Use it when you are blocked on a choice only they can make, then stop and wait; their answer arrives as your next input. Refuses, changing nothing, when your session is not in a chain; then end your reply with a "Questions for you:" heading and a numbered list instead, which the human\'s Needs you list picks up.',
       inputSchema: {
         sessionId: z
           .string()
@@ -1279,6 +1279,22 @@ app.post("/api/notifications/feed/:id/task", async (req: Request, res: Response)
       ? req.body.title.trim()
       : entry.title;
   try {
+    // A notify_owner row already has its card (matter:…): triage that one, never a copy.
+    const matter = entry.key.startsWith("owner:")
+      ? assistantStore.getItem(entry.key.slice(6))
+      : null;
+    if (matter && ["proposed", "snoozed", "accepted", "dispatched"].includes(matter.state)) {
+      await assistantService.mutate({
+        version: 1,
+        key: randomUUID(),
+        type: "item",
+        itemId: matter.id,
+        action: "task",
+      });
+      await notifyRouter.dismiss([id]);
+      res.json({ itemId: matter.id });
+      return;
+    }
     assistantStore.putItem({
       version: 1,
       id: `feed:${id}`,
@@ -1290,6 +1306,7 @@ app.post("/api/notifications/feed/:id/task", async (req: Request, res: Response)
       title,
       body: entry.body,
       dueAt: null,
+      triagedAt: new Date().toISOString(),
     });
     await notifyRouter.dismiss([id]);
     res.json({ itemId: `feed:${id}` });

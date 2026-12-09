@@ -102,7 +102,8 @@ enum TodayColumn: CaseIterable {
             let ra = rank[a.element.id] ?? ranked.count + a.offset, rb = rank[b.element.id] ?? ranked.count + b.offset
             return ra < rb
         }.map(\.element)
-        for item in ordered {
+        // Untriaged proposals sit in the Today inbox, not on the board.
+        for item in ordered where !item.inInbox {
             let column: TodayColumn?
             switch item.state {
             case "dismissed": column = nil

@@ -725,6 +725,8 @@ export class AssistantStore {
       const old = this.getItem(item.id);
       if (old && old.assistantId !== item.assistantId)
         throw new Error("Item belongs to another assistant");
+      // The owner's triage survives rewrites (planner refresh, notify_owner repeats).
+      if (old?.triagedAt && !item.triagedAt) item.triagedAt = old.triagedAt;
       this.db
         .prepare(
           "INSERT INTO items(id,assistant_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",

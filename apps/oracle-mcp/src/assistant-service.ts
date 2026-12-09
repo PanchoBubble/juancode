@@ -64,7 +64,7 @@ export const assistantMutationSchema = z.discriminatedUnion("type", [
       ...base,
       type: z.literal("item"),
       itemId: id,
-      action: z.enum(["open", "review", "snooze", "dismiss", "done", "start"]),
+      action: z.enum(["open", "review", "snooze", "dismiss", "done", "start", "task"]),
       until: z.string().datetime().optional(),
     })
     .strict(),
@@ -409,9 +409,7 @@ export class AssistantService {
       // Only cited minimal evidence is exposed; list/status never returns the source corpus.
       sources: this.store
         .sources()
-        .filter(
-          (s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s),
-        ),
+        .filter((s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s)),
       messages: this.store.messages(this.conversationId),
       schedules: this.scheduler.inspect(),
       notifications: this.notifications.pending(),
@@ -512,7 +510,10 @@ export class AssistantService {
         if (v.verdict === "fyi") {
           const key = threadKey(sameEvent.get(threadKey(record)) ?? record);
           fyi = fyi.filter((e) => typeof e === "string" || e.key !== key);
-          fyi.push({ key, line: `${record.sourceKind} ${record.occurredAt}: ${v.why}`.slice(0, 300) });
+          fyi.push({
+            key,
+            line: `${record.sourceKind} ${record.occurredAt}: ${v.why}`.slice(0, 300),
+          });
         }
         if (v.verdict === "needs-owner")
           await this.notify?.({
@@ -926,6 +927,11 @@ export class AssistantService {
     const item = this.store.getItem(action.itemId)!;
     if (["completed", "dismissed", "failed"].includes(item.state)) return;
     if (action.action === "start" && item.state === "accepted") return; // already handed over
+    // Triage: the card leaves the inbox for the owner's tasks; its state is unchanged.
+    if (action.action === "task") {
+      if (!item.triagedAt) this.store.putItem({ ...item, triagedAt: this.now() });
+      return;
+    }
     const schedule = this.store
       .schedules(this.assistantId)
       .find((s) => s.itemId === item.id && s.kind === "reminder");

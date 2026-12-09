@@ -127,6 +127,8 @@ export const itemSchema = z
     /** Set by 'Do it'; a card nobody picks up within ACCEPT_TIMEOUT_MS goes back to proposed. */
     acceptedAt: instant.optional(),
     invalidatedState: z.enum(["proposed", "accepted", "snoozed"]).optional(),
+    /** Set when the owner turns an inbox card into one of their tasks ('→ Task'); unset = untriaged. */
+    triagedAt: instant.optional(),
   })
   .strict();
 export const timezoneSchema = z.string().refine((zone) => {

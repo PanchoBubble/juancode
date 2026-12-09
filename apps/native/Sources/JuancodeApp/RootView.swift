@@ -1544,6 +1544,11 @@ struct SidebarView: View {
                     .modifier(SidebarListRow())
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
+                MyTasksPanel()
+                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 2)
+                    .modifier(SidebarListRow())
+                    .selectionDisabled()
+                    .background(NativeListSelectionSuppressor())
                 // The Assistant group sits above the projects (juancode-i2hv.10).
                 AssistantGroup()
                     .padding(.horizontal, SidebarStyle.margin).padding(.top, 4).padding(.bottom, 6)
