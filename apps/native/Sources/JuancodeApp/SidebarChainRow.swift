@@ -4,7 +4,8 @@ import JuancodeCore
 /// A chain's row in a project (design 3): chevron, a grey link glyph, the name in
 /// medium grey and tickets done/total. The row has no status of its own: open, its
 /// members show it; folded, it shows an 11 pt glyph per running member in its state
-/// colour, and a bold title over a waiting one. The chevron folds; the rest opens the chain.
+/// colour, and a bold title over a waiting one. A click anywhere folds or opens it
+/// (juancode-dq1p); the context menu opens the chain view.
 struct SidebarChainRow: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
@@ -33,9 +34,9 @@ struct SidebarChainRow: View {
             .buttonStyle(.plain)
             .hintTarget(toggle)
             .pointerCursor()
-            .disabled(node.fold == .forced)
             .help(node.fold == .forced ? "Held open: a member is selected" : open ? "Fold \(chain.name)" : "Show the sessions in \(chain.name)")
-            Button { model.openChain(slug: chain.slug) } label: {
+            // Not `.disabled` when held open: that would grey the name.
+            Button { if node.fold != .forced { toggle() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "link")
                         .font(.system(size: 10, weight: .semibold))
@@ -70,7 +71,7 @@ struct SidebarChainRow: View {
             }
             .buttonStyle(.plain)
             .pointerCursor()
-            .help("Chain \(chain.name) — click to open it")
+            .help(node.fold == .forced ? "Held open: a member is selected" : "Chain \(chain.name) — click to \(open ? "fold" : "open") it, right-click to open the chain view")
         }
         .padding(.horizontal, SidebarStyle.rowPadX)
         .frame(height: SidebarStyle.rowHeight)
@@ -79,6 +80,7 @@ struct SidebarChainRow: View {
         .padding(.horizontal, SidebarStyle.margin)
         .onHover { hovering = $0 }
         .contextMenu {
+            Button("Open Chain View") { model.openChain(slug: chain.slug) }
             Button(chain.pinnedAt == nil ? "Pin" : "Unpin") {
                 Task { await model.setChainPinned(chain.slug, chain.pinnedAt == nil) }
             }

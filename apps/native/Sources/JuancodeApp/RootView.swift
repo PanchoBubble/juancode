@@ -3096,13 +3096,18 @@ struct SessionRow: View {
         // status dot and context % in fixed columns at the trailing edge, so they line
         // up on every row whether or not the row has them.
         HStack(spacing: SidebarStyle.rowSpacing) {
-            if meta.kind == .agent {
-                SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
-                             help: SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
-                                                                unseenDone: unseenDone, activating: activating))
-            } else {
-                Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
+            Group {
+                if meta.kind == .agent {
+                    SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
+                                 help: SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
+                                                                    unseenDone: unseenDone, activating: activating))
+                } else {
+                    Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
+                }
             }
+            // In the gutter left of the glyph, like the chain and project chevrons
+            // (juancode-dq1p), so the glyph keeps its column under its siblings'.
+            .overlay(alignment: .leading) { foldChevron.offset(x: -12) }
             highlightedTitle
                 .font(.system(size: 12, weight: unread || unseenDone || waiting || fold?.bold == true ? .semibold : .regular))
                 // A stopped row reads faded (design B·2): grey title beside its stopped glyph.
@@ -3147,30 +3152,37 @@ struct SessionRow: View {
         .onHover { hovering = $0 }
     }
 
-    /// A dispatcher's chevron after its title (design 3c): folds or opens the sessions
-    /// below it; folded, an 11 pt glyph per running one and how many it hides. The
-    /// selection or a filter below holds it open (dimmed).
+    /// A dispatcher's chevron, left of its glyph (juancode-dq1p): folds or opens the
+    /// sessions below it. The selection or a filter below holds it open (dimmed).
     @ViewBuilder
-    private var foldControl: some View {
-        if let node = fold, let state = node.fold {
+    private var foldChevron: some View {
+        if let state = fold?.fold {
             let (open, help): (Bool, String) = switch state {
             case .folded(let n): (false, "Show \(n) nested session\(n == 1 ? "" : "s")")
             case .open(let n): (true, "Fold \(n) nested session\(n == 1 ? "" : "s")")
             case .forced: (true, "Held open: a session below is selected")
             }
+            Button(action: onToggleFold) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                    .frame(width: 10, height: SidebarStyle.iconSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(state == .forced)
+            .opacity(state == .forced ? 0.4 : 1)
+            .help(help)
+            .clickCursor()
+        }
+    }
+
+    /// Folded, a dispatcher shows an 11 pt glyph per running session below it and how
+    /// many it hides (design 3c).
+    @ViewBuilder
+    private var foldControl: some View {
+        if let node = fold, let state = node.fold {
             HStack(spacing: 4) {
-                Button(action: onToggleFold) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
-                        .frame(width: 10, height: SidebarStyle.iconSize)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(state == .forced)
-                .opacity(state == .forced ? 0.4 : 1)
-                .help(help)
-                .clickCursor()
                 if case .folded(let n) = state {
                     FoldStrip(strip: node.strip)
                     Text("\(n)")
