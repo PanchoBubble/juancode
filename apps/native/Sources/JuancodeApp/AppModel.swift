@@ -2276,6 +2276,15 @@ final class AppModel {
         }
     }
 
+    /// The chain panel's "New session in chain": `NewSessionPopover` with Chain preset and
+    /// `parent` (a session id) as the session it hangs under. Shown as a sheet by RootView.
+    var newSessionInChain: NewSessionInChain?
+
+    func openNewSessionInChain(chain: Chain, parent: String) {
+        guard sessions.contains(where: { $0.id == parent }) else { return }
+        newSessionInChain = NewSessionInChain(chainSlug: chain.slug, parent: parent)
+    }
+
     /// The pending ⌘N ask for a project's popover; see `NewSessionPopoverSlot`.
     var newSessionPopover = NewSessionPopoverSlot()
 

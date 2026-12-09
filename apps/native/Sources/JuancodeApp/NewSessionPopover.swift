@@ -64,6 +64,42 @@ struct NewSessionChoice: Codable, Equatable {
     }
 }
 
+/// A new session opened from a chain: Chain is preset (and not remembered for the
+/// project) and the session joins the chain under `parent`.
+struct NewSessionInChain: Identifiable, Equatable {
+    let chainSlug: String
+    let parent: String
+    var id: String { chainSlug + "/" + parent }
+}
+
+/// The `<chain>` block a chain session's first prompt starts with: the brief inline,
+/// and a pointer to the shared context, which the agent reads only if it needs it.
+func chainPromptBlock(name: String, parent: String?, brief: String?) -> String {
+    var lines = ["<chain>", "name: \(name)"]
+    if let parent { lines.append("parent: \(parent)") }
+    if let brief = brief?.trimmingCharacters(in: .whitespacesAndNewlines), !brief.isEmpty {
+        lines.append("brief:\n\(brief)")
+    }
+    lines.append("context: shared notes for this chain; read them with chain_notes kind=context if you need them.")
+    lines.append("</chain>")
+    return lines.joined(separator: "\n")
+}
+
+/// Hosts `NewSessionPopover` for `AppModel.newSessionInChain` (a sheet: the caller's
+/// button is not the popover's anchor).
+struct NewSessionInChainSheet: View {
+    @Environment(AppModel.self) private var model
+    let target: NewSessionInChain
+
+    var body: some View {
+        if let parent = model.sessions.first(where: { $0.id == target.parent }) {
+            let project = model.repoRoot(forSession: parent)
+            NewSessionPopover(project: project, projectName: (project as NSString).lastPathComponent,
+                              inChain: target) { model.newSessionInChain = nil }
+        }
+    }
+}
+
 /// "New session in <project>" (sidebar design, state E): provider tiles (keys 1…n),
 /// Model / Where / Chain rows, an optional prompt, Start ⏎. Opened by the project
 /// header's "+" and by ⌘⇧N for the selected session's project.
@@ -71,21 +107,36 @@ struct NewSessionPopover: View {
     @Environment(AppModel.self) private var model
     let project: String
     let projectName: String
+    let inChain: NewSessionInChain?
     let dismiss: () -> Void
 
     @State private var choice: NewSessionChoice
     @State private var worktree = false
     @State private var prompt = ""
     @State private var started = false
+    @State private var showPreview = false
+    /// The project's remembered chain, kept as it was when this one is a preset.
+    private let rememberedChain: String?
     @FocusState private var keysFocused: Bool
 
     private let providers = ProviderId.allCases
 
-    init(project: String, projectName: String, dismiss: @escaping () -> Void) {
+    init(project: String, projectName: String, inChain: NewSessionInChain? = nil,
+         dismiss: @escaping () -> Void) {
         self.project = project
         self.projectName = projectName
+        self.inChain = inChain
         self.dismiss = dismiss
-        _choice = State(initialValue: NewSessionChoice.load(project: project))
+        var initial = NewSessionChoice.load(project: project)
+        rememberedChain = initial.chain
+        if let inChain { initial.chain = inChain.chainSlug }
+        _choice = State(initialValue: initial)
+    }
+
+    private var chainBlock: String? {
+        guard let inChain, let chain = model.chains.active.first(where: { $0.slug == inChain.chainSlug }) else { return nil }
+        let parent = model.sessions.first { $0.id == inChain.parent }
+        return chainPromptBlock(name: chain.name, parent: parent.map { "\($0.title) (\($0.id))" }, brief: chain.brief)
     }
 
     private var isGit: Bool { model.folderGitState(project)?.git != false }
@@ -133,6 +184,20 @@ struct NewSessionPopover: View {
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(3...6)
                 .onSubmit(start)
+            if let inChain, let block = chainBlock {
+                HStack(spacing: 4) {
+                    let title = model.sessions.first { $0.id == inChain.parent }?.title ?? "parent"
+                    Text("Under \(title) · starts with the brief")
+                        .lineLimit(1).truncationMode(.middle)
+                    Button(showPreview ? "Hide" : "Preview") { showPreview.toggle() }
+                        .buttonStyle(.link).clickCursor()
+                }
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+                if showPreview {
+                    ScrollView { Text(block).font(.system(size: 10, design: .monospaced)).textSelection(.enabled) }
+                        .frame(maxHeight: 120)
+                }
+            }
             HStack {
                 Text("1–\(providers.count) switch · remembers last per project")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -158,7 +223,7 @@ struct NewSessionPopover: View {
         .onKeyPress(.escape) { dismiss(); return .handled }
         .onAppear {
             worktree = model.worktreeDefault(forProject: project)
-            choice.chain = choice.chain(among: model.chains.active)
+            if inChain == nil { choice.chain = choice.chain(among: model.chains.active) }
             keysFocused = true
         }
         .fixesPopoverFirstClick()
@@ -196,14 +261,19 @@ struct NewSessionPopover: View {
         guard !started else { return }
         started = true
         let choice = choice, worktree = isGit && worktree, project = project
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        NewSessionChoice.save(choice, project: project)
+        var text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
+        var remembered = choice
+        if inChain != nil { remembered.chain = rememberedChain }
+        NewSessionChoice.save(remembered, project: project)
         if isGit { model.setWorktreeDefault(worktree, forProject: project) }
         Task {
             guard let session = await model.create(
                 provider: choice.provider, cwd: project, skipPermissions: true,
                 isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
-                model: choice.models[choice.provider.rawValue]) else { return }
+                model: choice.models[choice.provider.rawValue],
+                // The daemon records the parent and puts the session in the parent's chain.
+                fromSessionId: inChain?.parent) else { return }
             if let slug = choice.chain { await model.setChain(slug, for: .session, ref: session.id) }
         }
         dismiss()

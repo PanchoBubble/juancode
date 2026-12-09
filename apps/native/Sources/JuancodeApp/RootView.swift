@@ -121,6 +121,7 @@ private struct WindowContent: View {
         .sheet(isPresented: $model.showingNewSession) {
             NewSessionSheet()
         }
+        .sheet(item: $model.newSessionInChain) { NewSessionInChainSheet(target: $0) }
         .sheet(isPresented: $model.showingPromptPalette) {
             PromptPaletteView()
         }

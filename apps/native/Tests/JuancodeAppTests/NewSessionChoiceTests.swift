@@ -22,4 +22,12 @@ import Testing
         #expect(choice.chain(among: [Chain(slug: "live")]) == nil)
         #expect(NewSessionChoice(chain: "live").chain(among: [Chain(slug: "live")]) == "live")
     }
+
+    @Test func chainPromptBlockCarriesBriefAndContextPointer() {
+        let block = chainPromptBlock(name: "Ship it", parent: "Orchestrator (s1)", brief: "  Land lrb3.  ")
+        #expect(block.hasPrefix("<chain>\nname: Ship it\nparent: Orchestrator (s1)\nbrief:\nLand lrb3.\n"))
+        #expect(block.contains("chain_notes kind=context"))
+        #expect(block.hasSuffix("</chain>"))
+        #expect(!chainPromptBlock(name: "n", parent: nil, brief: " ").contains("brief:"))
+    }
 }
