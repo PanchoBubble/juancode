@@ -306,13 +306,14 @@ struct RightRailPanels: View {
     }
 
     private var stackSelector: some View {
-        HStack(spacing: 2) {
+        let c = counts
+        return HStack(spacing: 2) {
             ForEach(stack.order.compactMap(RightRailPanel.init(rawValue:)).filter { $0 != .worktree }) { panel in
                 let selected = stack.visible.contains(panel.rawValue)
                 Button { toggle(panel) } label: {
                     ViewThatFits(in: .horizontal) {
-                        selectorLabel(panel, selected: selected, titled: true)
-                        selectorLabel(panel, selected: selected, titled: false)
+                        selectorLabel(panel, c, selected: selected, titled: true)
+                        selectorLabel(panel, c, selected: selected, titled: false)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 5)
                     .contentShape(Rectangle())
@@ -354,13 +355,14 @@ struct RightRailPanels: View {
     private static let switchOrder: [RightRailPanel] = [.chains, .prs, .tickets, .worktree]
 
     private func panelSwitch(_ p: RightRailPrefs.State) -> some View {
-        HStack(spacing: 2) {
+        let c = counts
+        return HStack(spacing: 2) {
             ForEach(Self.switchOrder) { panel in
                 let selected = p.destination == panel.rawValue
                 Button { show(panel) } label: {
                     ViewThatFits(in: .horizontal) {
-                        selectorLabel(panel, selected: selected, titled: true)
-                        selectorLabel(panel, selected: selected, titled: false)
+                        selectorLabel(panel, c, selected: selected, titled: true)
+                        selectorLabel(panel, c, selected: selected, titled: false)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -452,7 +454,7 @@ struct RightRailPanels: View {
         if panel == .prs, c.ciFailing {
             Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 1, y: -1)
         } else {
-            count(panel).scaleEffect(0.9).offset(x: 3, y: -4) // keeps the badge inside the 36 px strip
+            count(panel, c).scaleEffect(0.9).offset(x: 3, y: -4) // keeps the badge inside the 36 px strip
         }
     }
 
@@ -573,7 +575,7 @@ struct RightRailPanels: View {
         }
     }
 
-    private func selectorLabel(_ q: RightRailPanel, selected: Bool, titled: Bool) -> some View {
+    private func selectorLabel(_ q: RightRailPanel, _ c: RightPanelCounts, selected: Bool, titled: Bool) -> some View {
         HStack(spacing: 3) {
             Image(systemName: q.icon).font(.system(size: 10))
                 .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -583,14 +585,14 @@ struct RightRailPanels: View {
                     .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                     .lineLimit(1).fixedSize()
             }
-            count(q)
+            count(q, c)
         }
         .fixedSize()
     }
 
     /// Orange counts for what needs you; Tickets never has one, by design.
-    @ViewBuilder private func count(_ q: RightRailPanel) -> some View {
-        let c = counts
+    /// `c` is computed once per body: it scans every session and handoff.
+    @ViewBuilder private func count(_ q: RightRailPanel, _ c: RightPanelCounts) -> some View {
         switch q {
         case .prs: if c.prs > 0 { actionable(c.prs) }
         case .chains: if c.chains > 0 { actionable(c.chains) }

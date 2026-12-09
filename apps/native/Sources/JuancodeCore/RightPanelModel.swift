@@ -84,6 +84,8 @@ public struct ChainsPanel: Sendable, Equatable {
 }
 
 public func chainsPanel(_ book: ChainBook, live: RightPanelLive) -> ChainsPanel {
+    var live = live // narrow to open questions once, not once per chain
+    live.handoffs = live.handoffs.filter { $0.isOpen && $0.isQuestion }
     let active = book.chains.filter(\.isActive).map { chainPanelRow($0, live: live) }
     return ChainsPanel(needsYou: active.filter(\.needsYou), running: active.filter { !$0.needsYou },
                        inactive: book.inactive.map { chainPanelRow($0, live: live) })
@@ -91,7 +93,7 @@ public func chainsPanel(_ book: ChainBook, live: RightPanelLive) -> ChainsPanel 
 
 public func chainPanelRow(_ chain: Chain, live: RightPanelLive) -> ChainPanelRow {
     let questions = live.handoffs
-        .filter { $0.chainSlug == chain.slug && $0.isQuestion && $0.isOpen }
+        .filter { $0.chainSlug == chain.slug && $0.isOpen && $0.isQuestion }
         .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     let asking = Set(questions.compactMap { $0.source.sessionId })
     let failing = chain.members.filter { $0.kind == .trackedPr && live.prChecks[$0.ref] == .failing }
