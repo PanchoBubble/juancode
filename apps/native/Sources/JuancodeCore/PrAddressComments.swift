@@ -15,8 +15,32 @@ public enum PrAddressComments {
     public static let batchCap = 4
 
     /// What the prompt says when a repo has no review-trigger command configured.
-    public static let noReviewTrigger =
-        "No re-review trigger is configured for this repo, so do not comment on the PR to ask for one."
+    public static let noReviewTrigger = "Do not ask for a new review."
+
+    /// The repo's re-review trigger read from its checkout: a GitHub Actions workflow that
+    /// runs on `issue_comment` and matches a comment starting with `/review` (luma-core's
+    /// claude-review.yaml). A local `.claude/commands/review.md` is not one — it runs in the
+    /// agent, not as a bot on the PR. nil when the checkout has no such workflow.
+    public static func detectedReviewCommand(repoRoot: String) -> String? {
+        let dir = URL(fileURLWithPath: repoRoot).appendingPathComponent(".github/workflows")
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where ["yml", "yaml"].contains(file.pathExtension) {
+            guard let text = try? String(contentsOf: file, encoding: .utf8),
+                  text.contains("issue_comment") else { continue }
+            if text.contains("'/review'") || text.contains("\"/review\"") { return "/review" }
+        }
+        return nil
+    }
+
+    /// The step that posts `command`. `afterFixes` adds the conditions that only make sense
+    /// when the agent was told to push fixes.
+    static func triggerStep(_ command: String, number: Int, afterFixes: Bool) -> String {
+        let quoted = command.replacingOccurrences(of: "'", with: "'\\''")
+        return (afterFixes
+            ? "Once every thread is answered and resolved, and only if you pushed at least one fix commit, "
+            : "") + "trigger a new review by commenting `\(command)` on the PR, once: "
+            + "`gh pr comment \(number) --body '\(quoted)'`."
+    }
 
     /// The default prompt. Everything in `{braces}` is filled per PR; the user can edit
     /// the text in the sheet and the edited copy is what is remembered.
@@ -57,9 +81,7 @@ public enum PrAddressComments {
                               reviewStep: String? = nil) -> String {
         let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let reviewStep = reviewStep ?? (command.isEmpty
-            ? noReviewTrigger
-            : "Once every thread is answered, trigger a new review by commenting `\(command)` on the "
-                + "PR: `gh pr comment \(pr.number) --body '\(command.replacingOccurrences(of: "'", with: "'\\''"))'`.")
+            ? noReviewTrigger : triggerStep(command, number: pr.number, afterFixes: true))
         let stackNote = stackSiblings.isEmpty ? "" : """
 
             This PR is part of a stack with \(stackSiblings.map { "#\($0)" }.joined(separator: ", ")). \
@@ -99,17 +121,16 @@ public enum PrAddressComments {
                                      fixComments: Bool, requestReview: Bool,
                                      reviewCommand: String?, stackSiblings: [Int]) -> String {
         let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let after = fixComments ? "Once every thread is answered and your fixes are pushed, " : ""
         let review: String
         if !requestReview {
-            review = "Do not ask for a new review."
+            review = noReviewTrigger
         } else if command.isEmpty {
-            review = after + "re-request review from the people who already reviewed it: list them with "
+            review = (fixComments ? "Once every thread is answered and your fixes are pushed, " : "")
+                + "re-request review from the people who already reviewed it: list them with "
                 + "`gh pr view \(pr.number) --json reviews --jq '[.reviews[].author.login] | unique | .[]'` "
                 + "and add each with `gh pr edit \(pr.number) --add-reviewer <login>` (skip bots and yourself)."
         } else {
-            review = after + "trigger a new review by commenting `\(command)` on the PR: "
-                + "`gh pr comment \(pr.number) --body '\(command.replacingOccurrences(of: "'", with: "'\\''"))'`."
+            review = triggerStep(command, number: pr.number, afterFixes: fixComments)
         }
         if fixComments {
             return prompt(template: template, pr: pr, repo: repo, reviewCommand: command,

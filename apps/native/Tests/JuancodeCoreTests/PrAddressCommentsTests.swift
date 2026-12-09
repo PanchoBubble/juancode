@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import JuancodeCore
 
@@ -36,11 +37,36 @@ import Testing
             repo: "acme/widgets", reviewCommand: "/review", stackSiblings: [])
         // A title that looks like a placeholder is data, not a second expansion.
         #expect(text.contains("PR #7 Handle {number} and {branch} on feat/7"))
+        #expect(text.contains("only if you pushed at least one fix commit"))
         #expect(text.contains("gh pr comment 7 --body '/review'"))
         let none = PrAddressComments.prompt(
             template: "{review_step}", pr: p, repo: "acme/widgets",
             reviewCommand: "  ", stackSiblings: [])
-        #expect(none == PrAddressComments.noReviewTrigger)
+        #expect(none == "Do not ask for a new review.")
+    }
+
+    /// The trigger is read from the checkout: an issue_comment workflow listening for
+    /// `/review` (luma-core's claude-review.yaml) has one; anything else does not.
+    @Test func reviewTriggerIsDetectedFromTheRepoWorkflows() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("prac-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let workflows = root.appendingPathComponent(".github/workflows")
+        try fm.createDirectory(at: workflows, withIntermediateDirectories: true)
+        #expect(PrAddressComments.detectedReviewCommand(repoRoot: root.path) == nil)
+        try "on:\n  push:\nrun: echo '/review'\n".write(
+            to: workflows.appendingPathComponent("ci.yml"), atomically: true, encoding: .utf8)
+        #expect(PrAddressComments.detectedReviewCommand(repoRoot: root.path) == nil)
+        try """
+        on:
+            issue_comment:
+                types: [created]
+        jobs:
+            review:
+                if: startsWith(github.event.comment.body, '/review')
+        """.write(to: workflows.appendingPathComponent("claude-review.yaml"), atomically: true, encoding: .utf8)
+        #expect(PrAddressComments.detectedReviewCommand(repoRoot: root.path) == "/review")
+        #expect(PrAddressComments.detectedReviewCommand(repoRoot: root.appendingPathComponent("nope").path) == nil)
     }
 
     @Test func aStackedPrIsToldNotToTouchItsSiblings() {

@@ -1952,9 +1952,18 @@ final class AppModel {
         didSet { UserDefaults.standard.set(addressCommentsReviewCommands, forKey: addressCommentsReviewCommandKey) }
     }
 
+    /// The saved trigger, else the one the repo's checkout declares in its workflows.
     func addressCommentsReviewCommand(forRepo repo: String) -> String {
-        addressCommentsReviewCommands[repo.lowercased()] ?? ""
+        if let saved = addressCommentsReviewCommands[repo.lowercased()] { return saved }
+        guard let root = folder(forRepo: repo) else { return "" }
+        if let hit = detectedReviewCommands[root] { return hit }
+        // shortcut: read once per checkout per app run; a workflow added later needs a relaunch.
+        let found = PrAddressComments.detectedReviewCommand(repoRoot: root) ?? ""
+        detectedReviewCommands[root] = found
+        return found
     }
+
+    @ObservationIgnored private var detectedReviewCommands: [String: String] = [:]
 
     func setAddressCommentsReviewCommand(_ command: String, forRepo repo: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
