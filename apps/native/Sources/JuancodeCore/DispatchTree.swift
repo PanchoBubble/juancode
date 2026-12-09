@@ -34,50 +34,14 @@ public enum DispatchTree {
         return out
     }
 
-    /// How a level-2 row's deeper subtree shows in the sidebar.
+    /// How a row's sessions below it show in the sidebar (`ChainFold`).
     public enum Fold: Equatable, Sendable {
         /// Hidden behind a "› N" count.
         case folded(Int)
         /// Opened by the user; N rows can fold back.
         case open(Int)
-        /// Held open: a waiting or failing descendant must never be hidden.
+        /// Held open: the selection (or a filter hit) is below it.
         case forced
-    }
-
-    /// The sidebar's chain fold (juancode-i2hv.4, design G option 3): of `nested`
-    /// (`nest`'s output) only the first two levels show; everything below a level-2
-    /// row (depth 1) folds into a count on it, unless the user opened it (`expanded`)
-    /// or a descendant is `forced` (waiting or failing), which opens the whole subtree.
-    /// `level` is the depth whose subtrees fold: 0 under a chain row, which is itself a level.
-    public static func fold<T>(_ nested: [(item: T, depth: Int)], id: (T) -> String,
-                               expanded: Set<String>, level: Int = 1, forced: (T) -> Bool)
-        -> (rows: [(item: T, depth: Int)], folds: [String: Fold]) {
-        var rows: [(item: T, depth: Int)] = []
-        var folds: [String: Fold] = [:]
-        var i = 0
-        while i < nested.count {
-            let row = nested[i]
-            rows.append(row)
-            i += 1
-            guard row.depth == level else { continue }
-            var end = i
-            while end < nested.count, nested[end].depth > level { end += 1 }
-            let subtree = nested[i..<end]
-            guard !subtree.isEmpty else { continue }
-            let key = id(row.item)
-            if subtree.contains(where: { forced($0.item) }) {
-                folds[key] = .forced
-            } else if expanded.contains(key) {
-                folds[key] = .open(subtree.count)
-            } else {
-                folds[key] = .folded(subtree.count)
-                i = end
-                continue
-            }
-            rows.append(contentsOf: subtree)
-            i = end
-        }
-        return (rows, folds)
     }
 
     /// Splits `nested` (`nest`'s output) into the rows that stay and the closed ones

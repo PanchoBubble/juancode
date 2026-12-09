@@ -106,6 +106,30 @@ import Testing
             == "review")
         #expect(ChainFold.title("Claude Code", role: nil, chainName: "Claude Code") == "Claude Code")
         #expect(ChainFold.title("PR row actions", role: "", chainName: "x") == "PR row actions")
+        // Stored roles read as the designs' short labels (juancode-6ra6).
+        #expect(ChainFold.title("Floor", role: "implementer", chainName: "x", cappedUnder: "orchestrator")
+            == "↳ orch impl · Floor")
+        #expect(ChainFold.title("x", role: "tester", chainName: "x") == "tests")
+        #expect(ChainFold.title("a", role: "planner", chainName: "x") == "plan · a")
+    }
+
+    /// Loose sessions (no chain row): roots draw no guide, and the cap falls one
+    /// level deeper than under a chain.
+    @Test func looseRowsStartAtLevelZero() {
+        let items = [S(id: "a", parent: nil), S(id: "b", parent: "a"), S(id: "c", parent: "b"),
+                     S(id: "d", parent: "c"), S(id: "e", parent: "d"), S(id: "z", parent: nil)]
+        let rows = ChainFold.rows(nest(items), base: 0, id: \.id,
+                                  choices: ["a": .opened, "b": .opened, "c": .opened, "d": .opened],
+                                  running: \.live, waiting: \.waiting, selected: { _ in false })
+        #expect(rows.map(\.level) == [0, 1, 2, 3, 3, 0])
+        #expect(rows.map { $0.cappedUnder?.id } == [nil, nil, nil, nil, "d", nil])
+        #expect(rows[0].guides.isEmpty)
+        #expect(rows[1].guides == [false])
+        // Nothing waiting and no choice: folded, with the running count below.
+        let folded = ChainFold.rows(nest(items), base: 0, id: \.id, choices: [:],
+                                    running: \.live, waiting: \.waiting, selected: { _ in false })
+        #expect(folded.map(\.item.id) == ["a", "z"])
+        #expect(folded[0].node.fold == .folded(4))
     }
 
     /// The old folded-only list keeps its chains folded; choices round-trip.

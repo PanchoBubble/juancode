@@ -72,11 +72,20 @@ public enum ChainFold {
                                id: (T) -> String, choices: [String: Choice],
                                running: (T) -> Bool, waiting: (T) -> Bool,
                                selected: (T) -> Bool) -> (chain: Node<T>, rows: [Row<T>]) {
-        let all = nested.map(\.item)
-        let chain = node(key: chainKey, below: all, choices: choices,
+        let chain = node(key: chainKey, below: nested.map(\.item), choices: choices,
                          running: running, waiting: waiting, selected: selected)
         if case .folded = chain.fold { return (chain, []) }
+        return (chain, rows(nested, base: 1, id: id, choices: choices,
+                            running: running, waiting: waiting, selected: selected))
+    }
 
+    /// The shown rows of `nested` with the same folds, caps and guides as a chain's
+    /// members, with no chain row above them. `base` is a root's level: 1 under a
+    /// chain row, 0 for loose sessions in a project, whose roots draw no guide.
+    public static func rows<T>(_ nested: [(item: T, depth: Int)], base: Int,
+                               id: (T) -> String, choices: [String: Choice],
+                               running: (T) -> Bool, waiting: (T) -> Bool,
+                               selected: (T) -> Bool) -> [Row<T>] {
         var rows: [Row<T>] = []
         var i = 0
         while i < nested.count {
@@ -84,8 +93,8 @@ public enum ChainFold {
             var end = i + 1
             while end < nested.count, nested[end].depth > depth { end += 1 }
             let below = nested[(i + 1)..<end].map(\.item)
-            var row = Row(item: item, depth: depth, level: min(depth + 1, maxLevel))
-            if depth + 1 > maxLevel, let p = nested[..<i].lastIndex(where: { $0.depth < depth }) {
+            var row = Row(item: item, depth: depth, level: min(depth + base, maxLevel))
+            if depth + base > maxLevel, let p = nested[..<i].lastIndex(where: { $0.depth < depth }) {
                 row.cappedUnder = nested[p].item
             }
             row.node = node(key: id(item), below: below, choices: choices,
@@ -95,7 +104,7 @@ public enum ChainFold {
         }
         let guides = guides(rows.map(\.level))
         for r in rows.indices { rows[r].guides = guides[r] }
-        return (chain, rows)
+        return rows
     }
 
     /// One row's fold, bold and strip from everything below it.
@@ -137,17 +146,31 @@ public enum ChainFold {
     }
 
     /// A member's title (design 3, rule 5): its role leads, "impl · Floor of 3 rows";
-    /// a title that only repeats the chain's name gives just the role; no role leaves
+    /// a title that only repeats the chain's name gives just the role, shortened
+    /// (`short`); no role leaves
     /// the title as it is. `cappedUnder` is the role of the row a too-deep row hangs
     /// under (`Row.cappedUnder`), which prefixes "↳ role".
     public static func title(_ title: String, role: String?, chainName: String,
                              cappedUnder: String? = nil) -> String {
         var out = title
         if let role, !role.isEmpty {
+            let role = short(role)
             out = echoes(title, chainName) ? role : "\(role) · \(title)"
         }
-        if let cappedUnder, !cappedUnder.isEmpty { out = "↳ \(cappedUnder) \(out)" }
+        if let cappedUnder, !cappedUnder.isEmpty { out = "↳ \(short(cappedUnder)) \(out)" }
         return out
+    }
+
+    /// The designs' short role labels (images 4 and 5); an unknown role stays as stored.
+    static func short(_ role: String) -> String {
+        switch role {
+        case "implementer": "impl"
+        case "tester": "tests"
+        case "reviewer": "review"
+        case "orchestrator": "orch"
+        case "planner": "plan"
+        default: role
+        }
     }
 
     /// Same words, ignoring case, punctuation and spacing.

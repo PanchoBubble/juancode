@@ -419,10 +419,13 @@ private struct FolderGroup: Identifiable {
     /// Every session here before any fold: what the header's counts and bulk actions
     /// read, so a folded row still counts (juancode-i2hv.13).
     var allSessions: [SessionMeta] = []
-    /// How deep each dispatched session nests under its dispatcher in this folder.
+    /// Each dispatched session's guide level under its dispatcher, capped at
+    /// `ChainFold.maxLevel`.
     var depth: [String: Int] = [:]
-    /// Level-2 rows whose deeper subtree folds (juancode-i2hv.4).
-    var folds: [String: DispatchTree.Fold] = [:]
+    /// Rows with sessions below them: their fold, bold and strip (`ChainFold.rows`).
+    var folds: [String: ChainFold.Node<SessionMeta>] = [:]
+    /// Rows nested deeper than the cap: the row each hangs under, for "↳ role".
+    var cappedUnder: [String: SessionMeta] = [:]
     /// Active chains with kept rows here, each a row of its own with those rows
     /// nested under it (docs/design/chains, option B). Their members are not in
     /// `sessions`.
@@ -1174,14 +1177,12 @@ struct SidebarView: View {
                 let listed = openFolds.contains("closed:" + slug) ? nested : split.shown
                 return ChainSection(chain: chain, listed: listed, closed: split.closed.count)
             }
-            // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
-            let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
-            let (recentRows, recentFolds) = foldChains(buckets.recent)
-            let (idleRows, idleFolds) = foldChains(buckets.idle)
-            let (doneRows, doneFolds) = foldChains(buckets.done)
+            // Loose nested rows fold like a chain's members; a filter hit never hides in one.
+            let shownRows = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
+            let recentRows = foldChains(buckets.recent)
+            let idleRows = foldChains(buckets.idle)
+            let doneRows = foldChains(buckets.done)
             let nested = shownRows + recentRows + idleRows + doneRows
-            let folds = shownFolds.merging(recentFolds) { a, _ in a }.merging(idleFolds) { a, _ in a }
-                .merging(doneFolds) { a, _ in a }
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
@@ -1190,9 +1191,12 @@ struct SidebarView: View {
                 done: doneRows.map(\.item),
                 recent: recentRows.map(\.item),
                 allSessions: sessions,
-                depth: Dictionary(nested.filter { $0.depth > 0 }.map { ($0.item.id, $0.depth) },
+                depth: Dictionary(nested.filter { $0.level > 0 }.map { ($0.item.id, $0.level) },
                                   uniquingKeysWith: { a, _ in a }),
-                folds: folds,
+                folds: Dictionary(nested.filter { $0.node.fold != nil }.map { ($0.item.id, $0.node) },
+                                  uniquingKeysWith: { a, _ in a }),
+                cappedUnder: Dictionary(nested.compactMap { r in r.cappedUnder.map { (r.item.id, $0) } },
+                                        uniquingKeysWith: { a, _ in a }),
                 chainSections: chainSections)
         }
         .sorted { a, b in
@@ -1218,6 +1222,7 @@ struct SidebarView: View {
                                                       closed: pinned[at].section.closed + section.closed)
                     pinned[at].group.depth.merge(groups[i].depth) { a, _ in a }
                     pinned[at].group.folds.merge(groups[i].folds) { a, _ in a }
+                    pinned[at].group.cappedUnder.merge(groups[i].cappedUnder) { a, _ in a }
                 } else {
                     pinned.append(PinnedChain(section: section, group: groups[i]))
                 }
@@ -1240,16 +1245,15 @@ struct SidebarView: View {
         keepsRow(meta) || model.unreadSessions.contains(meta.id) || model.unseenCompletions.contains(meta.id)
     }
 
-    /// Two chain levels show and deeper ones fold (juancode-i2hv.4); a waiting session
-    /// (or the selection) holds its fold open, and a filter hit never hides in one.
-    /// Not an exited one: closing a session from the sidebar exits it non-zero too, so
-    /// that read as "failed" and locked every fold with a closed child open.
-    private func foldChains(_ nested: [(item: SessionMeta, depth: Int)], level: Int = 1)
-        -> (rows: [(item: SessionMeta, depth: Int)], folds: [String: DispatchTree.Fold]) {
-        guard !filterActive else { return (nested, [:]) }
-        return DispatchTree.fold(nested, id: \.id, expanded: openFolds, level: level, forced: { meta in
-            meta.id == model.selection || model.activity(meta.id) == .waitingInput
-        })
+    /// Loose nested sessions fold like a chain's members (juancode-cd1v.7): open while
+    /// something below waits, else folded, the user's choice overriding; the selection
+    /// or a filter holds a fold open. Not on exits: closing a session from the sidebar
+    /// exits it non-zero too, which once locked every fold with a closed child open.
+    private func foldChains(_ nested: [(item: SessionMeta, depth: Int)]) -> [ChainFold.Row<SessionMeta>] {
+        ChainFold.rows(nested, base: 0, id: \.id, choices: ChainFold.decode(foldedChains),
+                       running: { model.isLive($0.id) },
+                       waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
+                       selected: { filterActive || $0.id == model.selection })
     }
 
     /// Does one session carry this facet? Everything here reads state the model
@@ -2066,11 +2070,9 @@ struct SidebarView: View {
     private func chainMembers(_ rows: [ChainFold.Row<SessionMeta>], of section: ChainSection,
                               in group: FolderGroup) -> some View {
         if !rows.isEmpty {
-            let role = { (meta: SessionMeta) in
-                section.chain.members.first { $0.kind == .session && $0.ref == meta.id }?.role
-            }
+            let role = { (meta: SessionMeta) in role(meta, in: section.chain) }
             ForEach(rows, id: \.item.id) { row in
-                nativeRow(row.item, in: group, guides: row.guides, fold: row.node.fold,
+                nativeRow(row.item, in: group, guides: row.guides, fold: .some(row.node),
                           onToggleFold: { toggleChainFold(row.item.id, row.node.fold) },
                           title: ChainFold.title(row.item.title, role: role(row.item),
                                                  chainName: section.chain.name,
@@ -2078,6 +2080,18 @@ struct SidebarView: View {
             }
             closedToggle(section)
         }
+    }
+
+    /// A session's stored dispatch role in `chain` (or its own chain when nil).
+    private func role(_ meta: SessionMeta, in chain: Chain? = nil) -> String? {
+        (chain ?? model.chain(forSession: meta.id))?.members
+            .first { $0.kind == .session && $0.ref == meta.id }?.role
+    }
+
+    /// A loose row nested past the cap: "↳ role" of the row it hangs under.
+    private func looseTitle(_ meta: SessionMeta, in group: FolderGroup) -> String? {
+        guard let parent = group.cappedUnder[meta.id], let r = role(parent) else { return nil }
+        return ChainFold.title(meta.title, role: nil, chainName: "", cappedUnder: r)
     }
 
     @ViewBuilder
@@ -2191,12 +2205,12 @@ struct SidebarView: View {
     /// A row rendered as a native List cell (selection + keyboard nav via `.tag`).
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
-                           fold: DispatchTree.Fold?? = nil, onToggleFold: (() -> Void)? = nil,
+                           fold: ChainFold.Node<SessionMeta>?? = nil, onToggleFold: (() -> Void)? = nil,
                            title: String? = nil, inlineChain: Chain? = nil) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
                    fold: fold ?? group.folds[meta.id], onToggleFold: onToggleFold,
-                   title: title, inlineChain: inlineChain)
+                   title: title ?? looseTitle(meta, in: group), inlineChain: inlineChain)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .modifier(SidebarListRow())
@@ -2220,7 +2234,7 @@ struct SidebarView: View {
     private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
-                   fold: group.folds[meta.id])
+                   fold: group.folds[meta.id], title: looseTitle(meta, in: group))
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .pointerCursor(enabled: !external)
@@ -2298,7 +2312,7 @@ struct SidebarView: View {
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
     private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
-                            fold: DispatchTree.Fold? = nil, onToggleFold: (() -> Void)? = nil,
+                            fold: ChainFold.Node<SessionMeta>? = nil, onToggleFold: (() -> Void)? = nil,
                             title: String? = nil, inlineChain: Chain? = nil) -> some View {
         // Always grey (design 3): colour in the sidebar belongs to sessions.
         let guide = Color.secondary.opacity(0.35)
@@ -2326,9 +2340,7 @@ struct SidebarView: View {
                                fold: fold,
                                inlineChain: inlineChain,
                                title: title,
-                               onToggleFold: onToggleFold ?? {
-                                   if openFolds.contains(meta.id) { openFolds.remove(meta.id) } else { openFolds.insert(meta.id) }
-                               },
+                               onToggleFold: onToggleFold ?? { toggleChainFold(meta.id, fold?.fold) },
                                hoverMenu: { AnyView(rowHoverMenu(meta)) })
             }
         }
@@ -2612,8 +2624,8 @@ struct SessionRowHost: View {
     let titleHighlight: String?
     /// Where a body search matched this session, `[term]`-marked.
     let bodySnippet: String?
-    /// This level-2 row's folded subtree, and the click that opens/closes it.
-    var fold: DispatchTree.Fold? = nil
+    /// The sessions below this row: fold, bold and strip, and the click that flips it.
+    var fold: ChainFold.Node<SessionMeta>? = nil
     /// A one-member chain inlined into this row (design B).
     var inlineChain: Chain? = nil
     /// Shown in place of the session's title (a chain member's "role · title").
@@ -3016,8 +3028,9 @@ struct SessionRow: View {
     var trackedIssue: TrackedIssue? = nil
     /// The chain this session is in, if any.
     var chain: Chain? = nil
-    /// The '› N' chip of a level-2 row whose deeper subtree folds (juancode-i2hv.4).
-    var fold: DispatchTree.Fold? = nil
+    /// A dispatcher's sessions below it (juancode-cd1v.7): chevron after the title,
+    /// and folded, their glyph strip and count, bold over a waiting one.
+    var fold: ChainFold.Node<SessionMeta>? = nil
     /// A one-member chain inlined into this row (design B): link glyph + done/total
     /// on the right, the chain's name in the tooltip; clicking it opens the chain.
     var inlineChain: Chain? = nil
@@ -3075,7 +3088,6 @@ struct SessionRow: View {
         // status dot and context % in fixed columns at the trailing edge, so they line
         // up on every row whether or not the row has them.
         HStack(spacing: SidebarStyle.rowSpacing) {
-            foldChevron
             if meta.kind == .agent {
                 SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
                              help: SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
@@ -3084,7 +3096,7 @@ struct SessionRow: View {
                 Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
             }
             highlightedTitle
-                .font(.system(size: 12, weight: unread || unseenDone || waiting ? .semibold : .regular))
+                .font(.system(size: 12, weight: unread || unseenDone || waiting || fold?.bold == true ? .semibold : .regular))
                 // A stopped row reads faded (design B·2): grey title beside its stopped glyph.
                 .foregroundStyle(selected ? SidebarStyle.textStrong : stopped ? SidebarStyle.textFaint : SidebarStyle.text)
                 .lineLimit(1)
@@ -3127,45 +3139,44 @@ struct SessionRow: View {
         .onHover { hovering = $0 }
     }
 
-    /// A dispatcher's chevron, like the chain row's: folds or opens its nested
-    /// sessions in place. A waiting or failing one below holds it open (dimmed).
+    /// A dispatcher's chevron after its title (design 3c): folds or opens the sessions
+    /// below it; folded, an 11 pt glyph per running one and how many it hides. The
+    /// selection or a filter below holds it open (dimmed).
     @ViewBuilder
-    private var foldChevron: some View {
-        if let fold {
-            let (open, help): (Bool, String) = switch fold {
+    private var foldControl: some View {
+        if let node = fold, let state = node.fold {
+            let (open, help): (Bool, String) = switch state {
             case .folded(let n): (false, "Show \(n) nested session\(n == 1 ? "" : "s")")
             case .open(let n): (true, "Fold \(n) nested session\(n == 1 ? "" : "s")")
-            case .forced: (true, "Held open: a session below is waiting or selected")
+            case .forced: (true, "Held open: a session below is selected")
             }
-            Button(action: onToggleFold) {
-                Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
-                    .frame(width: 10, height: SidebarStyle.iconSize)
-                    .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Button(action: onToggleFold) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                        .frame(width: 10, height: SidebarStyle.iconSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(state == .forced)
+                .opacity(state == .forced ? 0.4 : 1)
+                .help(help)
+                .clickCursor()
+                if case .folded(let n) = state {
+                    FoldStrip(strip: node.strip)
+                    Text("\(n)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(SidebarStyle.textDim)
+                        .help("\(n) nested session\(n == 1 ? "" : "s") folded")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(fold == .forced)
-            .opacity(fold == .forced ? 0.4 : 1)
-            .help(help)
-            .clickCursor()
-        }
-    }
-
-    /// How many nested sessions a folded row hides.
-    @ViewBuilder
-    private var foldCount: some View {
-        if case .folded(let n) = fold {
-            Text("+\(n)")
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(SidebarStyle.textDim)
-                .fixedSize()
-                .help("\(n) nested session\(n == 1 ? "" : "s") folded")
+            .fixedSize()
         }
     }
 
     /// Between the title and the status columns: worktree folder and git counts
-    /// (gap 4), the folded count, the pin and an external row's Resume.
+    /// (gap 4), the fold control, the pin and an external row's Resume.
     @ViewBuilder
     private var middle: some View {
         HStack(spacing: SidebarStyle.rowSpacing) {
@@ -3192,7 +3203,7 @@ struct SessionRow: View {
                 .font(.system(size: 10, weight: .bold).monospacedDigit())
                 .fixedSize()
             }
-            foldCount
+            foldControl
             if let inlineChain { inlineChainMark(inlineChain) }
             // Always shown (design B·2): the one icon you chose; it sits before the mark.
             if pinned {

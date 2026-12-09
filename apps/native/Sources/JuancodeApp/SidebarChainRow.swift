@@ -86,17 +86,25 @@ struct SidebarChainRow: View {
     }
 
     /// One small glyph per running member, before the count.
-    @ViewBuilder private var strip: some View {
-        if !node.strip.items.isEmpty {
+    private var strip: some View { FoldStrip(strip: node.strip) }
+}
+
+/// A folded row's glyphs (the chain row's or a dispatcher's): one 11 pt glyph per
+/// running session below it in its state colour, "+N" past the strip's cap.
+struct FoldStrip: View {
+    @Environment(AppModel.self) private var model
+    let strip: ChainFold.Strip<SessionMeta>
+
+    var body: some View {
+        if !strip.items.isEmpty {
             HStack(spacing: 2) {
-                ForEach(node.strip.items, id: \.id) { meta in
-                    let activity = model.activity(meta.id)
+                ForEach(strip.items, id: \.id) { meta in
                     ProviderIcon(provider: meta.provider, size: 11,
-                                 tint: SessionGlyph.tint(live: true, activity: activity),
+                                 tint: SessionGlyph.tint(live: true, activity: model.activity(meta.id)),
                                  help: meta.title)
                 }
-                if node.strip.overflow > 0 {
-                    Text("+\(node.strip.overflow)")
+                if strip.overflow > 0 {
+                    Text("+\(strip.overflow)")
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(SidebarStyle.textDim)
                 }

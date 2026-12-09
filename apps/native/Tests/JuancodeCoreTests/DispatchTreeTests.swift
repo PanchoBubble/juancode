@@ -131,38 +131,12 @@ import Testing
         #expect(age(400 * d) == "Nov 4 25")
     }
 
-    @Test func foldsBelowTheSecondLevelIntoACount() {
-        let out = DispatchTree.fold(deepChain, id: \.id, expanded: [], forced: { _ in false })
-        #expect(out.rows.map(\.item.id) == ["a", "b", "e"])
-        #expect(out.folds == ["b": .folded(2)])
-    }
-
-    /// Under a chain row (itself a level) the root's children already fold.
-    @Test func chainLevelFoldsUnderTheRoot() {
-        let out = DispatchTree.fold(deepChain, id: \.id, expanded: [], level: 0, forced: { _ in false })
-        #expect(out.rows.map(\.item.id) == ["a"])
-        #expect(out.folds == ["a": .folded(4)])
-    }
-
     /// Closed rows tuck away, but a live row keeps every dispatcher above it.
     @Test func splitClosedKeepsAncestorsOfLiveRows() {
         let out = DispatchTree.splitClosed(deepChain, keep: { $0.id == "c" })
         #expect(out.shown.map(\.item.id) == ["a", "b", "c"])
         #expect(out.shown.map(\.depth) == [0, 1, 2])
         #expect(out.closed.map(\.item.id) == ["d", "e"])
-    }
-
-    @Test func expandedFoldShowsItsSubtreeInPlace() {
-        let out = DispatchTree.fold(deepChain, id: \.id, expanded: ["b"], forced: { _ in false })
-        #expect(out.rows.map(\.item.id) == ["a", "b", "c", "d", "e"])
-        #expect(out.rows.map(\.depth) == [0, 1, 2, 3, 1])
-        #expect(out.folds == ["b": .open(2)])
-    }
-
-    @Test func waitingOrFailingDescendantForcesItOpen() {
-        let out = DispatchTree.fold(deepChain, id: \.id, expanded: [], forced: { $0.id == "d" })
-        #expect(out.rows.map(\.item.id) == ["a", "b", "c", "d", "e"])
-        #expect(out.folds == ["b": .forced])
     }
 
     @Test func cycleStillEmitsEveryItemOnce() {
