@@ -9,7 +9,7 @@
 // branch with local commits and no upstream is invisible to gh, so it looks
 // clean and is not. Git first, gh and bd layered on top.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 export const BD_ID_RE = /\b([a-z][a-z0-9]*-[a-z0-9]{3,})\b/g;
 
@@ -53,6 +53,26 @@ export function mainCheckoutOf(cwd) {
   const common = git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   if (!common) return repoRootOf(cwd);
   return common.replace(/\/\.git\/?$/, "");
+}
+
+/**
+ * Does Spotlight index anything under `dir`? true / false, or null when mdfind cannot say.
+ * Asks for the first hit only (`head -1`): a full `-count` over a 3M-item pool took 80 s.
+ * No marker keeps a folder out of the index on macOS 27.2.1 (juancode-vyae.4: tested
+ * .metadata_never_index, a .noindex suffix, hidden flag, dot dir, backup-exclude xattr), so
+ * the only fix is the owner's Spotlight > Search Privacy list; this is how we notice.
+ */
+export function spotlightIndexes(dir) {
+  const r = spawnSync(
+    "sh",
+    ["-c", 'mdfind -onlyin "$1" "kMDItemFSSize >= 0" | head -1', "sh", dir],
+    {
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  if (r.error || r.status !== 0) return null;
+  return r.stdout.trim() !== "";
 }
 
 /** Every worktree of `repoRoot`, main checkout first (git lists it first). */

@@ -21,11 +21,13 @@ import {
   bdIdsFromBranch,
   classifyLooseness,
   fetchRemotes,
+  mainCheckoutOf,
   inspectWorktree,
   loadBdById,
   loadPrsByBranch,
   parseWorktrees,
   repoRootOf,
+  spotlightIndexes,
 } from "./lib/worktree-scan.mjs";
 
 const args = new Set(process.argv.slice(2));
@@ -89,12 +91,22 @@ for (const [id, it] of bdById) {
   }
 }
 
+// Spotlight re-indexes every checkout and build in the pool: 6M items made mds_stores spike (juancode-vyae.4).
+const poolRoot = `${mainCheckoutOf(repoRoot)}-worktrees`;
+const spotlightIndexed = spotlightIndexes(poolRoot) === true;
+
 rows.sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.short.localeCompare(b.short));
 if (looseOnly) rows = rows.filter((r) => LOOSE.has(r.state));
 
 // ---- Output ---------------------------------------------------------------
 if (asJson) {
-  console.log(JSON.stringify({ worktrees: rows, strandedBd }, null, 2));
+  console.log(
+    JSON.stringify(
+      { worktrees: rows, strandedBd, spotlight: { poolRoot, indexed: spotlightIndexed } },
+      null,
+      2,
+    ),
+  );
 } else {
   const pad = (s, n) => String(s).padEnd(n);
   const c = process.stdout.isTTY
@@ -133,6 +145,12 @@ if (asJson) {
   if (strandedBd.length) {
     console.log(`\n${c.bold}bd tickets in_progress with no branch:${c.rst}`);
     for (const b of strandedBd) console.log(`  ${c.cyan}${b.id}${c.rst} ${b.title}`);
+  }
+
+  if (spotlightIndexed) {
+    console.log(
+      `\n${c.yel}Spotlight indexes ${poolRoot}${c.rst}\n  ${c.dim}No file marker stops that on this macOS. System Settings > Spotlight > Search Privacy: add this folder.${c.rst}`,
+    );
   }
 
   const loose = rows.filter((r) => LOOSE.has(r.state)).length;
