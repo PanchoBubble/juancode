@@ -1,0 +1,161 @@
+import Foundation
+
+/// The daemon's chat projection of a session transcript (`GET /api/sessions/{id}/messages`)
+/// shaped into chat rows. Shared by the desktop Assistant chat and the phone's session chat,
+/// so both fold the same messages the same way.
+public enum ChatTranscript {
+    public struct Message: Codable, Identifiable, Equatable, Sendable {
+        public let seq: UInt64
+        public let role: String
+        public let tool: String?
+        public let text: String
+        public var id: UInt64 { seq }
+
+        public init(seq: UInt64, role: String, tool: String?, text: String) {
+            self.seq = seq
+            self.role = role
+            self.tool = tool
+            self.text = text
+        }
+    }
+
+    /// The `/messages` response body.
+    public struct Page: Decodable, Sendable {
+        public let messages: [Message]
+    }
+
+    public enum Row: Identifiable, Sendable {
+        /// `final`: the turn's last reply; the narration before it is dimmed.
+        case user(Message), assistant(Message, final: Bool), tools([Message])
+        /// Text the sidecar typed into the session (a finished-session update, a carried-over
+        /// conversation), not something you wrote.
+        case note(Message, Note)
+        /// A run of session notifications and the Assistant's reactions to them, folded.
+        case background([Row])
+        /// The CLI's compact summary: a divider, never a bubble (juancode-ioxf).
+        case compacted(Message)
+        public var id: UInt64 {
+            switch self {
+            case let .user(m), let .assistant(m, _), let .note(m, _), let .compacted(m): m.seq
+            case let .tools(ms): ms[0].seq
+            case let .background(rows): rows[0].id
+            }
+        }
+    }
+
+    /// Starts an Assistant reply meant for the owner while it handles session notifications
+    /// (a result, a blocker, a question). The oracle AGENTS.md template teaches it.
+    public static let ownerMarker = "[owner]"
+
+    public struct Note: Equatable, Sendable {
+        public var sessionId: String?
+        public var title: String
+        public var detail: String
+        /// One or two lines under the title: the RESULT status, else the output's first line.
+        public var summary: String? = nil
+
+        public init(sessionId: String?, title: String, detail: String, summary: String? = nil) {
+            self.sessionId = sessionId
+            self.title = title
+            self.detail = detail
+            self.summary = summary
+        }
+    }
+
+    /// Consecutive tool calls fold into one row; thinking and tool output stay out of the chat.
+    /// From a session notification until your next message, everything is background and
+    /// folds into one row per run, except a reply that starts with `ownerMarker`.
+    /// `openTurn`: the last turn is still running, so its latest reply stays dimmed narration.
+    public static func rows(_ messages: [Message], openTurn: Bool = false) -> [Row] {
+        var rows: [Row] = []
+        var inner: [Row]?  // non-nil while handling notifications
+        func flush() {
+            if let group = inner, !group.isEmpty { rows.append(.background(closeTurns(group))) }
+            if inner != nil { inner = [] }
+        }
+        for var m in messages {
+            if m.role == "user" {
+                // Codex sends AGENTS.md and its environment as user turns; they are setup, not chat.
+                if m.text.hasPrefix("# AGENTS.md instructions for") || m.text.hasPrefix("<environment_context>") { continue }
+                // The sidecar's `/compact` and its output are plumbing; the summary becomes the divider.
+                if m.text.hasPrefix("<command-name>/compact") || m.text.hasPrefix("<local-command-") { continue }
+                if isCompactSummary(m) { flush(); inner = nil; rows.append(.compacted(m)); continue }
+                let note = note(m.text)
+                if note?.title.hasPrefix("Session") == true { if inner == nil { inner = [] } } else { flush(); inner = nil }
+                append(note.map { .note(m, $0) } ?? .user(m), to: &rows, &inner)
+            } else if m.role == "assistant" {
+                let owner = m.text.hasPrefix(ownerMarker)
+                if owner {
+                    m = Message(seq: m.seq, role: m.role, tool: m.tool,
+                                text: m.text.dropFirst(ownerMarker.count).trimmingCharacters(in: .whitespacesAndNewlines))
+                    flush()
+                }
+                if owner, inner != nil { rows.append(.assistant(m, final: false)) }
+                else { append(.assistant(m, final: false), to: &rows, &inner) }
+            } else if m.role == "toolCall" {
+                append(.tools([m]), to: &rows, &inner)
+            }
+        }
+        flush()
+        return closeTurns(rows, open: openTurn)
+    }
+
+    /// Claude Code's compact summary, recorded as a user entry after its `compact_boundary`.
+    public static func isCompactSummary(_ m: Message) -> Bool {
+        m.role == "user" && m.text.hasPrefix("This session is being continued from a previous conversation")
+    }
+
+    private static func append(_ row: Row, to rows: inout [Row], _ inner: inout [Row]?) {
+        func add(_ list: inout [Row]) {
+            if case let .tools(new) = row, case let .tools(calls)? = list.last { list[list.count - 1] = .tools(calls + new) }
+            else { list.append(row) }
+        }
+        if inner != nil { add(&inner!) } else { add(&rows) }
+    }
+
+    /// Each turn's last reply is final, so the narration before it can be dimmed.
+    private static func closeTurns(_ rows: [Row], open: Bool = false) -> [Row] {
+        var rows = rows
+        var last: Int?
+        func close() {
+            if let j = last, case let .assistant(m, _) = rows[j] { rows[j] = .assistant(m, final: true) }
+            last = nil
+        }
+        for i in rows.indices {
+            switch rows[i] {
+            case .assistant: last = i
+            case .user, .note, .background, .compacted: close()
+            case .tools: break
+            }
+        }
+        if !open { close() }
+        return rows
+    }
+
+    /// Recognises what the sidecar types into the session, so it isn't drawn as your words.
+    public static func note(_ text: String) -> Note? {
+        // Claude Code records a long typed notification wrapped as `<pasted_content …>`, after blank lines.
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = text
+        if text.hasPrefix("<pasted_content") {
+            var lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst()
+            if lines.last?.trimmingCharacters(in: .whitespaces).hasPrefix("</pasted_content") == true { lines = lines.dropLast() }
+            body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if body.hasPrefix("[Session notification") {
+            let lines = body.split(separator: "\n", maxSplits: 2)
+            struct Payload: Decodable { let sessionId: String?; let state: String?; let output: String? }
+            let payload = lines.count > 1 ? try? JSONDecoder().decode(Payload.self, from: Data(lines[1].utf8)) : nil
+            let state = payload?.state.map { $0 == "idle" ? "finished" : $0 } ?? "update"
+            let output = payload?.output?.isEmpty == false ? payload!.output! : nil
+            let outLines = output?.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let summary = outLines?.first { $0.lowercased().hasPrefix("status:") } ?? outLines?.first { $0 != "RESULT" }
+            return Note(sessionId: payload?.sessionId, title: "Session \(state)", detail: output ?? body,
+                        summary: summary)
+        }
+        if text.hasPrefix("[The previous conversation was closed") {
+            return Note(sessionId: nil, title: "Carried over from the previous conversation", detail: text)
+        }
+        return nil
+    }
+}
