@@ -140,6 +140,18 @@ export class AssistantStore {
       this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_service_state (
         key TEXT PRIMARY KEY, body TEXT NOT NULL
       );`);
+      // Items proposed before triage existed were already the owner's tasks; keep them out of the inbox.
+      this.transaction(() => {
+        if (this.db.prepare("SELECT 1 FROM assistant_service_state WHERE key='triage-backfill'").get()) return;
+        this.db
+          .prepare(
+            `UPDATE items SET body=json_set(body,'$.triagedAt',?)
+             WHERE json_extract(body,'$.state')='proposed' AND json_extract(body,'$.triagedAt') IS NULL
+               AND json_extract(body,'$.kind') IS NOT 'dispatch'`,
+          )
+          .run(new Date().toISOString());
+        this.db.prepare("INSERT INTO assistant_service_state(key,body) VALUES ('triage-backfill','true')").run();
+      });
       this.transaction(() => {
         for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
           this.adoptCheckpointQuestions(this.getCheckpoint(String(row.id))!);

@@ -186,6 +186,23 @@ describe("assistant SQLite contract", () => {
     }
   });
 
+  it("backfills triagedAt once so items proposed before triage stay the owner's tasks", () => {
+    const file = path();
+    const initial = make(file);
+    seed(initial);
+    close(initial);
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM assistant_service_state WHERE key='triage-backfill'");
+    db.close();
+    const store = make(file);
+    expect(store.items("assistant").find((i) => i.id === item.id)?.triagedAt).toBeTruthy();
+    // Runs once: a proposal made after the backfill still lands in the inbox.
+    store.putItem({ ...item, id: "fresh" });
+    close(store);
+    const reopened = make(file);
+    expect(reopened.items("assistant").find((i) => i.id === "fresh")?.triagedAt).toBeUndefined();
+  });
+
   it("rejects a future schema without clearing data", () => {
     const file = path();
     const store = make(file);
