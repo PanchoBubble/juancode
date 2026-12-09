@@ -5,6 +5,7 @@ import SwiftUI
 /// it belongs in the standard Settings window alongside Sessions and Shortcuts.
 struct AppearanceSettingsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
 
     var body: some View {
         @Bindable var model = model
@@ -29,11 +30,20 @@ struct AppearanceSettingsView: View {
                 Text("Follows the system setting, or lock the app to Light or Dark. juancode defaults to Dark so it blends into the terminal.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Divider()
+
+                Stepper(value: $rowFloor, in: 0...10) {
+                    Text("Sidebar: at least \(rowFloor) row\(rowFloor == 1 ? "" : "s") per project")
+                }
+                Text("Running, pinned and selected sessions count toward it; the most recently used stopped ones fill the rest, faded. 0 shows only running, pinned and selected.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
 
             Spacer()
         }
-        .frame(width: 520, height: 320)
+        .frame(width: 520, height: 400)
     }
 }

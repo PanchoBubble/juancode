@@ -413,6 +413,9 @@ private struct FolderGroup: Identifiable {
     var idle: [SessionMeta] = []
     /// Folded and done: not live and its PR merged.
     var done: [SessionMeta] = []
+    /// Idle rows lifted to fill the floor (design B·2): listed after `sessions`, faded,
+    /// with their age. Not counted by the quiet check, so a quiet project fills it only once opened.
+    var recent: [SessionMeta] = []
     /// Every session here before any fold: what the header's counts and bulk actions
     /// read, so a folded row still counts (juancode-i2hv.13).
     var allSessions: [SessionMeta] = []
@@ -873,6 +876,8 @@ struct SidebarView: View {
     @State private var expandedFolders: Set<String> = []
     /// Chains folded to their one row, comma-joined slugs (remembered across launches).
     @AppStorage("sidebar.foldedChains") private var foldedChains = ""
+    /// Rows each open project shows at least (design B·2); 0 is the pre-floor list.
+    @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
     /// Per folder, the "Filter N more…" text over its opened idle and done rows.
     @State private var foldQuery: [String: String] = [:]
     /// The done sessions "Close N done" is asking to delete.
@@ -1144,7 +1149,8 @@ struct SidebarView: View {
                                         parent: { $0.kind == .agent ? $0.parentSessionId : nil })
             // Idle and done fold away (juancode-i2hv.5); a filter hit never does.
             let buckets = DispatchTree.buckets(all, keep: { filterActive || keepsRow($0) },
-                                               done: { !model.isLive($0.id) && model.prMerged(forSession: $0) })
+                                               done: { !model.isLive($0.id) && model.prMerged(forSession: $0) },
+                                               floor: filterActive ? 0 : rowFloor, recency: \.updatedAt)
             // Kept rows in an active chain move under that chain's row; the rest
             // nest again on their own, so a child whose parent left keeps no elbow.
             let parentOf = { (m: SessionMeta) in m.kind == .agent ? m.parentSessionId : nil }
@@ -1179,10 +1185,12 @@ struct SidebarView: View {
             }
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
             let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
+            let (recentRows, recentFolds) = foldChains(buckets.recent)
             let (idleRows, idleFolds) = foldChains(buckets.idle)
             let (doneRows, doneFolds) = foldChains(buckets.done)
-            let nested = shownRows + idleRows + doneRows
-            let folds = shownFolds.merging(idleFolds) { a, _ in a }.merging(doneFolds) { a, _ in a }
+            let nested = shownRows + recentRows + idleRows + doneRows
+            let folds = shownFolds.merging(recentFolds) { a, _ in a }.merging(idleFolds) { a, _ in a }
+                .merging(doneFolds) { a, _ in a }
                 .merging(chainFolds) { a, _ in a }
             return FolderGroup(
                 cwd: cwd,
@@ -1190,6 +1198,7 @@ struct SidebarView: View {
                 sessions: shownRows.map(\.item),
                 idle: idleRows.map(\.item),
                 done: doneRows.map(\.item),
+                recent: recentRows.map(\.item),
                 allSessions: sessions,
                 depth: Dictionary(nested.filter { $0.depth > 0 }.map { ($0.item.id, $0.depth) },
                                   uniquingKeysWith: { a, _ in a }).merging(chainDepth) { a, _ in a },
@@ -1404,9 +1413,9 @@ struct SidebarView: View {
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
         let chained = group.chainSections.filter { $0.inline || isChainOpen($0) }.flatMap(\.rows)
-        guard expandedFolders.contains(group.cwd) else { return group.sessions + chained }
+        guard expandedFolders.contains(group.cwd) else { return group.sessions + chained + group.recent }
         let opened = openedFolded(group)
-        return group.sessions + chained + opened.idle + opened.done
+        return group.sessions + chained + group.recent + opened.idle + opened.done
     }
 
     /// A chain row shows its members unless folded; one holding the selection, or
@@ -2028,6 +2037,11 @@ struct SidebarView: View {
             }
             }
         }
+        // The floor's recent rows: faded, with their age (the row's own stopped styling).
+        let recentGuides = ChainElbows.guides(group.recent.map(\.id), depth: group.depth)
+        ForEach(group.recent, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: recentGuides[meta.id] ?? [])
+        }
         let folded = group.idle.count + group.done.count
         if folded > 0 {
             let opened = expandedFolders.contains(group.cwd)
@@ -2091,33 +2105,25 @@ struct SidebarView: View {
                     .padding(.horizontal, SidebarStyle.margin)
                     .padding(.vertical, 4)
             }
-            ContainedScroll(maxHeight: capped ? CGFloat(foldCap) * (SidebarStyle.rowHeight + SidebarStyle.rowGap) + 44 : .greatestFiniteMagnitude) {
-                VStack(spacing: 0) {
-                    if !opened.idle.isEmpty {
-                        foldHeader("IDLE · \(group.idle.count)")
-                        let guides = ChainElbows.guides(opened.idle.map(\.id), depth: group.depth)
-                        ForEach(opened.idle, id: \.id) { meta in
-                            scrollRow(meta, in: group, guides: guides[meta.id] ?? [])
+            // Each section scrolls on its own past `sectionCap` rows, its header and the
+            // "+ N older · scroll" hint staying put (design B·2).
+            if !opened.idle.isEmpty {
+                foldHeader("IDLE · \(group.idle.count)")
+                foldSection(opened.idle, in: group, capped: capped, noun: "older")
+            }
+            if !opened.done.isEmpty {
+                foldHeader("DONE · \(group.done.count)") {
+                    Button("Archive all") {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            for meta in group.done { model.setArchived(meta.id, true) }
                         }
                     }
-                    if !opened.done.isEmpty {
-                        foldHeader("DONE · \(group.done.count)") {
-                            Button("Archive all") {
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    for meta in group.done { model.setArchived(meta.id, true) }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                            .pointerCursor()
-                            .help("Archive the \(group.done.count) sessions whose PR merged")
-                        }
-                        let guides = ChainElbows.guides(opened.done.map(\.id), depth: group.depth)
-                        ForEach(opened.done, id: \.id) { meta in
-                            scrollRow(meta, in: group, guides: guides[meta.id] ?? [])
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .pointerCursor()
+                    .help("Archive the \(group.done.count) sessions whose PR merged")
                 }
+                foldSection(opened.done, in: group, capped: capped, noun: "more")
             }
             if capped, !closable.isEmpty {
                 Button("Close \(closable.count) done") { confirmingDoneClose = closable }
@@ -2130,6 +2136,29 @@ struct SidebarView: View {
                     .padding(.trailing, SidebarStyle.margin + SidebarStyle.rowPadX)
                     .help("Delete the done sessions with nothing uncommitted or unpushed")
             }
+        }
+    }
+
+    /// One opened section's rows; in a capped box, past `sectionCap` they scroll and a
+    /// "+ N older · scroll" hint sits under them.
+    @ViewBuilder
+    private func foldSection(_ rows: [SessionMeta], in group: FolderGroup, capped: Bool, noun: String) -> some View {
+        let cap = SidebarStyle.foldSectionCap
+        let scrolls = capped && rows.count > cap
+        let guides = ChainElbows.guides(rows.map(\.id), depth: group.depth)
+        ContainedScroll(maxHeight: scrolls ? CGFloat(cap) * (SidebarStyle.rowHeight + SidebarStyle.rowGap) : .greatestFiniteMagnitude) {
+            VStack(spacing: 0) {
+                ForEach(rows, id: \.id) { meta in
+                    scrollRow(meta, in: group, guides: guides[meta.id] ?? [])
+                }
+            }
+        }
+        if scrolls {
+            Text("+ \(rows.count - cap) \(noun) · scroll")
+                .font(.system(size: 11))
+                .foregroundStyle(SidebarStyle.textFaint)
+                .frame(maxWidth: .infinity)
+                .frame(height: SidebarStyle.rowHeight)
         }
     }
 
@@ -2629,6 +2658,7 @@ struct SessionRowHost: View {
                    onResume: external ? { model.importExternalSession(meta.id) } : nil,
                    menuContent: external ? nil : hoverMenu,
                    pinned: !external && model.isPinned(meta.id),
+                   merged: !external && !model.isLive(meta.id) && model.prMerged(forSession: meta),
                    onClose: external ? nil : { model.closeKeepingHistory(meta.id) },
                    selected: selected,
                    activating: model.isActivating(meta.id))
@@ -2994,6 +3024,8 @@ struct SessionRow: View {
     var menuContent: (() -> AnyView)? = nil
     /// The user pinned this session — shows a pin ornament at rest.
     var pinned: Bool = false
+    /// Stopped and its PR merged: the merged-PR icon beside the age (design B·2).
+    var merged: Bool = false
     /// Close the session keeping its history — the hover chip's ×. Nil for external rows.
     var onClose: (() -> Void)? = nil
     /// Whether this row is the current selection — shows the external resume button.
@@ -3036,13 +3068,31 @@ struct SessionRow: View {
             }
             highlightedTitle
                 .font(.system(size: 12, weight: unread || unseenDone || waiting ? .semibold : .regular))
-                .foregroundStyle(selected ? SidebarStyle.textStrong : SidebarStyle.text)
+                // A stopped row reads faded (design B·2): grey title beside its stopped glyph.
+                .foregroundStyle(selected ? SidebarStyle.textStrong : stopped ? SidebarStyle.textFaint : SidebarStyle.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(titleHelp)
                 .frame(maxWidth: .infinity, alignment: .leading)
             // Sized before the title, so the git counts keep their width.
             middle.layoutPriority(1)
+            if stopped {
+                // Where a running row shows its mark, a stopped one shows its age (design B·2).
+                HStack(spacing: 4) {
+                    if merged {
+                        Image(systemName: "arrow.triangle.merge")
+                            .font(.system(size: 9)).foregroundStyle(Color.purple.opacity(0.8))
+                            .help("PR merged")
+                    }
+                    Text(SessionDateFormat.age(msSinceEpoch: meta.updatedAt))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(SidebarStyle.textFaint)
+                        .help("Last used " + SessionDateFormat.compact(msSinceEpoch: meta.updatedAt))
+                }
+                .fixedSize()
+                .frame(minWidth: SidebarStyle.contextWidth, alignment: .trailing)
+                .opacity(showsHoverActions ? 0 : 1)
+            } else {
             // Only from 60% at rest (design A): below that it needs no action.
             Text(meta.usage?.contextPercent.flatMap { $0 >= 60 ? "\($0)%" : nil } ?? "")
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -3052,6 +3102,7 @@ struct SessionRow: View {
                 // Under the hover chip it peeked out past the pill's edge.
                 .opacity(showsHoverActions ? 0 : 1)
                 .help(usageHelp)
+            }
         }
         .frame(height: Self.height)
         // Floated, not laid out: see `hoverActions`.
@@ -3126,8 +3177,8 @@ struct SessionRow: View {
             }
             foldCount
             if let inlineChain { inlineChainMark(inlineChain) }
-            // Hidden while hovering: the hover chip covers this spot and carries the pin.
-            if pinned, !hovering {
+            // Always shown (design B·2): the one icon you chose; it sits before the mark.
+            if pinned {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 9)).foregroundStyle(SidebarStyle.textDim)
                     .help("Pinned session")
@@ -3181,6 +3232,9 @@ struct SessionRow: View {
     }
 
     private var isWorktree: Bool { meta.worktreePath != nil }
+
+    /// Not running: the row fades and shows its age instead of a mark.
+    private var stopped: Bool { !live && !external && meta.kind == .agent }
 
     /// Waiting on you: bold title, so the blue glyph is not the only cue.
     private var waiting: Bool { live && activity == .waitingInput }

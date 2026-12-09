@@ -24,6 +24,11 @@ enum SidebarStyle {
     /// Opened fold rows past this many scroll inside a capped box with a filter field
     /// (design F): a project's idle and done sessions, the Assistant's older chats.
     static let foldCap = 8
+    /// In a capped box, each opened section (IDLE, DONE) scrolls past this many rows.
+    static let foldSectionCap = 5
+    /// Settings key and default for the per-project floor of rows (design B·2).
+    static let floorKey = "sidebar.floor"
+    static let defaultFloor = 3
     /// Where a row's title starts: titles, the fold line and group labels share it.
     static let titleInset: CGFloat = margin + rowPadX + iconSize + rowSpacing
 
