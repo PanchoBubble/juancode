@@ -17,6 +17,7 @@ every dispatch — the role's duties live in `apps/oracle-mcp/src/roles.ts`, nev
 
 ## Rules that keep the loop cheap and unstuck
 
+- **Name tickets.** Your own replies and chain notes follow every ticket id with a few words on what it is about (the RESULT contract says it for children).
 - **Never poll.** Every dispatch passes `fromSessionId`, so each child's RESULT block
   arrives in your queue. After dispatching, **end your turn**. No sleep loops, no
   `/wait` calls, no `GET /api/sessions` checks between events.

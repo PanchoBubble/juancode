@@ -37,4 +37,23 @@ public enum TerminalRefLink: Equatable, Sendable {
         let short = ticketIds.filter { $0.hasSuffix("-" + token) }
         return short.count == 1 ? .ticket(short[0]) : nil
     }
+
+    /// Where known ticket ids (full form only) sit in `text`, for rendering them as links
+    /// where there is no terminal to ⌘-click, like the chain notes panel.
+    public static func ticketSpans(in text: String, ticketIds: [String]) -> [(range: Range<String.Index>, id: String)] {
+        let ids = Set(ticketIds)
+        var spans: [(range: Range<String.Index>, id: String)] = []
+        var i = text.startIndex
+        while i < text.endIndex {
+            guard text[i].isLetter || text[i].isNumber else { i = text.index(after: i); continue }
+            var j = i
+            while j < text.endIndex, text[j].isLetter || text[j].isNumber || "-_.".contains(text[j]) { j = text.index(after: j) }
+            // A sentence-ending dot is not part of the id.
+            var end = j
+            while end > i, text[text.index(before: end)] == "." { end = text.index(before: end) }
+            if ids.contains(String(text[i..<end])) { spans.append((i..<end, String(text[i..<end]))) }
+            i = j
+        }
+        return spans
+    }
 }

@@ -15,6 +15,18 @@ struct ChainNotesPanel: View {
     @State private var asSummary = false
     @State private var error: String?
 
+    /// Known ticket ids in agent text become links that open the ticket in Beads.
+    private func linked(_ text: String) -> AttributedString {
+        var out = AttributedString(text)
+        for span in TerminalRefLink.ticketSpans(in: text, ticketIds: model.knownTicketIds) {
+            guard let lo = AttributedString.Index(span.range.lowerBound, within: out),
+                  let hi = AttributedString.Index(span.range.upperBound, within: out),
+                  let url = URL(string: "juancode-ticket://\(span.id)") else { continue }
+            out[lo..<hi].link = url
+        }
+        return out
+    }
+
     var body: some View {
         let summary = notes.last(where: \.isSummary)
         let log = notes.filter { !$0.isSummary }
@@ -58,7 +70,7 @@ struct ChainNotesPanel: View {
                                 }
                                 .font(.caption2)
                                 .foregroundStyle(note.byYou ? Color.accentColor : .secondary)
-                                Text(note.text).font(.callout).textSelection(.enabled)
+                                Text(linked(note.text)).font(.callout).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .id(note.id)
@@ -89,6 +101,9 @@ struct ChainNotesPanel: View {
             .padding(10)
         }
         .background(Color.appPanel)
+        .environment(\.openURL, OpenURLAction { url in
+            url.scheme == "juancode-ticket" ? (model.openTerminalRef(url.host ?? "") ? .handled : .discarded) : .systemAction
+        })
         // Agents write through the sidecar; a cheap re-read is enough to follow them.
         .task(id: chain.id) {
             while !Task.isCancelled {

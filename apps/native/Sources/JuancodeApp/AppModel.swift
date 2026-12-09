@@ -2071,6 +2071,9 @@ final class AppModel {
         }
     }
 
+    /// Ids of every ticket the Beads boards have loaded.
+    var knownTicketIds: [String] { beadsByCwd.flatMap { $1.issues.map(\.id) } }
+
     /// ⌘-click on a word in any terminal pane (the Assistant dock included): a session
     /// id reveals that session, a chain slug opens the chain, a ticket id opens it in
     /// Beads with its actions. False when the word is none of those, so the click

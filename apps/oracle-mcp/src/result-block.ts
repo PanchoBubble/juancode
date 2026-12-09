@@ -5,6 +5,8 @@
 // (juancode-245v), but only chain_ask carries options and pings the phone.
 export const RESULT_CONTRACT = `Every question for the human goes through the chain_ask tool (question, 2-4 options, the one you recommend, what stays blocked), including one a session you dispatched passes up to you; then stop, and the answer arrives as your next input. If chain_ask refuses because you are not in a chain, end your reply with a "Questions for you:" heading followed by a numbered list of the questions, so it still reaches the human's Needs you list.
 
+Wherever you mention a ticket id (RESULT, chain notes, commit body), follow it with a few words saying what it is about, e.g. "juancode-slz1 (cleanup of resurrected sessions)"; the owner cannot decode bare ids.
+
 When you finish, end your final message with exactly this block (max 15 lines):
 RESULT
 status: done|blocked|question

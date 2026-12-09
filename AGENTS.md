@@ -149,3 +149,7 @@ a full disk (56 worktrees, 214G) and builds failing for reasons unrelated to the
 Track all work in `bd`, not markdown TODOs or TodoWrite; keep persistent notes with
 `bd remember`. A SessionStart hook runs `bd prime` with the full command reference and
 memories; run `bd prime` yourself if that context is missing (e.g. after compaction).
+
+Whenever you mention a ticket id (reports, chain notes, commit bodies), follow it with a few words
+saying what it is about, e.g. `juancode-slz1 (cleanup of resurrected sessions)`; the owner cannot
+decode bare ids.

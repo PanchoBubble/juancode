@@ -29,4 +29,10 @@ import Testing
         #expect(TerminalRefLink.resolve("abc", sessionIds: [], chainSlugs: [],
                                         ticketIds: ["a-abc", "b-abc"]) == nil) // ambiguous short form
     }
+
+    @Test func findsKnownTicketIdsInNoteText() {
+        let text = "juancode-abc (cleanup), then oracle-3m0.10. Not juancode-zzz."
+        let ids = TerminalRefLink.ticketSpans(in: text, ticketIds: tickets).map(\.id)
+        #expect(ids == ["juancode-abc", "oracle-3m0.10"])
+    }
 }
