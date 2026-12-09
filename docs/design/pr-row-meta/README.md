@@ -43,7 +43,15 @@ Not approved yet. The owner reviews it before anything is built.
      is `recentlyUpdated`.
 4. **The tooltip carries both:** "Opened 3d ago · updated 4m ago", after the repo and
    title lines it has today.
-5. **Hover is unchanged:** the facts and the age give way to Review and Session (or
+5. **Old PRs stand out (owner, 2026-12-09):** an opened age of two weeks or more
+   (`14d`, `3w`, `1y`) turns orange. It applies wherever the slot means "opened", so
+   never to the pencil-marked updated age.
+6. **The Recently updated sort bar says what its times mean (owner):** a quiet
+   "✎ times: last updated" at the bar's right end, besides the pencil on each row.
+7. **The decision card gets the same muted number (owner):** its title line reads
+   `#25701` in secondary grey, then the semibold title, then the facts and the opened
+   age (3·c).
+8. **Hover is unchanged:** the facts and the age give way to Review and Session (or
    Ask agent). At 340 pt the title keeps ~105 pt while hovered with the muted prefix.
 
 ## Alternatives drawn
@@ -62,9 +70,8 @@ Nothing new from GitHub: `createdAt` and `updatedAt` are already on `PullRequest
 
 ## Open questions
 
-1. Should an old PR's opened age stand out (say two weeks and older in orange), or stay
-   quiet grey?
-2. Is the pencil enough to mark the updated age in Recently updated, or should the sort
-   bar also say "times: updated" there?
-3. Should the decision card's title line get the same muted number, for consistency?
-4. The OpenPencil document "assistant" is still unsaved; the frame lives in the open tab.
+Questions 1–3 of the first draft (orange for old PRs, a legend in the sort bar, the
+decision card's number) were answered yes by the owner on 2026-12-09 and are decisions
+5–7 above.
+
+1. The OpenPencil document "assistant" is still unsaved; the frame lives in the open tab.
