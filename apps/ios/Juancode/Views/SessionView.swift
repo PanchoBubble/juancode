@@ -55,7 +55,10 @@ struct SessionView: View {
                     SendButton(disabled: attachments.busy || (line.isEmpty && attachments.paths.isEmpty)) {
                         let sent = line
                         core.submit(sessionId, attachments.take(into: sent))
-                        if !sent.isEmpty { pending = sent }
+                        // The CLI trims what it records (an accepted suggestion leaves a trailing space);
+                        // untrimmed, the pending echo never matches the transcript and shows as a second copy.
+                        let echo = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !echo.isEmpty { pending = echo }
                         line = ""
                         // The keyboard can commit pending autocorrect/dictation text after the clear and
                         // write the old text back; clear again once it has, unless the user typed since.
