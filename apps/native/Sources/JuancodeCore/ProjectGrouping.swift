@@ -58,3 +58,27 @@ public func sessionPinnedPrecedes(_ a: SessionMeta, _ b: SessionMeta, pinned: Se
     if aPinned != bPinned { return aPinned }
     return sessionCreationPrecedes(a, b)
 }
+
+/// Assistant chats: pins lead, then the order the user dragged them into. A chat not
+/// in `order` yet (started since the last drag) sits above the dragged ones, newest first.
+public func chatManualPrecedes(_ a: SessionMeta, _ b: SessionMeta, pinned: Set<String>, order: [String]) -> Bool {
+    let aPinned = pinned.contains(a.id)
+    let bPinned = pinned.contains(b.id)
+    if aPinned != bPinned { return aPinned }
+    switch (order.firstIndex(of: a.id), order.firstIndex(of: b.id)) {
+    case let (i?, j?): return i < j
+    case (nil, _?): return true
+    case (_?, nil): return false
+    case (nil, nil): return sessionCreationPrecedes(a, b)
+    }
+}
+
+/// `ids` with `dragged` moved to `target`'s slot; unchanged if either is missing.
+public func movedOrder(_ ids: [String], moving dragged: String, onto target: String) -> [String] {
+    guard dragged != target, let from = ids.firstIndex(of: dragged) else { return ids }
+    var out = ids
+    out.remove(at: from)
+    guard let to = out.firstIndex(of: target) else { return ids }
+    out.insert(dragged, at: from <= to ? to + 1 : to)
+    return out
+}

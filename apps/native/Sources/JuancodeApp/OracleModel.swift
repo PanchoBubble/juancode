@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AppKit
+import SwiftUI
 import JuancodeClient
 import JuancodeCore
 import JuancodeDesktop
@@ -83,6 +84,23 @@ final class OracleModel {
         app.sessions
             .filter { $0.cwd == controlDir && !$0.archived }
             .sorted(by: sessionCreationPrecedes)
+    }
+
+    /// The order the user dragged the sidebar's chats into (persisted).
+    var chatOrder: [String] = (UserDefaults.standard.array(forKey: "juancode.assistantChatOrder") as? [String]) ?? [] {
+        didSet { UserDefaults.standard.set(chatOrder, forKey: "juancode.assistantChatOrder") }
+    }
+
+    /// The sidebar's chats: pinned first, then the dragged order, new chats on top.
+    var orderedChats: [SessionMeta] {
+        oracleSessions.sorted { chatManualPrecedes($0, $1, pinned: app.pinnedSessions, order: chatOrder) }
+    }
+
+    /// Drop `dragged` onto `target`'s row. Saves the whole on-screen order, so chats
+    /// started later still land above it.
+    func moveChat(_ dragged: String, onto target: String) {
+        let order = movedOrder(orderedChats.map(\.id), moving: dragged, onto: target)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) { chatOrder = order }
     }
 
     /// The provider the Oracle in play is running on — the active chat's, else the

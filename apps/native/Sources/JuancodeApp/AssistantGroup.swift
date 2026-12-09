@@ -78,6 +78,8 @@ struct AssistantGroup: View {
     @State private var showOlder = false
     @State private var olderQuery = ""
     @State private var choosingProvider = false
+    @State private var hoveredChat: String?
+    @State private var dropTarget: String?
     private static let recent = 5
     private static let rowHeight: CGFloat = 24
 
@@ -91,7 +93,7 @@ struct AssistantGroup: View {
                                                 startPoint: .topLeading, endPoint: .bottomTrailing)
 
     var body: some View {
-        let chats = oracle.oracleSessions
+        let chats = oracle.orderedChats
         let lineage = AssistantLineage(sessions: model.sessions, chats: Set(chats.map(\.id)))
         // Open questions from dispatched sessions, counted against the chat they came from.
         var asks: [String: Int] = [:]
@@ -99,8 +101,8 @@ struct AssistantGroup: View {
             if let asker = q.source.sessionId, let chat = lineage.origin[asker] { asks[chat, default: 0] += 1 }
         }
         // Pinned chats sit under Today, never fold and don't count against the recent five.
+        // Both bands keep the order the chats were dragged into (`orderedChats`).
         let pinned = chats.filter { model.pinnedSessions.contains($0.id) }
-            .sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
         let unpinned = chats.filter { !model.pinnedSessions.contains($0.id) }
         let recent = pinned + unpinned.prefix(Self.recent)
         let olderChats = unpinned.dropFirst(Self.recent)
@@ -247,7 +249,16 @@ struct AssistantGroup: View {
                         .font(.system(size: 9)).foregroundStyle(SidebarStyle.textDim)
                 }
                 Spacer(minLength: 4)
-                if let chain {
+                if hoveredChat == chat.id {
+                    // Buttons, not a context menu: the whole group is ONE List row, and
+                    // AppKit gives a row one menu, so every chat's menu hit the same chat.
+                    rowButton(pinned ? "pin.slash" : "pin", pinned ? "Unpin chat" : "Pin chat") {
+                        model.togglePinned(chat.id)
+                    }
+                    rowButton("xmark", "Close chat (⌘W): stops it, keeps its history") {
+                        oracle.closeAssistantChat(chat.id)
+                    }
+                } else if let chain {
                     // Grey link + running count, no hue (docs/design/chains, option B).
                     Button { model.openChain(slug: chain.slug) } label: {
                         HStack(spacing: 3) {
@@ -262,7 +273,7 @@ struct AssistantGroup: View {
                 } else if running > 0 {
                     Text("\(running) running").font(.system(size: 9)).foregroundStyle(.secondary)
                 }
-                if asks > 0 {
+                if asks > 0, hoveredChat != chat.id {
                     Text("\(asks)")
                         .font(.system(size: 9, weight: .bold).monospacedDigit())
                         .foregroundStyle(.black)
@@ -295,10 +306,36 @@ struct AssistantGroup: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 2)
         .clickCursor()
-        .contextMenu {
-            Button(pinned ? "Unpin chat" : "Pin chat") { model.togglePinned(chat.id) }
-            Button("Close chat  ⌘W") { oracle.closeAssistantChat(chat.id) }
+        .onHover { hoveredChat = $0 ? chat.id : (hoveredChat == chat.id ? nil : hoveredChat) }
+        // Drag a chat onto another to reorder (persisted), like project headers.
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color.accentColor).frame(height: 2).opacity(dropTarget == chat.id ? 1 : 0)
         }
+        .draggable(chat.id) {
+            Text(chat.title.isEmpty ? "New chat" : chat.title)
+                .font(.system(size: 12))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.appSurface.opacity(0.8))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            dropTarget = nil
+            guard let dragged = items.first else { return false }
+            oracle.moveChat(dragged, onto: chat.id)
+            return true
+        } isTargeted: { hovering in
+            dropTarget = hovering ? chat.id : (dropTarget == chat.id ? nil : dropTarget)
+        }
+    }
+
+    private func rowButton(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 10)).foregroundStyle(.secondary)
+                .frame(width: 14, height: 14).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .clickCursor()
     }
 
     /// Status · last message age, then chain and open questions, then context (design pki4 E).
