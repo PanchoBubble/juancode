@@ -40,8 +40,7 @@ public enum PrAddressComments {
     7. If CI is failing and this PR caused it, fix that too.
     {stack_note}
     If anything is ambiguous, or a thread needs a decision that is not yours, stop and ask me \
-    instead of guessing. When you are done, summarise what you did per thread and ask whether I \
-    have questions.
+    instead of guessing. When you are done, summarise what you did per thread.
     """
 
     /// The placeholders the template understands, for the sheet's hint line.
