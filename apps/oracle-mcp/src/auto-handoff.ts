@@ -31,14 +31,31 @@ export interface AutoHandoffDeps {
   queue: HandoffDeps["queue"];
 }
 
+/** Where an Assistant chat's in-place compaction stands (juancode-ioxf). `percent` is
+ * the context % that triggered it, for "Context compacted · was N%". The app reads
+ * these from `GET /api/compaction` for the chat pane and the sidebar chat rows.
+ * queued: over the line mid-turn, `/compact` waits for the turn to end.
+ * running: `/compact` was typed; the compacting turn has not idled yet.
+ * done: that turn idled; the next turn's % says whether it took.
+ * failed: the next turn was still over the line, or `/compact` could not be queued. */
+export type CompactionState = "queued" | "running" | "done" | "failed";
+export interface Compaction {
+  state: CompactionState;
+  percent: number;
+  at: number;
+}
+
 /** One attempt per source per sidecar lifetime, even on refusal: an unsuccessful
  * request can still be queued, so retrying could inject duplicate instructions.
  * Idle and waiting-input sessions are never started just because they are large.
- * Assistant chats keep their id, so a compacted one re-arms once it is back under.
+ * Assistant chats keep their id, so a compacted one re-arms once it is back under,
+ * and one whose compact did not take gets one more try after the next turn.
  */
 export class AutoHandoff {
   private attempted = new Set<string>();
-  private compacted = new Set<string>();
+  private compactions = new Map<string, Compaction>();
+  private retried = new Set<string>();
+  private stopWatch = new Map<string, () => void>();
 
   constructor(
     private readonly fraction: number,
@@ -56,8 +73,23 @@ export class AutoHandoff {
       contextWindow <= 0
     )
       return;
+    const percent = Math.round((contextTokens / contextWindow) * 100);
+    const compaction = this.compactions.get(sessionId);
     if (contextTokens / contextWindow < this.fraction) {
-      if (this.compacted.delete(sessionId)) this.attempted.delete(sessionId);
+      if (compaction) {
+        this.clearCompaction(sessionId);
+        this.attempted.delete(sessionId);
+      }
+      return;
+    }
+    if (compaction?.state === "queued") this.setCompaction(sessionId, "queued", percent);
+    // A real turn after the compact and still over the line: it did not take.
+    if (compaction?.state === "done") {
+      this.setCompaction(sessionId, "failed", percent);
+      if (!this.retried.has(sessionId)) {
+        this.retried.add(sessionId);
+        this.attempted.delete(sessionId);
+      }
       return;
     }
     if (
@@ -76,9 +108,11 @@ export class AutoHandoff {
         resolve(source.cwd) === resolve(this.deps.assistantDir()) &&
         COMPACT_PROVIDERS.includes(source.provider)
       ) {
-        this.compacted.add(sessionId);
+        this.setCompaction(sessionId, "queued", percent);
         await this.whenIdle(sessionId);
         await this.deps.queue(sessionId, "/compact");
+        this.setCompaction(sessionId, "running", this.compactions.get(sessionId)?.percent ?? percent);
+        this.watchCompact(sessionId);
         this.deps.report(`Automatic context compaction queued for ${sessionId}`);
         return;
       }
@@ -87,8 +121,43 @@ export class AutoHandoff {
       await this.deps.handoff(sessionId);
       this.deps.report(`Automatic context handoff finished for ${sessionId}`);
     } catch (error) {
+      const c = this.compactions.get(sessionId);
+      if (c) this.setCompaction(sessionId, "failed", c.percent);
       this.deps.report(`Automatic context handoff stopped for ${sessionId}: ${String(error)}`);
     }
+  }
+
+  compactionStates(): Record<string, Compaction> {
+    return Object.fromEntries(this.compactions);
+  }
+
+  private setCompaction(sessionId: string, state: CompactionState, percent: number): void {
+    this.compactions.set(sessionId, { state, percent, at: Date.now() });
+  }
+
+  private clearCompaction(sessionId: string): void {
+    this.stopWatch.get(sessionId)?.();
+    this.compactions.delete(sessionId);
+    this.retried.delete(sessionId);
+  }
+
+  /** Running until the compacting turn has been busy and gone idle again.
+   * shortcut: a session that exits mid-compact stays "running"; the app only shows it while live. */
+  private watchCompact(sessionId: string): void {
+    let busy = this.deps.activity(sessionId) === "busy";
+    const off = this.deps.subscribe((ev) => {
+      if (ev.sessionId !== sessionId) return;
+      if (ev.state === "busy") busy = true;
+      else if (ev.state === "idle" && busy) {
+        this.stopWatch.get(sessionId)?.();
+        const c = this.compactions.get(sessionId);
+        if (c?.state === "running") this.setCompaction(sessionId, "done", c.percent);
+      }
+    });
+    this.stopWatch.set(sessionId, () => {
+      off();
+      this.stopWatch.delete(sessionId);
+    });
   }
 
   /** The turn has to end first, and not on a question: typed into a prompt or menu,
@@ -109,6 +178,13 @@ export class AutoHandoff {
   }
 }
 
+let running: AutoHandoff | undefined;
+
+/** Every Assistant chat's compaction, by session id; empty when auto-compaction is off. */
+export function compactionStates(): Record<string, Compaction> {
+  return running?.compactionStates() ?? {};
+}
+
 export function startAutoHandoff(): void {
   const fraction = autoHandoffFraction();
   if (fraction === 0) return;
@@ -121,6 +197,7 @@ export function startAutoHandoff(): void {
     subscribe: onSessionEvent,
     queue: (id, text) => queueMessages(id, [text]),
   });
+  running = controller;
   onSessionUsage((sample) => {
     void controller.sample(sample);
   });

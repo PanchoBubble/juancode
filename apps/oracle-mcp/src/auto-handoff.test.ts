@@ -77,6 +77,46 @@ describe("automatic context handoff", () => {
     },
   );
 
+  it("publishes an Assistant chat's compaction: queued, running, done, then cleared or failed", async () => {
+    const { deps, emit, listeners, controller } = fixture("claude", "/home/.juancode/oracle");
+    const state = () => controller.compactionStates().old;
+    const pending = controller.sample(sample);
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+    expect(state()).toMatchObject({ state: "queued", percent: 80 });
+    emit("idle");
+    await pending;
+    expect(state()?.state).toBe("running");
+    emit("busy");
+    emit("idle");
+    expect(state()).toMatchObject({ state: "done", percent: 80 });
+    expect(listeners).toHaveLength(0);
+
+    // The next turn is still over the line: failed, and one more try after it.
+    deps.activity.mockReturnValue("busy");
+    await controller.sample({ ...sample, contextTokens: 190_000 });
+    expect(state()).toMatchObject({ state: "failed", percent: 95 });
+    const retry = controller.sample(sample);
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+    emit("idle");
+    await retry;
+    expect(deps.queue).toHaveBeenCalledTimes(2);
+
+    // Back under the line: the real % takes over again.
+    await controller.sample({ ...sample, contextTokens: 30_000 });
+    expect(state()).toBeUndefined();
+    expect(listeners).toHaveLength(0);
+  });
+
+  it("marks the compaction failed when /compact cannot be queued", async () => {
+    const { deps, emit, listeners, controller } = fixture("claude", "/home/.juancode/oracle");
+    deps.queue.mockRejectedValue(new Error("app down"));
+    const pending = controller.sample(sample);
+    await vi.waitFor(() => expect(listeners).toHaveLength(1));
+    emit("idle");
+    await pending;
+    expect(controller.compactionStates().old?.state).toBe("failed");
+  });
+
   it("does not rotate idle or waiting sessions, but can rotate when work resumes", async () => {
     const { deps, controller } = fixture();
     deps.activity.mockReturnValue("idle");

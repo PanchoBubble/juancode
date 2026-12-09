@@ -50,6 +50,11 @@ final class OracleModel {
     /// hint mode there, as it did when the assistant was a terminal.
     var composerFocused = false
 
+    /// Each Assistant chat's in-place compaction, by session id, as the sidecar
+    /// publishes it at `GET /api/compaction` (juancode-ioxf). Absent: none under way, so
+    /// the chat's own context % is the truth. Read by the chat pane and the sidebar rows.
+    private(set) var compaction: [String: ChatCompaction] = [:]
+
     /// Byte offset into `dispatch.jsonl` we've consumed up to. Restored from
     /// `dispatch.offset` at bootstrap so lines queued while the app was down are
     /// replayed exactly once; primed to EOF only on the very first run.
@@ -320,6 +325,17 @@ final class OracleModel {
         }
     }
 
+    /// A sidecar that is down or old answers nothing: no compaction is shown, the % stays.
+    private func refreshCompaction() async {
+        guard !oracleSessions.isEmpty,
+              let url = URL(string: "\(SessionHandoff.sidecarBase)/api/compaction") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 1
+        let next = (try? await URLSession.shared.data(for: request))
+            .flatMap { try? JSONDecoder().decode([String: ChatCompaction].self, from: $0.0) } ?? [:]
+        if next != compaction { compaction = next }
+    }
+
     /// Restore a mailbox's persisted consumption offset; on the very first run
     /// (no offset file yet) prime to the file's end and persist that.
     private func restoreOffset(mailbox: String, offsetFile: String) -> Int {
@@ -332,6 +348,7 @@ final class OracleModel {
     /// One pass: publish the live state snapshot and process any new dispatch + ask lines.
     private func tick() async {
         writeState()
+        await refreshCompaction()
         let (dispatches, newOffset) = readOracleDispatches(since: dispatchOffset)
         if newOffset != dispatchOffset {
             dispatchOffset = newOffset
@@ -408,4 +425,12 @@ final class OracleModel {
             dispatchId: d.dispatchId, project: d.project, ok: error == nil,
             sessionId: sessionId, error: error, at: nowMs()))
     }
+}
+
+/// One Assistant chat's in-place compaction (apps/oracle-mcp/src/auto-handoff.ts).
+struct ChatCompaction: Decodable, Equatable {
+    enum State: String, Decodable { case queued, running, done, failed }
+    let state: State
+    /// The context % that set it off.
+    let percent: Int
 }

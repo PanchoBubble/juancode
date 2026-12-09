@@ -25,6 +25,18 @@ struct AssistantChatView: View {
     /// A file drag is over the pane: shows the drop overlay.
     @State private var dropTargeted = false
     @State private var pasteMonitor: Any?
+    /// When the running turn began, for the working line's elapsed time.
+    @State private var turnStart: Date?
+    /// Esc went to the pty; waiting for the turn to go idle.
+    @State private var stopping = false
+    /// "Stopped after Ns", until the next message.
+    @State private var stoppedAfter: Int?
+    /// The running tool's input, unfolded under the working line.
+    @State private var showToolInput = false
+    /// The "Waiting on N sessions" list folded into the composer's chip, and unfolded from it.
+    @State private var kidsFolded = false
+    @State private var kidsUnfolded = false
+    @State private var showContext = false
     @FocusState private var composerFocused: Bool
 
     struct ChatMessage: Decodable, Identifiable, Equatable {
@@ -43,9 +55,11 @@ struct AssistantChatView: View {
         case note(ChatMessage, Note)
         /// A run of session notifications and the Assistant's reactions to them, folded.
         case background([Row])
+        /// The CLI's compact summary: a divider, never a bubble (juancode-ioxf).
+        case compacted(ChatMessage)
         var id: UInt64 {
             switch self {
-            case let .user(m), let .assistant(m, _), let .note(m, _): m.seq
+            case let .user(m), let .assistant(m, _), let .note(m, _), let .compacted(m): m.seq
             case let .tools(ms): ms[0].seq
             case let .background(rows): rows[0].id
             }
@@ -76,6 +90,18 @@ struct AssistantChatView: View {
         return session == nil ? true : nil
     }
 
+    private var meta: SessionMeta? { model.sessions.first { $0.id == sessionId } }
+    /// The sidecar's compaction of this chat, while the chat runs.
+    private var compaction: ChatCompaction? { session == nil ? nil : oracle.compaction[sessionId] }
+    private var compacting: Bool { compaction?.state == .running }
+    private var turnRunning: Bool { activity == .busy || pending != nil }
+    /// Work this chat dispatched that is still going: the "Waiting on N sessions" list.
+    private var runningKids: [SessionMeta] {
+        let ids = AssistantLineage(sessions: model.sessions, chats: Set(oracle.oracleSessions.map(\.id)))
+            .descendants(of: sessionId)
+        return model.sessions.filter { ids.contains($0.id) && [.busy, .waitingInput].contains(model.activity($0.id)) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             conversation
@@ -92,7 +118,20 @@ struct AssistantChatView: View {
         } isTargeted: { dropTargeted = $0 }
         .overlay { if dropTargeted { dropOverlay } }
         .task(id: sessionId) { await follow(sessionId) }
-        .onChange(of: sessionId) { _, _ in composerFocused = true; pending = nil; draft = ""; attachments = [] }
+        .onChange(of: sessionId) { _, _ in
+            composerFocused = true; pending = nil; draft = ""; attachments = []
+            turnStart = nil; stopping = false; stoppedAfter = nil; kidsFolded = false; kidsUnfolded = false
+        }
+        .onChange(of: activity, initial: true) { _, now in
+            if now == .busy {
+                if turnStart == nil { turnStart = Date() }
+            } else if now != nil {
+                if stopping, let turnStart { stoppedAfter = Int(Date().timeIntervalSince(turnStart)) }
+                stopping = false; showToolInput = false
+                if pending == nil { turnStart = nil }
+            }
+        }
+        .onChange(of: runningKids.isEmpty) { _, empty in if empty { kidsFolded = false; kidsUnfolded = false } }
         .onChange(of: oracle.chatFocusToken) { _, _ in composerFocused = true }
         .onAppear { composerFocused = true; installPasteMonitor() }
         .onChange(of: composerFocused) { _, focused in oracle.composerFocused = focused }
@@ -109,7 +148,7 @@ struct AssistantChatView: View {
     static let columnWidth: CGFloat = 760
 
     @ViewBuilder private var conversation: some View {
-        let rows = Self.rows(messages)
+        let rows = Self.rows(messages, openTurn: turnRunning)
         if rows.isEmpty && pending == nil {
             emptyState
         } else {
@@ -153,7 +192,19 @@ struct AssistantChatView: View {
 
     /// The one line under the last message: what the agent is doing right now.
     @ViewBuilder private var status: some View {
-        if let resume = startState {
+        if let resume = startState, resume, let code = meta?.exitCode, code != 0 {
+            HStack(spacing: 10) {
+                Image(systemName: "xmark.circle").foregroundStyle(SidebarStyle.danger)
+                Text("The assistant stopped unexpectedly (exit \(code)).").font(.system(size: 13))
+                Spacer(minLength: 8)
+                Button("Resume") {
+                    if oracle.oracleSessionId == sessionId { oracle.startAgent() } else { oracle.openAssistantChat(sessionId) }
+                }.controlSize(.small).clickCursor()
+            }
+            .padding(12)
+            .background(SidebarStyle.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(SidebarStyle.danger.opacity(0.45)))
+        } else if let resume = startState {
             HStack(spacing: 8) {
                 Text(resume ? "This chat is paused." : "The assistant isn't running.").foregroundStyle(.secondary)
                 Button(resume ? "Resume" : "Start") {
@@ -172,16 +223,133 @@ struct AssistantChatView: View {
             .padding(12)
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.45)))
-        } else if activity == .busy || pending != nil {
-            working("Working…")
+        } else if turnRunning {
+            workingLine
+        } else {
+            if compaction?.state == .failed { compactFailedNotice }
+            if let stoppedAfter {
+                Label("Stopped after \(stoppedAfter)s", systemImage: "stop.circle")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            if !kidsFolded, !runningKids.isEmpty { kidsList }
         }
+    }
+
+    /// What the running turn is doing, from the newest feed entry since your message.
+    enum Phase: Equatable {
+        case waiting, thinking, writing
+        case running(tool: String, input: String)
+    }
+
+    static func phase(_ messages: [ChatMessage]) -> Phase {
+        guard let last = messages.last else { return .waiting }
+        switch last.role {
+        case "thinking", "toolResult": return .thinking
+        case "toolCall": return .running(tool: last.tool ?? "tool", input: last.text)
+        case "assistant": return .writing
+        default: return .waiting
+        }
+    }
+
+    private var workingLine: some View {
+        let phase = pending != nil ? .waiting : Self.phase(messages)
+        let label: String = if stopping { "Stopping…" } else if compacting { "Compacting context" } else {
+            switch phase {
+            case .waiting: "Waiting for reply"
+            case .thinking: "Thinking"
+            case .writing: "Writing"
+            case let .running(tool, _): "Running \(tool)"
+            }
+        }
+        let input: String? = if case let .running(_, input) = phase, !compacting, !stopping, !input.isEmpty { input } else { nil }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                WorkingSpinner(size: 10)
+                Text(label).font(.system(size: 13, weight: .medium))
+                if input != nil {
+                    Button { showToolInput.toggle() } label: {
+                        Image(systemName: showToolInput ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .buttonStyle(.borderless).foregroundStyle(.secondary)
+                    .accessibilityLabel(showToolInput ? "Hide the tool input" : "Show the tool input")
+                    .clickCursor()
+                }
+                if let turnStart {
+                    TimelineView(.periodic(from: turnStart, by: 1)) { context in
+                        Text(Self.elapsed(context.date.timeIntervalSince(turnStart)))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                    }
+                }
+                Spacer(minLength: 8)
+                // Interrupting a compact would leave the chat full.
+                if !compacting && !stopping { Text("esc to stop").font(.caption).foregroundStyle(.tertiary) }
+            }
+            if showToolInput, let input {
+                Text(input).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(3).textSelection(.enabled)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+    }
+
+    /// "12s", "4m 05s": the whole turn, so it never jumps back with the phase.
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let s = max(0, Int(seconds))
+        return s < 60 ? "\(s)s" : String(format: "%dm %02ds", s / 60, s % 60)
     }
 
     private func working(_ text: String) -> some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small).tint(.accentColor)
-            Text(text).font(.system(size: 13)).foregroundStyle(.tint)
+            WorkingSpinner(size: 10)
+            Text(text).font(.system(size: 13, weight: .medium))
         }
+    }
+
+    private var compactFailedNotice: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "gauge.with.dots.needle.100percent").foregroundStyle(SidebarStyle.danger)
+            Text("Couldn't compact this chat. It tries again after the next turn; if that fails too, \(oracle.oracleProvider.rawValue.capitalized) compacts itself when it fills up.")
+                .font(.system(size: 13))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarStyle.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(SidebarStyle.danger.opacity(0.45)))
+    }
+
+    /// The sessions this chat dispatched that are still working. The turn is over; this is not busy.
+    private var kidsList: some View {
+        let kids = runningKids
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text("Waiting on \(kids.count == 1 ? "1 session" : "\(kids.count) sessions")").font(.caption.weight(.medium))
+                Text("· I'll report back when they finish").font(.caption).foregroundStyle(.tertiary)
+            }.padding(.bottom, 2)
+            ForEach(kids, id: \.id) { kid in
+                Button { model.selection = kid.id } label: {
+                    HStack(spacing: 8) {
+                        ProviderIcon(provider: kid.provider, size: 11)
+                        Text(kid.title).font(.system(size: 12)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        if model.activity(kid.id) == .busy { WorkingSpinner(size: 10) }
+                        else { Circle().fill(SidebarStyle.waiting).frame(width: 7, height: 7) }
+                        if let pct = kid.usage?.contextPercent {
+                            Text("\(pct)%").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(SidebarStyle.contextColor(pct, live: true))
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).clickCursor()
+                .help("Open \(kid.title)")
+            }
+        }
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.appDivider))
     }
 
     @ViewBuilder private func rowView(_ row: Row) -> some View {
@@ -196,7 +364,22 @@ struct AssistantChatView: View {
         case let .tools(ms): toolsRow(ms)
         case let .note(_, note): noteRow(note)
         case let .background(rows): backgroundRow(rows)
+        case let .compacted(m): compactedDivider(m)
         }
+    }
+
+    private func compactedDivider(_ m: ChatMessage) -> some View {
+        // The sidecar remembers what % set off the latest compact; older dividers just say so.
+        let latest = messages.last { Self.isCompactSummary($0) }?.seq == m.seq
+        let was = latest ? compaction.flatMap { [.done, .failed].contains($0.state) ? $0.percent : nil } : nil
+        return HStack(spacing: 8) {
+            Rectangle().fill(Color.appDivider).frame(height: 1)
+            Label("Context compacted" + (was.map { " · was \($0)%" } ?? ""), systemImage: "arrow.down.right.and.arrow.up.left")
+                .font(.caption).foregroundStyle(.secondary).fixedSize()
+            Rectangle().fill(Color.appDivider).frame(height: 1)
+        }
+        .padding(.vertical, 4)
+        .help(m.text)
     }
 
     private func backgroundRow(_ rows: [Row]) -> some View {
@@ -281,6 +464,7 @@ struct AssistantChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if kidsFolded, kidsUnfolded, !runningKids.isEmpty { kidsList }
             if !attachments.isEmpty { attachmentChips }
             TextField("Message the assistant", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -299,6 +483,12 @@ struct AssistantChatView: View {
                     return .handled
                 }
                 .onSubmit(send)
+                // Esc stops the turn, with or without a draft; never a compact.
+                .onKeyPress(.escape) {
+                    guard turnRunning, !compacting, session != nil else { return .ignored }
+                    stop()
+                    return .handled
+                }
             HStack(spacing: 10) {
                 Menu {
                     Section("This chat runs on \(oracle.oracleProvider.rawValue.capitalized)") {
@@ -326,18 +516,95 @@ struct AssistantChatView: View {
                 .accessibilityLabel("Show the terminal")
                 .clickCursor()
                 Spacer()
-                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
-                    .buttonStyle(.borderless)
-                    .disabled((trimmed.isEmpty && attachments.isEmpty) || session == nil)
-                    .help("Send (Return). Option-Return adds a line.")
-                    .accessibilityLabel("Send")
-                    .clickCursor()
+                if kidsFolded, !runningKids.isEmpty { kidsChip }
+                contextGauge
+                if turnRunning, !compacting, trimmed.isEmpty, attachments.isEmpty, session != nil {
+                    Button(action: stop) { Image(systemName: "stop.circle.fill").font(.system(size: 20)) }
+                        .buttonStyle(.borderless)
+                        .disabled(stopping)
+                        .help("Stop (Esc)")
+                        .accessibilityLabel("Stop")
+                        .clickCursor()
+                } else {
+                    Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
+                        .buttonStyle(.borderless)
+                        .disabled((trimmed.isEmpty && attachments.isEmpty) || session == nil)
+                        .help("Send (Return). Option-Return adds a line.")
+                        .accessibilityLabel("Send")
+                        .clickCursor()
+                }
             }
         }
         .padding(10)
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
             .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
+    }
+
+    private var kidsChip: some View {
+        Button { kidsUnfolded.toggle() } label: {
+            HStack(spacing: 4) {
+                WorkingSpinner(size: 9)
+                Text("\(runningKids.count) running").font(.caption)
+                Image(systemName: kidsUnfolded ? "chevron.down" : "chevron.up").font(.system(size: 8, weight: .semibold))
+            }
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Color.appDivider.opacity(0.5), in: Capsule())
+        }
+        .buttonStyle(.plain).foregroundStyle(.secondary).clickCursor()
+        .help(kidsUnfolded ? "Hide the sessions this chat started" : "Show the sessions this chat started")
+    }
+
+    /// The chat's context in the composer bar: the % on a 12 pt gauge, or the compaction under way.
+    @ViewBuilder private var contextGauge: some View {
+        let usage = meta?.usage
+        let pct = usage?.contextPercent
+        let (text, fill, color): (String?, Double?, Color) = switch compaction?.state {
+        case .queued: ("\(compaction!.percent)% · compacts after this turn", Double(compaction!.percent) / 100, SidebarStyle.warn)
+        case .running: ("Compacting…", 0.3, SidebarStyle.warn)
+        case .done: ("compacted", nil, .secondary)
+        case .failed: (pct.map { "\($0)%" }, pct.map { Double($0) / 100 }, SidebarStyle.danger)
+        case nil:
+            if let pct { ("\(pct)%", Double(pct) / 100, pct < 60 ? .secondary : SidebarStyle.contextColor(pct, live: true)) }
+            else { (usage?.contextTokens.map(SessionUsageFormat.tokens), nil, .secondary) }
+        }
+        if let text {
+            Button { showContext.toggle() } label: {
+                HStack(spacing: 5) {
+                    if let fill {
+                        ZStack {
+                            Circle().stroke(color.opacity(0.25), lineWidth: 2)
+                            Circle().trim(from: 0, to: min(1, fill)).stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }.frame(width: 12, height: 12)
+                    }
+                    Text(text).font(.caption.monospacedDigit()).foregroundStyle(color)
+                }
+            }
+            .buttonStyle(.plain).clickCursor()
+            .accessibilityLabel("Context: \(text)")
+            .popover(isPresented: $showContext, arrowEdge: .top) { contextDetails(usage) }
+        }
+    }
+
+    private func contextDetails(_ usage: SessionUsage?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let pct = usage?.contextPercent {
+                Text("\(pct)% of context").font(.system(size: 13, weight: .semibold))
+            }
+            if let tokens = usage?.contextTokens {
+                Text([SessionUsageFormat.tokens(tokens) + (usage?.contextWindow.map { " of \(SessionUsageFormat.tokens($0))" } ?? "") + " tokens",
+                      usage?.model].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let cost = SessionUsageFormat.cost(usage?.costUsd) {
+                Text("Est. \(cost) this chat").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Compacts itself at 80%, between turns. Same chat; the summary replaces the older turns for the assistant.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(width: 280, alignment: .leading)
     }
 
     private var dropOverlay: some View {
@@ -446,10 +713,21 @@ struct AssistantChatView: View {
             }
         }
         deliver(paths[...])
+        if turnStart == nil { turnStart = Date() }
+        stoppedAfter = nil
+        if !runningKids.isEmpty { kidsFolded = true }
         pending = text.isEmpty ? nil : text
         draft = ""
         attachments = []
     }
+
+    /// Esc to the pty: the CLI's own interrupt, which keeps the conversation.
+    private func stop() {
+        guard let session, !stopping else { return }
+        session.write(Self.stopKeystroke)
+        stopping = true
+    }
+    static let stopKeystroke: [UInt8] = [0x1b]
 
     // MARK: Feed
 
@@ -476,7 +754,8 @@ struct AssistantChatView: View {
     /// Consecutive tool calls fold into one row; thinking and tool output stay out of the chat.
     /// From a session notification until your next message, everything is background and
     /// folds into one row per run, except a reply that starts with `ownerMarker`.
-    static func rows(_ messages: [ChatMessage]) -> [Row] {
+    /// `openTurn`: the last turn is still running, so its latest reply stays dimmed narration.
+    static func rows(_ messages: [ChatMessage], openTurn: Bool = false) -> [Row] {
         var rows: [Row] = []
         var inner: [Row]?  // non-nil while handling notifications
         func flush() {
@@ -487,6 +766,9 @@ struct AssistantChatView: View {
             if m.role == "user" {
                 // Codex sends AGENTS.md and its environment as user turns; they are setup, not chat.
                 if m.text.hasPrefix("# AGENTS.md instructions for") || m.text.hasPrefix("<environment_context>") { continue }
+                // The sidecar's `/compact` and its output are plumbing; the summary becomes the divider.
+                if m.text.hasPrefix("<command-name>/compact") || m.text.hasPrefix("<local-command-") { continue }
+                if isCompactSummary(m) { flush(); inner = nil; rows.append(.compacted(m)); continue }
                 let note = note(m.text)
                 if note?.title.hasPrefix("Session") == true { if inner == nil { inner = [] } } else { flush(); inner = nil }
                 append(note.map { .note(m, $0) } ?? .user(m), to: &rows, &inner)
@@ -504,7 +786,12 @@ struct AssistantChatView: View {
             }
         }
         flush()
-        return closeTurns(rows)
+        return closeTurns(rows, open: openTurn)
+    }
+
+    /// Claude Code's compact summary, recorded as a user entry after its `compact_boundary`.
+    static func isCompactSummary(_ m: ChatMessage) -> Bool {
+        m.role == "user" && m.text.hasPrefix("This session is being continued from a previous conversation")
     }
 
     private static func append(_ row: Row, to rows: inout [Row], _ inner: inout [Row]?) {
@@ -516,7 +803,7 @@ struct AssistantChatView: View {
     }
 
     /// Each turn's last reply is final, so the narration before it can be dimmed.
-    private static func closeTurns(_ rows: [Row]) -> [Row] {
+    private static func closeTurns(_ rows: [Row], open: Bool = false) -> [Row] {
         var rows = rows
         var last: Int?
         func close() {
@@ -526,11 +813,11 @@ struct AssistantChatView: View {
         for i in rows.indices {
             switch rows[i] {
             case .assistant: last = i
-            case .user, .note, .background: close()
+            case .user, .note, .background, .compacted: close()
             case .tools: break
             }
         }
-        close()
+        if !open { close() }
         return rows
     }
 

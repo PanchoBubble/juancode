@@ -49,11 +49,48 @@ import MarkdownUI
             case let .user(m): "user \(m.seq)"
             case let .assistant(m, final): "assistant \(m.text)\(final ? " final" : "")"
             case let .background(rows): "background \(rows.map(\.id))"
-            case .note, .tools: "visible internal"
+            case .note, .tools, .compacted: "visible internal"
             }
         }
         #expect(shape == ["user 1", "assistant Dispatched. final", "background [3, 4, 5, 6]",
                           "assistant The fix landed. final", "background [8, 9]", "user 10"])
+    }
+
+    /// juancode-ioxf: Claude Code records its compact summary as a user entry; drawn as your
+    /// bubble it would put pages of summary in your mouth. The sidecar's `/compact` is plumbing.
+    @Test func compactSummaryIsADividerAndCompactPlumbingIsHidden() {
+        typealias M = AssistantChatView.ChatMessage
+        let messages = [
+            M(seq: 1, role: "user", tool: nil, text: "check the build"),
+            M(seq: 2, role: "assistant", tool: nil, text: "It fails."),
+            M(seq: 3, role: "user", tool: nil, text: "This session is being continued from a previous conversation that ran out of context. The summary below…"),
+            M(seq: 4, role: "user", tool: nil, text: "<command-name>/compact</command-name>\n<command-message>compact</command-message>"),
+            M(seq: 5, role: "user", tool: nil, text: "<local-command-stdout>Compacted</local-command-stdout>"),
+            M(seq: 6, role: "user", tool: nil, text: "re-run the tests"),
+        ]
+        let shape = AssistantChatView.rows(messages).map { row -> String in
+            switch row {
+            case let .user(m): "user \(m.seq)"
+            case let .compacted(m): "compacted \(m.seq)"
+            default: "other \(row.id)"
+            }
+        }
+        #expect(shape == ["user 1", "other 2", "compacted 3", "user 6"])
+    }
+
+    @Test func workingPhaseIsTheNewestEntrySinceYourMessage() {
+        typealias M = AssistantChatView.ChatMessage
+        func phase(_ role: String, _ tool: String? = nil) -> AssistantChatView.Phase {
+            AssistantChatView.phase([M(seq: 1, role: "user", tool: nil, text: "go"), M(seq: 2, role: role, tool: tool, text: "cargo test")])
+        }
+        #expect(AssistantChatView.phase([]) == .waiting)
+        #expect(phase("user") == .waiting)
+        #expect(phase("thinking") == .thinking)
+        #expect(phase("toolCall", "Bash") == .running(tool: "Bash", input: "cargo test"))
+        #expect(phase("toolResult") == .thinking)
+        #expect(phase("assistant") == .writing)
+        // Stop is the CLI's own interrupt: Esc, raw, never typed text.
+        #expect(AssistantChatView.stopKeystroke == [0x1b])
     }
 
     /// oracle-uic: a pasted screenshot or copied file reaches the chat as a file the CLI can

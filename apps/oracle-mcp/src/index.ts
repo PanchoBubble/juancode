@@ -123,7 +123,7 @@ import { askHuman } from "./chain-ask.ts";
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
 import { isRole, ROLES } from "./roles.ts";
 import { registerChainTools } from "./chain-tools.ts";
-import { startAutoHandoff } from "./auto-handoff.ts";
+import { compactionStates, startAutoHandoff } from "./auto-handoff.ts";
 import { HandoffRefused, handoffReady, handOffSession, handoffSummary } from "./session-handoff.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 import {
@@ -1020,6 +1020,12 @@ app.post("/api/sessions/:id/handoff/ready", async (req: Request, res: Response) 
     }
     sendErr(res, e);
   }
+});
+
+// Assistant chats' in-place compaction (queued/running/done/failed), by session id.
+// The app polls it for the chat pane and the sidebar chat rows (juancode-ioxf).
+app.get("/api/compaction", (_req: Request, res: Response) => {
+  res.json(compactionStates());
 });
 
 // ── Heavy queue ──────────────────────────────────────────────────────────────
