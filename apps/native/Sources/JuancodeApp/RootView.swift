@@ -422,8 +422,10 @@ private struct FolderGroup: Identifiable {
 private struct ChainSection: Identifiable {
     let chain: Chain
     let members: [SessionMeta]
-    /// `members` minus those folded behind a "› N" chip: what lists under the chain row.
+    /// `members` minus those folded behind a chevron or "N closed": what lists under the chain row.
     var rows: [SessionMeta]
+    /// Members tucked behind "N closed" (shown again while that is open).
+    var closed = 0
     var id: String { chain.slug }
 }
 
@@ -1148,10 +1150,14 @@ struct SidebarView: View {
                 let nested = DispatchTree.nest(rows, id: \.id, parent: parentOf)
                 // One level deeper than the chain row, for the elbow under it.
                 for n in nested { chainDepth[n.item.id] = n.depth + 1 }
+                // Closed rows (not live, nothing live below) tuck behind "N closed".
+                let split = DispatchTree.splitClosed(nested, keep: { filterActive || keepsChainRow($0) })
+                let listed = openFolds.contains("closed:" + slug) ? nested : split.shown
                 // The chain row is the first of the two levels shown.
-                let (shown, folds) = foldChains(nested, level: 0)
+                let (shown, folds) = foldChains(listed, level: 0)
                 chainFolds.merge(folds) { a, _ in a }
-                return ChainSection(chain: chain, members: nested.map(\.item), rows: shown.map(\.item))
+                return ChainSection(chain: chain, members: nested.map(\.item), rows: shown.map(\.item),
+                                    closed: split.closed.count)
             }
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
             let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
@@ -1192,7 +1198,8 @@ struct SidebarView: View {
                 if let at = pinned.firstIndex(where: { $0.id == section.id }) {
                     pinned[at].section = ChainSection(chain: section.chain,
                                                       members: pinned[at].section.members + section.members,
-                                                      rows: pinned[at].section.rows + section.rows)
+                                                      rows: pinned[at].section.rows + section.rows,
+                                                      closed: pinned[at].section.closed + section.closed)
                     pinned[at].group.depth.merge(groups[i].depth) { a, _ in a }
                     pinned[at].group.folds.merge(groups[i].folds) { a, _ in a }
                 } else {
@@ -1212,15 +1219,20 @@ struct SidebarView: View {
             || model.sessionPair(for: meta.id) != nil
     }
 
-    /// Two chain levels show and deeper ones fold (juancode-i2hv.4); a waiting or
-    /// failing session (or the selection) holds its fold open, and a filter hit never
-    /// hides in one.
+    /// A chain member that stays listed: kept, or done with output not yet read.
+    private func keepsChainRow(_ meta: SessionMeta) -> Bool {
+        keepsRow(meta) || model.unreadSessions.contains(meta.id) || model.unseenCompletions.contains(meta.id)
+    }
+
+    /// Two chain levels show and deeper ones fold (juancode-i2hv.4); a waiting session
+    /// (or the selection) holds its fold open, and a filter hit never hides in one.
+    /// Not an exited one: closing a session from the sidebar exits it non-zero too, so
+    /// that read as "failed" and locked every fold with a closed child open.
     private func foldChains(_ nested: [(item: SessionMeta, depth: Int)], level: Int = 1)
         -> (rows: [(item: SessionMeta, depth: Int)], folds: [String: DispatchTree.Fold]) {
         guard !filterActive else { return (nested, [:]) }
         return DispatchTree.fold(nested, id: \.id, expanded: openFolds, level: level, forced: { meta in
             meta.id == model.selection || model.activity(meta.id) == .waitingInput
-                || (meta.status == .exited && (meta.exitCode ?? 0) != 0)
         })
     }
 
@@ -1887,6 +1899,7 @@ struct SidebarView: View {
                     ForEach(p.section.rows, id: \.id) { meta in
                         nativeRow(meta, in: p.group, guides: guides[meta.id] ?? [], guideTint: tint)
                     }
+                    closedToggle(p.section)
                 }
             }
         }
@@ -1916,6 +1929,7 @@ struct SidebarView: View {
                 ForEach(section.rows, id: \.id) { meta in
                     nativeRow(meta, in: group, guides: guides[meta.id] ?? [], guideTint: tint)
                 }
+                closedToggle(section)
             }
         }
         let folded = group.idle.count + group.done.count
@@ -1942,6 +1956,23 @@ struct SidebarView: View {
             // What splits the fold into IDLE and DONE: the project's merged branches
             // and each folded session's branch.
             .onAppear { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
+        }
+    }
+
+    /// "N closed" under a chain's rows: its finished sessions, tucked away until opened.
+    @ViewBuilder
+    private func closedToggle(_ section: ChainSection) -> some View {
+        if section.closed > 0 {
+            let key = "closed:" + section.chain.slug
+            let opened = openFolds.contains(key)
+            SidebarFoldToggle(count: section.closed, opened: opened, label: "closed") {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    if opened { openFolds.remove(key) } else { openFolds.insert(key) }
+                }
+            }
+            .id("closed:" + section.chain.slug)
+            .modifier(SidebarListRow())
+            .selectionDisabled()
         }
     }
 
@@ -2900,6 +2931,7 @@ struct SessionRow: View {
         // status dot and context % in fixed columns at the trailing edge, so they line
         // up on every row whether or not the row has them.
         HStack(spacing: SidebarStyle.rowSpacing) {
+            foldChevron
             if meta.kind == .agent {
                 ProviderTile(provider: meta.provider)
             } else {
@@ -2920,6 +2952,8 @@ struct SessionRow: View {
                 .foregroundStyle(SidebarStyle.contextColor(meta.usage?.contextPercent ?? 0, live: live))
                 .lineLimit(1)
                 .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
+                // Under the hover chip it peeked out past the pill's edge.
+                .opacity(showsHoverActions ? 0 : 1)
                 .help(usageHelp)
         }
         .frame(height: Self.height)
@@ -2928,32 +2962,45 @@ struct SessionRow: View {
         .onHover { hovering = $0 }
     }
 
-    /// '› N' opens the folded subtree in place, '⌄ N' folds it back; nothing when a
-    /// waiting or failing descendant holds it open.
+    /// A dispatcher's chevron, like the chain row's: folds or opens its nested
+    /// sessions in place. A waiting or failing one below holds it open (dimmed).
     @ViewBuilder
-    private var foldChip: some View {
-        let chip: (String, Int, String)? = switch fold {
-        case .folded(let n): ("›", n, "Show \(n) deeper session\(n == 1 ? "" : "s")")
-        case .open(let n): ("⌄", n, "Fold \(n) deeper session\(n == 1 ? "" : "s")")
-        case .forced, nil: nil
-        }
-        if let (glyph, n, help) = chip {
+    private var foldChevron: some View {
+        if let fold {
+            let (open, help): (Bool, String) = switch fold {
+            case .folded(let n): (false, "Show \(n) nested session\(n == 1 ? "" : "s")")
+            case .open(let n): (true, "Fold \(n) nested session\(n == 1 ? "" : "s")")
+            case .forced: (true, "Held open: a session below is waiting or selected")
+            }
             Button(action: onToggleFold) {
-                Text("\(glyph) \(n)")
-                    .font(.system(size: 10, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 3).stroke(Color.secondary.opacity(0.4)))
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                    .frame(width: 10, height: SidebarStyle.iconSize)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .fixedSize()
+            .disabled(fold == .forced)
+            .opacity(fold == .forced ? 0.4 : 1)
             .help(help)
             .clickCursor()
         }
     }
 
+    /// How many nested sessions a folded row hides.
+    @ViewBuilder
+    private var foldCount: some View {
+        if case .folded(let n) = fold {
+            Text("+\(n)")
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(SidebarStyle.textDim)
+                .fixedSize()
+                .help("\(n) nested session\(n == 1 ? "" : "s") folded")
+        }
+    }
+
     /// Between the title and the status columns: worktree folder and git counts
-    /// (gap 4), the fold chip, the pin and an external row's Resume.
+    /// (gap 4), the folded count, the pin and an external row's Resume.
     @ViewBuilder
     private var middle: some View {
         HStack(spacing: SidebarStyle.rowSpacing) {
@@ -2978,7 +3025,7 @@ struct SessionRow: View {
                 .font(.system(size: 10, weight: .bold).monospacedDigit())
                 .fixedSize()
             }
-            foldChip
+            foldCount
             // Hidden while hovering: the hover chip covers this spot and carries the pin.
             if pinned, !hovering {
                 Image(systemName: "pin.fill")
@@ -3017,11 +3064,15 @@ struct SessionRow: View {
     /// Hover-revealed row actions for own sessions — the shared `RowHoverActions` chip
     /// (× and the ellipsis menu, whose Delete confirms first), floated over the
     /// row's trailing edge.
+    private var showsHoverActions: Bool {
+        !external && (menuContent != nil || onClose != nil)
+            && (HintController.shared.isActive || hovering || showingActionsMenu
+                || model.panelNavigation.isFocused(.sessions, row: meta.id))
+    }
+
     @ViewBuilder
     private var hoverActions: some View {
-        if !external, menuContent != nil || onClose != nil,
-           HintController.shared.isActive || hovering || showingActionsMenu
-               || model.panelNavigation.isFocused(.sessions, row: meta.id) {
+        if showsHoverActions {
             RowHoverActions(menuContent: menuContent,
                             menuHelp: "Session actions",
                             showingMenu: $showingActionsMenu,
@@ -4529,6 +4580,7 @@ struct NewSessionView: View {
 private struct SidebarFoldToggle: View {
     let count: Int
     let opened: Bool
+    var label = "idle and done"
     let toggle: () -> Void
     @State private var hovering = false
 
@@ -4544,7 +4596,7 @@ private struct SidebarFoldToggle: View {
                 (Text(opened ? "Show less" : "\(count) more")
                     .fontWeight(.medium)
                     .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
-                 + Text(opened ? " · \(count) idle and done" : " · idle and done")
+                 + Text(opened ? " · \(count) \(label)" : " · \(label)")
                     .foregroundStyle(SidebarStyle.textDim))
                     .font(.system(size: 12))
                     .lineLimit(1)
@@ -4559,7 +4611,12 @@ private struct SidebarFoldToggle: View {
             .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
                 .fill(hovering ? SidebarStyle.plusFill : SidebarStyle.headerOpen))
             .padding(.horizontal, SidebarStyle.margin)
-            .overlay(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, SidebarStyle.margin) }
+            // A drawn hairline, not Divider(): inside the label's HStack a Divider turns vertical
+            // and drew a line down the middle of the row.
+            .overlay(alignment: .top) {
+                Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
+                    .opacity(0.6).padding(.horizontal, SidebarStyle.margin)
+            }
             .padding(.top, 2)
             .contentShape(Rectangle())
         }
@@ -4567,7 +4624,7 @@ private struct SidebarFoldToggle: View {
         .hintTarget(toggle)
         .onHover { hovering = $0 }
         .pointerCursor()
-        .help(opened ? "Hide the \(count) idle and done sessions" : "Show \(count) idle and done sessions")
-        .accessibilityLabel(opened ? "Show less" : "Show \(count) more idle and done sessions")
+        .help(opened ? "Hide the \(count) \(label) sessions" : "Show \(count) \(label) sessions")
+        .accessibilityLabel(opened ? "Show less" : "Show \(count) more \(label) sessions")
     }
 }

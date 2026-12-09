@@ -80,6 +80,27 @@ public enum DispatchTree {
         return (rows, folds)
     }
 
+    /// Splits `nested` (`nest`'s output) into the rows that stay and the closed ones
+    /// that tuck away: a row stays if it `keep`s or anything below it does, so a kept
+    /// row never loses the dispatcher above it. Order and depths are unchanged.
+    public static func splitClosed<T>(_ nested: [(item: T, depth: Int)], keep: (T) -> Bool)
+        -> (shown: [(item: T, depth: Int)], closed: [(item: T, depth: Int)]) {
+        var stays = nested.map { keep($0.item) }
+        // Backwards, each kept row marks its nearest shallower row, which marks its own.
+        var i = nested.count - 1
+        while i > 0 {
+            if stays[i], let p = nested[..<i].lastIndex(where: { $0.depth < nested[i].depth }) {
+                stays[p] = true
+            }
+            i -= 1
+        }
+        var out: (shown: [(item: T, depth: Int)], closed: [(item: T, depth: Int)]) = ([], [])
+        for (row, stay) in zip(nested, stays) {
+            if stay { out.shown.append(row) } else { out.closed.append(row) }
+        }
+        return out
+    }
+
     /// Where a project's sessions sit in the sidebar (juancode-i2hv.5, design A/D):
     /// `shown` stays in the list, `idle` and `done` fold behind "N more · idle and done".
     public struct Buckets<T> {

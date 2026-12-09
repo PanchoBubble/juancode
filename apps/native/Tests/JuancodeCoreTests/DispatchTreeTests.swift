@@ -55,6 +55,14 @@ import Testing
         #expect(out.folds == ["a": .folded(4)])
     }
 
+    /// Closed rows tuck away, but a live row keeps every dispatcher above it.
+    @Test func splitClosedKeepsAncestorsOfLiveRows() {
+        let out = DispatchTree.splitClosed(deepChain, keep: { $0.id == "c" })
+        #expect(out.shown.map(\.item.id) == ["a", "b", "c"])
+        #expect(out.shown.map(\.depth) == [0, 1, 2])
+        #expect(out.closed.map(\.item.id) == ["d", "e"])
+    }
+
     @Test func expandedFoldShowsItsSubtreeInPlace() {
         let out = DispatchTree.fold(deepChain, id: \.id, expanded: ["b"], forced: { _ in false })
         #expect(out.rows.map(\.item.id) == ["a", "b", "c", "d", "e"])
