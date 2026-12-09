@@ -246,10 +246,11 @@ function shellCommands(cmd: string): string[][] | undefined {
   return out.filter((w) => w.length);
 }
 
-/** The command with its heredoc bodies cut out (a prompt full of apostrophes), or undefined
- *  when a body names curl/wget (`bash <<EOF curl … EOF`) or never ends. */
-function withoutHeredocs(cmd: string): string | undefined {
+/** The command with its heredoc bodies cut out, and those bodies; undefined when a body
+ *  never ends. */
+function splitHeredocs(cmd: string): { command: string; bodies: string[] } | undefined {
   const out: string[] = [];
+  const bodies: string[] = [];
   const ends: string[] = [];
   let body: string[] | undefined;
   for (const line of cmd.split("\n")) {
@@ -258,7 +259,7 @@ function withoutHeredocs(cmd: string): string | undefined {
         body.push(line);
         continue;
       }
-      if (/\b(curl|wget)\b/.test(body.join("\n"))) return undefined;
+      bodies.push(body.join("\n"));
       ends.shift();
       body = ends.length ? [] : undefined;
       continue;
@@ -267,7 +268,15 @@ function withoutHeredocs(cmd: string): string | undefined {
     for (const m of line.matchAll(/(?<!<)<<-?\s*(['"]?)([\w.-]+)\1/g)) ends.push(m[2]!);
     if (ends.length) body = [];
   }
-  return body ? undefined : out.join("\n");
+  return body ? undefined : { command: out.join("\n"), bodies };
+}
+
+/** The command with its heredoc bodies cut out (a prompt full of apostrophes), or undefined
+ *  when a body names curl/wget (`bash <<EOF curl … EOF`) or never ends. */
+function withoutHeredocs(cmd: string): string | undefined {
+  const split = splitHeredocs(cmd);
+  if (!split || split.bodies.some((b) => /\b(curl|wget)\b/.test(b))) return undefined;
+  return split.command;
 }
 
 /** True when every curl/wget in the command only talks to juancode on loopback :4280/:4281. */
@@ -315,16 +324,108 @@ export function juancodeLocalOnly(raw: string): boolean {
   });
 }
 
+// Commands whose arguments are only data (a grep pattern, an echo, a ticket's text): what
+// those arguments say is never run. Everything else is judged by RISKY_BASH on its words.
+const DATA_CMDS = new Set(
+  "echo printf grep egrep fgrep rg bd jq cat head tail wc tee sort uniq ls mkdir touch cd test [ true false :".split(
+    " ",
+  ),
+);
+// Commands that only feed a heredoc body somewhere (a file, a ticket, a loopback POST); with
+// anything else in the command (`| bash`, `python <<EOF`) the bodies are judged as code.
+const HEREDOC_SINKS = new Set([...DATA_CMDS, "curl", "wget"]);
+// git subcommands whose words are messages or revs, never code (no `-c alias…` before them).
+const GIT_DATA = new Set(["commit", "log", "show", "diff", "status", "tag"]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+// Run text that came from elsewhere (stdin, a variable, a file): with one of these in the
+// command, a mention anywhere may be what runs, so the whole command is judged as text.
+const INDIRECT = new Set([...SHELLS, "eval", "xargs", "source", ".", "parallel"]);
+// git's global options that take the next word as their value (`git -C dir push`).
+const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+
+function rawRisk(text: string, skip?: string): string | undefined {
+  return RISKY_BASH.find(([re, what]) => what !== skip && re.test(text))?.[1];
+}
+
+/** True when `words` runs `git … push` (global options in between allowed). */
+function gitPushes(words: string[]): boolean {
+  if (basename(words[0]!) !== "git") return false;
+  let i = 1;
+  while (words[i]?.startsWith("-")) i += GIT_VALUED.has(words[i]!) ? 2 : 1;
+  return words[i] === "push";
+}
+
+/** The risky thing one simple command does, judged by what runs rather than what it mentions. */
+function wordsRisk(words: string[], ctx: RiskCtx): string | undefined {
+  const skip = ctx.skip;
+  let i = 0;
+  for (; i < words.length && /^\w+=/.test(words[i]!); i++) {
+    const hit = rawRisk(words[i]!, skip); // `X="git push"; $X`
+    if (hit) return hit;
+  }
+  const w = words.slice(i);
+  if (!w.length) return undefined;
+  const name = basename(w[0]!);
+  // `bash -c '<script>'`: judge the script itself, the same way.
+  if (SHELLS.has(name)) {
+    let j = 1;
+    while (/^-[a-zA-Z]+$/.test(w[j] ?? "") && !/[oO]/.test(w[j]!)) j++;
+    if (j > 1 && w.slice(1, j).some((f) => f.includes("c")) && w[j] !== undefined)
+      return bashRisk(w[j]!, ctx);
+  }
+  const data =
+    (DATA_CMDS.has(name) && !(name === "rg" && w.some((a) => a.startsWith("--pre")))) ||
+    (name === "git" && GIT_DATA.has(w[1]!));
+  if (data) {
+    // Still runs: `echo "$(git push)"`, backticks.
+    const args = w.slice(1).join(" ");
+    return /\$\(|`/.test(args) ? bashRisk(args.replace(/\$\(|[`()]/g, "\n"), ctx) : undefined;
+  }
+  if (/[$`]/.test(w[0]!) || w.some((x) => INDIRECT.has(basename(x)))) ctx.indirect = true;
+  // Anything else (sudo, xargs, timeout, python -c, if/then …): the old substring rules on
+  // its words, plus git push anywhere in them (`xargs git -C d push`).
+  const hit = rawRisk(w.join(" "), skip);
+  if (hit) return hit;
+  if (skip !== "git push" && w.some((_, k) => gitPushes(w.slice(k)))) return "git push";
+  return undefined;
+}
+
+interface RiskCtx {
+  skip?: string;
+  indirect: boolean;
+}
+
+/** The first RISKY_BASH label a shell command really does (not `skip`), or undefined.
+ *  Whatever the lexer can't follow (an open quote, an unended heredoc) is judged as text. */
+function bashRisk(command: string, ctx: RiskCtx): string | undefined {
+  const skip = ctx.skip;
+  const split = splitHeredocs(command);
+  const cmds = split && shellCommands(split.command);
+  if (!split || !cmds) return rawRisk(command, skip);
+  if (!cmds.every((w) => HEREDOC_SINKS.has(basename(w.find((x) => !/^\w+=/.test(x)) ?? ":"))))
+    for (const body of split.bodies) {
+      const hit = rawRisk(body, skip);
+      if (hit) return hit;
+    }
+  for (const words of cmds) {
+    const hit = wordsRisk(words, ctx);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 /** Returns the default verdict for a call no owner rule matched. */
 export function classify(tool: string, input: unknown): { decision: GateDecision; why: string } {
   const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   if (tool === "Bash" && typeof args.command === "string") {
     const command = args.command;
-    const hit = RISKY_BASH.find(
-      ([re, what]) =>
-        re.test(command) && !(what === "curl/wget with a body" && juancodeLocalOnly(command)),
-    );
-    if (hit) return { decision: "ask", why: `default: ${hit[1]}` };
+    const judge = (skip?: string) => {
+      const ctx: RiskCtx = { skip, indirect: false };
+      return bashRisk(command, ctx) ?? (ctx.indirect ? rawRisk(command, skip) : undefined);
+    };
+    let hit = judge();
+    if (hit === "curl/wget with a body" && juancodeLocalOnly(command)) hit = judge(hit);
+    if (hit) return { decision: "ask", why: `default: ${hit}` };
   }
   if (tool.startsWith("mcp__")) {
     const name = tool.split("__").slice(2).join("__");

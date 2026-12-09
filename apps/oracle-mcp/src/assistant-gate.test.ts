@@ -167,6 +167,75 @@ describe("trust gate polish", () => {
     ])
       expect([command, bash(command)]).toEqual([command, "ask"]);
   });
+
+  it("asks for commands that push, not for ones that only mention it (juancode-cyt2)", () => {
+    const bash = (command: string) => classify("Bash", { command });
+    for (const command of [
+      `cat > /tmp/p.md <<'EOF'\nFinish: rebase, then git push origin HEAD:main.\nEOF`,
+      `cat > /tmp/p.md <<'EOF'\nship with git push\nEOF\ncurl -s -X POST http://127.0.0.1:4281/api/dispatch --data-binary @/tmp/p.md`,
+      `grep -rn "git push" apps/ | head`,
+      `rg 'git\\s+push|rm -rf' -n src`,
+      `bd create --title "gate" --description="it flags git push and rm -rf and ssh host"`,
+      `bd create --title x --description "$(cat <<'EOF'\nthen git push origin main\nEOF\n)"`,
+      `jq -n --arg text "please git push" '{text:$text}' | curl -s -X POST http://127.0.0.1:4281/api/chain-notes --data-binary @-`,
+      `echo 'git push' && git status`,
+      `sh -c 'grep -n "git push" README.md' </dev/null`,
+      `git commit -m "docs: say when to git push"`,
+      `git log --grep push`,
+    ])
+      expect([command, bash(command)]).toEqual([
+        command,
+        expect.objectContaining({ decision: "allow" }),
+      ]);
+
+    for (const command of [
+      `git push`,
+      `git push --force origin main`,
+      `git push -f`,
+      `git -C /repo push origin HEAD:main`,
+      `git -c user.name=x --no-pager push`,
+      `/usr/bin/git push`,
+      `git status && git push`,
+      `true; git push`,
+      `false || git push`,
+      `git fetch | git push`,
+      `sh -c 'git push origin main'`,
+      `bash -lc "cd /x && git -C . push"`,
+      `bash -o pipefail -c 'git push'`,
+      `eval "git push"`,
+      `sudo git push`,
+      `GIT_SSH_COMMAND=x git push`,
+      `X="git push"; $X`,
+      `echo "$(git push)"`,
+      "echo `git push`",
+      `ls | xargs -I{} git -C {} push`,
+      `cat <<'EOF' | bash\ngit push\nEOF`,
+      `bash <<'EOF'\ngit push origin main\nEOF`,
+      `bash -c "$(cat <<'EOF'\ngit push\nEOF\n)"`,
+      `python3 -c "import os; os.system('git push')"`,
+      `if git push; then echo ok; fi`,
+      `git -c alias.p='!git push' p`,
+      `grep "unterminated git push`,
+      `X=$(echo git push); $X`,
+      `printf -v X 'git push'; $X`,
+      `echo git push | sh`,
+      `echo git push | xargs -I{} sh -c '{}'`,
+      `echo 'git push' | sh -c 'cat | sh'`,
+      `cat > /tmp/s.sh <<'EOF'\ngit push\nEOF\nbash /tmp/s.sh`,
+    ])
+      expect([command, bash(command)]).toEqual([
+        command,
+        { decision: "ask", why: "default: git push" },
+      ]);
+
+    // The other default rules judge what runs the same way.
+    expect(bash(`rm -rf /tmp/x`).decision).toBe("ask");
+    expect(bash(`grep -n "rm -rf" x.sh`).decision).toBe("allow");
+    expect(bash(`ssh host uptime`).decision).toBe("ask");
+    expect(bash(`echo "ssh host"`).decision).toBe("allow");
+    expect(bash(`gh pr create --fill`).decision).toBe("ask");
+    expect(bash(`bd create --description "then gh pr create"`).decision).toBe("allow");
+  });
 });
 
 describe("locked skills and Bash", () => {
