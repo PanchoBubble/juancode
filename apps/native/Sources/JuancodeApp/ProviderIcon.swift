@@ -31,6 +31,8 @@ struct ProviderIcon: View {
     var size: CGFloat = 12
     var tint: Color = .secondary
     var working: Bool = false
+    /// Tooltip override; the provider's name when nil.
+    var help: String? = nil
 
     private var label: String { Providers.spec(for: provider).label }
     private var image: NSImage? { Self.iconsBundle.image(forResource: provider.rawValue) }
@@ -45,7 +47,7 @@ struct ProviderIcon: View {
                 .frame(width: size, height: size)
                 .foregroundStyle(tint)
                 .modifier(AgentWorkPulse(working: working))
-                .help(label)
+                .help(help ?? label)
                 .accessibilityLabel(label)
         }
     }

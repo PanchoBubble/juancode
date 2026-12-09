@@ -2942,12 +2942,14 @@ struct SessionRow: View {
         HStack(spacing: SidebarStyle.rowSpacing) {
             foldChevron
             if meta.kind == .agent {
-                ProviderTile(provider: meta.provider)
+                SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
+                             help: SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
+                                                                unseenDone: unseenDone, activating: activating))
             } else {
                 Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
             }
             highlightedTitle
-                .font(.system(size: 12, weight: unread || unseenDone ? .semibold : .regular))
+                .font(.system(size: 12, weight: unread || unseenDone || waiting ? .semibold : .regular))
                 .foregroundStyle(selected ? SidebarStyle.textStrong : SidebarStyle.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -2955,7 +2957,6 @@ struct SessionRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             // Sized before the title, so the git counts keep their width.
             middle.layoutPriority(1)
-            statusDot
             Text(meta.usage?.contextPercent.map { "\($0)%" } ?? "")
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
                 .foregroundStyle(SidebarStyle.contextColor(meta.usage?.contextPercent ?? 0, live: live))
@@ -3052,24 +3053,6 @@ struct SessionRow: View {
         }
     }
 
-    @ViewBuilder
-    private var statusDot: some View {
-        Group {
-            if activating {
-                ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.4)
-            } else if live, activity == .busy {
-                WorkingSpinner()
-            } else {
-                Circle().fill(sessionDotColor(live: live, activity: activity))
-                    .frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
-            }
-        }
-        // The spinner's width in every state, so a state change never moves the title.
-        .frame(width: SidebarStyle.statusSlot, height: SidebarStyle.statusSlot)
-        .help(SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
-                                           unseenDone: unseenDone, activating: activating))
-    }
-
     /// Hover-revealed row actions for own sessions — the shared `RowHoverActions` chip
     /// (× and the ellipsis menu, whose Delete confirms first), floated over the
     /// row's trailing edge.
@@ -3090,6 +3073,9 @@ struct SessionRow: View {
     }
 
     private var isWorktree: Bool { meta.worktreePath != nil }
+
+    /// Waiting on you: bold title, so the blue glyph is not the only cue.
+    private var waiting: Bool { live && activity == .waitingInput }
 
     /// What the old second line and badge line said, for the title's tooltip.
     private var titleHelp: String {

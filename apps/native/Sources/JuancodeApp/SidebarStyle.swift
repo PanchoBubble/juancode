@@ -43,6 +43,9 @@ enum SidebarStyle {
     // Yellow, drawn as `WorkingSpinner`: a still green dot read as "online" (juancode-cjfb).
     static let working = hex(0xFFD60A)
     static let waiting = hex(0x4C8DFF)
+    /// A live idle session's glyph, and an exited one's (design "3 · Glyph shows status").
+    static let glyphIdle = tone(0xA1A1AA, light: NSColor(calibratedWhite: 0.45, alpha: 1))
+    static let glyphStopped = tone(0x5A5A62, light: NSColor(calibratedWhite: 0.7, alpha: 1))
     static let warn = hex(0xFF9F0A)
     static let danger = hex(0xFF453A)
     static let uncommitted = hex(0xFFD60A)
@@ -81,6 +84,40 @@ struct ProviderTile: View {
         ProviderIcon(provider: provider, size: 10, tint: colors.glyph)
             .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(colors.tile))
+    }
+}
+
+/// A session row's icon (design "3 · Glyph shows status"): the bare provider glyph,
+/// tinted by state: yellow and pulsing while working (still under Reduce Motion), blue
+/// waiting, grey idle, dimmer grey stopped. `size` is 14 in rows, 11 in folded-chain
+/// strips. It sits in a square slot of `SidebarStyle.iconSize` so titles line up.
+struct SessionGlyph: View {
+    let provider: ProviderId
+    let live: Bool
+    let activity: SessionActivity?
+    var activating = false
+    var size: CGFloat = 14
+    var help: String? = nil
+
+    private var tint: Color {
+        guard live else { return SidebarStyle.glyphStopped }
+        switch activity {
+        case .busy: return SidebarStyle.working
+        case .waitingInput: return SidebarStyle.waiting
+        case .idle, .none: return SidebarStyle.glyphIdle
+        }
+    }
+
+    var body: some View {
+        Group {
+            if activating {
+                ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.5)
+            } else {
+                ProviderIcon(provider: provider, size: size, tint: tint,
+                             working: live && activity == .busy, help: help)
+            }
+        }
+        .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
     }
 }
 
