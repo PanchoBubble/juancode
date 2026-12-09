@@ -81,7 +81,40 @@ describe("chain notes", () => {
     expect(() => chainNotesPath("../etc", dir)).toThrow();
   });
 
-  it("skips a torn line instead of failing the read", async () => {
+  it("keeps loading old notes and filters by kind, with attachments", async () => {
+    const deps = fakeChainDeps({ book: [chain], sessions });
+    const { appendFile } = await import("node:fs/promises");
+    // A line written before kinds beyond note|summary and attachments existed.
+    await appendFile(
+      chainNotesPath(chain.id!, dir),
+      '{"at":1,"author":"you","kind":"note","text":"old one"}\n',
+    );
+    await postChainNote(
+      deps,
+      {
+        chain: chain.id,
+        text: "read the spec",
+        kind: "context",
+        attachments: [
+          { kind: "file", ref: "docs/spec.md" },
+          { kind: "bogus" as "file", ref: "x" },
+        ],
+      },
+      dir,
+    );
+    await postChainNote(deps, { chain: chain.id, text: "over to you", kind: "handoff" }, dir);
+    const all = await chainNotesJson(deps, { chain: chain.id }, undefined, dir);
+    expect(all.notes.map((n) => n.text)).toEqual(["old one", "read the spec", "over to you"]);
+    const ctx = await chainNotesJson(deps, { chain: chain.id }, undefined, dir, "context");
+    expect(ctx.notes).toEqual([
+      expect.objectContaining({ text: "read the spec", attachments: [{ kind: "file", ref: "docs/spec.md" }] }),
+    ]);
+    const text = await chainNotesFor(deps, { chain: chain.id }, undefined, dir, "context");
+    expect(text).toContain("attached: file docs/spec.md");
+    expect(text).not.toContain("old one");
+  });
+
+    it("skips a torn line instead of failing the read", async () => {
     const deps = fakeChainDeps({ book: [chain], sessions });
     await postChainNote(deps, { chain: chain.id, text: "one" }, dir);
     const { appendFile } = await import("node:fs/promises");

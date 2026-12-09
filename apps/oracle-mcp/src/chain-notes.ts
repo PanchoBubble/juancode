@@ -15,7 +15,17 @@ import type { Chain } from "./native-events.ts";
 import { readBook, type ChainDeps } from "./chains.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 
-export type ChainNoteKind = "note" | "summary";
+// "context" is the chain's shared context (what a new member reads first); "handoff" is
+// what one session leaves the next. Older files hold only note|summary.
+export const CHAIN_NOTE_KINDS = ["note", "summary", "context", "handoff"] as const;
+export type ChainNoteKind = (typeof CHAIN_NOTE_KINDS)[number];
+
+export const ATTACHMENT_KINDS = ["file", "ticket", "pr", "url", "image"] as const;
+export interface ChainNoteAttachment {
+  kind: (typeof ATTACHMENT_KINDS)[number];
+  /** A path, ticket id, PR number or URL. */
+  ref: string;
+}
 
 export interface ChainNote {
   at: number;
@@ -25,6 +35,7 @@ export interface ChainNote {
   authorName?: string;
   kind: ChainNoteKind;
   text: string;
+  attachments?: ChainNoteAttachment[];
 }
 
 export const MAX_NOTE_CHARS = 8000;
@@ -117,37 +128,60 @@ export async function readChainNotes(chainId: string, dir = chainNotesDir()): Pr
   return out;
 }
 
-/** The latest summary and the last `limit` plain notes: what both bodies of GET show. */
-function pickNotes(notes: ChainNote[], limit: number) {
+/** The latest summary and the last `limit` other notes: what both bodies of GET show.
+ *  With `kind`, only the last `limit` notes of that kind and no separate summary. */
+function pickNotes(notes: ChainNote[], limit: number, kind?: ChainNoteKind) {
+  if (kind) return { summary: null, tail: notes.filter((n) => n.kind === kind).slice(-limit) };
   return {
     summary: [...notes].reverse().find((n) => n.kind === "summary") ?? null,
-    tail: notes.filter((n) => n.kind === "note").slice(-limit),
+    tail: notes.filter((n) => n.kind !== "summary").slice(-limit),
   };
 }
 
 /** The notes as an agent reads them: the latest summary, then the last `limit` notes. */
-export function chainNotesText(chain: Chain, notes: ChainNote[], limit = 40): string {
+export function chainNotesText(
+  chain: Chain,
+  notes: ChainNote[],
+  limit = 40,
+  kind?: ChainNoteKind,
+): string {
   const name = chain.name ?? chain.slug;
-  if (notes.length === 0) return `No notes on "${name}" yet.`;
+  const { summary, tail } = pickNotes(notes, limit, kind);
+  if (!summary && tail.length === 0)
+    return `No ${kind ? `${kind} ` : ""}notes on "${name}" yet.`;
   const who = (n: ChainNote) =>
     n.author === "you" ? "you" : (n.authorName ?? n.author.slice(0, 8));
   const stamp = (n: ChainNote) => new Date(n.at).toISOString().slice(0, 16).replace("T", " ");
-  const { summary, tail } = pickNotes(notes, limit);
-  const parts = [`Notes on "${name}"`];
+  const tag = (n: ChainNote) => (n.kind === "note" ? "" : ` ${n.kind}`);
+  const attached = (n: ChainNote) =>
+    n.attachments?.length
+      ? `\n  attached: ${n.attachments.map((a) => `${a.kind} ${a.ref}`).join(", ")}`
+      : "";
+  const parts = [`Notes on "${name}"${kind ? ` (${kind})` : ""}`];
   if (summary) parts.push(`Summary (${who(summary)}, ${stamp(summary)}):\n${summary.text}`);
   if (tail.length > 0)
-    parts.push(tail.map((n) => `- [${stamp(n)} ${who(n)}] ${n.text}`).join("\n"));
+    parts.push(
+      tail.map((n) => `- [${stamp(n)} ${who(n)}${tag(n)}] ${n.text}${attached(n)}`).join("\n"),
+    );
   return parts.join("\n\n");
 }
 
 /** Post a note: resolve the chain, stamp the writer, append. */
 export async function postChainNote(
   deps: ChainDeps,
-  input: NoteTarget & { text: string; kind?: ChainNoteKind; asHuman?: boolean },
+  input: NoteTarget & {
+    text: string;
+    kind?: ChainNoteKind;
+    asHuman?: boolean;
+    attachments?: ChainNoteAttachment[];
+  },
   dir = chainNotesDir(),
 ): Promise<{ chain: Chain; note: ChainNote }> {
   const { chain, sessionId } = await resolveNoteChain(deps, input);
-  const kind: ChainNoteKind = input.kind === "summary" ? "summary" : "note";
+  const kind: ChainNoteKind = CHAIN_NOTE_KINDS.includes(input.kind!) ? input.kind! : "note";
+  const attachments = (input.attachments ?? [])
+    .filter((a) => ATTACHMENT_KINDS.includes(a?.kind) && typeof a.ref === "string" && a.ref.trim())
+    .map((a) => ({ kind: a.kind, ref: a.ref.trim() }));
   let author = "you";
   let authorName: string | undefined;
   if (sessionId && !input.asHuman) {
@@ -157,7 +191,13 @@ export async function postChainNote(
   }
   const note = await appendChainNote(
     chainKey(chain),
-    { author, kind, text: input.text, ...(authorName ? { authorName } : {}) },
+    {
+      author,
+      kind,
+      text: input.text,
+      ...(authorName ? { authorName } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    },
     dir,
   );
   return { chain, note };
@@ -169,9 +209,10 @@ export async function chainNotesFor(
   target: NoteTarget,
   limit?: number,
   dir = chainNotesDir(),
+  kind?: ChainNoteKind,
 ): Promise<string> {
   const { chain } = await resolveNoteChain(deps, target);
-  return chainNotesText(chain, await readChainNotes(chainKey(chain), dir), limit);
+  return chainNotesText(chain, await readChainNotes(chainKey(chain), dir), limit, kind);
 }
 
 /** The same notes as JSON, for scripts: {chain, name, summary, notes[]}. */
@@ -180,8 +221,9 @@ export async function chainNotesJson(
   target: NoteTarget,
   limit = 40,
   dir = chainNotesDir(),
+  kind?: ChainNoteKind,
 ) {
   const { chain } = await resolveNoteChain(deps, target);
-  const { summary, tail } = pickNotes(await readChainNotes(chainKey(chain), dir), limit);
+  const { summary, tail } = pickNotes(await readChainNotes(chainKey(chain), dir), limit, kind);
   return { chain: chainKey(chain), name: chain.name ?? chain.slug, summary, notes: tail };
 }

@@ -95,7 +95,13 @@ import {
 } from "./native-events.ts";
 import { getExcerpt, searchWithRefresh } from "./transcript-index.ts";
 import { defaultChainDeps, sessionChainTokens, watchChains } from "./chains.ts";
-import { chainNotesFor, chainNotesJson, postChainNote } from "./chain-notes.ts";
+import {
+  CHAIN_NOTE_KINDS,
+  chainNotesFor,
+  chainNotesJson,
+  postChainNote,
+  type ChainNoteKind,
+} from "./chain-notes.ts";
 import {
   registerNotificationTools,
   notificationSubscriber,
@@ -1092,14 +1098,18 @@ app.post("/api/heavy/cancel", (req: Request, res: Response) => {
 
 // Chain notes: agents post progress and read the user's requests (chain-notes.ts).
 app.post("/api/chain-notes", async (req: Request, res: Response) => {
-  const { chain, fromSessionId, text, kind, asHuman } = req.body ?? {};
+  const { chain, fromSessionId, text, kind, asHuman, attachments } = req.body ?? {};
   if (
     typeof text !== "string" ||
     (chain !== undefined && typeof chain !== "string") ||
     (fromSessionId !== undefined && typeof fromSessionId !== "string") ||
-    (kind !== undefined && kind !== "note" && kind !== "summary")
+    (kind !== undefined && !CHAIN_NOTE_KINDS.includes(kind)) ||
+    (attachments !== undefined && !Array.isArray(attachments))
   ) {
-    res.status(400).json({ ok: false, error: "text (string) is required; kind is note|summary" });
+    res.status(400).json({
+      ok: false,
+      error: `text (string) is required; kind is ${CHAIN_NOTE_KINDS.join("|")}; attachments is [{kind, ref}]`,
+    });
     return;
   }
   try {
@@ -1109,6 +1119,7 @@ app.post("/api/chain-notes", async (req: Request, res: Response) => {
       text,
       kind,
       asHuman: asHuman === true,
+      attachments,
     });
     res.json({ ok: true, chain: c.id ?? c.slug, note });
   } catch (err) {
@@ -1122,10 +1133,21 @@ app.get("/api/chain-notes", async (req: Request, res: Response) => {
     typeof req.query.fromSessionId === "string" ? req.query.fromSessionId : undefined;
   // text/plain stays the default; ?format=json (or Accept: application/json) opts into JSON.
   const json = req.query.format === "json" || req.accepts(["text/plain", "json"]) === "json";
+  const kind = req.query.kind;
+  if (kind !== undefined && !CHAIN_NOTE_KINDS.includes(kind as ChainNoteKind)) {
+    const error = `kind is ${CHAIN_NOTE_KINDS.join("|")}`;
+    if (json) res.status(400).json({ ok: false, error });
+    else res.status(400).type("text/plain").send(error);
+    return;
+  }
   try {
     const target = { chain, fromSessionId };
-    if (json) res.json(await chainNotesJson(defaultChainDeps(), target));
-    else res.type("text/plain").send(await chainNotesFor(defaultChainDeps(), target));
+    const k = kind as ChainNoteKind | undefined;
+    if (json) res.json(await chainNotesJson(defaultChainDeps(), target, undefined, undefined, k));
+    else
+      res
+        .type("text/plain")
+        .send(await chainNotesFor(defaultChainDeps(), target, undefined, undefined, k));
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     if (json) res.status(400).json({ ok: false, error });

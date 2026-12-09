@@ -18,7 +18,12 @@ import {
   type ChainDeps,
 } from "./chains.ts";
 import { ok, tool, type ToolResult } from "./tool-result.ts";
-import { chainNotesFor, postChainNote } from "./chain-notes.ts";
+import {
+  ATTACHMENT_KINDS,
+  CHAIN_NOTE_KINDS,
+  chainNotesFor,
+  postChainNote,
+} from "./chain-notes.ts";
 
 const slug = z.string().min(1).describe("The chain UUID (or a legacy slug)");
 
@@ -150,12 +155,16 @@ export function registerChainTools(
     {
       title: "Add a note to a chain",
       description:
-        "Append to a chain's notes, the running log the user reads beside the chain graph. kind 'note' (default) records a request, decision or finding so it is not lost while the swarm works; kind 'summary' replaces the chain's headline status — keep it short and current. asHuman marks it as written by the user (for relaying their words).",
+        "Append to a chain's notes, the running log the user reads beside the chain graph. kind 'note' (default) records a request, decision or finding so it is not lost while the swarm works; kind 'summary' replaces the chain's headline status — keep it short and current; kind 'context' is shared context every new member reads first; kind 'handoff' is what you leave the next session. attachments point at files, tickets, PRs, URLs or images. asHuman marks it as written by the user (for relaying their words).",
       inputSchema: {
         ...noteTarget,
         text: z.string().trim().min(1).max(8000),
-        kind: z.enum(["note", "summary"]).optional(),
+        kind: z.enum(CHAIN_NOTE_KINDS).optional(),
         asHuman: z.boolean().optional(),
+        attachments: z
+          .array(z.object({ kind: z.enum(ATTACHMENT_KINDS), ref: z.string().trim().min(1) }))
+          .max(20)
+          .optional(),
       },
     },
     answer(async (args) => {
@@ -169,9 +178,13 @@ export function registerChainTools(
     {
       title: "Read a chain's notes",
       description:
-        "The chain's latest summary and its recent notes, oldest first. Read before starting or handing off work in a chain so the user's requests are seen.",
-      inputSchema: { ...noteTarget, limit: z.number().int().min(1).max(200).optional() },
+        "The chain's latest summary and its recent notes, oldest first. Read before starting or handing off work in a chain so the user's requests are seen. kind narrows to one kind, e.g. 'context' for the chain's shared context.",
+      inputSchema: {
+        ...noteTarget,
+        limit: z.number().int().min(1).max(200).optional(),
+        kind: z.enum(CHAIN_NOTE_KINDS).optional(),
+      },
     },
-    answer((args) => chainNotesFor(deps(), args, args.limit)),
+    answer((args) => chainNotesFor(deps(), args, args.limit, undefined, args.kind)),
   );
 }
