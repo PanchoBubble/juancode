@@ -536,11 +536,11 @@ can read and edit the same docs without the OpenPencil app running.
 HTTP routes for the native Designs panel (behind the same auth as every route; errors are
 `{error}` with 400 bad input, 404 unknown file/node, 500 otherwise):
 
-| Route                                                 | Returns                                             |
-| ----------------------------------------------------- | --------------------------------------------------- |
-| `GET /api/designs?project=<abs path>`                 | `[{path, name}]`                                    |
-| `GET /api/designs/frames?path=<abs .fig path>`        | `[{id, name, frames: [{id, name, width, height}]}]` |
-| `GET /api/designs/frame.png?path=…&id=<node>&scale=1` | `image/png` of that node; `scale` in (0, 4]         |
+| Route                                                 | Returns                                                                                                           |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `GET /api/designs?project=<abs path>`                 | `[{path, name, mtimeMs}]`; `mtimeMs` moves on every save, so the Designs panel polls this to know what to refetch |
+| `GET /api/designs/frames?path=<abs .fig path>`        | `[{id, name, frames: [{id, name, width, height}]}]`                                                               |
+| `GET /api/designs/frame.png?path=…&id=<node>&scale=1` | `image/png` of that node; `scale` in (0, 4]                                                                       |
 
 ```sh
 P=$(pwd); F=$(curl -s "localhost:4281/api/designs?project=$P" | jq -r '.[0].path')

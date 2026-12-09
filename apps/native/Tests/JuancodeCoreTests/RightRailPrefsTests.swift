@@ -27,7 +27,7 @@ import Testing
                                     selected: "prs", pinned: "tickets"))
         #expect(s.view == .overview)
         #expect(s.queue == "prs")
-        #expect(s.order == ["tickets", "prs", "chains"])
+        #expect(s.order == ["tickets", "prs", "chains", "designs"])
     }
 
     @Test func accordionWithWorktreeOpenStaysOnWorktreeAndRemembersTheQueue() {
@@ -66,7 +66,7 @@ import Testing
     @Test func garbageHealsToAValidDestination() {
         let s = P.state(P.Stored(view: "files", queue: "diff", order: "x,prs,prs", schema: 3))
         #expect(s.view == .worktree)
-        #expect(s.order == ["prs", "tickets", "chains"])
+        #expect(s.order == ["prs", "tickets", "chains", "designs"])
         #expect(s.queue == "prs")
         // The retired Assistant queue (juancode-i2hv.12) heals to the first queue.
         #expect(P.state(P.Stored(view: "overview", queue: "oracle", schema: 3)).queue == "prs")
@@ -187,7 +187,7 @@ import Testing
         let empty = P.Stack(order: ["tickets", "garbage", "tickets"], visible: [])
         P.storeStack(empty, in: d)
         #expect(P.stack(in: d).shown.isEmpty)
-        #expect(P.stack(in: d).order == ["tickets", "worktree", "prs", "chains"])
+        #expect(P.stack(in: d).order == ["tickets", "worktree", "prs", "chains", "designs"])
         #expect(empty.moving("garbage", before: "prs") == empty)
         #expect(empty.setting("garbage", shown: true) == empty)
     }

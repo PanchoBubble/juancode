@@ -191,19 +191,24 @@ async function save(d: Doc): Promise<void> {
 
 // ── Public surface ────────────────────────────────────────────────────────────
 
-export type DesignDocEntry = { path: string; name: string };
+/** `mtimeMs` is the doc's change signal (juancode-g6gr): every save, ours or another
+ *  editor's, moves it, so a viewer polling this list refetches only what changed. */
+export type DesignDocEntry = { path: string; name: string; mtimeMs: number };
 
 /** The `.fig` files under `<project>/designs/`, recursively. No core load. */
 export async function listDesignDocs(project: string): Promise<DesignDocEntry[]> {
   const root = join(resolve(project), DESIGNS_DIR);
   const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);
-  return entries
-    .filter((e) => e.isFile() && extname(e.name).toLowerCase() === ".fig")
-    .map((e) => {
-      const path = join(e.parentPath, e.name);
-      return { path, name: path.slice(root.length + 1) };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const docs = await Promise.all(
+    entries
+      .filter((e) => e.isFile() && extname(e.name).toLowerCase() === ".fig")
+      .map(async (e) => {
+        const path = join(e.parentPath, e.name);
+        const st = await stat(path).catch(() => null); // deleted between readdir and stat
+        return st ? [{ path, name: path.slice(root.length + 1), mtimeMs: st.mtimeMs }] : [];
+      }),
+  );
+  return docs.flat().sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export type DesignFrame = { id: string; name: string; width: number; height: number };

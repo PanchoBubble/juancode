@@ -31,7 +31,9 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
   });
 
   it("lists the project's .fig docs, their frames, and renders a frame to PNG", async () => {
-    expect(await listDesignDocs(project)).toEqual([{ path: fig, name: "app/card.fig" }]);
+    expect(await listDesignDocs(project)).toEqual([
+      { path: fig, name: "app/card.fig", mtimeMs: (await stat(fig)).mtimeMs },
+    ]);
     const pages = await listFrames(fig);
     const card = pages[0]!.frames.find((f) => f.name === "Card")!;
     expect(card).toMatchObject({ width: 200, height: 120 });
@@ -43,6 +45,7 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     const card = (await listFrames(fig))[0]!.frames[0]!;
     const before = await renderFrame(fig, card.id, 1);
     const sizeBefore = (await stat(fig)).size;
+    const [listed] = await listDesignDocs(project);
 
     const text = (await callDesignTool(fig, "find_nodes", { type: "TEXT" })) as {
       nodes: { id: string }[];
@@ -52,6 +55,8 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
 
     expect((await stat(fig)).size).toBeGreaterThan(sizeBefore / 2); // whole file, not a fragment
     expect(await renderFrame(fig, card.id, 1)).not.toEqual(before);
+    // The viewer's change signal moved with the save.
+    expect((await listDesignDocs(project))[0]!.mtimeMs).not.toBe(listed!.mtimeMs);
 
     closeAllDesignDocs(); // reopen from disk
     const reread = (await callDesignTool(fig, "find_nodes", { type: "TEXT" })) as {

@@ -37,8 +37,11 @@ public enum RightRailPrefs {
     public static let worktree = "worktree"
     /// Overview's queues in their default order. Today left the rail for its own
     /// main-area view (juancode-kpnx) and the Assistant for the sidebar
-    /// (juancode-i2hv.12); a stored "today" or "oracle" is dropped on read.
-    public static let queues = ["prs", "tickets", "chains"]
+    /// (juancode-i2hv.12); a stored "today" or "oracle" is dropped on read. Designs
+    /// (juancode-st5u.3) rides along as one more Overview destination.
+    public static let queues = ["prs", "tickets", "chains", "designs"]
+    /// The queues the accordion schemas knew; one they never stored is not "open" there.
+    static let legacyQueues = ["prs", "tickets", "chains"]
     /// Schema 1's standalone Diff panel, folded into Worktree.
     static let retiredDiff = "diff"
 
@@ -169,7 +172,7 @@ public enum RightRailPrefs {
         // A never-written collapsed list meant the accordion's default: only Chains.
         let collapsed = old.collapsed.map { Set(names($0).map(mapped)) } ?? ["chains"]
         let base = State(order: order)
-        let open = base.order.filter { !collapsed.contains($0) && !hidden.contains($0) }
+        let open = base.order.filter { legacyQueues.contains($0) && !collapsed.contains($0) && !hidden.contains($0) }
         let selected = old.selected.flatMap { queues.contains($0) ? $0 : nil }
         let worktreeShown = !collapsed.contains(worktree) && !hidden.contains(worktree)
         let anyStored = old.order != nil || old.collapsed != nil || old.hidden != nil

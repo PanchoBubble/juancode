@@ -3485,6 +3485,10 @@ struct DetailView: View {
                 TodayView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            if let shown = model.designs.shown {
+                DesignFrameViewer(shown: shown)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             // The diff review (juancode-a5j) reviews whichever session is showing and
             // sends to it — or a PR opened from the GitHub view; keyed by target so a
             // switch starts its view state afresh.

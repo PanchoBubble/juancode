@@ -423,6 +423,8 @@ final class AppModel {
     /// Bumped to ask the diff-review panel to take the keyboard back.
     var diffReviewFocusToken = 0
     let beadsBoard = BeadsBoardModel()
+    /// The right rail's Designs tab and the frame it draws large (DesignsPanel.swift).
+    let designs = DesignsStore()
     /// Selection + per-PR detail caches for the GitHub view (see GitHubPanel.swift).
     let github = GitHubModel()
     /// Session-health panel (juancode-0me pillar 3 / juancode-02k).
@@ -1201,6 +1203,7 @@ final class AppModel {
     /// Group nested property changes into one visit, including mutually exclusive
     /// overlays and selection's automatic dismissals.
     func beginNavigationChange() {
+        designs.shown = nil // any navigation leaves the design frame, like the overlays
         if navigationChangeDepth == 0 { navigationBeforeChange = navigationDestination }
         navigationChangeDepth += 1
     }

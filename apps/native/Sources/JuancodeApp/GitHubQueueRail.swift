@@ -8,18 +8,19 @@ import JuancodeCore
 import JuancodeClient
 
 enum RightRailPanel: String, CaseIterable, Identifiable {
-    case worktree, prs, tickets, chains
+    case worktree, prs, tickets, chains, designs
     /// The retired Diff panel's name for Worktree.
     static var diff: RightRailPanel { .worktree }
     var id: String { rawValue }
-    /// Overview's queues; Worktree is its own tab.
-    var isQueue: Bool { self != .worktree }
+    /// Overview's queues; Worktree is its own tab, and Designs follows the selected
+    /// project, so neither takes a scope line or a strip button.
+    var isQueue: Bool { self != .worktree && self != .designs }
     var focusTarget: PanelFocusTarget? {
         switch self {
         case .prs: .prs
         case .chains: .chains
         case .tickets: .linearTickets
-        case .worktree: nil
+        case .worktree, .designs: nil
         }
     }
     var title: String {
@@ -28,6 +29,7 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
         case .prs: "PRs"
         case .chains: "Chains"
         case .tickets: "Tickets"
+        case .designs: "Designs"
         }
     }
     var icon: String {
@@ -36,6 +38,7 @@ enum RightRailPanel: String, CaseIterable, Identifiable {
         case .prs: "arrow.triangle.pull"
         case .chains: "link"
         case .tickets: "checklist"
+        case .designs: "paintpalette"
         }
     }
 }
@@ -352,7 +355,7 @@ struct RightRailPanels: View {
     // MARK: Panel head
 
     /// The switch's order, from the design: the three queues, then Worktree.
-    private static let switchOrder: [RightRailPanel] = [.chains, .prs, .tickets, .worktree]
+    private static let switchOrder: [RightRailPanel] = [.chains, .prs, .tickets, .designs, .worktree]
 
     private func panelSwitch(_ p: RightRailPrefs.State) -> some View {
         let c = counts
@@ -473,7 +476,7 @@ struct RightRailPanels: View {
             let top = (g.decisionNeeded + g.reviewRequested + g.mineWaiting).first
             return ["PRs · \(c.prs) need\(c.prs == 1 ? "s" : "") you" + (c.ciFailing ? " · CI failing" : ""),
                     top.map { "#\($0.pr.number) \($0.pr.title)" }].compactMap { $0 }.joined(separator: "\n")
-        case .tickets, .worktree:
+        case .tickets, .worktree, .designs:
             return panel.title
         }
     }
@@ -491,7 +494,7 @@ struct RightRailPanels: View {
         case .chains: RightRailPrefs.Scope(raw: chainsScopeRaw)
         case .prs: RightRailPrefs.Scope(raw: prsScopeRaw)
         case .tickets: RightRailPrefs.Scope(raw: ticketsScopeRaw)
-        case .worktree: .all
+        case .worktree, .designs: .all
         }
     }
 
@@ -596,7 +599,7 @@ struct RightRailPanels: View {
         switch q {
         case .prs: if c.prs > 0 { actionable(c.prs) }
         case .chains: if c.chains > 0 { actionable(c.chains) }
-        case .tickets, .worktree: EmptyView()
+        case .tickets, .worktree, .designs: EmptyView()
         }
     }
 
@@ -627,6 +630,8 @@ struct RightRailPanels: View {
             ChainsRailPanel()
         case .tickets:
             EpicTicketsPanel(linearStore: ticketsStore, root: root)
+        case .designs:
+            DesignsRailPanel(root: root)
         }
     }
 
