@@ -172,3 +172,39 @@ import UserNotifications
         #expect(model.activeItems.count == 2)
     }
 }
+
+/// juancode-7xnr: a poll that began before a card action must not undo it.
+@Suite @MainActor struct AssistantStaleLoadTests {
+    @MainActor final class Service: AssistantService {
+        var value = FixtureAssistantClient.seed
+        var gate: CheckedContinuation<Void, Never>?
+        var holdNextLoad = false
+        func load() async throws -> AssistantSnapshot {
+            let before = value
+            if holdNextLoad { holdNextLoad = false; await withCheckedContinuation { gate = $0 } }
+            return before
+        }
+        func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
+            if case let .done(id) = action, let i = value.items.firstIndex(where: { $0.id == id }) { value.items[i].state = "completed" }
+            return value
+        }
+        func resolveApproval(id: String, decision: String) async throws {}
+        func approvalArgs(id: String) async throws -> String { "" }
+        func activity() async throws -> [AssistantActivityEntry] { [] }
+        func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws {}
+    }
+
+    @Test func slowLoadStartedBeforeDoneDoesNotRestoreTheCard() async throws {
+        let service = Service()
+        let model = AssistantModel(service: service)
+        await model.load()
+        let item = try #require(model.snapshot?.items.first { $0.state != "completed" })
+        service.holdNextLoad = true
+        let slow = Task { await model.load() }
+        while service.gate == nil { await Task.yield() }
+        await model.done(item)
+        service.gate?.resume()
+        await slow.value
+        #expect(model.snapshot?.items.first { $0.id == item.id }?.state == "completed")
+    }
+}

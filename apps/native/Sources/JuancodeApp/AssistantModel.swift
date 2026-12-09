@@ -134,6 +134,16 @@ import JuancodeCore
     @ObservationIgnored var handToAgent: ((String) -> Void)?
     /// Cards with a request in flight. Only that card waits, never the board (juancode-c41p).
     private(set) var pendingItems: Set<String> = []
+    /// Bumped when a card action changes the snapshot. A background load that began before it is stale.
+    private var mutationEpoch = 0
+
+    /// A background reload: drops its result if a card action landed while it was in flight,
+    /// so a slow poll cannot put a just-completed card back (juancode-7xnr).
+    private func reloadUnlessMutated() async throws {
+        let epoch = mutationEpoch
+        let fresh = try await service.load()
+        if epoch == mutationEpoch { snapshot = fresh }
+    }
 
     /// A card action shown at once: the card takes `state` now, and gets its old state back,
     /// with the error, if the sidecar refuses. Not `perform`: its busy guard would drop the
@@ -143,8 +153,13 @@ import JuancodeCore
         guard pendingItems.insert(item.id).inserted else { return false }
         defer { pendingItems.remove(item.id) }
         let before = snapshot?.items.first { $0.id == item.id }?.state ?? item.state
+        mutationEpoch += 1
         setItemState(item.id, state)
-        do { snapshot = try await service.perform(action); error = nil; return true }
+        do {
+            let updated = try await service.perform(action)
+            mutationEpoch += 1
+            snapshot = updated; error = nil; return true
+        }
         catch {
             // Roll back only our own guess; a newer snapshot may already hold the real state.
             if snapshot?.items.first(where: { $0.id == item.id })?.state == state { setItemState(item.id, before) }
@@ -210,7 +225,7 @@ import JuancodeCore
             try await service.resolveApproval(id: id, decision: decision)
             error = nil
         } catch { self.error = "That approval already expired or was answered." }
-        if let fresh = try? await service.load() { snapshot = fresh }
+        try? await reloadUnlessMutated()
     }
 
     /// Hold the sidecar's gate-event stream open for the life of the calling task, reconnecting
@@ -219,8 +234,7 @@ import JuancodeCore
         while !Task.isCancelled {
             if !fixtureMode {
                 try? await service.followGateEvents { [weak self] in
-                    guard let self, !self.fixtureMode, let fresh = try? await self.service.load() else { return }
-                    self.snapshot = fresh
+                    guard let self, !self.fixtureMode, (try? await self.reloadUnlessMutated()) != nil else { return }
                     self.toastApprovals(using: notifier)
                 }
             }
@@ -254,7 +268,7 @@ import JuancodeCore
         busy = true
         defer { busy = false }
         do {
-            snapshot = try await service.load()
+            try await reloadUnlessMutated()
             toastApprovals(using: notifier)
             for response in notifier.assistantResponses {
                 let receipt = snapshot?.notifications?.first { $0.id == response.id }
@@ -406,7 +420,7 @@ import JuancodeCore
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        do { snapshot = try await service.load(); error = nil }
+        do { try await reloadUnlessMutated(); error = nil }
         catch { self.error = error.localizedDescription }
     }
     func perform(_ action: AssistantAction) async {
