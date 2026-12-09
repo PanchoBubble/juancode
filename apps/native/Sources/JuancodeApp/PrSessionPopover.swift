@@ -149,10 +149,15 @@ struct PrSessionPopover: View {
 
     private var agentPicker: some View {
         VStack(spacing: 8) {
-            Picker("Agent", selection: $choice.provider) {
-                ForEach(ProviderId.allCases, id: \.self) { p in Text(Providers.spec(for: p).label).tag(p) }
+            // A menu, not segmented: six providers overflow the 340pt popover and clip it.
+            HStack {
+                Text("Agent").font(.system(size: 12)).foregroundStyle(.secondary)
+                Spacer()
+                Picker("Agent", selection: $choice.provider) {
+                    ForEach(ProviderId.allCases, id: \.self) { p in Text(Providers.spec(for: p).label).tag(p) }
+                }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
             }
-            .pickerStyle(.segmented).labelsHidden()
             if !models.isEmpty {
                 HStack {
                     Text("Model").font(.system(size: 12)).foregroundStyle(.secondary)

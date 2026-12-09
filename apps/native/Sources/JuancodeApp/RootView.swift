@@ -1337,9 +1337,9 @@ struct SidebarView: View {
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
         let chained = group.chainSections.filter(isChainOpen).flatMap(\.members)
-        guard expandedFolders.contains(group.cwd) else { return chained + group.sessions }
+        guard expandedFolders.contains(group.cwd) else { return group.sessions + chained }
         let opened = openedFolded(group)
-        return chained + group.sessions + opened.idle + opened.done
+        return group.sessions + chained + opened.idle + opened.done
     }
 
     /// A chain row shows its members unless folded; one holding the selection, or
@@ -1796,6 +1796,11 @@ struct SidebarView: View {
     /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
     private func sessionList(_ group: FolderGroup) -> some View {
+        // Chainless sessions first: under a stack of chains they were hard to find.
+        let guides = ChainElbows.guides(group.sessions.map(\.id), depth: group.depth)
+        ForEach(group.sessions, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
+        }
         ForEach(group.chainSections) { section in
             let open = isChainOpen(section)
             SidebarChainRow(chain: section.chain, members: section.members, open: open,
@@ -1809,10 +1814,6 @@ struct SidebarView: View {
                     nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
                 }
             }
-        }
-        let guides = ChainElbows.guides(group.sessions.map(\.id), depth: group.depth)
-        ForEach(group.sessions, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
         }
         let folded = group.idle.count + group.done.count
         if folded > 0 {
