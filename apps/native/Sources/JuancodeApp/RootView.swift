@@ -433,14 +433,14 @@ private struct FolderGroup: Identifiable {
 /// One chain's row in a project and the kept sessions that hang under it.
 private struct ChainSection: Identifiable {
     let chain: Chain
-    let members: [SessionMeta]
-    /// `members` minus those folded behind a chevron or "N closed": what lists under the chain row.
-    var rows: [SessionMeta]
+    /// The members that list under the chain row before any fold (`DispatchTree.nest`
+    /// order): "N closed" ones left out unless that is open. `ChainFold` folds them.
+    var listed: [(item: SessionMeta, depth: Int)]
     /// Members tucked behind "N closed" (shown again while that is open).
     var closed = 0
-    /// Exactly one visible member and not pinned (design B): no chain row, the member
+    /// Exactly one listed member and not pinned (design B): no chain row, the member
     /// lists as a top-level row carrying the chain's link and done/total.
-    var inline = false
+    var inline: Bool { chain.pinnedAt == nil && DispatchTree.chainInlines(visibleMembers: listed.count) }
     var id: String { chain.slug }
 }
 
@@ -874,7 +874,8 @@ struct SidebarView: View {
     @State private var seenFolders: Set<String> = []
     /// Folders whose idle and done sessions the user opened with "Show" (by cwd).
     @State private var expandedFolders: Set<String> = []
-    /// Chains folded to their one row, comma-joined slugs (remembered across launches).
+    /// Chain fold choices, `ChainFold.encode`d (remembered across launches). Once a
+    /// folded-only slug list, which `ChainFold.decode` still reads as folded.
     @AppStorage("sidebar.foldedChains") private var foldedChains = ""
     /// Rows each open project shows at least (design B·2); 0 is the pre-floor list.
     @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
@@ -1165,23 +1166,13 @@ struct SidebarView: View {
                     loose.append(meta)
                 }
             }
-            var chainDepth: [String: Int] = [:]
-            var chainFolds: [String: DispatchTree.Fold] = [:]
             let chainSections = chainOrder.compactMap { slug -> ChainSection? in
                 guard let chain = model.chains[slug], let rows = chainRows[slug] else { return nil }
                 let nested = DispatchTree.nest(rows, id: \.id, parent: parentOf)
                 // Closed rows (not live, nothing live below) tuck behind "N closed".
                 let split = DispatchTree.splitClosed(nested, keep: { filterActive || keepsChainRow($0) })
                 let listed = openFolds.contains("closed:" + slug) ? nested : split.shown
-                // The chain row is the first of the two levels shown.
-                let (shown, folds) = foldChains(listed, level: 0)
-                chainFolds.merge(folds) { a, _ in a }
-                let inline = chain.pinnedAt == nil && DispatchTree.chainInlines(visibleMembers: shown.count)
-                // One level deeper than the chain row, for the elbow under it; an
-                // inlined member has no chain row above it.
-                for n in nested { chainDepth[n.item.id] = n.depth + (inline ? 0 : 1) }
-                return ChainSection(chain: chain, members: nested.map(\.item), rows: shown.map(\.item),
-                                    closed: split.closed.count, inline: inline)
+                return ChainSection(chain: chain, listed: listed, closed: split.closed.count)
             }
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
             let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
@@ -1191,7 +1182,6 @@ struct SidebarView: View {
             let nested = shownRows + recentRows + idleRows + doneRows
             let folds = shownFolds.merging(recentFolds) { a, _ in a }.merging(idleFolds) { a, _ in a }
                 .merging(doneFolds) { a, _ in a }
-                .merging(chainFolds) { a, _ in a }
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
@@ -1201,7 +1191,7 @@ struct SidebarView: View {
                 recent: recentRows.map(\.item),
                 allSessions: sessions,
                 depth: Dictionary(nested.filter { $0.depth > 0 }.map { ($0.item.id, $0.depth) },
-                                  uniquingKeysWith: { a, _ in a }).merging(chainDepth) { a, _ in a },
+                                  uniquingKeysWith: { a, _ in a }),
                 folds: folds,
                 chainSections: chainSections)
         }
@@ -1224,8 +1214,7 @@ struct SidebarView: View {
             for section in groups[i].chainSections where section.chain.pinnedAt != nil {
                 if let at = pinned.firstIndex(where: { $0.id == section.id }) {
                     pinned[at].section = ChainSection(chain: section.chain,
-                                                      members: pinned[at].section.members + section.members,
-                                                      rows: pinned[at].section.rows + section.rows,
+                                                      listed: pinned[at].section.listed + section.listed,
                                                       closed: pinned[at].section.closed + section.closed)
                     pinned[at].group.depth.merge(groups[i].depth) { a, _ in a }
                     pinned[at].group.folds.merge(groups[i].folds) { a, _ in a }
@@ -1412,34 +1401,51 @@ struct SidebarView: View {
     /// A folder's session rows as they sit on screen: the kept rows, then the idle and
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
-        let chained = group.chainSections.filter { $0.inline || isChainOpen($0) }.flatMap(\.rows)
+        let chained = group.chainSections.flatMap(chainRowItems)
         guard expandedFolders.contains(group.cwd) else { return group.sessions + chained + group.recent }
         let opened = openedFolded(group)
         return group.sessions + chained + group.recent + opened.idle + opened.done
     }
 
-    /// A chain row shows its members unless folded; one holding the selection, or
-    /// any row while filtering, always shows them.
-    private func isChainOpen(_ section: ChainSection) -> Bool {
-        !foldedChainSlugs.contains(section.chain.slug) || filterActive
-            || section.members.contains { $0.id == model.selection }
+    /// A chain's rows under option 3 (`ChainFold`): folded once nothing in it waits,
+    /// the user's fold/open choice per row overriding that; the selection, or any
+    /// filter, holds every fold open.
+    private func chainFold(_ section: ChainSection)
+        -> (chain: ChainFold.Node<SessionMeta>, rows: [ChainFold.Row<SessionMeta>]) {
+        ChainFold.fold(chainKey: ChainFold.chainKey(section.chain.slug), section.listed, id: \.id,
+                       choices: ChainFold.decode(foldedChains),
+                       running: { model.isLive($0.id) },
+                       waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
+                       selected: { filterActive || $0.id == model.selection })
     }
 
-    private var foldedChainSlugs: Set<String> {
-        Set(foldedChains.split(separator: ",").map(String.init))
+    /// The sessions a chain lists on screen: an inlined member, or its unfolded rows.
+    private func chainRowItems(_ section: ChainSection) -> [SessionMeta] {
+        section.inline ? section.listed.map(\.item) : chainFold(section).rows.map(\.item)
     }
 
-    private func toggleChainFold(_ slug: String) {
-        var set = foldedChainSlugs
-        if set.contains(slug) { set.remove(slug) } else { set.insert(slug) }
-        withAnimation(.easeOut(duration: 0.18)) { foldedChains = set.sorted().joined(separator: ",") }
+    /// Flips one chain fold (the chain row or a member) and remembers it; a held-open
+    /// fold does not move. Choices for chains and sessions that are gone drop out.
+    private func toggleChainFold(_ key: String, _ fold: DispatchTree.Fold?) {
+        guard let fold, fold != .forced else { return }
+        var choices = ChainFold.decode(foldedChains)
+        if case .folded = fold { choices[key] = .opened } else { choices[key] = .folded }
+        let sessions = Set(model.sessions.map(\.id))
+        choices = choices.filter { key, _ in
+            key.hasPrefix("chain:") ? model.chains[String(key.dropFirst(6))] != nil : sessions.contains(key)
+        }
+        withAnimation(.easeOut(duration: 0.18)) { foldedChains = ChainFold.encode(choices) }
+    }
+
+    private func toggleChainFold(_ section: ChainSection) {
+        toggleChainFold(ChainFold.chainKey(section.chain.slug), chainFold(section).chain.fold)
     }
 
     /// Selectable session IDs in on-screen order (folders flattened, collapsed folders
     /// and clipped previews respected, externals excluded) — what j/k steps through.
     /// Published into `model.navOrder` so the keyboard monitor can move the selection.
     private func visibleOrderedIDs(from groups: [FolderGroup], pinned: [PinnedChain]) -> [String] {
-        var ids = pinned.filter { isChainOpen($0.section) }.flatMap(\.section.rows)
+        var ids = pinned.flatMap { chainRowItems($0.section) }
             .filter { !model.isExternal($0.id) }.map(\.id)
         for group in shownProjects(groups) where !isCollapsed(group.cwd) {
             for meta in listedSessions(group) where !model.isExternal(meta.id) { ids.append(meta.id) }
@@ -1450,9 +1456,8 @@ struct SidebarView: View {
     private func navigationRows(_ groups: [FolderGroup], pinned: [PinnedChain]) -> [PanelNavigationRow] {
         var rows: [PanelNavigationRow] = []
         for p in pinned {
-            rows.append(PanelNavigationRow(id: "chain:" + p.id, open: { toggleChainFold(p.id) }))
-            guard isChainOpen(p.section) else { continue }
-            for meta in p.section.rows where !model.isExternal(meta.id) {
+            rows.append(PanelNavigationRow(id: "chain:" + p.id, open: { toggleChainFold(p.section) }))
+            for meta in chainRowItems(p.section) where !model.isExternal(meta.id) {
                 rows.append(sessionNavigationRow(meta))
             }
         }
@@ -1479,7 +1484,7 @@ struct SidebarView: View {
             guard !isCollapsed(group.cwd) else { continue }
             for section in group.chainSections where !section.inline {
                 rows.append(PanelNavigationRow(id: "chain:" + section.chain.slug,
-                                               open: { toggleChainFold(section.chain.slug) }))
+                                               open: { toggleChainFold(section) }))
             }
             for meta in listedSessions(group) where !model.isExternal(meta.id) {
                 rows.append(sessionNavigationRow(meta))
@@ -1968,10 +1973,10 @@ struct SidebarView: View {
                 .selectionDisabled()
                 .background(NativeListSelectionSuppressor())
             ForEach(pinned) { p in
-                let open = isChainOpen(p.section)
+                let fold = chainFold(p.section)
                 let dragID = "chain:" + p.id
-                SidebarChainRow(chain: p.section.chain, members: p.section.members, open: open,
-                                toggle: { toggleChainFold(p.id) }, project: p.group.name)
+                SidebarChainRow(chain: p.section.chain, node: fold.chain,
+                                toggle: { toggleChainFold(p.section) }, project: p.group.name)
                     .overlay(alignment: .top) {
                         Rectangle().fill(Color.accentColor).frame(height: 2)
                             .opacity(dropTarget == dragID ? 1 : 0)
@@ -1993,14 +1998,7 @@ struct SidebarView: View {
                     .id(dragID).panelRowFocus(.sessions, id: dragID)
                     .modifier(SidebarListRow())
                     .selectionDisabled()
-                if open {
-                    let guides = ChainElbows.guides(p.section.rows.map(\.id), depth: p.group.depth)
-                    let tint = model.chainMark(p.section.members).0.tint
-                    ForEach(p.section.rows, id: \.id) { meta in
-                        nativeRow(meta, in: p.group, guides: guides[meta.id] ?? [], guideTint: tint)
-                    }
-                    closedToggle(p.section)
-                }
+                chainMembers(fold.rows, of: p.section, in: p.group)
             }
         }
     }
@@ -2017,24 +2015,16 @@ struct SidebarView: View {
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
         }
         ForEach(group.chainSections) { section in
-            if section.inline, let meta = section.rows.first {
+            if section.inline, let meta = section.listed.first?.item {
                 nativeRow(meta, in: group, guides: [], inlineChain: section.chain)
                 closedToggle(section)
             } else {
-            let open = isChainOpen(section)
-            SidebarChainRow(chain: section.chain, members: section.members, open: open,
-                            toggle: { toggleChainFold(section.chain.slug) })
-                .id("chain:" + section.chain.slug).panelRowFocus(.sessions, id: "chain:" + section.chain.slug)
-                .modifier(SidebarListRow())
-                .selectionDisabled()
-            if open {
-                let guides = ChainElbows.guides(section.rows.map(\.id), depth: group.depth)
-                let tint = model.chainMark(section.members).0.tint
-                ForEach(section.rows, id: \.id) { meta in
-                    nativeRow(meta, in: group, guides: guides[meta.id] ?? [], guideTint: tint)
-                }
-                closedToggle(section)
-            }
+                let fold = chainFold(section)
+                SidebarChainRow(chain: section.chain, node: fold.chain, toggle: { toggleChainFold(section) })
+                    .id("chain:" + section.chain.slug).panelRowFocus(.sessions, id: "chain:" + section.chain.slug)
+                    .modifier(SidebarListRow())
+                    .selectionDisabled()
+                chainMembers(fold.rows, of: section, in: group)
             }
         }
         // The floor's recent rows: faded, with their age (the row's own stopped styling).
@@ -2070,6 +2060,26 @@ struct SidebarView: View {
     }
 
     /// "N closed" under a chain's rows: its finished sessions, tucked away until opened.
+    /// An open chain's member rows on grey guides, each titled "role · title"; empty
+    /// when the chain is folded.
+    @ViewBuilder
+    private func chainMembers(_ rows: [ChainFold.Row<SessionMeta>], of section: ChainSection,
+                              in group: FolderGroup) -> some View {
+        if !rows.isEmpty {
+            let role = { (meta: SessionMeta) in
+                section.chain.members.first { $0.kind == .session && $0.ref == meta.id }?.role
+            }
+            ForEach(rows, id: \.item.id) { row in
+                nativeRow(row.item, in: group, guides: row.guides, fold: row.node.fold,
+                          onToggleFold: { toggleChainFold(row.item.id, row.node.fold) },
+                          title: ChainFold.title(row.item.title, role: role(row.item),
+                                                 chainName: section.chain.name,
+                                                 cappedUnder: row.cappedUnder.flatMap(role)))
+            }
+            closedToggle(section)
+        }
+    }
+
     @ViewBuilder
     private func closedToggle(_ section: ChainSection) -> some View {
         if section.closed > 0 {
@@ -2181,10 +2191,12 @@ struct SidebarView: View {
     /// A row rendered as a native List cell (selection + keyboard nav via `.tag`).
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
-                           guideTint: Color? = nil, inlineChain: Chain? = nil) -> some View {
+                           fold: DispatchTree.Fold?? = nil, onToggleFold: (() -> Void)? = nil,
+                           title: String? = nil, inlineChain: Chain? = nil) -> some View {
         let external = model.isExternal(meta.id)
-        sessionRow(meta, external: external, guides: guides, guideTint: guideTint,
-                   fold: group.folds[meta.id], inlineChain: inlineChain)
+        sessionRow(meta, external: external, guides: guides,
+                   fold: fold ?? group.folds[meta.id], onToggleFold: onToggleFold,
+                   title: title, inlineChain: inlineChain)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .modifier(SidebarListRow())
@@ -2286,10 +2298,10 @@ struct SidebarView: View {
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
     private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
-                            guideTint: Color? = nil, fold: DispatchTree.Fold? = nil,
-                            inlineChain: Chain? = nil) -> some View {
-        // Grey unless the chain is waiting or working (design E1): colour means state only.
-        let guide = guideTint ?? Color.secondary.opacity(0.35)
+                            fold: DispatchTree.Fold? = nil, onToggleFold: (() -> Void)? = nil,
+                            title: String? = nil, inlineChain: Chain? = nil) -> some View {
+        // Always grey (design 3): colour in the sidebar belongs to sessions.
+        let guide = Color.secondary.opacity(0.35)
         return HStack(alignment: .top, spacing: SidebarStyle.rowSpacing) {
             // A dispatched child: one 14 pt elbow column per level under its
             // dispatcher (design G option 3). It takes the
@@ -2313,7 +2325,8 @@ struct SidebarView: View {
                                bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
                                fold: fold,
                                inlineChain: inlineChain,
-                               onToggleFold: {
+                               title: title,
+                               onToggleFold: onToggleFold ?? {
                                    if openFolds.contains(meta.id) { openFolds.remove(meta.id) } else { openFolds.insert(meta.id) }
                                },
                                hoverMenu: { AnyView(rowHoverMenu(meta)) })
@@ -2603,6 +2616,8 @@ struct SessionRowHost: View {
     var fold: DispatchTree.Fold? = nil
     /// A one-member chain inlined into this row (design B).
     var inlineChain: Chain? = nil
+    /// Shown in place of the session's title (a chain member's "role · title").
+    var title: String? = nil
     var onToggleFold: () -> Void = {}
     /// The hover ellipsis menu's content (the short F list, not the context menu's).
     let hoverMenu: () -> AnyView
@@ -2649,7 +2664,7 @@ struct SessionRowHost: View {
                        ? nil : model.openPr(forSession: meta),
                    trackedIssue: external ? nil : model.trackedIssue(forSession: meta.id),
                    chain: external ? nil : model.chain(forSession: meta.id),
-                   fold: fold, inlineChain: inlineChain, onToggleFold: onToggleFold,
+                   fold: fold, inlineChain: inlineChain, displayTitle: title, onToggleFold: onToggleFold,
                    unread: model.unreadSessions.contains(meta.id),
                    unseenDone: model.unseenCompletions.contains(meta.id),
                    atRisk: external ? nil : model.workAtRisk(forSession: meta),
@@ -3006,6 +3021,8 @@ struct SessionRow: View {
     /// A one-member chain inlined into this row (design B): link glyph + done/total
     /// on the right, the chain's name in the tooltip; clicking it opens the chain.
     var inlineChain: Chain? = nil
+    /// Shown in place of `meta.title` (a chain member's "role · title").
+    var displayTitle: String? = nil
     var onToggleFold: () -> Void = {}
     /// Pending turn-end notification for this session — bolds the title until viewed.
     var unread: Bool = false
@@ -3041,8 +3058,8 @@ struct SessionRow: View {
 
     /// The title with every case-insensitive occurrence of `titleHighlight` marked.
     private var highlightedTitle: Text {
-        guard let needle = titleHighlight, !needle.isEmpty else { return Text(meta.title) }
-        let title = meta.title
+        let title = displayTitle ?? meta.title
+        guard let needle = titleHighlight, !needle.isEmpty else { return Text(title) }
         var out = Text("")
         var rest = title.startIndex
         while let hit = title.range(of: needle, options: .caseInsensitive, range: rest..<title.endIndex) {

@@ -106,7 +106,10 @@ struct SessionGlyph: View {
 
     private var working: Bool { live && activity == .busy }
 
-    private var tint: Color {
+    private var tint: Color { Self.tint(live: live, activity: activity) }
+
+    /// The state colour, also used by a folded chain's glyph strip.
+    static func tint(live: Bool, activity: SessionActivity?) -> Color {
         guard live else { return SidebarStyle.glyphStopped }
         switch activity {
         case .busy: return SidebarStyle.working
@@ -131,7 +134,7 @@ struct SessionGlyph: View {
 }
 
 /// The tree guide in front of a nested row (design G, option 3): one 14 pt column per
-/// level, in the chain's colour. `continues[l]` says whether level l+1 has a later
+/// level, always grey (colour belongs to sessions). `continues[l]` says whether level l+1 has a later
 /// sibling, which draws its line on through this row; the last level is the elbow.
 struct ChainElbows: View {
     let continues: [Bool]

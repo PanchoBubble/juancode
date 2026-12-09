@@ -42,6 +42,25 @@ public enum ChainFold {
 
     public static let maxLevel = 3
 
+    /// The fold key of a chain's own row, kept apart from member (session id) keys.
+    public static func chainKey(_ slug: String) -> String { "chain:" + slug }
+
+    /// Choices as stored ("key=o,key=f"). A bare entry is a slug from the old
+    /// folded-only list ("sidebar.foldedChains"), so it stays folded.
+    public static func decode(_ stored: String) -> [String: Choice] {
+        var out: [String: Choice] = [:]
+        for entry in stored.split(separator: ",") {
+            let parts = entry.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2 { out[parts[0]] = parts[1] == "o" ? .opened : .folded }
+            else { out[chainKey(parts[0])] = .folded }
+        }
+        return out
+    }
+
+    public static func encode(_ choices: [String: Choice]) -> String {
+        choices.keys.sorted().map { "\($0)=\(choices[$0] == .opened ? "o" : "f")" }.joined(separator: ",")
+    }
+
     /// Folds `nested` (a chain's members, `DispatchTree.nest`'s output) under the chain
     /// row keyed `chainKey`; members are keyed by `id`.
     ///

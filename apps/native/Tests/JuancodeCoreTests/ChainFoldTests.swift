@@ -107,4 +107,13 @@ import Testing
         #expect(ChainFold.title("Claude Code", role: nil, chainName: "Claude Code") == "Claude Code")
         #expect(ChainFold.title("PR row actions", role: "", chainName: "x") == "PR row actions")
     }
+
+    /// The old folded-only list keeps its chains folded; choices round-trip.
+    @Test func storedChoicesMigrateTheOldFoldedList() {
+        let old = ChainFold.decode("pr-actions,notify")
+        #expect(old == ["chain:pr-actions": .folded, "chain:notify": .folded])
+        let mixed: [String: ChainFold.Choice] = ["chain:a": .opened, "s-1": .folded]
+        #expect(ChainFold.decode(ChainFold.encode(mixed)) == mixed)
+        #expect(ChainFold.decode("") == [:])
+    }
 }

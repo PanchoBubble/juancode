@@ -1,22 +1,24 @@
 import SwiftUI
 import JuancodeCore
 
-/// A chain's row in a project (docs/design/chains, option B): chevron, a grey link
-/// glyph, the name and tickets done/total. Its kept sessions hang under it, so they
-/// carry no chain tag. Folded, it shows one status mark for the chain: the most
-/// urgent state of those sessions (waiting, then working, then idle), with how many
-/// are in it when more than one. The chevron folds; the rest of the row opens the chain.
+/// A chain's row in a project (design 3): chevron, a grey link glyph, the name in
+/// medium grey and tickets done/total. The row has no status of its own: open, its
+/// members show it; folded, it shows an 11 pt glyph per running member in its state
+/// colour, and a bold title over a waiting one. The chevron folds; the rest opens the chain.
 struct SidebarChainRow: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
-    let members: [SessionMeta]
-    let open: Bool
+    /// The chain row's fold, bold and strip (`ChainFold.fold`).
+    let node: ChainFold.Node<SessionMeta>
     let toggle: () -> Void
     /// Set in the Pinned section, where chains from every project meet.
     var project: String? = nil
     @State private var hovering = false
 
-    private var mark: (ChainMark, Int) { model.chainMark(members) }
+    private var open: Bool {
+        if case .folded = node.fold { return false }
+        return true
+    }
 
     var body: some View {
         let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
@@ -31,16 +33,19 @@ struct SidebarChainRow: View {
             .buttonStyle(.plain)
             .hintTarget(toggle)
             .pointerCursor()
-            .help(open ? "Fold \(chain.name)" : "Show the sessions in \(chain.name)")
+            .disabled(node.fold == .forced)
+            .help(node.fold == .forced ? "Held open: a member is selected" : open ? "Fold \(chain.name)" : "Show the sessions in \(chain.name)")
             Button { model.openChain(slug: chain.slug) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "link")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(mark.0.tint ?? SidebarStyle.textDim)
+                        // Never coloured: colour in the sidebar belongs to sessions.
+                        .foregroundStyle(SidebarStyle.textDim)
                     Text(chain.name)
-                        // Medium grey (design A): a label for a group, not a thing you open.
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textDim)
+                        // Medium grey: a label for a group; bold like a waiting row when
+                        // folded over a waiting member, so it still pulls the eye.
+                        .font(.system(size: 12, weight: node.bold ? .semibold : .medium))
+                        .foregroundStyle(hovering || node.bold ? SidebarStyle.text : SidebarStyle.textDim)
                         .lineLimit(1).truncationMode(.tail)
                         .layoutPriority(1)
                     if let project {
@@ -50,7 +55,7 @@ struct SidebarChainRow: View {
                             .lineLimit(1).truncationMode(.tail)
                     }
                     Spacer(minLength: 0)
-                    if !open { statusMark }
+                    if !open { strip }
                     if progress.total > 0 {
                         Text("\(progress.done)/\(progress.total)")
                             .font(.system(size: 11).monospacedDigit())
@@ -80,48 +85,23 @@ struct SidebarChainRow: View {
         }
     }
 
-    @ViewBuilder private var statusMark: some View {
-        let (mark, count) = mark
-        HStack(spacing: 4) {
-            Group {
-                switch mark {
-                case .working: WorkingSpinner()
-                case .waiting: Circle().fill(SidebarStyle.waiting).frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
-                case .idle: Circle().fill(SidebarStyle.textFaint).frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
+    /// One small glyph per running member, before the count.
+    @ViewBuilder private var strip: some View {
+        if !node.strip.items.isEmpty {
+            HStack(spacing: 2) {
+                ForEach(node.strip.items, id: \.id) { meta in
+                    let activity = model.activity(meta.id)
+                    ProviderIcon(provider: meta.provider, size: 11,
+                                 tint: SessionGlyph.tint(live: true, activity: activity),
+                                 help: meta.title)
+                }
+                if node.strip.overflow > 0 {
+                    Text("+\(node.strip.overflow)")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(SidebarStyle.textDim)
                 }
             }
-            .frame(width: SidebarStyle.statusSlot, height: SidebarStyle.statusSlot)
-            if count > 1 {
-                Text("\(count)").font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
-            }
+            .fixedSize()
         }
-        .help(mark == .waiting ? "\(count) waiting for you" : mark == .working ? "\(count) working" : "Nothing running")
-    }
-}
-
-/// A chain's most urgent state (waiting, then working, then idle). Tints its link glyph
-/// and its members' elbows (design E1, juancode-4gvt).
-enum ChainMark {
-    case waiting, working, idle
-
-    /// nil when idle: the caller keeps its own grey.
-    var tint: Color? {
-        switch self {
-        case .waiting: SidebarStyle.waiting
-        case .working: SidebarStyle.working
-        case .idle: nil
-        }
-    }
-}
-
-extension AppModel {
-    /// The chain's mark and how many live members share it.
-    func chainMark(_ members: [SessionMeta]) -> (ChainMark, Int) {
-        let live = members.filter { isLive($0.id) }
-        let waiting = live.filter { activity($0.id) == .waitingInput }.count
-        if waiting > 0 { return (.waiting, waiting) }
-        let working = live.filter { activity($0.id) == .busy }.count
-        if working > 0 { return (.working, working) }
-        return (.idle, 0)
     }
 }
