@@ -201,12 +201,14 @@ public func prPanelFlat(_ result: ViewerPrResult, slice: ViewerPrSlice, sort: Pr
         default: nil
         }
     }
+    // Keys are computed once per row, not per comparison.
     let rest = rows.filter { !decisions.contains($0.id) }.enumerated()
-        .map { (i: $0.offset, row: $0.element) }
+        .map { (i: $0.offset, row: $0.element, key: key($0.element),
+                tie: sort == .ciFailingFirst ? $0.element.pr.updatedAt.flatMap(parseIso8601)?.timeIntervalSince1970 : nil) }
         .sorted { a, b in
-            if let r = before(key(a.row), key(b.row)) { return r }
+            if let r = before(a.key, b.key) { return r }
             // CI failing first breaks ties by most recently updated.
-            if sort == .ciFailingFirst, let r = before(stamp(a.row), stamp(b.row)) { return r }
+            if let r = before(a.tie, b.tie) { return r }
             return a.i < b.i
         }
         .map(\.row)

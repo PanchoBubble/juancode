@@ -48,12 +48,16 @@ public func prAgeLabel(_ iso: String?, now: Date = Date()) -> String? {
 }
 
 /// gh emits `2026-08-05T12:34:56Z`; some fields carry fractional seconds. Try both.
-func parseIso8601(_ s: String) -> Date? {
-    let plain = ISO8601DateFormatter()
-    if let d = plain.date(from: s) { return d }
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return fractional.date(from: s)
+/// Formatters are built once: a new one per call made every PR-panel render (sorts and
+/// row ages) cost most of the main thread, so clicks waited. ISO8601DateFormatter is thread-safe.
+nonisolated(unsafe) private let isoPlain = ISO8601DateFormatter()
+nonisolated(unsafe) private let isoFractional: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+}()
+public func parseIso8601(_ s: String) -> Date? {
+    isoPlain.date(from: s) ?? isoFractional.date(from: s)
 }
 
 /// `owner`/`name` from a `https://github.com/<owner>/<repo>/pull/<n>` url, which is

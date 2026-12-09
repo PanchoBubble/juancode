@@ -400,10 +400,7 @@ import JuancodeCore
         return Date().timeIntervalSince(date) > 86400
     }
     static func date(_ iso: String?) -> Date? {
-        guard let iso else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        iso.flatMap(parseIso8601)
     }
     func load() async {
         guard !busy else { return }
