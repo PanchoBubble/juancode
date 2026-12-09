@@ -432,7 +432,8 @@ kept as history and consumers treat it as stale. No wire write sends a notificat
 
 | Client → core | |
 | --- | --- |
-| `subscribeHandoffs` | full history now, then changed records; repeat is idempotent |
+| `subscribeHandoffs {preview?}` | full history now, then changed records; repeat is idempotent. `preview: true` (capability `handoffPreview`): only active chains' handoffs, summaries cut to 200 chars |
+| `fetchHandoffs {slug? \| handoffId?}` | on demand, as `handoff` frames: a chain's history (previewed if subscribed with `preview`), or one handoff whole |
 | `createHandoff {handoff}` | create a stable client-id record; exact retry is idempotent |
 | `advanceHandoff {predecessorId, handoff}` | atomically close predecessor as `handed_off_to`, link one successor and insert it; exact retry is idempotent |
 | `acknowledgeHandoff {handoffId}` / `closeHandoff {handoffId, closureReason}` | explicit lifecycle; closure reason is required |

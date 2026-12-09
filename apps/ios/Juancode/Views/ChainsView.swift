@@ -135,6 +135,7 @@ struct ChainDetailView: View {
             .animation(.spring(duration: 0.3), value: chain)
             .background(Tok.bg)
             .navigationTitle(chain.name)
+            .task(id: slug) { core.loadHandoffs(chain: slug) }
         } else {
             ContentUnavailableView("Chain removed", systemImage: "link")
         }

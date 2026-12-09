@@ -25,14 +25,14 @@ use juancoded_cordis::contribution::ContributionRegistry;
 use juancoded_cordis::plugins::QueueChanged;
 use juancoded_cordis::services::queue::{Content, QueueApi, QueueError, QueueSnapshot};
 use juancoded_cordis::services::transcripts::{TranscriptAppended, TranscriptBatch};
-use juancoded_core::chain::ChainMemberKind;
+use juancoded_core::chain::{ChainMemberKind, ChainState, Handoff};
 use juancoded_core::heavy::HeavyQueueSnapshot;
 use juancoded_core::model::{now_ms, PromptDelivery, PromptDeliveryState, ProviderId};
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_state::registry::{AdoptRequest, Attached, CreateRequest, SessionEvent, StateError};
 use juancoded_state::{ClientId, SessionReaper, SessionsApi};
 
-use crate::chains::{ChainChange, Chains};
+use crate::chains::{ChainChange, ChainRefusal, Chains};
 use crate::ephemeral::EphemeralPtys;
 use crate::global_pause::GlobalPause;
 use crate::heavy_watch::HeavyWatch;
@@ -91,6 +91,8 @@ struct Fanout {
     /// published between the snapshot and its first `recv`.
     chains: bool,
     handoffs: bool,
+    /// The handoff subscription asked for a preview snapshot (juancode-vyae.1).
+    handoff_preview: bool,
     carries: HashMap<String, Utf8Stream>,
     /// Frames a background task owes this client, out of band from the request that
     /// started it. Seeded delivery is the only one today: it outlives the create it
@@ -277,6 +279,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         attention: None,
         chains: false,
         handoffs: false,
+        handoff_preview: false,
         carries: HashMap::new(),
         oob: oob_tx,
         seed_timing: SeedTiming::default(),
@@ -330,7 +333,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
                                 outbound.push(ServerMessage::Chains { chains: engine.list() });
                             }
                         }
-                        if fanout.handoffs { if let Some(engine) = chains.as_ref() { if let Ok(items) = engine.handoffs() { outbound.push(ServerMessage::Handoffs { handoffs: items }); } } }
+                        if fanout.handoffs { if let Some(engine) = chains.as_ref() { if let Ok(handoffs) = handoff_snapshot(engine, fanout.handoff_preview) { outbound.push(ServerMessage::Handoffs { handoffs, preview: fanout.handoff_preview }); } } }
                     }
                     Err(RecvError::Closed) => chains_bus_live = false,
                 }
@@ -2262,7 +2265,7 @@ fn handle_client_message(
             outbound.push(chain_result("setMember", slug, request_id, outcome));
         }
 
-        ClientMessage::SubscribeHandoffs => {
+        ClientMessage::SubscribeHandoffs { preview } => {
             let Some(engine) = chains else {
                 outbound.push(handoff_result(
                     "subscribe",
@@ -2275,12 +2278,43 @@ fn handle_client_message(
             if fanout.handoffs {
                 return;
             }
-            match engine.handoffs() {
+            match handoff_snapshot(engine, preview) {
                 Ok(handoffs) => {
                     fanout.handoffs = true;
-                    outbound.push(ServerMessage::Handoffs { handoffs });
+                    fanout.handoff_preview = preview;
+                    outbound.push(ServerMessage::Handoffs { handoffs, preview });
                 }
                 Err(error) => outbound.push(handoff_result("subscribe", None, None, Err(error))),
+            }
+        }
+        ClientMessage::FetchHandoffs { slug, handoff_id } => {
+            let Some(engine) = chains else {
+                outbound.push(handoff_result(
+                    "fetch",
+                    None,
+                    None,
+                    Err("handoff-unavailable"),
+                ));
+                return;
+            };
+            match engine.handoffs() {
+                Ok(all) => outbound.extend(
+                    all.into_iter()
+                        .filter(|h| match (&handoff_id, &slug) {
+                            (Some(id), _) => &h.id == id,
+                            (None, Some(slug)) => &h.chain_slug == slug,
+                            (None, None) => false,
+                        })
+                        .map(|mut h| {
+                            // A chain's history in the mode the subscription chose; one
+                            // handoff asked for by id is the full read.
+                            if handoff_id.is_none() && fanout.handoff_preview {
+                                cut_summary(&mut h);
+                            }
+                            ServerMessage::Handoff { handoff: h }
+                        }),
+                ),
+                Err(error) => outbound.push(handoff_result("fetch", handoff_id, None, Err(error))),
             }
         }
         ClientMessage::CreateHandoff {
@@ -2364,6 +2398,40 @@ fn handle_client_message(
     }
 }
 
+/// The `handoffs` snapshot: every handoff whole, or (preview) only open chains' handoffs
+/// with summaries cut, which keeps a phone's connect small (juancode-vyae.1: the whole
+/// book was 3.1 MB, nearly all of it summaries of closed chains).
+fn handoff_snapshot(engine: &Chains, preview: bool) -> Result<Vec<Handoff>, ChainRefusal> {
+    let all = engine.handoffs()?;
+    if !preview {
+        return Ok(all);
+    }
+    let open: HashSet<String> = engine
+        .list()
+        .into_iter()
+        .filter(|c| c.state == ChainState::Active)
+        .map(|c| c.slug)
+        .collect();
+    Ok(all
+        .into_iter()
+        .filter(|h| open.contains(&h.chain_slug))
+        .map(|mut h| {
+            cut_summary(&mut h);
+            h
+        })
+        .collect())
+}
+
+fn cut_summary(h: &mut Handoff) {
+    if let Some((at, _)) = h
+        .summary
+        .char_indices()
+        .nth(crate::wire::HANDOFF_PREVIEW_CHARS)
+    {
+        h.summary.truncate(at);
+    }
+}
+
 fn handoff_result(
     op: &'static str,
     id: Option<String>,
@@ -2420,6 +2488,7 @@ mod tests {
             attention: None,
             chains: false,
             handoffs: false,
+            handoff_preview: false,
             carries: HashMap::new(),
             // Nothing in these tests reads the side channel; the receiver is dropped
             // and a send on it is the no-op a departed client already gets.
@@ -2693,6 +2762,116 @@ mod tests {
             panic!("expected search results, got {answer:?}");
         };
         assert_eq!(request_id, "r-7");
+    }
+
+    #[tokio::test]
+    async fn a_preview_handoff_snapshot_holds_open_chains_with_cut_summaries() {
+        use juancoded_core::chain::{HandoffDelivery, HandoffOwner, HandoffState};
+        // juancode-vyae.1: the whole book was 3.1 MB on every phone connect.
+        let mut handles = crate::testing::handles();
+        let store: Arc<dyn juancoded_persistence::chain_store::ChainStore> =
+            Arc::new(juancoded_persistence::SqliteStore::in_memory().unwrap());
+        let chains = crate::chains::Chains::new(Arc::clone(&handles.sessions), store);
+        handles.chains = Some(Arc::clone(&chains));
+        let owner = handles
+            .sessions
+            .create(CreateRequest {
+                provider: ProviderId::Claude,
+                cwd: "/tmp".into(),
+                cols: 80,
+                rows: 24,
+                skip_permissions: false,
+                model: None,
+                preset: None,
+                isolate_worktree: false,
+                worktree_name: None,
+                checkout_branch: None,
+                dispatch_id: None,
+                owner: 1,
+            })
+            .unwrap()
+            .id;
+        let long = "é".repeat(crate::wire::HANDOFF_PREVIEW_CHARS + 50);
+        for (id, slug) in [("live", "open-chain"), ("old", "done-chain")] {
+            chains.create(slug).unwrap();
+            chains
+                .create_handoff(Handoff {
+                    id: id.into(),
+                    chain_slug: slug.into(),
+                    source: HandoffOwner::Session(owner.clone()),
+                    target: HandoffOwner::Human,
+                    beads_issue: None,
+                    summary: long.clone(),
+                    created_at: 0,
+                    updated_at: 0,
+                    state: HandoffState::Pending,
+                    closure_reason: None,
+                    predecessor_id: None,
+                    successor_id: None,
+                    evidence_ref: None,
+                    delivery: HandoffDelivery::NotSent,
+                })
+                .unwrap();
+        }
+        chains.close("done-chain").unwrap();
+
+        // An old client (no flag) still gets every handoff whole.
+        let mut old = fanout();
+        let reply = contribution_step(
+            ClientMessage::SubscribeHandoffs { preview: false },
+            &handles,
+            &mut old,
+        );
+        let json: serde_json::Value = serde_json::from_str(&reply[0].to_json()).unwrap();
+        assert_eq!(json["handoffs"].as_array().unwrap().len(), 2);
+        assert_eq!(json["handoffs"][0]["summary"], long.as_str());
+        assert!(json.get("preview").is_none());
+
+        // A preview subscriber: only the open chain, the summary a cut string.
+        let mut phone = fanout();
+        let reply = contribution_step(
+            ClientMessage::SubscribeHandoffs { preview: true },
+            &handles,
+            &mut phone,
+        );
+        let json: serde_json::Value = serde_json::from_str(&reply[0].to_json()).unwrap();
+        assert_eq!(json["type"], "handoffs");
+        assert_eq!(json["preview"], true);
+        let items = json["handoffs"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "live");
+        let preview = items[0]["summary"].as_str().unwrap();
+        assert_eq!(preview.chars().count(), crate::wire::HANDOFF_PREVIEW_CHARS);
+        assert!(long.starts_with(preview));
+
+        // The closed chain's history on demand, previewed; one handoff by id, whole.
+        let fetched = contribution_step(
+            ClientMessage::FetchHandoffs {
+                slug: Some("done-chain".into()),
+                handoff_id: None,
+            },
+            &handles,
+            &mut phone,
+        );
+        let [ServerMessage::Handoff { handoff }] = fetched.as_slice() else {
+            panic!("expected one handoff frame, got {fetched:?}");
+        };
+        assert_eq!(
+            (handoff.id.as_str(), handoff.summary.chars().count()),
+            ("old", crate::wire::HANDOFF_PREVIEW_CHARS)
+        );
+        let fetched = contribution_step(
+            ClientMessage::FetchHandoffs {
+                slug: None,
+                handoff_id: Some("old".into()),
+            },
+            &handles,
+            &mut phone,
+        );
+        let [ServerMessage::Handoff { handoff }] = fetched.as_slice() else {
+            panic!("expected one handoff frame, got {fetched:?}");
+        };
+        assert_eq!(handoff.summary, long);
     }
 
     #[test]

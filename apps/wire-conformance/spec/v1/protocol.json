@@ -1,5 +1,5 @@
 {
-  "specRevision": "1.25.0",
+  "specRevision": "1.26.0",
   "protocolVersion": 1,
   "source": "apps/native/Sources/JuancodeWire/WireProtocol.swift + apps/juancoded/crates/juancoded-server/src/wire.rs",
   "transport": {
@@ -48,6 +48,7 @@
       "chainInherit",
       "chainAutoClose",
       "chainHandoffs",
+      "handoffPreview",
       "chainParent",
       "chainEpic",
       "chainWorkspace",
@@ -133,7 +134,8 @@
         "handoffs",
         "handoff",
         "handoffResult"
-      ]
+      ],
+      "handoffPreview": ["subscribeHandoffs.preview", "fetchHandoffs"]
     },
     "notes": "A gate entry is a message `type`, or `type.field` for a capability that gates one optional field of an otherwise ungated message. The field form exists because an old core still runs a frame whose field it does not know, so a client has to be able to ask beforehand whether the field will be honoured. The gate is also what says WHICH core speaks a message: see the CATALOGUE_IS_THE_UNION rule."
   },
@@ -511,9 +513,18 @@
     },
     "subscribeHandoffs": {
       "required": [],
-      "optional": [],
+      "optional": ["preview"],
       "capability": "chainHandoffs",
-      "notes": "Subscribe to durable handoff history: one complete `handoffs` snapshot, then changed `handoff` records. A repeated subscribe is a no-op."
+      "fieldCapabilities": {
+        "preview": "handoffPreview"
+      },
+      "notes": "Subscribe to durable handoff history: one complete `handoffs` snapshot, then changed `handoff` records. A repeated subscribe is a no-op. `preview: true` (gated by `handoffPreview`, juancode-vyae.1) asks for a small snapshot: only handoffs of chains that are active, each `summary` cut to its first 200 characters, and the frame says `preview: true`. A closed chain's history and a whole summary are then read with `fetchHandoffs`. Changed `handoff` records are whole either way. Without the flag (an old client) the snapshot is every handoff, whole, as before."
+    },
+    "fetchHandoffs": {
+      "required": [],
+      "optional": ["slug", "handoffId"],
+      "capability": "handoffPreview",
+      "notes": "Read handoffs on demand, answered with one `handoff` frame per match (the same upsert a change is): `handoffId` returns that one handoff with its whole summary; otherwise `slug` returns every handoff of that chain, summaries cut as in the snapshot when this connection subscribed with `preview`. No match answers nothing. A core without a chain store answers `handoffResult {op: fetch, ok: false, error: handoff-unavailable}`."
     },
     "createHandoff": {
       "required": ["handoff"],
@@ -753,9 +764,9 @@
     },
     "handoffs": {
       "required": ["handoffs"],
-      "optional": [],
+      "optional": ["preview"],
       "capability": "chainHandoffs",
-      "notes": "Complete durable history snapshot. Records include id, chainSlug, source/target owner, beadsIssue?, summary, createdAt, updatedAt, state, closureReason?, predecessorId?, successorId?, evidenceRef?, delivery. A missing session owner remains in history as a stale id; the daemon does not claim it is live."
+      "notes": "Complete durable history snapshot, or with `preview: true` the preview one `subscribeHandoffs.preview` asked for (active chains only, summaries cut). Records include id, chainSlug, source/target owner, beadsIssue?, summary, createdAt, updatedAt, state, closureReason?, predecessorId?, successorId?, evidenceRef?, delivery. A missing session owner remains in history as a stale id; the daemon does not claim it is live."
     },
     "handoff": {
       "required": ["handoff"],

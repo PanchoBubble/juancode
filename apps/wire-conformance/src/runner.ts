@@ -500,6 +500,8 @@ export function seedVars(
     chainHandoffId: `conformance-handoff-${stamp}`,
     chainHandoffSlug: `conformance-handoff-chain-${stamp}`,
     chainHandoffNextId: `conformance-handoff-next-${stamp}`,
+    handoffPreviewSlug: `conformance-handoff-preview-${stamp}`,
+    handoffPreviewId: `conformance-handoff-preview-${stamp}`,
     chainParentSlug: `conformance-parent-${stamp}`,
     chainParentChildSlug: `conformance-parent-child-${stamp}`,
     chainWorkspaceSlug: `conformance-workspace-${stamp}`,

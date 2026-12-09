@@ -1,0 +1,31 @@
+{
+  "id": "handoff-preview",
+  "title": "a preview handoff snapshot is small, and a handoff is read whole on demand",
+  "asserts": "A core advertising handoffPreview answers subscribeHandoffs {preview: true} with a handoffs frame marked preview (juancode-vyae.1), and fetchHandoffs by handoffId answers with that handoff whole as one handoff frame, even when its summary is longer than a preview.",
+  "capabilities": ["chains", "chainHandoffs", "handoffPreview"],
+  "steps": [
+    { "send": { "type": "subscribeHandoffs", "preview": true } },
+    { "expect": { "type": "handoffs", "preview": true, "handoffs": { "$type": "array" } }, "timeoutMs": 10000 },
+    { "send": { "type": "createChain", "slug": "$handoffPreviewSlug", "requestId": "$requestId" } },
+    { "expect": { "type": "chainResult", "op": "create", "ok": true, "requestId": "$requestId" } },
+    {
+      "send": {
+        "type": "createHandoff",
+        "requestId": "$requestId",
+        "handoff": {
+          "id": "$handoffPreviewId",
+          "chainSlug": "$handoffPreviewSlug",
+          "source": { "kind": "human" },
+          "target": { "kind": "human" },
+          "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    },
+    { "expect": { "type": "handoffResult", "op": "create", "ok": true, "id": "$handoffPreviewId" } },
+    { "expect": { "type": "handoff", "handoff": { "id": "$handoffPreviewId", "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } } },
+    { "send": { "type": "fetchHandoffs", "handoffId": "$handoffPreviewId" } },
+    { "expect": { "type": "handoff", "handoff": { "id": "$handoffPreviewId", "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } } },
+    { "send": { "type": "closeHandoff", "handoffId": "$handoffPreviewId", "closureReason": "conformance-done" } },
+    { "expect": { "type": "handoffResult", "op": "close", "ok": true } }
+  ]
+}

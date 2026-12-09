@@ -20,6 +20,9 @@ final class RemoteCore {
     @ObservationIgnored var onTerminalBytes: ((String, [UInt8]) -> Void)?
     /// Sessions whose shared grid another client (the Mac) drives, at its cols/rows. The phone's
     /// resize is denied there, so its terminal must lay out at that grid or the bytes garble.
+    /// The core sent a preview handoff snapshot (open chains only), so a closed chain's
+    /// history is fetched when its map opens (juancode-vyae.1).
+    @ObservationIgnored private var handoffsPreview = false
     @ObservationIgnored private(set) var foreignGrid: [String: (cols: Int, rows: Int)] = [:]
     /// Called when a session's `foreignGrid` entry changes; nil means the phone may drive it.
     @ObservationIgnored var onGrid: ((String, (cols: Int, rows: Int)?) -> Void)?
@@ -193,6 +196,12 @@ final class RemoteCore {
         send(["type": type, "sessionId": id, "cols": size.cols, "rows": size.rows].merging(extra) { $1 })
     }
 
+    /// A closed chain's handoffs, which a preview snapshot left out. Answered as `handoff` frames.
+    func loadHandoffs(chain slug: String) {
+        guard handoffsPreview, chains[slug]?.isActive == false else { return }
+        send(["type": "fetchHandoffs", "slug": slug])
+    }
+
     private func send(_ body: [String: Any]) { wire?.send(body) }
 
     // MARK: Server frames
@@ -204,7 +213,8 @@ final class RemoteCore {
         Task { await refreshSessions() }
         send(["type": "subscribeTrackedPrs"])
         send(["type": "subscribeChains"])
-        send(["type": "subscribeHandoffs"])
+        // Preview: open chains' handoffs only, summaries cut. An older core ignores it.
+        send(["type": "subscribeHandoffs", "preview": true])
         // A new connection is a new client id; the core re-sends `gridChange` for every owned grid.
         foreignGrid = [:]
         if let a = attachedTo { attach(a.id, cols: a.cols, rows: a.rows) }
@@ -223,6 +233,7 @@ final class RemoteCore {
             var chain: Chain?
             var handoffs: [ChainHandoff]?
             var handoff: ChainHandoff?
+            var preview: Bool?
             var slug: String?
             var owner: String?
             var cols: Int?
@@ -259,6 +270,7 @@ final class RemoteCore {
             if let c = f.chain { chains.upsert(c) }
         case "handoffs":
             handoffs.replace(with: f.handoffs ?? [])
+            handoffsPreview = f.preview == true
         case "handoff":
             if let h = f.handoff { handoffs.upsert(h) }
         case "chainRemoved":

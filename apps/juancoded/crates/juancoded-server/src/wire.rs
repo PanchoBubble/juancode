@@ -255,6 +255,10 @@ pub const CAPABILITIES: &[&str] = &[
     // it on a guess.
     "chainAutoClose",
     "chainHandoffs",
+    // `subscribeHandoffs.preview` and `fetchHandoffs` (juancode-vyae.1): a preview
+    // snapshot holds only open chains' handoffs with summaries cut to
+    // HANDOFF_PREVIEW_CHARS; the rest is fetched on demand.
+    "handoffPreview",
     // Nested chains (juancode-8oa5.9): `setChainParent` is honoured, a chain carries
     // `parent`, and a sub-orchestrator dispatch gets a chain nested under its source's.
     "chainParent",
@@ -764,7 +768,18 @@ pub enum ClientMessage {
         done: Option<bool>,
         request_id: Option<String>,
     },
-    SubscribeHandoffs,
+    /// `preview`: the snapshot holds only open chains' handoffs, summaries cut to
+    /// HANDOFF_PREVIEW_CHARS (juancode-vyae.1). Without it, every handoff whole.
+    SubscribeHandoffs {
+        preview: bool,
+    },
+    /// Answered with one `handoff` frame per match: every handoff of chain `slug`
+    /// (summaries previewed if this connection subscribed with `preview`), or the one
+    /// `handoffId`, always whole.
+    FetchHandoffs {
+        slug: Option<String>,
+        handoff_id: Option<String>,
+    },
     CreateHandoff {
         handoff: Handoff,
         request_id: Option<String>,
@@ -1138,7 +1153,12 @@ struct RawClient {
     handoff_id: Option<String>,
     #[serde(rename = "closureReason", default)]
     closure_reason: Option<String>,
+    #[serde(default)]
+    preview: bool,
 }
+
+/// How much of a summary a preview handoff snapshot carries, in chars (juancode-vyae.1).
+pub const HANDOFF_PREVIEW_CHARS: usize = 200;
 
 /// The PR a `trackPr` names, reduced to what a watch is made of.
 ///
@@ -1476,7 +1496,13 @@ impl ClientMessage {
                 done: raw.done,
                 request_id: raw.request_id,
             }),
-            "subscribeHandoffs" => Ok(Self::SubscribeHandoffs),
+            "subscribeHandoffs" => Ok(Self::SubscribeHandoffs {
+                preview: raw.preview,
+            }),
+            "fetchHandoffs" => Ok(Self::FetchHandoffs {
+                slug: raw.slug,
+                handoff_id: raw.handoff_id,
+            }),
             "createHandoff" => Ok(Self::CreateHandoff {
                 handoff: raw.handoff.ok_or("missing handoff")?,
                 request_id: raw.request_id,
@@ -1837,8 +1863,10 @@ pub enum ServerMessage {
         slug: Option<String>,
         error: Option<String>,
     },
+    /// `preview`: the snapshot `subscribeHandoffs.preview` asked for.
     Handoffs {
         handoffs: Vec<Handoff>,
+        preview: bool,
     },
     Handoff {
         handoff: Handoff,
@@ -2239,7 +2267,13 @@ impl ServerMessage {
                 }
                 v
             }
-            Self::Handoffs { handoffs } => json!({ "type": "handoffs", "handoffs": handoffs }),
+            Self::Handoffs { handoffs, preview } => {
+                let mut v = json!({ "type": "handoffs", "handoffs": handoffs });
+                if *preview {
+                    v["preview"] = json!(true);
+                }
+                v
+            }
             Self::Handoff { handoff } => json!({ "type": "handoff", "handoff": handoff }),
             Self::HandoffResult {
                 request_id,
@@ -2814,6 +2848,7 @@ mod tests {
                     "chainInherit",
                     "chainAutoClose",
                     "chainHandoffs",
+                    "handoffPreview",
                     "chainParent",
                     "chainEpic",
                     "chainWorkspace",
