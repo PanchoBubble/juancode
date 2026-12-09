@@ -223,11 +223,15 @@ struct AssistantGroup: View {
         let failed = !live && (chat.exitCode ?? 0) != 0
         let pinned = model.pinnedSessions.contains(chat.id)
         let unread = model.unreadSessions.contains(chat.id)
-        let pct = chat.usage?.contextPercent
+        // Frame E: compacting keeps the ring and swaps the % for a fold glyph; once done the
+        // slot stays empty until a later turn reports a real % (the sidecar clears `.done` then).
+        let compaction = live ? oracle.compaction[chat.id]?.state : nil
+        let compacting = compaction == .running
+        let pct = compaction == .done ? nil : chat.usage?.contextPercent
         return Button { oracle.openAssistantChat(chat.id) } label: {
             HStack(spacing: 6) {
                 Group {
-                    if live, activity == .busy {
+                    if live, activity == .busy || compacting {
                         WorkingSpinner()
                     } else {
                         Circle().fill(failed ? SidebarStyle.danger : sessionDotColor(live: live, activity: activity))
@@ -266,11 +270,19 @@ struct AssistantGroup: View {
                         .background(Circle().fill(Color.orange))
                         .help("\(asks) open question\(asks == 1 ? "" : "s") from work this chat dispatched")
                 }
-                Text(pct.map { "\($0)%" } ?? "")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(SidebarStyle.contextColor(pct ?? 0, live: live))
-                    .lineLimit(1)
-                    .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
+                Group {
+                    if compacting {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(SidebarStyle.warn)
+                            .help("Compacting this chat's context")
+                    } else {
+                        Text(pct.map { "\($0)%" } ?? "")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(SidebarStyle.contextColor(pct ?? 0, live: live))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
             }
             .help(rowHelp(chat, live: live, activity: activity, failed: failed, unread: unread,
                           chain: chain, asks: asks))
