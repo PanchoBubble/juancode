@@ -6070,6 +6070,28 @@ final class AppModel {
         await chainWrite { try await $0.deleteChain(slug) }
     }
 
+    /// Pin (to the end of the sidebar's Pinned section) or unpin a chain.
+    @discardableResult
+    func setChainPinned(_ slug: String, _ pinned: Bool) async -> Bool {
+        let last = chains.active.compactMap(\.pinnedAt).max() ?? 0
+        let stamp = max(Int(Date().timeIntervalSince1970 * 1000), last + 1)
+        return await chainWrite { try await $0.setChainPinned(slug, pinnedAt: pinned ? stamp : nil) }
+    }
+
+    /// Drag order for pinned chains: `dragged` takes `target`'s slot. The pinned_at
+    /// stamps already held are handed out again in the new order (bumped where two
+    /// tie), so only the moved chains are rewritten.
+    func movePinnedChain(_ dragged: String, onto target: String) async {
+        let pinned = chains.active.filter { $0.pinnedAt != nil }
+            .sorted { ($0.pinnedAt!, $0.slug) < ($1.pinnedAt!, $1.slug) }
+        let order = movedOrder(pinned.map(\.slug), moving: dragged, onto: target)
+        var stamps = pinned.map { $0.pinnedAt! }
+        for i in stamps.indices.dropFirst() where stamps[i] <= stamps[i - 1] { stamps[i] = stamps[i - 1] + 1 }
+        for (slug, stamp) in zip(order, stamps) where chains[slug]?.pinnedAt != stamp {
+            guard await chainWrite({ try await $0.setChainPinned(slug, pinnedAt: stamp) }) else { return }
+        }
+    }
+
     /// Tag an item into `slug` (moving it out of any other chain), or untag it with nil.
     @discardableResult
     func setChain(_ slug: String?, for kind: ChainMemberKind, ref: String,

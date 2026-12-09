@@ -373,6 +373,17 @@ private struct PaneNavInstaller: NSViewRepresentable {
 private struct SidebarContent {
     var groups: [FolderGroup]
     var facetCounts: [SessionFacet: Int]
+    /// Pinned chains, lifted out of their projects into the Pinned section.
+    var pinned: [PinnedChain] = []
+}
+
+/// A pinned chain in the sidebar's Pinned section (juancode-lrb3.4): moved there with
+/// its rows, not repeated under its project, whose name it carries in grey.
+private struct PinnedChain: Identifiable {
+    var section: ChainSection
+    /// The project it came from, for the label and the rows' fold and elbow state.
+    var group: FolderGroup
+    var id: String { section.id }
 }
 
 /// What the sidebar's body search re-runs on: the query, and whether it's on at all.
@@ -1106,7 +1117,7 @@ struct SidebarView: View {
         }
         // Projects the user removed from the sidebar drop out here — the folder and
         // its rows, not the sessions themselves (restorable from the footer below).
-        let groups = byCwd.filter { !model.isProjectHidden($0.key) }.map { cwd, sessions -> FolderGroup in
+        var groups = byCwd.filter { !model.isProjectHidden($0.key) }.map { cwd, sessions -> FolderGroup in
             let sorted = sessions.sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
             // Nested dispatches sit right under their dispatcher (juancode-cmew).
             let all = DispatchTree.nest(sorted, id: \.id,
@@ -1166,7 +1177,23 @@ struct SidebarView: View {
             case (nil, nil): return a.cwd.localizedCompare(b.cwd) == .orderedAscending
             }
         }
-        return SidebarContent(groups: groups, facetCounts: counts)
+        // Pinned chains leave their project for the Pinned section; one whose rows
+        // span projects gathers them under the first project's label.
+        var pinned: [PinnedChain] = []
+        for i in groups.indices {
+            for section in groups[i].chainSections where section.chain.pinnedAt != nil {
+                if let at = pinned.firstIndex(where: { $0.id == section.id }) {
+                    pinned[at].section = ChainSection(chain: section.chain,
+                                                      members: pinned[at].section.members + section.members)
+                    pinned[at].group.depth.merge(groups[i].depth) { a, _ in a }
+                } else {
+                    pinned.append(PinnedChain(section: section, group: groups[i]))
+                }
+            }
+            groups[i].chainSections.removeAll { $0.chain.pinnedAt != nil }
+        }
+        pinned.sort { ($0.section.chain.pinnedAt!, $0.id) < ($1.section.chain.pinnedAt!, $1.id) }
+        return SidebarContent(groups: groups, facetCounts: counts, pinned: pinned)
     }
 
     /// A row that never folds away as idle or done: live (so working or waiting),
@@ -1363,16 +1390,24 @@ struct SidebarView: View {
     /// Selectable session IDs in on-screen order (folders flattened, collapsed folders
     /// and clipped previews respected, externals excluded) — what j/k steps through.
     /// Published into `model.navOrder` so the keyboard monitor can move the selection.
-    private func visibleOrderedIDs(from groups: [FolderGroup]) -> [String] {
-        var ids: [String] = []
+    private func visibleOrderedIDs(from groups: [FolderGroup], pinned: [PinnedChain]) -> [String] {
+        var ids = pinned.filter { isChainOpen($0.section) }.flatMap(\.section.members)
+            .filter { !model.isExternal($0.id) }.map(\.id)
         for group in groups where !isCollapsed(group.cwd) {
             for meta in listedSessions(group) where !model.isExternal(meta.id) { ids.append(meta.id) }
         }
         return ids
     }
 
-    private func navigationRows(_ groups: [FolderGroup]) -> [PanelNavigationRow] {
+    private func navigationRows(_ groups: [FolderGroup], pinned: [PinnedChain]) -> [PanelNavigationRow] {
         var rows: [PanelNavigationRow] = []
+        for p in pinned {
+            rows.append(PanelNavigationRow(id: "chain:" + p.id, open: { toggleChainFold(p.id) }))
+            guard isChainOpen(p.section) else { continue }
+            for meta in p.section.members where !model.isExternal(meta.id) {
+                rows.append(sessionNavigationRow(meta))
+            }
+        }
         for group in groups {
             let folderID = "folder:" + group.cwd
             rows.append(PanelNavigationRow(id: folderID, actions: [
@@ -1393,19 +1428,7 @@ struct SidebarView: View {
                                                open: { toggleChainFold(section.chain.slug) }))
             }
             for meta in listedSessions(group) where !model.isExternal(meta.id) {
-                var actions = [
-                    PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)",
-                                   perform: { model.openEditorSession(meta.id) }),
-                    PanelRowAction(id: "pin", label: model.isPinned(meta.id) ? "Unpin" : "Pin",
-                                   perform: { model.togglePinned(meta.id) }),
-                    PanelRowAction(id: "rename", label: "Rename", perform: { beginRename(meta) })
-                ]
-                if model.isLive(meta.id) {
-                    actions.append(PanelRowAction(id: "close", label: "Close Agent (c)", perform: { model.killSession(meta.id) }))
-                }
-                actions.append(PanelRowAction(id: "delete", label: "Delete (d)", perform: { confirmingClose = meta }))
-                rows.append(PanelNavigationRow(id: meta.id, actions: actions, isInitial: model.selection == meta.id,
-                                               open: { model.selectSidebarSession(meta.id); model.focusTerminal() }))
+                rows.append(sessionNavigationRow(meta))
             }
             if !group.idle.isEmpty || !group.done.isEmpty {
                 rows.append(PanelNavigationRow(id: "fold:" + group.cwd, open: {
@@ -1415,6 +1438,22 @@ struct SidebarView: View {
             }
         }
         return rows
+    }
+
+    private func sessionNavigationRow(_ meta: SessionMeta) -> PanelNavigationRow {
+        var actions = [
+            PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)",
+                           perform: { model.openEditorSession(meta.id) }),
+            PanelRowAction(id: "pin", label: model.isPinned(meta.id) ? "Unpin" : "Pin",
+                           perform: { model.togglePinned(meta.id) }),
+            PanelRowAction(id: "rename", label: "Rename", perform: { beginRename(meta) })
+        ]
+        if model.isLive(meta.id) {
+            actions.append(PanelRowAction(id: "close", label: "Close Agent (c)", perform: { model.killSession(meta.id) }))
+        }
+        actions.append(PanelRowAction(id: "delete", label: "Delete (d)", perform: { confirmingClose = meta }))
+        return PanelNavigationRow(id: meta.id, actions: actions, isInitial: model.selection == meta.id,
+                                  open: { model.selectSidebarSession(meta.id); model.focusTerminal() })
     }
 
     private func toggleFolder(_ cwd: String) {
@@ -1431,7 +1470,7 @@ struct SidebarView: View {
         // reference (juancode-5qw.8).
         let content = makeGroups(tallyFacets: showingFilters)
         let groups = content.groups
-        let visibleIDs = visibleOrderedIDs(from: groups)
+        let visibleIDs = visibleOrderedIDs(from: groups, pinned: content.pinned)
         return VStack(spacing: 0) {
             let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
             if showingSearch {
@@ -1556,6 +1595,7 @@ struct SidebarView: View {
                     .modifier(SidebarListRow())
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
+                pinnedSection(content.pinned)
                 if !groups.isEmpty {
                     Text("PROJECTS")
                         .font(.system(size: 10, weight: .semibold))
@@ -1622,7 +1662,7 @@ struct SidebarView: View {
                 }
                 trackedIssuesSection
             }
-            .panelNavigationRows(navigationRows(groups))
+            .panelNavigationRows(navigationRows(groups, pinned: content.pinned))
             .panelNavigationScroll(.sessions, proxy: proxy)
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
@@ -1788,6 +1828,57 @@ struct SidebarView: View {
     private func pendingCreates(in group: FolderGroup) -> [AppModel.PendingCreate] {
         model.pendingCreates.filter {
             sidebarProjectKey($0.cwd) == group.cwd
+        }
+    }
+
+    /// Pinned chains above the projects (juancode-lrb3.4), each with its rows; drag a
+    /// chain row onto another to reorder.
+    @ViewBuilder
+    private func pinnedSection(_ pinned: [PinnedChain]) -> some View {
+        if !pinned.isEmpty {
+            Text("PINNED")
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(1)
+                .foregroundStyle(SidebarStyle.textFaint)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, SidebarStyle.margin)
+                .padding(.top, 8).padding(.bottom, 4)
+                .modifier(SidebarListRow())
+                .selectionDisabled()
+                .background(NativeListSelectionSuppressor())
+            ForEach(pinned) { p in
+                let open = isChainOpen(p.section)
+                let dragID = "chain:" + p.id
+                SidebarChainRow(chain: p.section.chain, members: p.section.members, open: open,
+                                toggle: { toggleChainFold(p.id) }, project: p.group.name)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(Color.accentColor).frame(height: 2)
+                            .opacity(dropTarget == dragID ? 1 : 0)
+                    }
+                    .draggable(dragID) {
+                        Text(p.section.chain.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.appSurface.opacity(0.8))
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        dropTarget = nil
+                        guard let dragged = items.first, dragged.hasPrefix("chain:") else { return false }
+                        Task { await model.movePinnedChain(String(dragged.dropFirst(6)), onto: p.id) }
+                        return true
+                    } isTargeted: { hovering in
+                        dropTarget = hovering ? dragID : (dropTarget == dragID ? nil : dropTarget)
+                    }
+                    .id(dragID).panelRowFocus(.sessions, id: dragID)
+                    .modifier(SidebarListRow())
+                    .selectionDisabled()
+                if open {
+                    let guides = ChainElbows.guides(p.section.members.map(\.id), depth: p.group.depth)
+                    ForEach(p.section.members, id: \.id) { meta in
+                        nativeRow(meta, in: p.group, guides: guides[meta.id] ?? [])
+                    }
+                }
+            }
         }
     }
 

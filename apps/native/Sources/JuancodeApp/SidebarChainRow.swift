@@ -12,6 +12,8 @@ struct SidebarChainRow: View {
     let members: [SessionMeta]
     let open: Bool
     let toggle: () -> Void
+    /// Set in the Pinned section, where chains from every project meet.
+    var project: String? = nil
     @State private var hovering = false
 
     private enum Mark { case waiting, working, idle }
@@ -49,7 +51,14 @@ struct SidebarChainRow: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
                         .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(1)
+                    if let project {
+                        Text(project)
+                            .font(.system(size: 11))
+                            .foregroundStyle(SidebarStyle.textFaint)
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
                     if !open { statusMark }
                     if progress.total > 0 {
                         Text("\(progress.done)/\(progress.total)")
@@ -71,6 +80,11 @@ struct SidebarChainRow: View {
             .fill(hovering ? SidebarStyle.hover : .clear))
         .padding(.horizontal, SidebarStyle.margin)
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button(chain.pinnedAt == nil ? "Pin" : "Unpin") {
+                Task { await model.setChainPinned(chain.slug, chain.pinnedAt == nil) }
+            }
+        }
     }
 
     @ViewBuilder private var statusMark: some View {
