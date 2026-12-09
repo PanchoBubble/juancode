@@ -3487,6 +3487,7 @@ struct DetailView: View {
             }
             if let shown = model.designs.shown {
                 DesignFrameViewer(shown: shown)
+                    .id("\(shown.path)|\(shown.frame.id)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // The diff review (juancode-a5j) reviews whichever session is showing and

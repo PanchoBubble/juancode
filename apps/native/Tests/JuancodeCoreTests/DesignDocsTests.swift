@@ -24,4 +24,21 @@ import Testing
         #expect(v1 != DesignRoutes.png(base, path: path, frame: "1:2", scale: 0.5, version: 101))
         #expect(DesignRoutes.scale(fitting: 600, width: 100_000) > 0)
     }
+
+    /// Wire shape of GET /api/designs/comments, and what the agent is handed for it.
+    @Test func decodesCommentsAndTellsTheAgentWhereAndHowToAnswer() throws {
+        let comments = try JSONDecoder().decode([DesignComment].self, from: Data(#"""
+            [{"id":"c1","text":"Bigger","author":"juan","createdAt":"2026-12-09T21:00:00Z","resolved":false,
+              "region":{"x":10,"y":20,"width":50,"height":30},"nodeIds":["1:3","1:4"],
+              "replies":[{"id":"r1","author":"agent","text":"On it","createdAt":"2026-12-09T21:01:00Z"}]}]
+            """#.utf8))
+        #expect(comments[0].region == DesignRegion(x: 10, y: 20, width: 50, height: 30))
+        let prompt = DesignCommentPrompt.text(path: "/p/designs/card.fig",
+                                              frame: DesignFrame(id: "1:2", name: "Card", width: 200, height: 120),
+                                              comments: comments)
+        for needle in ["/p/designs/card.fig", "1:2", "c1", "10, 20 50 × 30", "1:3, 1:4", "Bigger", "On it",
+                       "reply_to_comment", "resolve_comment"] {
+            #expect(prompt.contains(needle), "missing \(needle)")
+        }
+    }
 }

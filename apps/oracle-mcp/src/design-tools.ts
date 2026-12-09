@@ -2,13 +2,16 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Express, Request, Response } from "express";
 import { z } from "zod";
 import {
+  addFrameComment,
   callDesignTool,
   DesignNotFound,
   designTools,
   designToolSchema,
   listDesignDocs,
+  listFrameComments,
   listFrames,
   renderFrame,
+  updateFrameComment,
 } from "./design.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 
@@ -94,6 +97,25 @@ export function registerDesignTools(server: McpServer): void {
   );
 }
 
+const NewComment = z.object({
+  path: z.string().min(1),
+  frame: z.string().min(1),
+  region: z.object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().min(0),
+    height: z.number().finite().min(0),
+  }),
+  text: z.string().trim().min(1),
+});
+
+const CommentUpdate = z.object({
+  path: z.string().min(1),
+  id: z.string().min(1),
+  reply: z.string().trim().min(1).optional(),
+  resolved: z.boolean().optional(),
+});
+
 function q(req: Request, key: string): string | null {
   const v = req.query[key];
   return typeof v === "string" && v ? v : null;
@@ -121,6 +143,39 @@ export function registerDesignRoutes(app: Express): void {
     if (!path) return void res.status(400).json({ error: "path required" });
     try {
       res.json(await listFrames(path));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  // Area comments (juancode-st5u.4): a frame's threads with their regions, and the
+  // person's own new comment, reply, resolve or reopen.
+  app.get("/api/designs/comments", async (req, res) => {
+    const path = q(req, "path");
+    const frame = q(req, "frame");
+    if (!path || !frame) return void res.status(400).json({ error: "path and frame required" });
+    try {
+      res.json(await listFrameComments(path, frame));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  app.post("/api/designs/comments", async (req, res) => {
+    const body = NewComment.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    const { path, frame, region, text } = body.data;
+    try {
+      res.json(await addFrameComment(path, frame, region, text));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  app.post("/api/designs/comments/update", async (req, res) => {
+    const body = CommentUpdate.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    const { path, id, ...change } = body.data;
+    try {
+      await updateFrameComment(path, id, change);
+      res.json({ ok: true });
     } catch (e) {
       designErr(res, e);
     }

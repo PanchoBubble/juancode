@@ -35,6 +35,14 @@ public enum DesignRoutes {
         url(base, "api/designs/frames", ["path": path])
     }
 
+    /// A frame's comment threads; POST to it creates one (juancode-st5u.4).
+    public static func comments(_ base: URL, path: String, frame: String) -> URL {
+        url(base, "api/designs/comments", ["path": path, "frame": frame])
+    }
+
+    public static func newComment(_ base: URL) -> URL { base.appendingPathComponent("api/designs/comments") }
+    public static func updateComment(_ base: URL) -> URL { base.appendingPathComponent("api/designs/comments/update") }
+
     /// `version` (the doc's `mtimeMs`) only busts caches; the sidecar ignores it.
     public static func png(_ base: URL, path: String, frame: String, scale: Double, version: Double) -> URL {
         url(base, "api/designs/frame.png",
@@ -55,4 +63,59 @@ public enum DesignRoutes {
         c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return c.url!
     }
+}
+
+/// A rectangle in frame-local design points; 0 × 0 for a pin.
+public struct DesignRegion: Codable, Sendable, Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x; self.y = y; self.width = width; self.height = height
+    }
+    public var isPin: Bool { width == 0 && height == 0 }
+}
+
+/// A comment thread on a frame (juancode-st5u.4). The text lives in the .fig as a core
+/// comment; the region and the layers inside it in the sidecar's side store.
+public struct DesignComment: Decodable, Sendable, Equatable, Identifiable {
+    public struct Reply: Decodable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var author: String
+        public var text: String
+    }
+    public var id: String
+    public var text: String
+    public var author: String
+    public var resolved: Bool
+    public var region: DesignRegion
+    public var nodeIds: [String]
+    public var replies: [Reply]
+}
+
+/// What a session gets when comments are sent to it: where each one is and what it says,
+/// and how to answer it, so the agent edits, replies and resolves with the design tools.
+public enum DesignCommentPrompt {
+    public static func text(path: String, frame: DesignFrame, comments: [DesignComment]) -> String {
+        let n = comments.count
+        var out = "Design feedback on frame \"\(frame.name)\" (id \(frame.id), \(Int(frame.width)) × \(Int(frame.height))) "
+            + "in \(path): \(n) comment\(n == 1 ? "" : "s").\n"
+        for c in comments {
+            let r = c.region
+            let place = r.isPin
+                ? "pin at \(fmt(r.x)), \(fmt(r.y))"
+                : "region \(fmt(r.x)), \(fmt(r.y)) \(fmt(r.width)) × \(fmt(r.height))"
+            out += "\n- Comment \(c.id), \(place) in frame points"
+            if !c.nodeIds.isEmpty { out += "; layers: \(c.nodeIds.joined(separator: ", "))" }
+            out += "\n  \(c.author): \(c.text)"
+            for reply in c.replies { out += "\n  \(reply.author): \(reply.text)" }
+        }
+        out += "\n\nMake each change with the juancode design tools (design_call with path \(path)), "
+            + "then reply with what you changed (design_call reply_to_comment {id, text}) "
+            + "and resolve it (design_call resolve_comment {id})."
+        return out
+    }
+
+    private static func fmt(_ v: Double) -> String { String(Int(v.rounded())) }
 }

@@ -536,11 +536,18 @@ can read and edit the same docs without the OpenPencil app running.
 HTTP routes for the native Designs panel (behind the same auth as every route; errors are
 `{error}` with 400 bad input, 404 unknown file/node, 500 otherwise):
 
-| Route                                                 | Returns                                                                                                           |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `GET /api/designs?project=<abs path>`                 | `[{path, name, mtimeMs}]`; `mtimeMs` moves on every save, so the Designs panel polls this to know what to refetch |
-| `GET /api/designs/frames?path=<abs .fig path>`        | `[{id, name, frames: [{id, name, width, height}]}]`                                                               |
-| `GET /api/designs/frame.png?path=…&id=<node>&scale=1` | `image/png` of that node; `scale` in (0, 4]                                                                       |
+| Route                                                               | Returns                                                                                                                                |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/designs?project=<abs path>`                               | `[{path, name, mtimeMs}]`; `mtimeMs` moves on every save, so the Designs panel polls this to know what to refetch                      |
+| `GET /api/designs/frames?path=<abs .fig path>`                      | `[{id, name, frames: [{id, name, width, height}]}]`                                                                                    |
+| `GET /api/designs/frame.png?path=…&id=<node>&scale=1`               | `image/png` of that node; `scale` in (0, 4]                                                                                            |
+| `GET /api/designs/comments?path=…&frame=<id>`                       | the frame's threads, resolved too: `[{id, text, author, resolved, region: {x, y, width, height}, nodeIds, replies}]` (juancode-st5u.4) |
+| `POST /api/designs/comments` `{path, frame, region, text}`          | new comment on a frame region (frame points; 0 × 0 = pin)                                                                              |
+| `POST /api/designs/comments/update` `{path, id, reply?, resolved?}` | reply to, resolve or reopen a thread                                                                                                   |
+
+Core comments anchor to a point only, so a comment's region and the layers inside it are
+kept beside the doc in `<doc>.fig.regions.json`, keyed by the core comment id; the core
+comment is pinned on the frame at the region's top-left, so OpenPencil still shows it.
 
 ```sh
 P=$(pwd); F=$(curl -s "localhost:4281/api/designs?project=$P" | jq -r '.[0].path')

@@ -3,8 +3,8 @@
 // native app reads and the `design_*` MCP tools agents edit with; every edit is saved back
 // to the file atomically. Core (~237MB incl. CanvasKit WASM) is imported on first use only.
 
-import { open, readdir, stat, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { open, readdir, stat, readFile, rename, writeFile } from "node:fs/promises";
+import { homedir, userInfo } from "node:os";
 import { extname, join, resolve } from "node:path";
 import type * as Api from "@open-pencil/core/figma-api";
 import type * as Fig from "@open-pencil/core/io/formats/fig";
@@ -278,19 +278,169 @@ export async function callDesignTool(
 ): Promise<unknown> {
   const abs = checkPath(path);
   return serial(abs, async () => {
-    const t = (await designTools()).find((x) => x.name === name);
-    if (!t) throw new DesignNotFound(`unknown design tool: ${name}`);
-    const { parseToolArgs } = await import("@open-pencil/core/tools");
-    const parsed = parseToolArgs(name, t.input, args);
     const d = await doc(abs);
-    await t.loadFonts(d.figma, parsed);
-    const result = await t.execute(d.figma, parsed);
-    if (t.mutates) {
+    const { result, mutates } = await exec(d, name, args);
+    if (mutates) {
       d.renders.clear();
       await save(d);
     }
     return result;
   });
+}
+
+/** One core tool on an open doc, unsaved; the caller holds the doc's `serial` slot. */
+async function exec(
+  d: Doc,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ result: unknown; mutates: boolean }> {
+  const t = (await designTools()).find((x) => x.name === name);
+  if (!t) throw new DesignNotFound(`unknown design tool: ${name}`);
+  const { parseToolArgs } = await import("@open-pencil/core/tools");
+  const parsed = parseToolArgs(name, t.input, args);
+  await t.loadFonts(d.figma, parsed);
+  return { result: await t.execute(d.figma, parsed), mutates: t.mutates };
+}
+
+// ── Area comments (juancode-st5u.4) ──────────────────────────────────────────
+// Core comments anchor to a point only, so a comment's region and the layers inside it
+// live in a side store next to the doc (`<doc>.fig.regions.json`), keyed by the core
+// comment id. The core comment is pinned on the frame at the region's top-left, so the
+// OpenPencil app still shows it.
+
+/** A rectangle in frame-local design points; width and height 0 for a pin. */
+export type Region = { x: number; y: number; width: number; height: number };
+type RegionEntry = Region & { frameId: string; nodeIds: string[] };
+
+export type FrameComment = {
+  id: string;
+  text: string;
+  author: string;
+  createdAt: string;
+  resolved: boolean;
+  region: Region;
+  /** Layers inside the region, as of when the comment was made. */
+  nodeIds: string[];
+  replies: { id: string; author: string; text: string; createdAt: string }[];
+};
+
+type CoreComment = Omit<FrameComment, "region" | "nodeIds"> & {
+  node: { id: string } | null;
+  position: { x: number; y: number };
+};
+
+const regionsFile = (abs: string) => `${abs}.regions.json`;
+
+async function readRegions(abs: string): Promise<Record<string, RegionEntry>> {
+  try {
+    return JSON.parse(await readFile(regionsFile(abs), "utf8")) as Record<string, RegionEntry>;
+  } catch {
+    return {}; // none yet, or unreadable: comments then show as pins
+  }
+}
+
+async function writeRegions(abs: string, regions: Record<string, RegionEntry>): Promise<void> {
+  const tmp = `${regionsFile(abs)}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(regions, null, 2) + "\n");
+  await rename(tmp, regionsFile(abs));
+}
+
+/** Layers of `frameId` inside a canvas-space rect: the topmost wholly inside it, else the
+ *  deepest one containing it (a pin's point), else the frame itself.
+ *  shortcut: axis-aligned bounds, rotation ignored; use core's hit-testing if rotated layers matter. */
+export function layersIn(graph: SceneGraph, frameId: string, r: Region): string[] {
+  const inside: string[] = [];
+  let deepest = frameId;
+  const area = r.width > 0 && r.height > 0;
+  const walk = (id: string) => {
+    for (const childId of graph.getNode(id)?.childIds ?? []) {
+      const n = graph.getNode(childId);
+      if (!n || n.visible === false) continue;
+      const p = graph.getAbsolutePosition(childId);
+      const [x2, y2, rx2, ry2] = [p.x + n.width, p.y + n.height, r.x + r.width, r.y + r.height];
+      if (area && p.x >= r.x && p.y >= r.y && x2 <= rx2 && y2 <= ry2) inside.push(childId);
+      else if (p.x <= r.x && p.y <= r.y && x2 >= rx2 && y2 >= ry2) {
+        deepest = childId;
+        walk(childId);
+      } else if (area && p.x < rx2 && x2 > r.x && p.y < ry2 && y2 > r.y) walk(childId);
+    }
+  };
+  walk(frameId);
+  return inside.length ? inside : [deepest];
+}
+
+/** A frame's comment threads, resolved ones too, oldest first. A thread made elsewhere
+ *  (OpenPencil, an agent's add_comment) has no stored region and shows as a pin. */
+export async function listFrameComments(path: string, frameId: string): Promise<FrameComment[]> {
+  const abs = checkPath(path);
+  return serial(abs, async () => {
+    const d = await doc(abs);
+    if (!d.graph.getNode(frameId)) throw new DesignNotFound(`no node ${frameId} in ${abs}`);
+    const origin = d.graph.getAbsolutePosition(frameId);
+    const { result } = await exec(d, "list_comments", { includeResolved: true });
+    const regions = await readRegions(abs);
+    return ((result as { comments?: CoreComment[] }).comments ?? [])
+      .filter((c) => c.node?.id === frameId)
+      .map(({ node: _node, position, ...c }) => {
+        const stored = regions[c.id];
+        const region = stored
+          ? { x: stored.x, y: stored.y, width: stored.width, height: stored.height }
+          : { x: position.x - origin.x, y: position.y - origin.y, width: 0, height: 0 };
+        return { ...c, region, nodeIds: stored?.nodeIds ?? [] };
+      });
+  });
+}
+
+/** Leaves a comment on a frame's region: a core comment pinned at its top-left, plus the
+ *  region and the layers inside it in the side store. */
+export async function addFrameComment(
+  path: string,
+  frameId: string,
+  region: Region,
+  text: string,
+): Promise<FrameComment> {
+  const abs = checkPath(path);
+  const r = {
+    x: region.x,
+    y: region.y,
+    width: Math.max(0, region.width),
+    height: Math.max(0, region.height),
+  };
+  return serial(abs, async () => {
+    const d = await doc(abs);
+    if (!d.graph.getNode(frameId)) throw new DesignNotFound(`no node ${frameId} in ${abs}`);
+    const origin = d.graph.getAbsolutePosition(frameId);
+    const nodeIds = layersIn(d.graph, frameId, { ...r, x: origin.x + r.x, y: origin.y + r.y });
+    const { result } = await exec(d, "add_comment", {
+      text,
+      node: frameId,
+      x: r.x,
+      y: r.y,
+      author: userInfo().username,
+    });
+    const made = result as CoreComment & { error?: string };
+    if (made.error) throw new Error(made.error);
+    await writeRegions(abs, { ...(await readRegions(abs)), [made.id]: { ...r, frameId, nodeIds } });
+    await save(d);
+    const { node: _node, position: _position, ...c } = made;
+    return { ...c, region: r, nodeIds };
+  });
+}
+
+/** Replies to, resolves or reopens a thread, as the person at the app. */
+export async function updateFrameComment(
+  path: string,
+  id: string,
+  change: { reply?: string; resolved?: boolean },
+): Promise<void> {
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const r = (await callDesignTool(path, name, args)) as { error?: string } | null;
+    if (r?.error) throw new DesignNotFound(r.error);
+  };
+  if (change.reply)
+    await run("reply_to_comment", { id, text: change.reply, author: userInfo().username });
+  if (change.resolved !== undefined)
+    await run("resolve_comment", { id, resolved: change.resolved });
 }
 
 /** Drops every open doc (tests). */

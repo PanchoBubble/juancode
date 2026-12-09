@@ -4,11 +4,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  addFrameComment,
   callDesignTool,
   closeAllDesignDocs,
+  listFrameComments,
   listDesignDocs,
   listFrames,
   renderFrame,
+  updateFrameComment,
 } from "./design.ts";
 
 // fixtures/design-card.fig: one page, one 200x120 "Card" frame holding a "Hello" text.
@@ -85,6 +88,46 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     };
     const node = await callDesignTool(fig, "get_node", { id: reread.nodes[0]!.id });
     expect(JSON.stringify(node)).not.toContain("Saved by agent");
+  });
+
+  it("area comments keep their region and layers; an agent's resolve shows on the frame", async () => {
+    const card = (await listFrames(fig))[0]!.frames[0]!;
+    const text = (await callDesignTool(fig, "find_nodes", { type: "TEXT" })) as {
+      nodes: { id: string }[];
+    };
+    const textId = text.nodes[0]!.id;
+    const area = await addFrameComment(
+      fig,
+      card.id,
+      { x: 0, y: 0, width: 200, height: 120 },
+      "Bigger",
+    );
+    expect(area.nodeIds).toContain(textId);
+    const pin = await addFrameComment(
+      fig,
+      card.id,
+      { x: 199, y: 119, width: 0, height: 0 },
+      "Corner",
+    );
+    expect(pin.nodeIds).toEqual([card.id]); // nothing smaller under that point
+
+    closeAllDesignDocs(); // comments persist in the .fig, regions in the side store
+    const listed = await listFrameComments(fig, card.id);
+    expect(listed.map((c) => [c.text, c.region, c.resolved])).toEqual([
+      ["Bigger", { x: 0, y: 0, width: 200, height: 120 }, false],
+      ["Corner", { x: 199, y: 119, width: 0, height: 0 }, false],
+    ]);
+
+    const mtime = (await stat(fig)).mtimeMs;
+    await callDesignTool(fig, "reply_to_comment", { id: area.id, text: "Done", author: "agent" });
+    await callDesignTool(fig, "resolve_comment", { id: area.id });
+    expect((await stat(fig)).mtimeMs).not.toBe(mtime); // the viewer's change signal
+    const after = (await listFrameComments(fig, card.id)).find((c) => c.id === area.id)!;
+    expect(after).toMatchObject({ resolved: true, replies: [{ text: "Done" }] });
+
+    await updateFrameComment(fig, area.id, { resolved: false });
+    expect((await listFrameComments(fig, card.id))[0]!.resolved).toBe(false);
+    await expect(updateFrameComment(fig, "nope", { resolved: true })).rejects.toThrow(/nope/);
   });
 
   it("refuses paths that are not .fig", async () => {
