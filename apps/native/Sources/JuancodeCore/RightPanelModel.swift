@@ -168,10 +168,10 @@ public enum PrSort: String, Sendable, CaseIterable, Identifiable {
     /// Remembered app-wide, not per filter chip.
     public static let storageKey = "prs.panel.sort"
 
-    /// The stamp a flat row shows at its end: when it opened for that sort, when it last
-    /// changed for the rest.
+    /// The stamp a row shows at its end: when it last changed under Recently updated,
+    /// when it opened everywhere else (docs/design/pr-row-meta decision 3).
     public func stamp(_ pr: PullRequest) -> String? {
-        self == .recentlyOpened ? pr.createdAt : pr.updatedAt
+        self == .recentlyUpdated ? pr.updatedAt : pr.createdAt
     }
 }
 

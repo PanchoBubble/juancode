@@ -59,7 +59,7 @@ struct PrsPanel: View {
                             ForEach(flat) { r in
                                 Group {
                                     if decisions.contains(r.id) { DecisionCard(row: r, open: open) }
-                                    else { prLine(r, stamp: sort.stamp(r.pr)) }
+                                    else { prLine(r, stamp: sort.stamp(r.pr), updated: sort == .recentlyUpdated) }
                                 }
                                 .id(r.id).panelRowFocus(.prs, id: r.id)
                             }
@@ -137,6 +137,10 @@ struct PrsPanel: View {
             .help("Order the list (⌘1–⌘5 while the panel has focus)")
             Spacer(minLength: 4)
             TimelineView(.periodic(from: .now, by: 30)) { ctx in freshness(at: ctx.date) }
+            // Rows show the updated age only here, marked with the same pencil (pr-row-meta 6).
+            if sort == .recentlyUpdated {
+                Text("✎ times: last updated").font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
+            }
         }
         .padding(.horizontal, 10).padding(.bottom, 4)
     }
@@ -214,8 +218,8 @@ struct PrsPanel: View {
 
     // MARK: Row actions
 
-    private func prLine(_ r: ViewerPr, merged: Bool = false, stamp: String? = nil) -> some View {
-        PrLine(row: r, merged: merged, stamp: stamp, session: $session) { act($0, r) }
+    private func prLine(_ r: ViewerPr, merged: Bool = false, stamp: String? = nil, updated: Bool = false) -> some View {
+        PrLine(row: r, merged: merged, stamp: stamp ?? r.pr.createdAt, updated: updated, session: $session) { act($0, r) }
     }
 
     private func act(_ action: PrRowAction, _ r: ViewerPr) {
@@ -374,8 +378,11 @@ private struct PrLine: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     var merged = false
-    /// ISO8601 stamp a flat sort ends the row with ("4m", "2h"); nil in the grouped view.
+    /// ISO8601 stamp the row ends with ("4m", "3d"): when it opened, or under Recently
+    /// updated when it last changed.
     var stamp: String?
+    /// The stamp is the updated age: drawn with a pencil and never orange.
+    var updated = false
     @Binding var session: PrSessionTarget?
     let act: (PrRowAction) -> Void
     @State private var hovering = false
@@ -397,30 +404,25 @@ private struct PrLine: View {
             Image(systemName: merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
                 .font(.system(size: 10))
                 .foregroundStyle(merged ? Color.purple : pr.draft ? Color.secondary : Color.green)
-            Text(verbatim: "#\(pr.number) \(pr.title)")
-                .font(.system(size: 12))
-                .foregroundStyle(pr.draft ? .secondary : .primary)
-                .lineLimit(1).truncationMode(.tail)
+            PrNumberTitle(pr: pr, weight: .regular)
             Spacer(minLength: 4)
             if hovering || showingSession.wrappedValue {
                 actions
             } else if !merged {
                 PrFacts(row: row, tracked: tracked)
-                if let age = prAgeLabel(stamp) {
-                    // Under an hour ("4m") reads a little brighter.
-                    Text(verbatim: age).font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(age.hasSuffix("m") ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                        .frame(minWidth: 22, alignment: .trailing)
-                }
+                if let age = prAgeLabel(stamp) { PrAge(age: age, updated: updated) }
             }
         }
         .padding(.horizontal, 10).frame(height: 26)
         // The tap lives on a background layer so a press on Review/Session never reaches the row.
         .background { Color.clear.contentShape(Rectangle()).onTapGesture { act(.github) } }
+        // The tap is a background gesture, so tell VoiceOver the row is a button (juancode-wu2t).
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { act(.github) }
         .focusEffectDisabled()
         .modifier(SelectableRowBackground(selected: model.panelNavigation.isFocused(.prs, row: row.id)))
         .onHover { hovering = $0 }
-        .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)")
+        .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)" + prAgesHelp(pr))
         .contextMenu { menu }
         .popover(isPresented: showingSession, arrowEdge: .leading) {
             PrSessionPopover(row: row, newSession: session?.newSession ?? false, cwd: cwd) { session = nil }
@@ -594,10 +596,10 @@ private struct DecisionCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.pull").font(.system(size: 10)).foregroundStyle(.green)
-                Text(verbatim: "#\(pr.number) \(pr.title)")
-                    .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                PrNumberTitle(pr: pr, weight: .semibold)
                 Spacer(minLength: 4)
                 PrFacts(row: row, tracked: tracked)
+                if let age = prAgeLabel(pr.createdAt) { PrAge(age: age, updated: false) }
             }
             Text(verbatim: "\(row.repo) · \(pr.branch) → \(pr.baseBranch ?? "main")")
                 .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -657,4 +659,47 @@ private struct DecisionCard: View {
             for n in t.notifications { model.resolveNotification(prId: t.id, notificationId: n.id) }
         }
     }
+}
+
+/// `#28194` muted with tabular digits, then the title; only the title truncates
+/// (docs/design/pr-row-meta decision 1).
+private struct PrNumberTitle: View {
+    let pr: PullRequest
+    let weight: Font.Weight
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(verbatim: "#\(pr.number)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                .fixedSize()
+            Text(verbatim: pr.title).font(.system(size: 12, weight: weight))
+                .foregroundStyle(pr.draft ? .secondary : .primary)
+                .lineLimit(1).truncationMode(.tail)
+        }
+    }
+}
+
+/// The row's one age: opened by default, orange from two weeks; under Recently updated the
+/// updated age behind a pencil, under an hour a little brighter (pr-row-meta 2, 3, 5).
+private struct PrAge: View {
+    let age: String
+    let updated: Bool
+
+    var body: some View {
+        // prAgeLabel turns 14 days into "2w", so weeks and years are exactly "two weeks or more".
+        let old = !updated && (age.hasSuffix("w") || age.hasSuffix("y"))
+        HStack(spacing: 2) {
+            if updated { Image(systemName: "pencil").font(.system(size: 8)) }
+            Text(verbatim: age).font(.system(size: 10).monospacedDigit())
+        }
+        .foregroundStyle(old ? AnyShapeStyle(.orange)
+                         : updated && age.hasSuffix("m") ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+        .frame(minWidth: 22, alignment: .trailing)
+    }
+}
+
+/// "\nOpened 3d ago · updated 4m ago" for a row's tooltip (pr-row-meta 4).
+private func prAgesHelp(_ pr: PullRequest) -> String {
+    let parts = [prAgeLabel(pr.createdAt).map { "Opened \($0) ago" }, prAgeLabel(pr.updatedAt).map { "updated \($0) ago" }]
+        .compactMap { $0 }
+    return parts.isEmpty ? "" : "\n" + parts.joined(separator: " · ")
 }
