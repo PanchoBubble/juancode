@@ -102,12 +102,6 @@ import Testing
         #expect(out.map(\.depth) == [0, 0, 1, 0, 0])
     }
 
-    @Test func chainInlinesOnlyWithOneVisibleMember() {
-        #expect(DispatchTree.chainInlines(visibleMembers: 1))
-        #expect(!DispatchTree.chainInlines(visibleMembers: 2))
-        #expect(!DispatchTree.chainInlines(visibleMembers: 5))
-    }
-
     @Test func ageLabelBoundaries() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!

@@ -140,10 +140,6 @@ public enum DispatchTree {
         (groups.filter { !quiet($0) }, groups.filter(quiet))
     }
 
-    /// Design B rule 1: a chain gets its own row only with two or more visible
-    /// members; with exactly one it inlines into that member's row.
-    public static func chainInlines(visibleMembers: Int) -> Bool { visibleMembers == 1 }
-
     private static func subtrees<T>(_ nested: [(item: T, depth: Int)]) -> [[(item: T, depth: Int)]] {
         var out: [[(item: T, depth: Int)]] = []
         for row in nested {

@@ -31,6 +31,8 @@ enum SidebarStyle {
     static let defaultFloor = 3
     /// Where a row's title starts: titles, the fold line and group labels share it.
     static let titleInset: CGFloat = margin + rowPadX + iconSize + rowSpacing
+    /// Where a chain member's title starts: one elbow column (which eats `rowPadX`) past `titleInset`.
+    static let memberTitleInset: CGFloat = titleInset + levelIndent - rowPadX + rowSpacing
 
     // Colours.
     static let surface = tone(0x141416, light: NSColor(calibratedWhite: 0.97, alpha: 1))
