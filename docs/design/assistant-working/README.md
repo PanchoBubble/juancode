@@ -146,6 +146,15 @@ Each chat row now reads like a sidebar session row:
 - **Compacting** (juancode-ffdj, frame D): the ring keeps turning and the % slot
   shows an orange fold glyph. After the compact the slot stays empty until the
   next turn reports a real %.
+- **Pinned** (owner, 2026-12-09: "we are missing the pinned status"): the
+  session row's pin, a 9 pt grey `pin.fill` after the title and before the
+  link, so the status mark and the % don't move. A pinned chat still shows
+  working, waiting or near full like any other. Pinned chats sit right under
+  Today (newest chat first, like pinned sessions), never fold into "N older
+  chats" and don't count against the 5 recent. Pin chat / Unpin chat goes in the
+  row's context menu beside Close chat. It reuses `model.pinnedSessions`, so a
+  chat pinned here is the same pin as on a session row. Today chat rows cannot
+  be pinned at all.
 - **The Brief/Today row and the "N older chats" fold are unchanged.** Rows in
   the older-chats box use the same row view, so they get the same treatment.
 
@@ -180,6 +189,8 @@ Frame E (2026-12-09):
    (the compact line). Align both on one rule?
 3. Is the fold glyph clear enough for compacting at 11 pt, or should the slot
    show the pre-compact % in orange with the ring doing the talking?
+4. Should pinned chats also show a thin divider under them, or is the pin
+   glyph enough? E draws none, matching pinned session rows.
 
 Earlier frames:
 
