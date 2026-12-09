@@ -13,6 +13,8 @@ struct SessionChatView: View {
     var showTerminal: () -> Void
     @State private var messages: [ChatTranscript.Message] = []
     @State private var loaded = false
+    /// While a keyboard is up, a tap on the chat only closes it (rows do not take it).
+    @State private var keyboardUp = false
 
     private var activity: SessionActivity? { core.activity[sessionId] }
 
@@ -29,15 +31,22 @@ struct SessionChatView: View {
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(12)
+                .allowsHitTesting(!keyboardUp)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
             .onChange(of: messages.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
             .onChange(of: pending) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
         }
         .background(Tok.bg)
         .overlay { if !loaded { ProgressView() } }
         .task(id: sessionId) { await follow() }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
     }
 
     @ViewBuilder private var status: some View {

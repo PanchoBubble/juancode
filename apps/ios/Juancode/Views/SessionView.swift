@@ -23,8 +23,6 @@ struct SessionView: View {
     /// Chat (the transcript) or the raw terminal; the terminal stays attached under the chat.
     @State private var showChat = true
     @State private var pending: String?
-    /// Any keyboard: the message field's or the terminal's own.
-    @State private var keyboardUp = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,34 +46,28 @@ struct SessionView: View {
                                      voice: startRecording)
                     }
                 }
-                TextField("Message", text: $line, axis: .vertical)
-                    .lineLimit(1...4)
-                    .composerField()
-                if keyboardUp {
-                    // One tap closes whichever keyboard is up, the terminal's included.
-                    Button {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down").composerIcon()
+                // WhatsApp-style pill: one line growing to five, Send inline at its right.
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField("Message", text: $line, axis: .vertical)
+                        .lineLimit(1...5)
+                        .textFieldStyle(.plain)
+                        .padding(.vertical, 4)
+                    SendButton(disabled: attachments.busy || (line.isEmpty && attachments.paths.isEmpty)) {
+                        let sent = line
+                        core.submit(sessionId, attachments.take(into: sent))
+                        if !sent.isEmpty { pending = sent }
+                        line = ""
+                        // The keyboard can commit pending autocorrect/dictation text after the clear and
+                        // write the old text back; clear again once it has, unless the user typed since.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if line == sent { line = "" } }
                     }
-                    .accessibilityLabel("Hide keyboard")
                 }
-                SendButton(disabled: attachments.busy || (line.isEmpty && attachments.paths.isEmpty)) {
-                    let sent = line
-                    core.submit(sessionId, attachments.take(into: sent))
-                    if !sent.isEmpty { pending = sent }
-                    line = ""
-                    // The keyboard can commit pending autocorrect/dictation text after the clear and
-                    // write the old text back; clear again once it has, unless the user typed since.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if line == sent { line = "" } }
-                }
+                .composerField()
             }
-            .padding(8)
+            .padding(.horizontal, 6).padding(.vertical, 4)
         }
         // Our own header: the system bar centres its title no matter what.
         .toolbar(.hidden, for: .navigationBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .task { if core.pairing.oracle != nil { alerts = try? await AlertsClient.fetch(core.pairing) } }
         .confirmationDialog("Stop this session?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop session", role: .destructive) { core.kill(sessionId) }

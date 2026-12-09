@@ -131,16 +131,16 @@ struct AttachmentChips: View {
 // MARK: Composer chrome shared by the session and Oracle input bars.
 
 extension View {
-    /// 40pt tap target for a bare glyph (attach, mic).
+    /// 36pt tap target for a bare glyph (attach, mic).
     func composerIcon() -> some View {
-        font(.system(size: 20, weight: .medium)).frame(width: 40, height: 40).contentShape(Rectangle())
+        font(.system(size: 20, weight: .medium)).frame(width: 36, height: 36).contentShape(Rectangle())
     }
 
+    /// The pill around the message field and its inline Send.
     func composerField() -> some View {
-        textFieldStyle(.plain)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(Tok.surface, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Tok.surface2))
+        padding(.leading, 12).padding(.trailing, 3).padding(.vertical, 3)
+            .background(Tok.surface, in: RoundedRectangle(cornerRadius: 19))
+            .overlay(RoundedRectangle(cornerRadius: 19).stroke(Tok.surface2))
     }
 }
 
@@ -150,8 +150,8 @@ struct SendButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 38, height: 38)
+            Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 30, height: 30)
                 .background(disabled ? Tok.surface2 : Tok.blue, in: Circle())
         }
         .disabled(disabled)
