@@ -498,6 +498,56 @@ on the wire only once that socket's `serverInfo` advertises `chainInherit`, and 
 `fromSessionId` the same way and infers nothing; the dispatch-ticket skill passes its own
 `$CLAUDE_CODE_SESSION_ID`.
 
+## Design docs (`design_*` tools, `/api/designs*`; juancode-st5u.2)
+
+The sidecar hosts [`@open-pencil/core`](https://www.npmjs.com/package/@open-pencil/core)
+headless (`src/design.ts`), so the native app can show a project's design frames and agents
+can read and edit the same docs without the OpenPencil app running.
+
+- **Where docs come from:** every `*.fig` file under `<project>/designs/` (recursive). No
+  config. Core 0.18 reads `.fig` only, so `.pen` files are not listed.
+- **One in-memory doc per file**, shared by the HTTP routes and every agent. Operations on a
+  file run one at a time. A doc whose file changed on disk (saved from another editor) is
+  reloaded before the next operation, never overwritten from the stale copy.
+- **Saves:** a tool that mutates writes the whole file back right away with core's
+  `writeFileAtomic` (temp file + rename), so a crash or failed export leaves the old file.
+  A call whose arguments fail validation changes nothing.
+- **Lazy:** core (~237MB with CanvasKit WASM) is imported on the first design request, not
+  at startup. First open of a doc takes a few seconds (import, font scan, parse); a frame
+  render ~0.5-2s, then cached until the next edit.
+- **Fonts:** core's bundled faces (Inter, …), plus faces from `/System/Library/Fonts`,
+  `/Library/Fonts` and `~/Library/Fonts`, loaded per family/style as a doc needs them.
+  Core's default web font providers (Google Fonts etc.) stay on as the last fallback, so a
+  missing family may be fetched by name.
+- **Tools:** core's tool set minus anything with network access or code eval
+  (`search_stock_photos`, `generate_image`, `generate_vector`, `search_web`,
+  `search_icons`, `insert_icon`, `get_icons`, `eval`). They are not registered one by one
+  (~110 schemas in every session's context); agents use four MCP tools:
+
+| Tool            | Input                | Does                                                               |
+| --------------- | -------------------- | ------------------------------------------------------------------ |
+| `design_docs`   | `{project}`          | `[{path, name}]` of the project's `.fig` files                     |
+| `design_frames` | `{path}`             | pages with their top-level frames `{id, name, width, height}`      |
+| `design_tools`  | `{name?}`            | list of core tools (`name, mutates, description`), or one's schema |
+| `design_call`   | `{path, tool, args}` | run a core tool on the doc; mutating tools save the file           |
+
+`design_call` returns the tool's JSON, or an image block for `export_image`.
+
+HTTP routes for the native Designs panel (behind the same auth as every route; errors are
+`{error}` with 400 bad input, 404 unknown file/node, 500 otherwise):
+
+| Route                                                 | Returns                                             |
+| ----------------------------------------------------- | --------------------------------------------------- |
+| `GET /api/designs?project=<abs path>`                 | `[{path, name}]`                                    |
+| `GET /api/designs/frames?path=<abs .fig path>`        | `[{id, name, frames: [{id, name, width, height}]}]` |
+| `GET /api/designs/frame.png?path=…&id=<node>&scale=1` | `image/png` of that node; `scale` in (0, 4]         |
+
+```sh
+P=$(pwd); F=$(curl -s "localhost:4281/api/designs?project=$P" | jq -r '.[0].path')
+ID=$(curl -sG localhost:4281/api/designs/frames --data-urlencode "path=$F" | jq -r '.[0].frames[0].id')
+curl -sG localhost:4281/api/designs/frame.png --data-urlencode "path=$F" --data-urlencode "id=$ID" -o frame.png
+```
+
 ## SessionEnd memory candidates
 
 `memory-candidates.ts` runs as a `SessionEnd` hook (wired in `.claude/settings.json`).

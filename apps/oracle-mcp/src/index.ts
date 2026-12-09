@@ -118,6 +118,7 @@ import {
   onNativeConnection,
 } from "./native-events.ts";
 import { registerAttentionTools } from "./attention-tools.ts";
+import { registerDesignRoutes, registerDesignTools } from "./design-tools.ts";
 import { registerTodayTools } from "./today-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
@@ -752,6 +753,7 @@ function buildServer(): McpServer {
 
   registerChainTools(server);
   registerAttentionTools(server);
+  registerDesignTools(server);
   registerTodayTools(server, assistantService);
   registerMemoryTools(server, assistantService);
   registerNotifyOwnerTool(server, assistantService);
@@ -814,6 +816,7 @@ registerMobileAssistantRoutes(app, assistantService, pairingToken, trustGate);
 app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken, undefined, trustGate);
 app.use(express.json());
+registerDesignRoutes(app);
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => {
     void assistantService.stop().finally(() => {
