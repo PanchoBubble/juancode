@@ -95,3 +95,59 @@ export function isSourceChange(relPath) {
   if (/\.(swp|swx|tmp)$/.test(base) || /^\d+$/.test(base)) return false;
   return true;
 }
+
+// Holds a finished build back from relaunching while the owner is using the machine.
+// `offer(bin)` parks the newest build; it is relaunched once `idleMs()` (ms since the last
+// key/mouse input) reaches `idleWindowMs`, polled every `pollMs`, or at once on `now()`
+// (the app's "relaunch" banner). A newer offer replaces the parked one: one relaunch
+// carries every build that landed meanwhile.
+export function createDeferredRelaunch({
+  idleWindowMs,
+  pollMs,
+  idleMs,
+  relaunch,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
+}) {
+  let bin = null;
+  let timer = null;
+
+  function fire() {
+    timer = null;
+    const b = bin;
+    bin = null;
+    if (b) relaunch(b);
+  }
+
+  function poll() {
+    timer = null;
+    if (!bin) return;
+    if (idleMs() >= idleWindowMs) fire();
+    else timer = setTimer(poll, pollMs);
+  }
+
+  return {
+    offer(next) {
+      bin = next;
+      if (timer === null) timer = setTimer(poll, pollMs);
+    },
+    now() {
+      if (timer !== null) clearTimer(timer);
+      fire();
+    },
+    cancel() {
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      bin = null;
+    },
+    get pending() {
+      return bin;
+    },
+  };
+}
+
+// macOS's system-wide input idle time (`ioreg` HIDIdleTime, in ns) as milliseconds.
+export function parseHidIdleMs(ioregOutput) {
+  const m = /"HIDIdleTime"\s*=\s*(\d+)/.exec(ioregOutput);
+  return m ? Number(m[1]) / 1e6 : 0;
+}

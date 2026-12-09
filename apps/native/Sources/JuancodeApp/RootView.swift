@@ -94,6 +94,7 @@ private struct WindowContent: View {
         // The file editor opens as a large, resizable floating window over the whole
         // window (not the narrow Changes side panel a sheet was confined near).
         .overlay { EditorHost() }
+        .overlay(alignment: .top) { DevRelaunchBanner() }
         // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
         // in the sidebar group: RootView is the one view that is always mounted.
         .background(AssistantPolling().frame(width: 0, height: 0))

@@ -12,17 +12,25 @@
 // inherits this terminal's environment untouched (PATH, MCP config, keys). It is only
 // ever stopped by the pid this process spawned.
 //
+// While the app is running a finished build is parked, not relaunched: it goes live
+// once the machine has had no key/mouse input for JUANCODE_WATCH_IDLE_MS (default 3 min),
+// or when the owner clicks the app's "New build ready" banner, which makes the app exit
+// with RELAUNCH_EXIT_CODE. JUANCODE_WATCH_RELAUNCH=now restores relaunch-on-every-build.
+//
 // Start it through apps/native/scripts/watch-app.sh, which holds the `kill 0` trap.
 
 import { spawn, spawnSync } from "node:child_process";
-import { watch } from "node:fs";
+import { rmSync, watch, writeFileSync } from "node:fs";
 import { get } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
 import { fileURLToPath } from "node:url";
 import {
+  createDeferredRelaunch,
   createRebuildScheduler,
   isSourceChange,
+  parseHidIdleMs,
   summarizeBuildErrors,
 } from "./lib/rebuild-scheduler.mjs";
 
@@ -37,6 +45,12 @@ const DAEMON_PORT = process.env.JUANCODED_PORT ?? "4290";
 // command, so the loop can be exercised without a GUI or a real compile.
 const STAND_IN_APP = process.env.JUANCODE_APP_BIN ?? "";
 const BUILD_OVERRIDE = process.env.JUANCODE_WATCH_BUILD ?? "";
+const RELAUNCH_NOW = process.env.JUANCODE_WATCH_RELAUNCH === "now";
+const IDLE_WINDOW_MS = Number(process.env.JUANCODE_WATCH_IDLE_MS ?? 180_000);
+const IDLE_POLL_MS = Number(process.env.JUANCODE_WATCH_IDLE_POLL_MS ?? 15_000);
+// The app shows its relaunch banner while this file exists (DevRelaunchBanner.swift).
+const READY_FILE = join(tmpdir(), `juancode-dev-build-ready.${process.pid}`);
+const RELAUNCH_EXIT_CODE = 75;
 
 const log = (msg) => console.log(`[dev:app ${new Date().toTimeString().slice(0, 8)}] ${msg}`);
 
@@ -96,8 +110,10 @@ async function stopApp() {
 }
 
 function launchApp(bin) {
+  rmSync(READY_FILE, { force: true });
   const id = buildId();
-  const env = id ? { ...process.env, JUANCODE_BUILD_ID: id } : process.env;
+  const env = { ...process.env, JUANCODE_DEV_RELAUNCH_FILE: READY_FILE };
+  if (id) env.JUANCODE_BUILD_ID = id;
   const child = spawn(bin, [], { env, stdio: "inherit" });
   app = child;
   log(`launched ${bin.startsWith(ROOT) ? relative(ROOT, bin) : bin} (pid ${child.pid})`);
@@ -105,6 +121,14 @@ function launchApp(bin) {
   child.on("exit", (code, signal) => {
     if (child.quitting || shuttingDown) return;
     if (app === child) app = null;
+    if (code === RELAUNCH_EXIT_CODE && deferred.pending) {
+      log("relaunch requested from the app");
+      deferred.now();
+      return;
+    }
+    // Quit or crashed: do not resurrect it later from a parked build.
+    deferred.cancel();
+    rmSync(READY_FILE, { force: true });
     log(
       `app exited on its own (${signal ?? `code ${code}`}); the next successful build relaunches it`,
     );
@@ -124,9 +148,29 @@ async function rebuildAndRelaunch() {
     return;
   }
   log(`build ok in ${secs}s`);
+  if (app && !RELAUNCH_NOW) {
+    deferred.offer(r.bin);
+    writeFileSync(READY_FILE, `${r.bin}\n`);
+    log(`relaunch deferred until ${IDLE_WINDOW_MS / 1000}s idle or the app's banner is clicked`);
+    return;
+  }
+  deferred.cancel();
+  await relaunch(r.bin);
+}
+
+async function relaunch(bin) {
   await stopApp();
   if (shuttingDown) return;
-  launchApp(r.bin);
+  launchApp(bin);
+}
+
+function idleMs() {
+  if (process.env.JUANCODE_WATCH_IDLE_FAKE_MS)
+    return Number(process.env.JUANCODE_WATCH_IDLE_FAKE_MS);
+  const r = spawnSync("ioreg", ["-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"], {
+    encoding: "utf8",
+  });
+  return parseHidIdleMs(r.stdout ?? "");
 }
 
 function daemonAnswers() {
@@ -153,12 +197,23 @@ async function shutdown(code) {
   if (shuttingDown) return;
   shuttingDown = true;
   scheduler.stop();
+  deferred.cancel();
+  rmSync(READY_FILE, { force: true });
   for (const w of watchers) w.close();
   if (build) build.kill("SIGTERM");
   await stopApp();
   process.exit(code);
 }
 
+const deferred = createDeferredRelaunch({
+  idleWindowMs: IDLE_WINDOW_MS,
+  pollMs: IDLE_POLL_MS,
+  idleMs,
+  relaunch: (bin) => {
+    log("idle (or asked), relaunching onto the new build");
+    void relaunch(bin);
+  },
+});
 const scheduler = createRebuildScheduler({ debounceMs: DEBOUNCE_MS, run: rebuildAndRelaunch });
 const watchers = [];
 

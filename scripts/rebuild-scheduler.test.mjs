@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { setImmediate } from "node:timers";
 import {
+  createDeferredRelaunch,
   createRebuildScheduler,
   isSourceChange,
+  parseHidIdleMs,
   summarizeBuildErrors,
 } from "./lib/rebuild-scheduler.mjs";
 
@@ -168,5 +170,66 @@ describe("isSourceChange", () => {
     assert.equal(isSourceChange("JuancodeApp/4913"), false);
     assert.equal(isSourceChange(".DS_Store"), false);
     assert.equal(isSourceChange(".build/debug/x.o"), false);
+  });
+});
+
+// juancode-vyae.6: a build landing while the owner types must not relaunch the app.
+describe("createDeferredRelaunch", () => {
+  function deferredHarness() {
+    const clock = fakeClock();
+    const launched = [];
+    const state = { idle: 0 };
+    const d = createDeferredRelaunch({
+      idleWindowMs: 180_000,
+      pollMs: 15_000,
+      idleMs: () => state.idle,
+      relaunch: (bin) => launched.push(bin),
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+    return { clock, launched, state, d };
+  }
+
+  test("no relaunch while the owner is active; relaunch once idle long enough", () => {
+    const { clock, launched, state, d } = deferredHarness();
+    d.offer("/app/v1");
+    for (let i = 0; i < 20; i++) {
+      state.idle = 2_000; // still typing
+      clock.advance(15_000);
+    }
+    assert.deepEqual(launched, []);
+    state.idle = 180_000;
+    clock.advance(15_000);
+    assert.deepEqual(launched, ["/app/v1"]);
+    clock.advance(60_000);
+    assert.deepEqual(launched, ["/app/v1"], "exactly one relaunch");
+  });
+
+  test("builds landing while deferred collapse into one relaunch of the newest", () => {
+    const { clock, launched, state, d } = deferredHarness();
+    d.offer("/app/v1");
+    clock.advance(15_000);
+    d.offer("/app/v2");
+    state.idle = 200_000;
+    clock.advance(15_000);
+    assert.deepEqual(launched, ["/app/v2"]);
+  });
+
+  test("the banner click relaunches at once; cancel drops the parked build", () => {
+    const { clock, launched, state, d } = deferredHarness();
+    d.offer("/app/v1");
+    d.now();
+    assert.deepEqual(launched, ["/app/v1"]);
+    d.offer("/app/v2");
+    d.cancel();
+    state.idle = 999_999;
+    clock.advance(60_000);
+    assert.deepEqual(launched, ["/app/v1"]);
+    assert.equal(d.pending, null);
+  });
+
+  test("parseHidIdleMs reads ioreg's nanoseconds, 0 (never idle) when absent", () => {
+    assert.equal(parseHidIdleMs('    | |   "HIDIdleTime" = 4500000000\n'), 4500);
+    assert.equal(parseHidIdleMs(""), 0);
   });
 });
