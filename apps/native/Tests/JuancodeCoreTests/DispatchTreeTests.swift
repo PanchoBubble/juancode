@@ -42,6 +42,95 @@ import Testing
         #expect(out.idle.map(\.item.id) == ["p", "p1", "q"])
     }
 
+    /// juancode-cd1v.2 (design B·2): rows by recency (`r`), `k` kept, `d` done.
+    private struct R { let id: String; let parent: String?; let r: Int; let k: Bool; let d: Bool
+        init(_ id: String, parent: String? = nil, r: Int = 0, k: Bool = false, d: Bool = false) {
+            self.id = id; self.parent = parent; self.r = r; self.k = k; self.d = d
+        }
+    }
+    private func floored(_ rows: [R], floor: Int = 3) -> DispatchTree.Buckets<R> {
+        DispatchTree.buckets(DispatchTree.nest(rows, id: \.id, parent: \.parent),
+                             keep: \.k, done: \.d, floor: floor, recency: \.r)
+    }
+
+    @Test func floorTopsUpWithMostRecentIdleSubtrees() {
+        let out = floored([R("live", k: true), R("old", r: 1), R("new", r: 5),
+                           R("mid", r: 2), R("kid", parent: "mid", r: 9), R("merged", r: 99, d: true)])
+        #expect(out.shown.map(\.item.id) == ["live"])
+        // A subtree counts by its newest row; it moves whole, children included.
+        #expect(out.recent.map(\.item.id) == ["mid", "kid", "new"])
+        #expect(out.recent.map(\.depth) == [0, 1, 0])
+        #expect(out.idle.map(\.item.id) == ["old"])
+        // Done (PR merged) never fills the floor, however recent.
+        #expect(out.done.map(\.item.id) == ["merged"])
+    }
+
+    @Test func floorAddsNothingAtOrAboveItAndZeroIsTheOldSplit() {
+        let three = floored([R("a", k: true), R("b", k: true), R("c", k: true), R("i", r: 9)])
+        #expect(three.recent.isEmpty)
+        #expect(three.idle.map(\.item.id) == ["i"])
+        let four = floored([R("a", k: true), R("b", k: true), R("c", k: true), R("e", k: true), R("i")])
+        #expect(four.shown.map(\.item.id) == ["a", "b", "c", "e"])
+        #expect(four.recent.isEmpty)
+        let zero = floored([R("a", k: true), R("i", r: 9)], floor: 0)
+        #expect(zero.recent.isEmpty)
+        #expect(zero.idle.map(\.item.id) == ["i"])
+        // Fewer idle than the gap: all of them, and done still stays out.
+        let short = floored([R("i"), R("m", d: true)])
+        #expect(short.recent.map(\.item.id) == ["i"])
+        #expect(short.idle.isEmpty)
+        #expect(short.done.map(\.item.id) == ["m"])
+    }
+
+    @Test func quietIsNoKeptRowAndTheFloorDoesNotCount() {
+        #expect(floored([R("i", r: 3)]).isQuiet)
+        #expect(!floored([R("a", k: true)]).isQuiet)
+        let groups = ["core", "mock", "panel", "blue"]
+        let quiet: Set = ["mock", "blue"]
+        let out = DispatchTree.partitionQuiet(groups, quiet: { quiet.contains($0) })
+        #expect(out.listed == ["core", "panel"])
+        #expect(out.quiet == ["mock", "blue"])
+    }
+
+    @Test func orderPinnedThenLiveThenTheRest() {
+        let nested = DispatchTree.nest([R("sel"), R("live"), R("pin"), R("kid", parent: "sel"), R("live2")],
+                                       id: \.id, parent: \.parent)
+        let rank: [String: Int] = ["pin": 0, "live": 1, "live2": 1, "kid": 1]
+        let out = DispatchTree.ordered(nested, rank: { rank[$0.id] ?? 2 })
+        // "sel" rises with its live child to the live rank, keeping list order there.
+        #expect(out.map(\.item.id) == ["pin", "sel", "kid", "live", "live2"])
+        #expect(out.map(\.depth) == [0, 0, 1, 0, 0])
+    }
+
+    @Test func chainInlinesOnlyWithOneVisibleMember() {
+        #expect(DispatchTree.chainInlines(visibleMembers: 1))
+        #expect(!DispatchTree.chainInlines(visibleMembers: 2))
+        #expect(!DispatchTree.chainInlines(visibleMembers: 5))
+    }
+
+    @Test func ageLabelBoundaries() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        cal.locale = Locale(identifier: "en_US_POSIX")
+        // Wednesday 2026-12-09 15:00 UTC.
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 15))!
+        func age(_ ago: TimeInterval) -> String {
+            SessionDateFormat.age(msSinceEpoch: Int((now.timeIntervalSince1970 - ago) * 1000), now: now, calendar: cal)
+        }
+        let h: TimeInterval = 3600, d = 24 * h
+        #expect(age(10) == "1m")
+        #expect(age(40 * 60) == "40m")
+        #expect(age(h - 1) == "59m")
+        #expect(age(h) == "1h")
+        #expect(age(15 * h) == "15h")            // 00:00 today
+        #expect(age(15 * h + 1) == "yday")       // 23:59:59 yesterday
+        #expect(age(d + 15 * h) == "yday")       // 00:00 yesterday
+        #expect(age(d + 15 * h + 1) == "Mon")    // 23:59:59 Dec 7
+        #expect(age(6 * d) == "Thu")             // Dec 3
+        #expect(age(7 * d) == "Dec 2")
+        #expect(age(400 * d) == "Nov 4 25")
+    }
+
     @Test func foldsBelowTheSecondLevelIntoACount() {
         let out = DispatchTree.fold(deepChain, id: \.id, expanded: [], forced: { _ in false })
         #expect(out.rows.map(\.item.id) == ["a", "b", "e"])

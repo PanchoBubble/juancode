@@ -107,6 +107,12 @@ public enum DispatchTree {
         public var shown: [(item: T, depth: Int)] = []
         public var idle: [(item: T, depth: Int)] = []
         public var done: [(item: T, depth: Int)] = []
+        /// Idle subtrees lifted out of `idle` to fill the floor (juancode-cd1v.2, design
+        /// B·2): shown after `shown`, faded, with their age.
+        public var recent: [(item: T, depth: Int)] = []
+        /// Nothing kept: the project folds into the "N quiet" line. The floor never
+        /// counts, so a quiet project fills it only once opened.
+        public var isQuiet: Bool { shown.isEmpty }
     }
 
     /// Splits `nested` (`nest`'s output) by whole top-level subtree, so a dispatched
@@ -129,6 +135,55 @@ public enum DispatchTree {
                 out.idle += subtree
             }
             i = end
+        }
+        return out
+    }
+
+    /// `buckets`, then a floor (design B·2): while `shown` has fewer than `floor`
+    /// top-level subtrees, the most recently used idle ones (by the newest `recency`
+    /// in the subtree) move from `idle` to `recent`, newest first. Done subtrees never
+    /// fill it, and it only adds rows: more kept subtrees than `floor` all stay.
+    /// `floor` 0 is plain `buckets`.
+    public static func buckets<T>(_ nested: [(item: T, depth: Int)], keep: (T) -> Bool,
+                                  done: (T) -> Bool, floor: Int = 3,
+                                  recency: (T) -> Int) -> Buckets<T> {
+        var out: Buckets<T> = buckets(nested, keep: keep, done: done)
+        let missing = floor - subtrees(out.shown).count
+        guard missing > 0 else { return out }
+        let idle = subtrees(out.idle)
+        let newest = idle.map { $0.map { recency($0.item) }.max() ?? .min }
+        // Stable: equal recency keeps list order.
+        let picked = idle.indices.sorted { (newest[$0], -$0) > (newest[$1], -$1) }.prefix(missing)
+        out.recent = picked.flatMap { idle[$0] }
+        out.idle = idle.indices.filter { !picked.contains($0) }.flatMap { idle[$0] }
+        return out
+    }
+
+    /// `nested` (`nest`'s output, or a bucket of it) with its top-level subtrees stably
+    /// sorted by their lowest `rank`: inside a project, pinned (0), then live (1), then
+    /// the rest (design B: "pinned, then live, then N more").
+    public static func ordered<T>(_ nested: [(item: T, depth: Int)],
+                                  rank: (T) -> Int) -> [(item: T, depth: Int)] {
+        let trees = subtrees(nested)
+        let ranks = trees.map { $0.map { rank($0.item) }.min() ?? .max }
+        return trees.indices.sorted { (ranks[$0], $0) < (ranks[$1], $1) }.flatMap { trees[$0] }
+    }
+
+    /// Projects split into the ones listed and the quiet ones that fold into one
+    /// "N quiet" line (design B), order kept. `quiet` is the caller's: no kept row
+    /// (`Buckets.isQuiet`) and no pending create.
+    public static func partitionQuiet<G>(_ groups: [G], quiet: (G) -> Bool) -> (listed: [G], quiet: [G]) {
+        (groups.filter { !quiet($0) }, groups.filter(quiet))
+    }
+
+    /// Design B rule 1: a chain gets its own row only with two or more visible
+    /// members; with exactly one it inlines into that member's row.
+    public static func chainInlines(visibleMembers: Int) -> Bool { visibleMembers == 1 }
+
+    private static func subtrees<T>(_ nested: [(item: T, depth: Int)]) -> [[(item: T, depth: Int)]] {
+        var out: [[(item: T, depth: Int)]] = []
+        for row in nested {
+            if row.depth == 0 || out.isEmpty { out.append([row]) } else { out[out.count - 1].append(row) }
         }
         return out
     }
