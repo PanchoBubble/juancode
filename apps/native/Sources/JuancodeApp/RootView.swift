@@ -2744,6 +2744,12 @@ private struct FolderHeader: View {
         model.unreadOrNoticed(sessionIds: group.allSessions.map(\.id))
     }
 
+    /// Running sessions of this project, its chain members and worktrees included
+    /// (`allSessions` is every one before any fold; exited and dormant ones are not running).
+    private var activeCount: Int {
+        group.allSessions.filter { $0.status == .running }.count
+    }
+
     /// Own sessions we can close in bulk. Discovered/external sessions aren't ours
     /// to delete (their row only offers "Resume"), so they're excluded.
     private var closableSessions: [SessionMeta] {
@@ -2791,11 +2797,12 @@ private struct FolderHeader: View {
     }
 
     var body: some View {
-        // One compact line (design A/B): chevron, name, a non-default main-checkout
-        // branch, and "+" on hover. No count badge: the waiting row's bold title and
-        // glyph carry it. No band, no divider: an open project gets a soft fill.
+        // One compact line (design A/B): chevron, name, the running-session count, a
+        // non-default main-checkout branch, and "+" on hover. No band, no divider: an
+        // open project gets a soft fill.
         ProjectHeaderBar(name: group.name, nameHelp: folderHelp,
                          branch: branchIsDefault ? nil : model.folderGitState(group.cwd)?.branch,
+                         activeCount: activeCount,
                          collapsed: collapsed, showsPlus: showsActions,
                          plusHelp: "New session in \(group.cwd)",
                          toggle: toggle, onPlus: openNewSession) {

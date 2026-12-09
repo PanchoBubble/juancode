@@ -154,6 +154,8 @@ struct ProjectHeaderBar<Badge: View>: View {
     let name: String
     var nameHelp: String = ""
     let branch: String?
+    /// Running sessions in this project; nothing is drawn at 0.
+    var activeCount = 0
     let collapsed: Bool
     var showsPlus = false
     var plusHelp = ""
@@ -181,6 +183,12 @@ struct ProjectHeaderBar<Badge: View>: View {
                         .lineLimit(1)
                         .help(nameHelp)
                         .layoutPriority(1)
+                    if activeCount > 0 {
+                        Text("\(activeCount)")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(SidebarStyle.textDim)
+                            .help("\(activeCount) active session\(activeCount == 1 ? "" : "s")")
+                    }
                     // The caller passes it only off the default branch.
                     if let branch {
                         HStack(spacing: 3) {
