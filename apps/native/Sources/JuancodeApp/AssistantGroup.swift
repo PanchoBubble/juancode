@@ -30,7 +30,7 @@ struct AssistantLineage {
     }
 }
 
-/// "5m", "2 h", "yest.", "3 d": the last-message time on a chat row.
+/// "5m", "2 h", "yest.", "3 d": a compact last-message age.
 func shortAge(_ msEpoch: Int, now: Int = Int(Date().timeIntervalSince1970 * 1000)) -> String {
     let minutes = max(0, now - msEpoch) / 60_000
     if minutes < 1 { return "now" }
@@ -98,8 +98,12 @@ struct AssistantGroup: View {
         for q in model.assistantQuestions {
             if let asker = q.source.sessionId, let chat = lineage.origin[asker] { asks[chat, default: 0] += 1 }
         }
-        let recent = chats.prefix(Self.recent)
-        let olderChats = chats.dropFirst(Self.recent)
+        // Pinned chats sit under Today, never fold and don't count against the recent five.
+        let pinned = chats.filter { model.pinnedSessions.contains($0.id) }
+            .sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
+        let unpinned = chats.filter { !model.pinnedSessions.contains($0.id) }
+        let recent = pinned + unpinned.prefix(Self.recent)
+        let olderChats = unpinned.dropFirst(Self.recent)
         let older = olderChats.count
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
@@ -214,14 +218,30 @@ struct AssistantGroup: View {
         let running = kids.filter { model.isLive($0) }.count
         // The chat's own chain, else the chain its dispatches joined.
         let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first
+        let live = model.isLive(chat.id)
+        let activity = model.activityBox(chat.id)?.activity
+        let failed = !live && (chat.exitCode ?? 0) != 0
+        let pinned = model.pinnedSessions.contains(chat.id)
+        let unread = model.unreadSessions.contains(chat.id)
+        let pct = chat.usage?.contextPercent
         return Button { oracle.openAssistantChat(chat.id) } label: {
             HStack(spacing: 6) {
-                Image(systemName: "bubble.left")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                Group {
+                    if live, activity == .busy {
+                        WorkingSpinner()
+                    } else {
+                        Circle().fill(failed ? SidebarStyle.danger : sessionDotColor(live: live, activity: activity))
+                            .frame(width: SidebarStyle.dotSize, height: SidebarStyle.dotSize)
+                    }
+                }
+                .frame(width: SidebarStyle.statusSlot, height: SidebarStyle.statusSlot)
                 Text(chat.title.isEmpty ? "New chat" : chat.title)
-                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 12, weight: selected || unread ? .semibold : .regular))
                     .lineLimit(1).truncationMode(.tail)
+                if pinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9)).foregroundStyle(SidebarStyle.textDim)
+                }
                 Spacer(minLength: 4)
                 if let chain {
                     // Grey link + running count, no hue (docs/design/chains, option B).
@@ -245,14 +265,15 @@ struct AssistantGroup: View {
                         .frame(minWidth: 14, minHeight: 14)
                         .background(Circle().fill(Color.orange))
                         .help("\(asks) open question\(asks == 1 ? "" : "s") from work this chat dispatched")
-                } else if model.unreadSessions.contains(chat.id) {
-                    Circle().fill(Color.purple).frame(width: 6, height: 6).help("Unread")
-                } else {
-                    Text(shortAge(chat.updatedAt))
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
+                Text(pct.map { "\($0)%" } ?? "")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(SidebarStyle.contextColor(pct ?? 0, live: live))
+                    .lineLimit(1)
+                    .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
             }
+            .help(rowHelp(chat, live: live, activity: activity, failed: failed, unread: unread,
+                          chain: chain, asks: asks))
             .padding(.horizontal, 8)
             .frame(height: Self.rowHeight)
             .background(RoundedRectangle(cornerRadius: 5)
@@ -263,7 +284,32 @@ struct AssistantGroup: View {
         .padding(.horizontal, 2)
         .clickCursor()
         .contextMenu {
+            Button(pinned ? "Unpin chat" : "Pin chat") { model.togglePinned(chat.id) }
             Button("Close chat  ⌘W") { oracle.closeAssistantChat(chat.id) }
         }
+    }
+
+    /// Status · last message age, then chain and open questions, then context (design pki4 E).
+    private func rowHelp(_ chat: SessionMeta, live: Bool, activity: SessionActivity?, failed: Bool,
+                         unread: Bool, chain: Chain?, asks: Int) -> String {
+        let status = failed
+            ? "Exited with code \(chat.exitCode ?? 0)"
+            : SessionStatusAppearance.help(live: live, activity: activity, unread: unread, unseenDone: false)
+        let age = shortAge(chat.updatedAt)
+        let when = age == "now" ? "just now" : age == "yest." ? "yesterday" : "\(age) ago"
+        var lines = ["\(status) · last message \(when)"]
+        var work: [String] = []
+        if let chain { work.append("Chain \(chain.name)") }
+        if asks > 0 { work.append("\(asks) open question\(asks == 1 ? "" : "s")") }
+        if !work.isEmpty { lines.append(work.joined(separator: " · ")) }
+        if let u = chat.usage, let pct = u.contextPercent {
+            var ctx = "Context \(pct)%"
+            if let t = u.contextTokens, let w = u.contextWindow {
+                ctx += " · \(SessionUsageFormat.tokens(t)) of \(SessionUsageFormat.tokens(w))"
+            }
+            if let m = u.model { ctx += " · \(m)" }
+            lines.append(ctx)
+        }
+        return lines.joined(separator: "\n")
     }
 }
