@@ -116,10 +116,11 @@ struct AssistantChatView: View {
             attachments = Self.adding(urls, to: attachments)
             return attachments.count > before
         } isTargeted: { dropTargeted = $0 }
-        .overlay { if dropTargeted { dropOverlay } }
+        .overlay { if dropTargeted { Self.dropOverlay } }
         .task(id: sessionId) { await follow(sessionId) }
+        .onChange(of: oracle.handedFiles, initial: true) { _, _ in takeHandedFiles() }
         .onChange(of: sessionId) { _, _ in
-            composerFocused = true; pending = nil; draft = ""; attachments = []
+            composerFocused = true; pending = nil; draft = ""; attachments = []; takeHandedFiles()
             turnStart = nil; stopping = false; stoppedAfter = nil; kidsFolded = false; kidsUnfolded = false
         }
         .onChange(of: activity, initial: true) { _, now in
@@ -607,7 +608,13 @@ struct AssistantChatView: View {
         .frame(width: 280, alignment: .leading)
     }
 
-    private var dropOverlay: some View {
+    private func takeHandedFiles() {
+        guard !oracle.handedFiles.isEmpty else { return }
+        attachments = Self.adding(oracle.handedFiles, to: attachments)
+        oracle.handedFiles = []
+    }
+
+    static var dropOverlay: some View {
         RoundedRectangle(cornerRadius: 12)
             .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.08)))

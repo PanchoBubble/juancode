@@ -387,10 +387,14 @@ export class AssistantService {
         ),
     );
     const brief = this.store.briefs(this.assistantId).at(-1);
-    const refs = this.store
-      .items(this.assistantId)
-      .flatMap((i) => i.sourceRefs)
-      .concat(this.store.memories(this.assistantId).flatMap((m) => m.sourceRefs));
+    // A Set, not refs.some per source: sourceKey parses, and sources × refs blocked the loop for seconds.
+    const cited = new Set(
+      this.store
+        .items(this.assistantId)
+        .flatMap((i) => i.sourceRefs)
+        .concat(this.store.memories(this.assistantId).flatMap((m) => m.sourceRefs))
+        .map(sourceKey),
+    );
     return {
       version: 1,
       assistantId: this.assistantId,
@@ -406,10 +410,7 @@ export class AssistantService {
       sources: this.store
         .sources()
         .filter(
-          (s) =>
-            !!s.text &&
-            !this.store.isSuppressed(s) &&
-            refs.some((r) => sourceKey(r) === sourceKey(s)),
+          (s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s),
         ),
       messages: this.store.messages(this.conversationId),
       schedules: this.scheduler.inspect(),

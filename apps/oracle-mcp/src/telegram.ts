@@ -1716,6 +1716,7 @@ async function editMessageText(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, message_id: messageId, text }),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");

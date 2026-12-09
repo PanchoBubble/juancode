@@ -8,7 +8,9 @@ import JuancodeCore
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
     @FocusState private var composerFocused: Bool
+    @State private var dropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,6 +49,16 @@ struct BriefChatView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color.appPanel)
+        // Today's runner has no tools to read a file, so a drop goes to the Assistant chat's composer.
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = AssistantChatView.adding(urls, to: [])
+            guard !files.isEmpty else { return false }
+            oracle.handedFiles = AssistantChatView.adding(files, to: oracle.handedFiles)
+            model.showingToday = false
+            if let id = oracle.oracleSessionId { oracle.openAssistantChat(id) } else { oracle.startAgent() }
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .overlay { if dropTargeted { AssistantChatView.dropOverlay } }
         .task { if assistant.snapshot == nil { await assistant.load() } }
         .task {
             // Polled while open: the router is the record, so a missed poll only delays a row.

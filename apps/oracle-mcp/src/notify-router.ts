@@ -245,7 +245,8 @@ export class NotifyRouter {
     const gone = this.feedItems().filter((e) => !ids || ids.includes(e.id));
     for (const e of gone) {
       this.feed.delete(e.key);
-      await this.resolve(e.key);
+      // Not awaited: resolve() edits Telegram, and a slow Telegram must not hold the app's Clear/Task.
+      void this.resolve(e.key);
     }
     return gone;
   }

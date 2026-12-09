@@ -449,21 +449,25 @@ import JuancodeCore
     }
 
     /// Turns a row into a Today card; `title` names the session the row is about.
+    /// On failure the row stays, with the error above it; Task again retries.
     func feedToTask(_ entry: NotifyFeedEntry, title: String) async {
-        await postFeed("\(entry.id)/task", ["title": title])
+        guard await postFeed("\(entry.id)/task", ["title": title]) else { return }
         await load()
     }
 
-    private func postFeed(_ path: String, _ body: [String: Any]) async {
+    @discardableResult private func postFeed(_ path: String, _ body: [String: Any]) async -> Bool {
         var request = URLRequest(url: Self.feedURL.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        var ok = false
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
-            if (response as? HTTPURLResponse)?.statusCode != 200 { error = "Couldn't update the feed." }
+            ok = (response as? HTTPURLResponse)?.statusCode == 200
+            error = ok ? nil : "Couldn't update the feed."
         } catch { self.error = error.localizedDescription }
         await loadFeed()
+        return ok
     }
 
     private static var feedURL: URL { NativeAssistantClient.ownerLocalURL.appendingPathComponent("api/notifications/feed") }

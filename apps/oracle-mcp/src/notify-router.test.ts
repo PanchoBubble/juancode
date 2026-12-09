@@ -176,6 +176,23 @@ describe("NotifyRouter", () => {
     await router.resolve("oracle:s1:1");
   });
 
+  it("clearing a feed row (Today's Task/Clear) does not wait on a hung Telegram edit", async () => {
+    const presence = { isAway: async () => true, onAway: () => () => {} };
+    const edit = vi.fn(() => new Promise<void>(() => {})); // Telegram never answers
+    const router = new NotifyRouter(presence, () => DEFAULT_ROUTING, edit);
+    const summary = { title: "Needs your input", body: "", sessionId: "s1" };
+    await router.route({
+      key: "session:s1",
+      class: "blocking",
+      send: async () => [{ chatId: 9, messageId: 1, text: "a" }],
+      summary,
+    });
+    const [row] = router.feedItems();
+    expect(await router.dismiss([row!.id])).toHaveLength(1);
+    expect(router.feedItems()).toEqual([]);
+    expect(edit).toHaveBeenCalledTimes(1); // still marked handled there, in the background
+  });
+
   it("keeps routed items in the Today feed; clearing one resolves it so it never escalates", async () => {
     vi.useFakeTimers();
     try {

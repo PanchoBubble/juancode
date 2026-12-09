@@ -47,6 +47,9 @@ final class OracleModel {
     /// Bumped to ask the main-pane chat to focus its composer (⌃Space).
     var chatFocusToken = 0
 
+    /// Files dropped elsewhere (the Today pane) for the Assistant chat to attach; it takes them.
+    var handedFiles: [URL] = []
+
     /// The assistant composer holds focus. It is a text field, but ⌃F still opens
     /// hint mode there, as it did when the assistant was a terminal.
     var composerFocused = false
