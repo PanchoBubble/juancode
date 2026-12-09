@@ -22,6 +22,14 @@ import Testing
         ])
     }
 
+    /// Several questions go back as ONE reply, numbered by the question each answers.
+    @Test func answersCombineIntoOneNumberedReply() {
+        #expect(ProseQuestions.answer(option: "Something's off", note: " chips wrap ") == "Something's off — chips wrap")
+        #expect(ProseQuestions.answer(option: nil, note: "later") == "later")
+        #expect(ProseQuestions.combine(["  yes "]) == "yes")
+        #expect(ProseQuestions.combine(["A", "", "C"]) == "1. A\n3. C")
+    }
+
     @Test func closingQuestionCounts() {
         #expect(ProseQuestions.extract("Done, tests pass.\n\nWant me to push it to main?") == ["Want me to push it to main?"])
     }

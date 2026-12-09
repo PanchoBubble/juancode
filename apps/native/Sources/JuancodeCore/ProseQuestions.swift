@@ -4,6 +4,23 @@ import Foundation
 /// prose instead of through chain_ask (juancode-245v): a "Questions for you:" list, a
 /// RESULT block with `status: question`, or a closing line that ends in "?".
 public enum ProseQuestions {
+    /// One card's answer: the option picked and the note, either may be empty.
+    public static func answer(option: String?, note: String) -> String {
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let option, !option.isEmpty else { return note }
+        return note.isEmpty ? option : "\(option) — \(note)"
+    }
+
+    /// The single reply sent for a set of questions, `answers` aligned with them: a lone
+    /// question's answer as it is, several numbered by question ("1. … 2. …"), skipping
+    /// the unanswered so each number still names its question.
+    public static func combine(_ answers: [String]) -> String {
+        let trimmed = answers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if trimmed.count == 1 { return trimmed[0] }
+        return trimmed.enumerated().filter { !$0.element.isEmpty }
+            .map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+    }
+
     /// The questions `reply` ends on, or nil when it asks nothing.
     public static func extract(_ reply: String) -> [String]? {
         var lines = reply.split(separator: "\n", omittingEmptySubsequences: false)

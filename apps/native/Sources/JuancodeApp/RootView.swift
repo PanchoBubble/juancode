@@ -62,6 +62,7 @@ private struct WindowContent: View {
     /// The rail's width — drag its left edge to adjust; persisted.
     @AppStorage("oracle.sessionRail.width") private var oracleRailWidth: Double = 340
     @AppStorage(RightRailPrefs.panelCollapsedKey) private var railCollapsed = false
+    @AppStorage("questions.dock.width") private var questionsDockWidth: Double = 420
     /// Height of the PR queue under the Oracles in the rail — drag the divider; persisted.
 
     var body: some View {
@@ -197,6 +198,14 @@ private struct WindowContent: View {
             }
             RightRailPanels()
             .frame(width: railCollapsed ? 36 : oracleRailWidth)
+        }
+        // Questions docked full height on the right, beside the asking session (juancode-gy6c).
+        if model.questionsWindow.isDocked {
+            DragResizeHandle(axis: .vertical, value: $questionsDockWidth,
+                             min: 340, max: 720, invert: true, previewOnly: true)
+            ChainQuestionsView(docked: true)
+                .frame(width: questionsDockWidth)
+                .background(Color.appPanel)
         }
         }
         .overlay { EditorSpawnOverlay(center: model.editorSpawn) }
