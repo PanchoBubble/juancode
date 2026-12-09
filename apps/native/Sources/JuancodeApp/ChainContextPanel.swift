@@ -473,8 +473,12 @@ struct ChainContextPanel: View {
             .background(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.12)))
             if let error { Text(error).font(.system(size: 10)).foregroundStyle(.red) }
             HStack(spacing: 6) {
-                // juancode-lrb3.5 wires "New session in chain" (AppModel.openNewSessionInChain).
-                Spacer(minLength: 0)
+                Button { model.openNewSessionInChain(chain: chain, parent: meta.id) } label: {
+                    Label("New session in chain", systemImage: "plus").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.regular).clickCursor()
+                .disabled(!chain.isActive)
+                .help("Start a session under this one; it starts with the chain's brief")
                 Button { model.handOffSession(meta.id) } label: {
                     Label("Hand off", systemImage: "arrow.uturn.right")
                 }
