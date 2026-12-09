@@ -1,0 +1,142 @@
+import Foundation
+
+/// A chain's rows in the sidebar, option 3 + 3c (juancode-cd1v.3): every row with
+/// rows below it folds, at any depth, with a glyph strip of its running descendants,
+/// a bold title over a hidden waiting one, and indentation capped at three levels.
+/// Pure decisions; the sidebar draws them.
+public enum ChainFold {
+    /// What the user last chose for one fold key. No entry: the default decides.
+    public enum Choice: Equatable, Sendable { case opened, folded }
+
+    /// A folded row's glyphs: one per running descendant in tree order, the first 3
+    /// and "+`overflow`" once there are more than 4.
+    public struct Strip<T> {
+        public var items: [T] = []
+        public var overflow = 0
+        public init(items: [T] = [], overflow: Int = 0) { self.items = items; self.overflow = overflow }
+    }
+
+    /// How one row (the chain row or a member) shows.
+    public struct Node<T> {
+        /// nil: nothing below it to fold.
+        public var fold: DispatchTree.Fold?
+        /// Folded over a waiting descendant: bold like a waiting session row.
+        public var bold = false
+        /// Empty unless folded.
+        public var strip = Strip<T>()
+    }
+
+    public struct Row<T> {
+        public var item: T
+        /// Nesting depth in the chain: 0 for a top-level member.
+        public var depth: Int
+        /// Guide columns in front of it, 1...`maxLevel` (a top-level member is level 1).
+        public var level: Int
+        /// `continues[l]`: level l+1 has a later sibling, so its line runs on through
+        /// this row; the last column is the row's own elbow (`ChainElbows`).
+        public var guides: [Bool] = []
+        /// Deeper than `maxLevel`: the row it hangs under, for its "↳ role" prefix.
+        public var cappedUnder: T?
+        public var node = Node<T>()
+    }
+
+    public static let maxLevel = 3
+
+    /// Folds `nested` (a chain's members, `DispatchTree.nest`'s output) under the chain
+    /// row keyed `chainKey`; members are keyed by `id`.
+    ///
+    /// A row with anything below it (the chain row included) is open by default while
+    /// a descendant is `waiting` and folded otherwise; a `choices` entry for its key
+    /// overrides that default; a `selected` descendant always holds it open (`.forced`).
+    /// Only rows whose ancestors are all open come back in `rows`.
+    public static func fold<T>(chainKey: String, _ nested: [(item: T, depth: Int)],
+                               id: (T) -> String, choices: [String: Choice],
+                               running: (T) -> Bool, waiting: (T) -> Bool,
+                               selected: (T) -> Bool) -> (chain: Node<T>, rows: [Row<T>]) {
+        let all = nested.map(\.item)
+        let chain = node(key: chainKey, below: all, choices: choices,
+                         running: running, waiting: waiting, selected: selected)
+        if case .folded = chain.fold { return (chain, []) }
+
+        var rows: [Row<T>] = []
+        var i = 0
+        while i < nested.count {
+            let (item, depth) = nested[i]
+            var end = i + 1
+            while end < nested.count, nested[end].depth > depth { end += 1 }
+            let below = nested[(i + 1)..<end].map(\.item)
+            var row = Row(item: item, depth: depth, level: min(depth + 1, maxLevel))
+            if depth + 1 > maxLevel, let p = nested[..<i].lastIndex(where: { $0.depth < depth }) {
+                row.cappedUnder = nested[p].item
+            }
+            row.node = node(key: id(item), below: below, choices: choices,
+                            running: running, waiting: waiting, selected: selected)
+            rows.append(row)
+            if case .folded = row.node.fold { i = end } else { i += 1 }
+        }
+        let guides = guides(rows.map(\.level))
+        for r in rows.indices { rows[r].guides = guides[r] }
+        return (chain, rows)
+    }
+
+    /// One row's fold, bold and strip from everything below it.
+    private static func node<T>(key: String, below: [T], choices: [String: Choice],
+                                running: (T) -> Bool, waiting: (T) -> Bool,
+                                selected: (T) -> Bool) -> Node<T> {
+        var out = Node<T>()
+        guard !below.isEmpty else { return out }
+        let open: Bool
+        if below.contains(where: selected) {
+            out.fold = .forced
+            return out
+        } else if let choice = choices[key] {
+            open = choice == .opened
+        } else {
+            open = below.contains(where: waiting)
+        }
+        guard !open else { out.fold = .open(below.count); return out }
+        out.fold = .folded(below.count)
+        out.bold = below.contains(where: waiting)
+        out.strip = strip(below.filter(running))
+        return out
+    }
+
+    /// Up to 4 glyphs; past that the first 3 and the rest as a count.
+    public static func strip<T>(_ running: [T]) -> Strip<T> {
+        running.count > 4 ? Strip(items: Array(running.prefix(3)), overflow: running.count - 3)
+                          : Strip(items: running)
+    }
+
+    /// Each row's guide columns from the shown rows' levels: column l continues when
+    /// level l+1 has a later sibling, so a line stops at its level's last child.
+    public static func guides(_ levels: [Int]) -> [[Bool]] {
+        levels.indices.map { i in
+            (0..<levels[i]).map { l in
+                levels[(i + 1)...].first { $0 <= l + 1 }.map { $0 == l + 1 } ?? false
+            }
+        }
+    }
+
+    /// A member's title (design 3, rule 5): its role leads, "impl · Floor of 3 rows";
+    /// a title that only repeats the chain's name gives just the role; no role leaves
+    /// the title as it is. `cappedUnder` is the role of the row a too-deep row hangs
+    /// under (`Row.cappedUnder`), which prefixes "↳ role".
+    public static func title(_ title: String, role: String?, chainName: String,
+                             cappedUnder: String? = nil) -> String {
+        var out = title
+        if let role, !role.isEmpty {
+            out = echoes(title, chainName) ? role : "\(role) · \(title)"
+        }
+        if let cappedUnder, !cappedUnder.isEmpty { out = "↳ \(cappedUnder) \(out)" }
+        return out
+    }
+
+    /// Same words, ignoring case, punctuation and spacing.
+    static func echoes(_ title: String, _ chainName: String) -> Bool {
+        func words(_ s: String) -> [Substring] {
+            s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        }
+        let t = words(title)
+        return !t.isEmpty && t == words(chainName)
+    }
+}
