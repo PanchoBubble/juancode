@@ -213,7 +213,7 @@ struct PrsPanel: View {
     // MARK: Row actions
 
     private func prLine(_ r: ViewerPr, merged: Bool = false, stamp: String? = nil) -> some View {
-        PrLine(row: r, merged: merged, stamp: stamp, session: $session, open: open) { act($0, r) }
+        PrLine(row: r, merged: merged, stamp: stamp, session: $session) { act($0, r) }
     }
 
     private func act(_ action: PrRowAction, _ r: ViewerPr) {
@@ -367,7 +367,7 @@ struct PrSessionTarget: Equatable {
 
 /// One PR, one line: state · #number title · stack position · CI · threads · review ·
 /// the watching session's provider. Hovered, the facts give way to Review, Session (or
-/// "Ask agent" on a tracked PR) and an icon-only Open on GitHub (juancode-q876 design 2).
+/// "Ask agent" on a tracked PR); a click on the row opens it on GitHub (juancode-g41v).
 private struct PrLine: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
@@ -375,7 +375,6 @@ private struct PrLine: View {
     /// ISO8601 stamp a flat sort ends the row with ("4m", "2h"); nil in the grouped view.
     var stamp: String?
     @Binding var session: PrSessionTarget?
-    let open: (ViewerPr) -> Void
     let act: (PrRowAction) -> Void
     @State private var hovering = false
 
@@ -392,32 +391,30 @@ private struct PrLine: View {
     private var noCheckout: String { "Open a checkout of \(row.repo) in juancode to start a session on this PR. Review and GitHub work without one." }
 
     var body: some View {
-        Button { open(row) } label: {
-            HStack(spacing: 6) {
-                Image(systemName: merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
-                    .font(.system(size: 10))
-                    .foregroundStyle(merged ? Color.purple : pr.draft ? Color.secondary : Color.green)
-                Text(verbatim: "#\(pr.number) \(pr.title)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(pr.draft ? .secondary : .primary)
-                    .lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 4)
-                if hovering || showingSession.wrappedValue {
-                    actions
-                } else if !merged {
-                    PrFacts(row: row, tracked: tracked)
-                    if let age = prAgeLabel(stamp) {
-                        // Under an hour ("4m") reads a little brighter.
-                        Text(verbatim: age).font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(age.hasSuffix("m") ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                            .frame(minWidth: 22, alignment: .trailing)
-                    }
+        HStack(spacing: 6) {
+            Image(systemName: merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
+                .font(.system(size: 10))
+                .foregroundStyle(merged ? Color.purple : pr.draft ? Color.secondary : Color.green)
+            Text(verbatim: "#\(pr.number) \(pr.title)")
+                .font(.system(size: 12))
+                .foregroundStyle(pr.draft ? .secondary : .primary)
+                .lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            if hovering || showingSession.wrappedValue {
+                actions
+            } else if !merged {
+                PrFacts(row: row, tracked: tracked)
+                if let age = prAgeLabel(stamp) {
+                    // Under an hour ("4m") reads a little brighter.
+                    Text(verbatim: age).font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(age.hasSuffix("m") ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                        .frame(minWidth: 22, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 10).frame(height: 26)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10).frame(height: 26)
+        // The tap lives on a background layer so a press on Review/Session never reaches the row.
+        .background { Color.clear.contentShape(Rectangle()).onTapGesture { act(.github) } }
         .focusEffectDisabled()
         .modifier(SelectableRowBackground(selected: model.panelNavigation.isFocused(.prs, row: row.id)))
         .onHover { hovering = $0 }
@@ -442,15 +439,6 @@ private struct PrLine: View {
                 } action: { act(.session) }
                 .disabled(cwd == nil)
             }
-            Rectangle().fill(Color.appHairline(0.14)).frame(width: 1, height: 14)
-            Button { act(.github) } label: {
-                Image(systemName: "arrow.up.right.square").font(.system(size: 10))
-                    .frame(width: 20, height: 18)
-                    .background(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.appHairline(0.2)))
-            }
-            .buttonStyle(.plain).clickCursor()
-            .help("Open #\(pr.number) on GitHub (G)")
-            .accessibilityLabel("Open on GitHub")
         }
         .fixedSize()
     }
@@ -464,6 +452,7 @@ private struct PrLine: View {
             }
             .padding(.horizontal, 6).frame(height: 18)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.1)))
+            .contentShape(RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain).clickCursor()
         .help(help)
