@@ -171,4 +171,18 @@ import Testing
         let b2 = ChainBook([Chain(slug: "x", members: [member("o/r#7", role: nil, kind: .trackedPr)])])
         #expect(rightPanelCounts(b2, live: failing, prs: ViewerPrResult(available: false)).ciFailing)
     }
+
+    /// A parent cycle must not hang the panel; placement keeps orchestrator above, children below.
+    @Test func chainSessionPlaceWalksParentsAndSurvivesCycles() {
+        let chain = Chain(slug: "c", members: ["o", "me", "kid", "grandkid", "sib"].map {
+            member($0, role: $0 == "o" ? "orchestrator" : "implementer")
+        })
+        let parents = ["me": "o", "kid": "me", "grandkid": "kid", "sib": "o"]
+        let place = chainSessionPlace(chain, session: "me", parents: parents)
+        #expect(place.above == ["o"])
+        #expect(place.below == ["kid", "grandkid"])
+        #expect(place.more == ["sib"])
+        let loop = chainSessionPlace(chain, session: "me", parents: ["me": "kid", "kid": "me"])
+        #expect(loop.above == ["o", "kid"] && loop.below.isEmpty)
+    }
 }

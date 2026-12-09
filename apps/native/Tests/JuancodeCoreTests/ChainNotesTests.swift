@@ -28,4 +28,18 @@ import Testing
         #expect(ChainNotes.file(chainId: "a/b") == nil)
         #expect(ChainNotes.file(chainId: "ok-id_1.2") != nil)
     }
+
+    /// lrb3.2's attachments: sidecar lines carrying them still decode, and ours round-trip.
+    @Test func attachmentsDecodeAndRoundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = "chain-att"
+        let line = #"{"at":1,"author":"s","kind":"handoff","text":"t","attachments":[{"kind":"file","ref":"a.swift"}]}"# + "\n"
+        try line.write(to: ChainNotes.file(chainId: id, in: dir)!, atomically: true, encoding: .utf8)
+        try ChainNotes.append(chainId: id, text: "mine", attachments: [ChainNoteAttachment(kind: "ticket", ref: "x-1")], in: dir)
+        let notes = ChainNotes.read(chainId: id, in: dir)
+        #expect(notes.map(\.attachments) == [[ChainNoteAttachment(kind: "file", ref: "a.swift")],
+                                               [ChainNoteAttachment(kind: "ticket", ref: "x-1")]])
+    }
 }

@@ -265,3 +265,78 @@ public func rightPanelCounts(_ book: ChainBook, live: RightPanelLive, prs: Viewe
         prs: viewerPrsNeedingYou(prs, decisions: decisions),
         ciFailing: queueRed || panel.needsYou.contains { !$0.failingPrs.isEmpty })
 }
+
+// MARK: - the Chain tab beside a followed session (juancode-lrb3.3)
+
+/// Where the followed session sits in its chain: the path up to the orchestrator
+/// (top first), what it dispatched or handed off to, and the rest.
+public struct ChainSessionPlace: Sendable, Equatable {
+    public var above: [String] = []
+    public var below: [String] = []
+    public var more: [String] = []
+}
+
+/// `parents` maps a session id to the session that started it (`SessionMeta.parentSessionId`).
+/// Only the chain's session members are placed; a parent cycle stops the walk.
+public func chainSessionPlace(_ chain: Chain, session: String,
+                              parents: [String: String]) -> ChainSessionPlace {
+    let members = chain.members.filter { $0.kind == .session }.map(\.ref)
+    let inChain = Set(members)
+    var above: [String] = []
+    var seen: Set<String> = [session]
+    var cur = parents[session]
+    while let p = cur, seen.insert(p).inserted {
+        if inChain.contains(p) { above.insert(p, at: 0) }
+        cur = parents[p]
+    }
+    if let orch = chain.members.first(where: { $0.kind == .session && $0.role == "orchestrator" })?.ref,
+       orch != session, !above.contains(orch) {
+        above.insert(orch, at: 0)
+    }
+    var below: [String] = []
+    var frontier: Set<String> = [session]
+    while !frontier.isEmpty {
+        let next = members.filter { m in
+            !seen.contains(m) && !below.contains(m) && parents[m].map(frontier.contains) == true
+        }
+        below += next
+        frontier = Set(next)
+    }
+    let placed = Set(above + below + [session])
+    return ChainSessionPlace(above: above, below: below, more: members.filter { !placed.contains($0) })
+}
+
+/// The Chain tab's foldable sections; `head` folds the whole chain block.
+public enum ChainPanelSection: String, CaseIterable, Sendable {
+    case head, brief, tickets, sessions, notes
+}
+
+/// Which sections are folded, stored per chain as a comma-separated string.
+public struct ChainPanelFold: Sendable, Equatable {
+    public var folded: Set<ChainPanelSection>
+
+    public init(raw: String) {
+        folded = Set(raw.split(separator: ",").compactMap { ChainPanelSection(rawValue: String($0)) })
+    }
+
+    public var raw: String { folded.map(\.rawValue).sorted().joined(separator: ",") }
+
+    public func isFolded(_ s: ChainPanelSection) -> Bool { folded.contains(s) }
+
+    /// A click flips one section; ⌥-click folds every section when any is open, else opens them all.
+    public mutating func toggle(_ s: ChainPanelSection, all: Bool) {
+        if all {
+            let every = Set(ChainPanelSection.allCases)
+            folded = folded == every ? [] : every
+        } else if folded.contains(s) {
+            folded.remove(s)
+        } else {
+            folded.insert(s)
+        }
+    }
+}
+
+/// Notes the strip badges: agents' notes (not yours, not summaries) newer than `seenAt`.
+public func unseenChainNotes(_ notes: [ChainNote], seenAt: Int) -> Int {
+    notes.filter { $0.at > seenAt && !$0.byYou && !$0.isSummary }.count
+}

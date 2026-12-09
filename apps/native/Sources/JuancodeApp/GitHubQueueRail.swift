@@ -419,6 +419,9 @@ struct RightRailPanels: View {
     private var collapsedStrip: some View {
         let c = counts
         return VStack(spacing: 6) {
+            if follow, let chain = selectedMeta.flatMap({ model.chain(forSession: $0.id) }) {
+                ChainStripButton(chain: chain) { panelCollapsed = false }
+            }
             ForEach(Self.switchOrder.filter(\.isQueue)) { panel in
                 Button {
                     show(panel)

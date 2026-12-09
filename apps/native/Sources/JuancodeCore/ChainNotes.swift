@@ -9,18 +9,28 @@ public struct ChainNote: Codable, Sendable, Equatable, Identifiable {
     /// "you", or the juancode session id that wrote it.
     public var author: String
     public var authorName: String?
-    /// "note" or "summary".
+    /// "note", "summary", "context" or "handoff".
     public var kind: String
     public var text: String
+    public var attachments: [ChainNoteAttachment]?
 
     public var id: String { "\(at)|\(author)|\(text.hashValue)" }
     public var isSummary: Bool { kind == "summary" }
     public var byYou: Bool { author == "you" }
 
-    public init(at: Int, author: String, authorName: String? = nil, kind: String, text: String) {
+    public init(at: Int, author: String, authorName: String? = nil, kind: String, text: String,
+                attachments: [ChainNoteAttachment]? = nil) {
         self.at = at; self.author = author; self.authorName = authorName
-        self.kind = kind; self.text = text
+        self.kind = kind; self.text = text; self.attachments = attachments
     }
+}
+
+/// A file, ticket, PR, URL or image a note points at (`ChainNoteAttachment` in chain-notes.ts).
+public struct ChainNoteAttachment: Codable, Sendable, Equatable, Hashable {
+    /// "file", "ticket", "pr", "url" or "image".
+    public var kind: String
+    public var ref: String
+    public init(kind: String, ref: String) { self.kind = kind; self.ref = ref }
 }
 
 public enum ChainNotes {
@@ -55,6 +65,7 @@ public enum ChainNotes {
     /// sidecar's. Returns the note written.
     @discardableResult
     public static func append(chainId: String, text: String, summary: Bool = false,
+                              attachments: [ChainNoteAttachment] = [],
                               in dir: URL = directory()) throws -> ChainNote {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= maxChars,
@@ -62,7 +73,8 @@ public enum ChainNotes {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         let note = ChainNote(at: Int(Date().timeIntervalSince1970 * 1000), author: "you",
-                             kind: summary ? "summary" : "note", text: trimmed)
+                             kind: summary ? "summary" : "note", text: trimmed,
+                             attachments: attachments.isEmpty ? nil : attachments)
         var line = try JSONEncoder().encode(note)
         line.append(UInt8(ascii: "\n"))
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
