@@ -127,10 +127,18 @@ public final class WorktreeWatcher: @unchecked Sendable {
         guard p.hasPrefix(r + "/") else { return false }
         let rel = String(p.dropFirst(r.count + 1))
         let comps = rel.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        // shortcut: fixed name list, not .gitignore-aware; upgrade if a project's own output dir bites.
+        if comps.contains(where: buildOutputDirs.contains) { return false }
         guard let gitIdx = comps.firstIndex(of: ".git") else { return true }
         let after = comps[(gitIdx + 1)...]
         return after.elementsEqual(["HEAD"]) || after.elementsEqual(["index"])
     }
+
+    /// Build/output dirs ignored at any depth: a cargo/swift/next build churns them
+    /// for minutes and none of it changes what git status shows.
+    private static let buildOutputDirs: Set<String> = [
+        "target", ".build", "node_modules", "dist", ".next", "DerivedData",
+    ]
 
     private static func trimSlash(_ s: String) -> String {
         s.hasSuffix("/") && s.count > 1 ? String(s.dropLast()) : s

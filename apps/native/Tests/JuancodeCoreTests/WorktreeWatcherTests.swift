@@ -45,6 +45,21 @@ import Testing
         #expect(WorktreeWatcher.isRelevantPath("/repo/.git/index", root: "/repo"))
     }
 
+    @Test func buildOutputDirsAreIgnoredAtAnyDepth() {
+        for p in [
+            "/repo/target/debug/deps/x.o", "/repo/target", "/repo/apps/native/.build/debug/a",
+            "/repo/node_modules/foo/index.js", "/repo/web/dist/a.js", "/repo/web/.next/cache/b",
+            "/repo/DerivedData/Build/c",
+        ] {
+            #expect(!WorktreeWatcher.isRelevantPath(p, root: "/repo"), "\(p)")
+        }
+        // Names that merely contain a build dir name stay relevant.
+        #expect(WorktreeWatcher.isRelevantPath("/repo/src/target.rs", root: "/repo"))
+        #expect(WorktreeWatcher.isRelevantPath("/repo/src/distance/a.swift", root: "/repo"))
+        // A root that itself sits under a build-named dir is judged relative to root.
+        #expect(WorktreeWatcher.isRelevantPath("/x/target/repo/a.swift", root: "/x/target/repo"))
+    }
+
     @Test func theWatchedRootItselfIsNotRelevant() {
         // FSEvents reports every ancestor dir of a change, so a bare-root event is
         // noise — .git-only churn would otherwise always surface the root too.
