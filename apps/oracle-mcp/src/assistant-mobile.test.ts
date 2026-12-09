@@ -13,6 +13,7 @@ import {
 } from "./assistant-mobile.ts";
 import { remoteAuth } from "./remote-auth.ts";
 import { TrustGate } from "./assistant-gate.ts";
+import { todayItemDone, todayItems } from "./today-tools.ts";
 
 const ownerToken = "synthetic-owner-token";
 const ownerHeaders = {
@@ -402,6 +403,49 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
         })
       ).status,
     ).toBe(409);
+  });
+
+  it("Today Done stays consistent across the agent tools, the Mac mutation and the phone (juancode-kpnx.4)", async () => {
+    const h = await host();
+    const g = await h.grant();
+    h.seed("a");
+    h.seed("b");
+    const done = (id: string, rev: string, key: string) =>
+      h.request(`${g.base}/items/${id}/actions`, g.headers, {
+        version: 1,
+        key,
+        revision: rev,
+        action: "done",
+      });
+    const staleA = await readItem(h, g, "a");
+
+    // Agent Done reaches the phone: completed, open-only actions, no source text leaked.
+    expect(await todayItemDone(h.service, "a")).toBe("Marked done");
+    expect(await todayItemDone(h.service, "a")).toBe("Already completed; unchanged");
+    const inbox = await (await h.request(`${g.base}/inbox`, g.headers)).json();
+    expect(JSON.stringify(inbox)).not.toContain("PRIVATE-EVIDENCE");
+    const a = (inbox as { items: Item[] }).items.find((i) => i.id === "a")!;
+    expect([a.state, a.actions]).toEqual(["completed", ["open", "review"]]);
+    expect(todayItems(h.service).map((i) => i.id)).toEqual(["b"]);
+
+    // A phone holding the pre-Done revision is refused and the final state holds.
+    expect((await done("a", staleA.revision, "stale")).status).toBe(409);
+    expect(h.store.getItem("a")?.state).toBe("completed");
+
+    // Phone Done reaches the Mac snapshot and the agent list; a replay and a stale retry keep it.
+    const b = await readItem(h, g, "b");
+    expect((await done("b", b.revision, "k1")).status).toBe(200);
+    expect(h.service.snapshot().items.find((i) => i.id === "b")?.state).toBe("completed");
+    expect(todayItems(h.service)).toEqual([]);
+    expect((await done("b", b.revision, "k1")).status).toBe(200);
+    expect((await done("b", b.revision, "k2")).status).toBe(409);
+    expect(h.store.getItem("b")?.state).toBe("completed");
+
+    // The Assistant device credential never reaches the agent MCP endpoint.
+    for (const path of ["/mcp", `/mcp?token=${g.token}`])
+      expect(
+        (await h.request(path, g.headers, { jsonrpc: "2.0", id: 1, method: "tools/list" })).status,
+      ).toBe(403);
   });
 
   it("denies unsupported mutations, URL input, private/dispatch/proxy paths including loopback and Access", async () => {
