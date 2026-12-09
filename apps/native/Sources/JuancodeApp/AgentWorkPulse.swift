@@ -58,3 +58,28 @@ struct WorkingSpinner: View {
         .accessibilityLabel("Working")
     }
 }
+
+/// The working halo around a session glyph (juancode-cd1v.8): the same arc as
+/// `WorkingSpinner`, thinner, over a faint ring that stays as the still mark under
+/// Reduce Motion or an inactive window (no centre dot: the glyph is there).
+struct WorkingRing: View {
+    var size: CGFloat = SidebarStyle.iconSize
+
+    var body: some View {
+        AgentWorkMotion(working: true) { phase in
+            let line: CGFloat = 1.2
+            ZStack {
+                Circle().stroke(SidebarStyle.working.opacity(phase == nil ? 0.6 : 0.22), lineWidth: line)
+                if let phase {
+                    Circle()
+                        .trim(from: 0, to: 110.0 / 360)
+                        .stroke(SidebarStyle.working, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                        .rotationEffect(.degrees(phase * 360 - 90))
+                }
+            }
+            .padding(line / 2)
+            .frame(width: size, height: size)
+        }
+        .accessibilityHidden(true)
+    }
+}

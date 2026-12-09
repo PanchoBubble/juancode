@@ -88,7 +88,7 @@ struct ProviderTile: View {
 }
 
 /// A session row's icon (design "3 · Glyph shows status"): the bare provider glyph,
-/// tinted by state: yellow and pulsing while working (still under Reduce Motion), blue
+/// tinted by state: yellow inside a spinning ring while working (a still ring under Reduce Motion), blue
 /// waiting, grey idle, dimmer grey stopped. `size` is 14 in rows, 11 in folded-chain
 /// strips. It sits in a square slot of `SidebarStyle.iconSize` so titles line up.
 struct SessionGlyph: View {
@@ -98,6 +98,8 @@ struct SessionGlyph: View {
     var activating = false
     var size: CGFloat = 14
     var help: String? = nil
+
+    private var working: Bool { live && activity == .busy }
 
     private var tint: Color {
         guard live else { return SidebarStyle.glyphStopped }
@@ -113,8 +115,10 @@ struct SessionGlyph: View {
             if activating {
                 ProgressView().progressViewStyle(.circular).controlSize(.small).scaleEffect(0.5)
             } else {
-                ProviderIcon(provider: provider, size: size, tint: tint,
-                             working: live && activity == .busy, help: help)
+                // Working: the glyph steps inside a spinning ring instead of pulsing, so a
+                // row runs one timeline, not two. The slot never changes size.
+                ProviderIcon(provider: provider, size: working ? size * 0.72 : size, tint: tint, help: help)
+                    .overlay { if working { WorkingRing(size: SidebarStyle.iconSize).fixedSize() } }
             }
         }
         .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
