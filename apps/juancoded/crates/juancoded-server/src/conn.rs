@@ -2217,6 +2217,36 @@ fn handle_client_message(
             outbound.push(chain_result("setParent", Some(slug), request_id, outcome));
         }
 
+        ClientMessage::SetChainPinned {
+            slug,
+            pinned_at,
+            request_id,
+        } => {
+            let outcome =
+                chains.map_or(Err("chain-unavailable"), |c| c.set_pinned(&slug, pinned_at));
+            outbound.push(chain_result("setPinned", Some(slug), request_id, outcome));
+        }
+
+        ClientMessage::SetChainBrief {
+            slug,
+            brief,
+            request_id,
+        } => {
+            let outcome = chains.map_or(Err("chain-unavailable"), |c| {
+                c.set_brief(&slug, brief.as_deref())
+            });
+            outbound.push(chain_result("setBrief", Some(slug), request_id, outcome));
+        }
+
+        ClientMessage::RenameChain {
+            slug,
+            name,
+            request_id,
+        } => {
+            let outcome = chains.map_or(Err("chain-unavailable"), |c| c.rename(&slug, &name));
+            outbound.push(chain_result("rename", Some(slug), request_id, outcome));
+        }
+
         ClientMessage::SetChainMember {
             kind,
             ref_id,

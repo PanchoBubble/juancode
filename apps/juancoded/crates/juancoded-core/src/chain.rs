@@ -246,6 +246,14 @@ pub struct Chain {
     /// orchestrator dispatch that started it. On the wire only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic: Option<String>,
+    /// Epoch ms it was pinned (juancode-lrb3.1); orders the sidebar's Pinned section.
+    /// `None` is not pinned. On the wire only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<i64>,
+    /// What every member starts from (juancode-lrb3.1), at most 1200 chars. On the wire
+    /// only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
     /// Epoch ms of the last activity the daemon recorded for it (a member session
     /// working, a reopen); 0 for none. Daemon-only.
     #[serde(skip)]
@@ -445,6 +453,8 @@ mod tests {
             closed_at: None,
             parent: None,
             epic: None,
+            pinned_at: None,
+            brief: None,
             members: Vec::new(),
             active_at: 0,
             idle_closed: false,

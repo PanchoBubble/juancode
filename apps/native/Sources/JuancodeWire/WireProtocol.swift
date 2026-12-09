@@ -154,6 +154,12 @@ public enum ClientMessage: Sendable {
     case closeChain(slug: String, requestId: String?)
     case reopenChain(slug: String, requestId: String?)
     case deleteChain(slug: String, requestId: String?)
+    /// Chains as a workspace (capability `chainWorkspace`, juancode-lrb3.1): pin at
+    /// `pinnedAt` epoch ms or unpin with nil; set the brief (nil or blank clears it);
+    /// rename (the slug stays). Each answered by a `chainResult`.
+    case setChainPinned(slug: String, pinnedAt: Int?, requestId: String?)
+    case setChainBrief(slug: String, brief: String?, requestId: String?)
+    case renameChain(slug: String, name: String, requestId: String?)
     /// Put an item in chain `slug` (moving it out of any other), or take it out of its
     /// chain when `slug` is nil.
     case setChainMember(kind: ChainMemberKind, ref: String, slug: String?, title: String?,
@@ -195,6 +201,8 @@ extension ClientMessage: Decodable {
         case keys
         // Chains (juancode-dbo.1).
         case slug, kind, ref, title, url, name
+        // Chains as a workspace (juancode-lrb3.1).
+        case pinnedAt, brief
         // Chain handoffs (juancode-u5q).
         case handoff, handoffId, closureReason
     }
@@ -317,6 +325,18 @@ extension ClientMessage: Decodable {
                                 requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
         case "deleteChain":
             self = .deleteChain(slug: try c.decode(String.self, forKey: .slug),
+                                requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "setChainPinned":
+            self = .setChainPinned(slug: try c.decode(String.self, forKey: .slug),
+                                   pinnedAt: try c.decodeIfPresent(Int.self, forKey: .pinnedAt),
+                                   requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "setChainBrief":
+            self = .setChainBrief(slug: try c.decode(String.self, forKey: .slug),
+                                  brief: try c.decodeIfPresent(String.self, forKey: .brief),
+                                  requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
+        case "renameChain":
+            self = .renameChain(slug: try c.decode(String.self, forKey: .slug),
+                                name: try c.decode(String.self, forKey: .name),
                                 requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
         case "setChainMember":
             // An unknown kind fails the decode rather than degrading to `.unknown`:

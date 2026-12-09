@@ -67,6 +67,25 @@ extension RustCoreClient {
         try await chainWrite(["type": "deleteChain", "slug": slug])
     }
 
+    /// Pin at `pinnedAt` (epoch ms; orders the Pinned section) or unpin with nil.
+    public func setChainPinned(_ slug: String, pinnedAt: Int?) async throws {
+        var frame: [String: Any] = ["type": "setChainPinned", "slug": slug]
+        if let pinnedAt { frame["pinnedAt"] = pinnedAt }
+        try await chainWrite(frame, needs: .chainWorkspace)
+    }
+
+    /// Set the brief; nil or blank clears it. Over 1200 chars is `chain-brief-invalid`.
+    public func setChainBrief(_ slug: String, brief: String?) async throws {
+        var frame: [String: Any] = ["type": "setChainBrief", "slug": slug]
+        if let brief { frame["brief"] = brief }
+        try await chainWrite(frame, needs: .chainWorkspace)
+    }
+
+    public func renameChain(_ slug: String, name: String) async throws {
+        try await chainWrite(["type": "renameChain", "slug": slug, "name": name],
+                             needs: .chainWorkspace)
+    }
+
     public func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
                                title: String?, url: String?) async throws {
         var frame: [String: Any] = ["type": "setChainMember", "kind": kind.rawValue, "ref": ref]

@@ -434,6 +434,67 @@ impl Chains {
         })
     }
 
+    /// Pin a chain at `pinned_at` (epoch ms; the value orders the Pinned section, so a
+    /// drag reorders by sending a new one), or unpin it with `None`.
+    pub fn set_pinned(&self, slug: &str, pinned_at: Option<i64>) -> Result<(), ChainRefusal> {
+        self.update(
+            slug,
+            |c| c.pinned_at == pinned_at,
+            |store| store.set_chain_pinned(slug, pinned_at),
+        )
+    }
+
+    /// Set the brief every member starts from; blank clears it. Capped at 1200 chars
+    /// because it goes into every member's first prompt (`chain-brief-invalid`).
+    pub fn set_brief(&self, slug: &str, brief: Option<&str>) -> Result<(), ChainRefusal> {
+        let brief = brief.map(str::trim).filter(|b| !b.is_empty());
+        if brief.is_some_and(|b| b.chars().count() > 1200) {
+            return Err("chain-brief-invalid");
+        }
+        self.update(
+            slug,
+            |c| c.brief.as_deref() == brief,
+            |store| store.set_chain_brief(slug, brief),
+        )
+    }
+
+    /// Rename a chain; its slug, the identity, stays. Same rule as a named create.
+    pub fn rename(&self, slug: &str, name: &str) -> Result<(), ChainRefusal> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 200 {
+            return Err("chain-name-invalid");
+        }
+        self.update(
+            slug,
+            |c| c.name == name,
+            |store| store.rename_chain(slug, name),
+        )
+    }
+
+    /// One field of one chain: nothing published when `unchanged` already holds.
+    fn update(
+        &self,
+        slug: &str,
+        unchanged: impl FnOnce(&Chain) -> bool,
+        write: impl FnOnce(&dyn ChainStore) -> anyhow::Result<bool>,
+    ) -> Result<(), ChainRefusal> {
+        self.mutate(|store| {
+            let book = store.chains().map_err(store_failed)?;
+            if unchanged(
+                book.iter()
+                    .find(|c| c.slug == slug)
+                    .ok_or("chain-not-found")?,
+            ) {
+                return Ok(Vec::new());
+            }
+            match write(store) {
+                Ok(true) => Ok(vec![slug.to_string()]),
+                Ok(false) => Err("chain-not-found"),
+                Err(e) => Err(store_failed(e)),
+            }
+        })
+    }
+
     /// Put an item in `slug`, or take it out of whatever chain holds it when `slug` is
     /// `None`. An item already in another chain is moved, which publishes both chains.
     ///

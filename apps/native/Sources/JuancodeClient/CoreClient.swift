@@ -276,6 +276,13 @@ public protocol CoreClient: AnyObject, Sendable {
     /// is nil (wire `setChainMember`). `title`/`url` snapshot a beads or Linear ticket.
     func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
                         title: String?, url: String?) async throws
+    /// Pin a chain at `pinnedAt` epoch ms, or unpin with nil (wire `setChainPinned`,
+    /// capability `chainWorkspace`).
+    func setChainPinned(_ slug: String, pinnedAt: Int?) async throws
+    /// Set or clear (nil/blank) a chain's brief (wire `setChainBrief`).
+    func setChainBrief(_ slug: String, brief: String?) async throws
+    /// Rename a chain; its slug stays (wire `renameChain`).
+    func renameChain(_ slug: String, name: String) async throws
 
     /// Watch the chains' handoff history (wire `subscribeHandoffs`, capability
     /// `chainHandoffs`). Each call is the whole history. Returns a cancel handle.
@@ -436,6 +443,9 @@ public extension CoreClient {
                         title: String?, url: String?) async throws {
         throw ChainError("chain-unavailable")
     }
+    func setChainPinned(_ slug: String, pinnedAt: Int?) async throws { throw ChainError("chain-unavailable") }
+    func setChainBrief(_ slug: String, brief: String?) async throws { throw ChainError("chain-unavailable") }
+    func renameChain(_ slug: String, name: String) async throws { throw ChainError("chain-unavailable") }
 
     /// A core with no `chainHandoffs` capability has no history to hand over.
     func subscribeHandoffs(

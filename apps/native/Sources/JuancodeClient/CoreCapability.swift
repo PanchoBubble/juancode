@@ -32,6 +32,7 @@ public enum CoreCapability: String, Sendable, CaseIterable {
     case attention
     case chains
     case chainHandoffs
+    case chainWorkspace
 
     /// What the user calls this.
     public var title: String {
@@ -59,6 +60,7 @@ public enum CoreCapability: String, Sendable, CaseIterable {
         case .attention: return "Attention inbox"
         case .chains: return "Chains"
         case .chainHandoffs: return "Chain handoffs"
+        case .chainWorkspace: return "Chain pin, brief and rename"
         }
     }
 
@@ -109,6 +111,8 @@ public enum CoreCapability: String, Sendable, CaseIterable {
             return "Chains are unavailable: this core keeps no book of them, so nothing can be tagged into one, no chain badge is drawn, and the Chains panel stays empty. The sessions, PRs and tickets themselves are untouched."
         case .chainHandoffs:
             return "Handoff history is unavailable: this core records no handoffs, so a chain's graph draws only the links its tracked PRs and tickets name, and says it cannot show handoffs rather than showing none."
+        case .chainWorkspace:
+            return "Chains cannot be pinned, renamed or given a brief: this core does not store them, so those controls are disabled."
         case .heavyQueue:
             return "The Heavy Queue panel is unavailable: this core does not read the shared slot registry, so there is nothing to show what is holding a slot and no way to reorder the line or widen it. Heavy commands still queue \u{2014} the `heavy` wrapper is what serializes them \u{2014} they just cannot be watched from here."
         }

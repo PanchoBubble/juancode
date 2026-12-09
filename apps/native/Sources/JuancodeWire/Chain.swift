@@ -71,12 +71,17 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
     /// The beads epic this chain drives, set by the Start-loop orchestrator dispatch
     /// that started it (juancode-gxoe.1); nil for a chain made without one.
     public var epic: String?
+    /// Epoch ms it was pinned; orders the Pinned section. Nil is not pinned
+    /// (juancode-lrb3.1, capability `chainWorkspace`).
+    public var pinnedAt: Int?
+    /// What every member starts from; nil for none.
+    public var brief: String?
 
     public var isActive: Bool { state == .active }
 
     public init(slug: String, id: String? = nil, name: String? = nil, state: ChainState = .active, createdAt: Int = 0,
                 closedAt: Int? = nil, members: [ChainMember] = [], parent: String? = nil,
-                epic: String? = nil) {
+                epic: String? = nil, pinnedAt: Int? = nil, brief: String? = nil) {
         self.slug = slug
         self.id = id ?? slug
         self.name = name ?? slug
@@ -86,10 +91,12 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
         self.members = members
         self.parent = parent
         self.epic = epic
+        self.pinnedAt = pinnedAt
+        self.brief = brief
     }
 
     private enum CodingKeys: String, CodingKey {
-        case slug, id, name, state, createdAt, closedAt, members, parent, epic
+        case slug, id, name, state, createdAt, closedAt, members, parent, epic, pinnedAt, brief
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,6 +110,8 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
         members = try c.decode([ChainMember].self, forKey: .members)
         parent = try c.decodeIfPresent(String.self, forKey: .parent)
         epic = try c.decodeIfPresent(String.self, forKey: .epic)
+        pinnedAt = try c.decodeIfPresent(Int.self, forKey: .pinnedAt)
+        brief = try c.decodeIfPresent(String.self, forKey: .brief)
     }
 
     /// `closedAt` is written as null rather than omitted while the chain is active,
@@ -118,6 +127,8 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
         try c.encode(members, forKey: .members)
         try c.encodeIfPresent(parent, forKey: .parent)
         try c.encodeIfPresent(epic, forKey: .epic)
+        try c.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
+        try c.encodeIfPresent(brief, forKey: .brief)
     }
 }
 

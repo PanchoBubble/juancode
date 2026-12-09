@@ -375,6 +375,12 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE chains ADD COLUMN epic TEXT;
     "#,
+    // 23: chains as a workspace (juancode-lrb3.1): when a chain was pinned (NULL is not
+    // pinned; the value orders the Pinned section) and the brief its members start from.
+    r#"
+    ALTER TABLE chains ADD COLUMN pinned_at INTEGER;
+    ALTER TABLE chains ADD COLUMN brief TEXT;
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -426,6 +432,18 @@ mod tests {
             })
             .unwrap();
         assert_eq!(epic, None, "an existing chain migrates with no epic");
+        let (pinned, brief): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT pinned_at, brief FROM chains WHERE slug='old-name'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (pinned, brief),
+            (None, None),
+            "an existing chain migrates unpinned with no brief"
+        );
         migrate(&conn).unwrap();
         let again: String = conn
             .query_row("SELECT id FROM chains", [], |r| r.get(0))

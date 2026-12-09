@@ -1,0 +1,74 @@
+{
+  "id": "chain-workspace",
+  "title": "a chain is pinned, given a brief and renamed, keeping its slug",
+  "asserts": "a core that advertises `chainWorkspace` honours `setChainPinned`, `setChainBrief` and `renameChain`: each change publishes the chain whole with `pinnedAt`, `brief` and `name` as set, clearing removes the field, the slug never changes, and a blank name is refused with `chain-name-invalid` and publishes nothing. The fields surviving a restart are covered by the core's own tests.",
+  "capabilities": ["chains", "chainWorkspace"],
+  "steps": [
+    { "send": { "type": "subscribeChains" } },
+    { "expect": { "type": "chains", "chains": { "$type": "array" } }, "timeoutMs": 10000 },
+    { "send": { "type": "createChain", "slug": "$chainWorkspaceSlug" } },
+    { "expect": { "type": "chainResult", "op": "create", "ok": true } },
+    {
+      "expect": {
+        "type": "chain",
+        "chain": {
+          "slug": "$chainWorkspaceSlug",
+          "pinnedAt": { "$absent": true },
+          "brief": { "$absent": true }
+        }
+      }
+    },
+    {
+      "send": {
+        "type": "setChainPinned",
+        "slug": "$chainWorkspaceSlug",
+        "pinnedAt": 42,
+        "requestId": "$requestId"
+      }
+    },
+    {
+      "expect": {
+        "type": "chainResult",
+        "op": "setPinned",
+        "ok": true,
+        "requestId": "$requestId",
+        "slug": "$chainWorkspaceSlug"
+      }
+    },
+    { "expect": { "type": "chain", "chain": { "slug": "$chainWorkspaceSlug", "pinnedAt": 42 } } },
+    { "send": { "type": "setChainBrief", "slug": "$chainWorkspaceSlug", "brief": "Rotate every key" } },
+    { "expect": { "type": "chainResult", "op": "setBrief", "ok": true } },
+    {
+      "expect": {
+        "type": "chain",
+        "chain": { "slug": "$chainWorkspaceSlug", "brief": "Rotate every key", "pinnedAt": 42 }
+      }
+    },
+    { "send": { "type": "renameChain", "slug": "$chainWorkspaceSlug", "name": "Auth rewrite" } },
+    { "expect": { "type": "chainResult", "op": "rename", "ok": true } },
+    {
+      "expect": {
+        "type": "chain",
+        "chain": { "slug": "$chainWorkspaceSlug", "name": "Auth rewrite" }
+      },
+      "note": "the slug, the identity, stays"
+    },
+    { "send": { "type": "renameChain", "slug": "$chainWorkspaceSlug", "name": "   " } },
+    {
+      "expect": { "type": "chainResult", "op": "rename", "ok": false, "error": "chain-name-invalid" },
+      "note": "a refusal publishes nothing"
+    },
+    { "send": { "type": "setChainPinned", "slug": "$chainWorkspaceSlug" } },
+    { "expect": { "type": "chainResult", "op": "setPinned", "ok": true } },
+    {
+      "expect": {
+        "type": "chain",
+        "chain": { "slug": "$chainWorkspaceSlug", "pinnedAt": { "$absent": true } }
+      },
+      "note": "unpinned: the field is gone, as for an old client"
+    },
+    { "send": { "type": "deleteChain", "slug": "$chainWorkspaceSlug" } },
+    { "expect": { "type": "chainResult", "op": "delete", "ok": true } },
+    { "expect": { "type": "chainRemoved", "slug": "$chainWorkspaceSlug" } }
+  ]
+}

@@ -55,6 +55,12 @@ pub trait ChainStore: Send + Sync {
     fn set_chain_parent(&self, slug: &str, parent: Option<&str>) -> Result<bool>;
     /// The beads epic the chain drives; `None` clears it.
     fn set_chain_epic(&self, slug: &str, epic: Option<&str>) -> Result<bool>;
+    /// Pin a chain at `pinned_at`, or unpin it with `None`.
+    fn set_chain_pinned(&self, slug: &str, pinned_at: Option<i64>) -> Result<bool>;
+    /// The chain's brief; `None` clears it.
+    fn set_chain_brief(&self, slug: &str, brief: Option<&str>) -> Result<bool>;
+    /// Rename a chain. Its slug, the identity, does not change.
+    fn rename_chain(&self, slug: &str, name: &str) -> Result<bool>;
     /// Put an item in `slug`, moving it out of whatever chain held it. Returns that
     /// previous chain, which is `Some(slug)` itself for a re-tag into the same one.
     fn set_member(&self, slug: &str, member: &ChainMember) -> Result<Option<String>>;
@@ -182,7 +188,7 @@ impl ChainStore for SqliteStore {
     fn chains(&self) -> Result<Vec<Chain>> {
         let conn = self.conn_for_chains();
         let mut stmt = conn.prepare(
-            "SELECT slug, state, created_at, closed_at, id, name, parent, active_at, idle_closed, epic FROM chains ORDER BY created_at ASC, slug ASC",
+            "SELECT slug, state, created_at, closed_at, id, name, parent, active_at, idle_closed, epic, pinned_at, brief FROM chains ORDER BY created_at ASC, slug ASC",
         )?;
         let mut chains = stmt
             .query_map([], |row| {
@@ -201,6 +207,8 @@ impl ChainStore for SqliteStore {
                     active_at: row.get(7)?,
                     idle_closed: row.get(8)?,
                     epic: row.get(9)?,
+                    pinned_at: row.get(10)?,
+                    brief: row.get(11)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -309,6 +317,30 @@ impl ChainStore for SqliteStore {
         let updated = self.conn_for_chains().execute(
             "UPDATE chains SET epic = ?2 WHERE slug = ?1",
             params![slug, epic],
+        )?;
+        Ok(updated > 0)
+    }
+
+    fn set_chain_pinned(&self, slug: &str, pinned_at: Option<i64>) -> Result<bool> {
+        let updated = self.conn_for_chains().execute(
+            "UPDATE chains SET pinned_at = ?2 WHERE slug = ?1",
+            params![slug, pinned_at],
+        )?;
+        Ok(updated > 0)
+    }
+
+    fn set_chain_brief(&self, slug: &str, brief: Option<&str>) -> Result<bool> {
+        let updated = self.conn_for_chains().execute(
+            "UPDATE chains SET brief = ?2 WHERE slug = ?1",
+            params![slug, brief],
+        )?;
+        Ok(updated > 0)
+    }
+
+    fn rename_chain(&self, slug: &str, name: &str) -> Result<bool> {
+        let updated = self.conn_for_chains().execute(
+            "UPDATE chains SET name = ?2 WHERE slug = ?1",
+            params![slug, name],
         )?;
         Ok(updated > 0)
     }
@@ -492,6 +524,12 @@ mod tests {
             assert!(store
                 .set_chain_epic("auth-rewrite", Some("juancode-gxoe"))
                 .unwrap());
+            assert!(store.set_chain_pinned("auth-rewrite", Some(42)).unwrap());
+            assert!(store
+                .set_chain_brief("auth-rewrite", Some("Rotate every key"))
+                .unwrap());
+            assert!(store.rename_chain("auth-rewrite", "Auth rewrite").unwrap());
+            assert!(!store.rename_chain("nope", "x").unwrap());
         }
         let store = SqliteStore::open(&path).unwrap();
         let chains = store.chains().unwrap();
@@ -516,6 +554,17 @@ mod tests {
         assert_eq!(chains[0].parent, None);
         assert_eq!(chains[0].epic.as_deref(), Some("juancode-gxoe"));
         assert_eq!(chains[1].epic, None, "a chain made without one has no epic");
+        assert_eq!(chains[0].pinned_at, Some(42));
+        assert_eq!(chains[0].brief.as_deref(), Some("Rotate every key"));
+        assert_eq!(chains[0].name, "Auth rewrite");
+        assert_eq!(
+            chains[0].slug, "auth-rewrite",
+            "a rename keeps the identity"
+        );
+        assert_eq!(
+            (chains[1].pinned_at, chains[1].brief.as_deref()),
+            (None, None)
+        );
         // Deleting the parent lifts the child to the top, never deletes it.
         assert!(store.delete_chain("auth-rewrite").unwrap());
         let chains = store.chains().unwrap();

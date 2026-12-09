@@ -261,6 +261,9 @@ pub const CAPABILITIES: &[&str] = &[
     // A chain carries `epic`, and `create.epic` with role `orchestrator` sets it on the
     // chain that dispatch starts (juancode-gxoe.1).
     "chainEpic",
+    // Chains as a workspace (juancode-lrb3.1): a chain carries `pinnedAt` and `brief`,
+    // and `setChainPinned`, `setChainBrief` and `renameChain` are honoured.
+    "chainWorkspace",
 ];
 
 /// One queued occurrence on the wire.
@@ -722,6 +725,27 @@ pub enum ClientMessage {
         parent: Option<String>,
         request_id: Option<String>,
     },
+    /// Pin chain `slug` at `pinnedAt` (epoch ms, which orders the Pinned section), or
+    /// unpin it when `pinnedAt` is absent or null (juancode-lrb3.1).
+    SetChainPinned {
+        slug: String,
+        pinned_at: Option<i64>,
+        request_id: Option<String>,
+    },
+    /// Set chain `slug`'s brief; absent, null or blank clears it. Over 1200 chars is
+    /// refused (`chain-brief-invalid`).
+    SetChainBrief {
+        slug: String,
+        brief: Option<String>,
+        request_id: Option<String>,
+    },
+    /// Rename chain `slug`; the slug stays. A blank or over-200-char name is refused
+    /// (`chain-name-invalid`).
+    RenameChain {
+        slug: String,
+        name: String,
+        request_id: Option<String>,
+    },
     /// Put one item in chain `slug`, moving it out of any chain that held it, or take
     /// it out of its chain when `slug` is absent or null. `title`/`url` snapshot an item
     /// this core cannot look up (a beads or Linear ticket), and `done` is that ticket's
@@ -1069,6 +1093,11 @@ struct RawClient {
     /// `setChainParent` (juancode-8oa5.9).
     #[serde(default)]
     parent: Option<String>,
+    /// `setChainPinned` / `setChainBrief` (juancode-lrb3.1).
+    #[serde(rename = "pinnedAt", default)]
+    pinned_at: Option<i64>,
+    #[serde(default)]
+    brief: Option<String>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(rename = "ref", default)]
@@ -1417,6 +1446,21 @@ impl ClientMessage {
             "setChainParent" => Ok(Self::SetChainParent {
                 slug: raw.slug.ok_or("missing slug")?,
                 parent: raw.parent.filter(|p| !p.is_empty()),
+                request_id: raw.request_id,
+            }),
+            "setChainPinned" => Ok(Self::SetChainPinned {
+                slug: raw.slug.ok_or("missing slug")?,
+                pinned_at: raw.pinned_at,
+                request_id: raw.request_id,
+            }),
+            "setChainBrief" => Ok(Self::SetChainBrief {
+                slug: raw.slug.ok_or("missing slug")?,
+                brief: raw.brief,
+                request_id: raw.request_id,
+            }),
+            "renameChain" => Ok(Self::RenameChain {
+                slug: raw.slug.ok_or("missing slug")?,
+                name: raw.name.ok_or("missing name")?,
                 request_id: raw.request_id,
             }),
             "setChainMember" => Ok(Self::SetChainMember {
@@ -2644,6 +2688,11 @@ mod tests {
             r#"{"type":"deleteChain","slug":"auth-rewrite"}"#,
             r#"{"type":"setChainParent","slug":"auth-rewrite","parent":"epic"}"#,
             r#"{"type":"setChainParent","slug":"auth-rewrite","parent":null}"#,
+            r#"{"type":"setChainPinned","slug":"auth-rewrite","pinnedAt":42}"#,
+            r#"{"type":"setChainPinned","slug":"auth-rewrite","pinnedAt":null}"#,
+            r#"{"type":"setChainBrief","slug":"auth-rewrite","brief":"b"}"#,
+            r#"{"type":"setChainBrief","slug":"auth-rewrite"}"#,
+            r#"{"type":"renameChain","slug":"auth-rewrite","name":"Auth"}"#,
             r#"{"type":"setChainMember","kind":"beads","ref":"juancode-dbo.1","slug":"auth-rewrite","title":"t","url":"u"}"#,
             r#"{"type":"setChainMember","kind":"session","ref":"s","slug":null}"#,
         ] {
@@ -2687,6 +2736,8 @@ mod tests {
             // and a member whose kind this core does not know.
             r#"{"type":"createChain"}"#,
             r#"{"type":"deleteChain"}"#,
+            r#"{"type":"setChainPinned","pinnedAt":1}"#,
+            r#"{"type":"renameChain","slug":"a"}"#,
             r#"{"type":"setChainMember","ref":"x","slug":"a"}"#,
             r#"{"type":"setChainMember","kind":"pr","ref":"x","slug":"a"}"#,
             r#"{"type":"setChainMember","kind":"beads","slug":"a"}"#,
@@ -2765,6 +2816,7 @@ mod tests {
                     "chainHandoffs",
                     "chainParent",
                     "chainEpic",
+                    "chainWorkspace",
                 ]
                 .contains(advertised),
                 "unimplemented capability advertised: {advertised}"
@@ -2784,6 +2836,8 @@ mod tests {
             closed_at: Some(2),
             parent: None,
             epic: None,
+            pinned_at: None,
+            brief: None,
             active_at: 0,
             idle_closed: false,
             members: vec![ChainMember {
@@ -2796,6 +2850,14 @@ mod tests {
                 role: None,
             }],
         };
+        // Pin and brief ride on the chain only when set, so an old client's frame is
+        // unchanged and a new one reads them (juancode-lrb3.1).
+        let mut pinned = chain.clone();
+        pinned.pinned_at = Some(42);
+        pinned.brief = Some("Rotate keys".into());
+        let value = ServerMessage::Chain { chain: pinned }.to_value();
+        assert_eq!(value["chain"]["pinnedAt"], json!(42));
+        assert_eq!(value["chain"]["brief"], json!("Rotate keys"));
         assert_eq!(
             ServerMessage::Chain { chain }.to_value(),
             json!({

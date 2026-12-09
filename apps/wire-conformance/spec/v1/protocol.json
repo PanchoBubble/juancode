@@ -50,6 +50,7 @@
       "chainHandoffs",
       "chainParent",
       "chainEpic",
+      "chainWorkspace",
       "programStatus"
     ],
     "gates": {
@@ -121,6 +122,7 @@
       "chainAutoClose": ["setChainMember.done"],
       "chainParent": ["setChainParent"],
       "chainEpic": ["create.epic"],
+      "chainWorkspace": ["setChainPinned", "setChainBrief", "renameChain"],
       "chainHandoffs": [
         "subscribeHandoffs",
         "createHandoff",
@@ -480,6 +482,24 @@
       "capability": "chainParent",
       "notes": "Nest chain `slug` under chain `parent`, or lift it to the top when `parent` is absent or null. Nesting never changes membership: an item is still in at most one chain, and a child chain is drawn in its parent as one node. A chain cannot be its own ancestor (`chain-parent-cycle`); a `parent` that names no chain is `chain-parent-not-found`. Setting the parent it already has is a no-op and publishes nothing. Deleting a parent lifts its children to the top, and each is published whole after the `chainRemoved`. A core advertising `chainParent` also nests on its own: a `create` with `fromSessionId` and `role: orchestrator` from a chained session starts a new chain holding only the new session, with `parent` set to the source's chain. Answered by `chainResult` (`op: setParent`) to the asker and by the change stream to every subscriber."
     },
+    "setChainPinned": {
+      "required": ["slug"],
+      "optional": ["pinnedAt", "requestId"],
+      "capability": "chainWorkspace",
+      "notes": "Pin chain `slug` at `pinnedAt` (epoch ms), or unpin it when `pinnedAt` is absent or null. The value orders the Pinned section, so a drag reorders by sending a new one. A slug that names no chain is `chain-not-found`; the value it already has is a no-op that publishes nothing. Answered by `chainResult` (`op: setPinned`) to the asker and by the change stream to every subscriber."
+    },
+    "setChainBrief": {
+      "required": ["slug"],
+      "optional": ["brief", "requestId"],
+      "capability": "chainWorkspace",
+      "notes": "Set the brief every member of chain `slug` starts from, trimmed; absent, null or blank clears it. Over 1200 characters is `chain-brief-invalid`, because the brief goes into every member's first prompt. Answered by `chainResult` (`op: setBrief`) and by the change stream."
+    },
+    "renameChain": {
+      "required": ["slug", "name"],
+      "optional": ["requestId"],
+      "capability": "chainWorkspace",
+      "notes": "Rename chain `slug`; the slug, its identity, does not change. A name blank after trimming or over 200 characters is `chain-name-invalid`. Answered by `chainResult` (`op: rename`) and by the change stream."
+    },
     "setChainMember": {
       "required": ["kind", "ref"],
       "optional": ["slug", "title", "url", "done", "requestId"],
@@ -711,7 +731,7 @@
       "required": ["chains"],
       "optional": [],
       "capability": "chains",
-      "notes": "Every chain, in answer to `subscribeChains`, oldest first. Each is { slug, state: active|inactive, createdAt, closedAt (null while active), parent?, members: [{ kind, ref, title?, url?, addedAt, done?, role? }] } (`done` present only while true, on a ticket reported done; `epic?`, gated by `chainEpic`, is the beads epic the chain drives, present only when set; `parent`, gated by `chainParent`, is the slug of the chain this one nests under and present only when set, so a client that ignores it sees every chain at the top) with members in the order they joined. Replace wholesale. Membership travels here and not on `SessionMeta`: one fact, one frame, so a move is never two frames that could disagree."
+      "notes": "Every chain, in answer to `subscribeChains`, oldest first. Each is { slug, state: active|inactive, createdAt, closedAt (null while active), parent?, members: [{ kind, ref, title?, url?, addedAt, done?, role? }] } (`done` present only while true, on a ticket reported done; `epic?`, gated by `chainEpic`, is the beads epic the chain drives, present only when set; `pinnedAt?` and `brief?`, gated by `chainWorkspace`, are when it was pinned and the brief its members start from, each present only when set; `parent`, gated by `chainParent`, is the slug of the chain this one nests under and present only when set, so a client that ignores it sees every chain at the top) with members in the order they joined. Replace wholesale. Membership travels here and not on `SessionMeta`: one fact, one frame, so a move is never two frames that could disagree."
     },
     "chain": {
       "required": ["chain"],
