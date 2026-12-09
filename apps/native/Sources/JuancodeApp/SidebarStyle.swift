@@ -72,26 +72,6 @@ enum SidebarStyle {
     }
 }
 
-/// The provider mark as the design draws it: a 16 pt rounded tile in the brand
-/// colour with the glyph knocked out in white (Codex: white tile, black glyph).
-struct ProviderTile: View {
-    let provider: ProviderId
-
-    private var colors: (tile: Color, glyph: Color) {
-        switch provider {
-        case .codex, .cursor: (SidebarStyle.textStrong, .black)
-        case .opencode: (SidebarStyle.idleDot, SidebarStyle.textStrong)
-        default: (provider.brandColor, .white)
-        }
-    }
-
-    var body: some View {
-        ProviderIcon(provider: provider, size: 10, tint: colors.glyph)
-            .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(colors.tile))
-    }
-}
-
 /// A session row's icon (design "3 · Glyph shows status"): the bare provider glyph,
 /// tinted by state: yellow inside a spinning ring while working (a still ring under Reduce Motion), blue
 /// waiting, grey idle, dimmer grey stopped. `size` is 14 in rows, 11 in folded-chain
