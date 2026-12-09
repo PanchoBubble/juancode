@@ -212,7 +212,8 @@ fn newest_opencode_db(dir: &Path) -> Option<PathBuf> {
 
 /// The newest top-level conversation opencode recorded in `cwd` at or after
 /// `since_ms`. `parent_id IS NULL` keeps a sub-agent's conversation from being
-/// mistaken for the session's own.
+/// mistaken for the session's own. opencode 2.x writes `session_v2` instead of
+/// `session`, so both are asked, a missing table counting as no rows.
 pub fn opencode_scan_once(cwd: &str, since_ms: i64, db: &Path) -> Option<String> {
     if !db.exists() {
         return None;
@@ -227,21 +228,30 @@ pub fn opencode_scan_once(cwd: &str, since_ms: i64, db: &Path) -> Option<String>
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!(
-        "SELECT id FROM session \
-         WHERE directory IN ({placeholders}) AND parent_id IS NULL AND time_created >= ?{} \
-         ORDER BY time_created DESC LIMIT 1",
-        dirs.len() + 1
-    );
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = dirs
         .iter()
         .map(|d| Box::new(d.clone()) as Box<dyn rusqlite::ToSql>)
         .collect();
     params.push(Box::new(since_ms - CLOCK_SKEW_GRACE_MS));
     let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql).ok()?;
-    stmt.query_row(refs.as_slice(), |row| row.get::<_, String>(0))
-        .ok()
+    ["session", "session_v2"]
+        .iter()
+        .filter_map(|table| {
+            let sql = format!(
+                "SELECT id, time_created FROM {table} \
+                 WHERE directory IN ({placeholders}) AND parent_id IS NULL AND time_created >= ?{} \
+                 ORDER BY time_created DESC LIMIT 1",
+                dirs.len() + 1
+            );
+            conn.prepare(&sql)
+                .ok()?
+                .query_row(refs.as_slice(), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .ok()
+        })
+        .max_by_key(|(_, at)| *at)
+        .map(|(id, _)| id)
 }
 
 // MARK: - kimi
@@ -619,6 +629,28 @@ mod tests {
         // Nothing in this directory after that time.
         assert_eq!(opencode_scan_once("/tmp/mine", 10_000, &db), None);
         assert_eq!(opencode_scan_once("/tmp/nobody", 0, &db), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_opencode_2_conversation_in_session_v2_is_found_too() {
+        let dir = scratch("opencode-v2");
+        let db = dir.join("opencode.db");
+        {
+            let conn = Connection::open(&db).expect("fixture db");
+            conn.execute_batch(
+                "CREATE TABLE session (id TEXT, directory TEXT, parent_id TEXT, time_created INTEGER);
+                 CREATE TABLE session_v2 (id TEXT, directory TEXT, parent_id TEXT, time_created INTEGER);
+                 INSERT INTO session VALUES ('legacy', '/tmp/mine', NULL, 1000);
+                 INSERT INTO session_v2 VALUES ('v2', '/tmp/mine', NULL, 2000);
+                 INSERT INTO session_v2 VALUES ('v2-subagent', '/tmp/mine', 'v2', 3000);",
+            )
+            .expect("fixture schema");
+        }
+        assert_eq!(
+            opencode_scan_once("/tmp/mine", 0, &db).as_deref(),
+            Some("v2")
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

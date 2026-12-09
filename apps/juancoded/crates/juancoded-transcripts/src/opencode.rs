@@ -22,6 +22,15 @@
 //! Not read, for the same reason as the claude source: `patch`, `file`, `compaction`
 //! and `snapshot` parts, cost, and the todo/permission tables. None of them is one of
 //! the eight events.
+//!
+//! opencode 2.x keeps a conversation in `session_message` instead (juancode-5zx2): one
+//! row per message, ordered by `seq`, whose `data` carries the whole message, an
+//! assistant row being one step with its `content` (text, reasoning, tool) and
+//! `tokens`. That row is inserted when the step starts and rewritten as it streams,
+//! so the cursor holds it open: `open_items` counts the content already emitted and
+//! `pending` its tools still running, and `after_seq` moves past it only once it has
+//! completed. Which reader runs is decided per conversation by where its rows are, so
+//! an older install keeps the legacy one.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,10 +62,31 @@ pub struct OpencodeCursor {
     /// The message id of the open turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
-    /// Tool parts seen but not yet finished, by part id.
+    /// Tool parts seen but not yet finished, by part id (v2: by content item id).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<String>,
+    /// v2: `seq` of the last message fully consumed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub after_seq: i64,
+    /// v2: the assistant message being streamed, whose step is already announced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_seq: Option<i64>,
+    /// v2: how many of its content items have been emitted.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub open_items: usize,
 }
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+/// The opening Claude Code gives a compaction summary, which the Assistant pane draws as
+/// its "Context compacted" divider. opencode's summary is given the same opening.
+const COMPACT_SUMMARY_PREFIX: &str = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n";
 
 /// Reads opencode's own SQLite. Never opens it for writing and never creates it.
 #[derive(Debug, Clone, Default)]
@@ -146,8 +176,12 @@ impl TranscriptSource for OpencodeSqlite {
 
         let conn = open_read_only(db)?;
         let mut out = Vec::new();
-        settle_pending(&conn, &mut state, &mut out)?;
-        read_forward(&conn, conversation, &mut state, &mut out)?;
+        if is_v2(&conn, conversation) {
+            read_v2(&conn, conversation, &mut state, &mut out)?;
+        } else {
+            settle_pending(&conn, &mut state, &mut out)?;
+            read_forward(&conn, conversation, &mut state, &mut out)?;
+        }
         Ok((out, serde_json::to_string(&state)?))
     }
 }
@@ -251,27 +285,9 @@ fn emit_part(
     match kind {
         Some("text") if user => {
             let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
-            if text.trim().is_empty() {
-                return;
-            }
-            if let Some(open) = state.turn.take() {
-                out.push(Emitted::new(
-                    at,
-                    Some(open),
-                    TranscriptEvent::TurnEnd { reason: None },
-                ));
-            }
             // opencode has no prompt id: the user message this part belongs to is the
             // only thing that names the turn, and its row id is stable.
-            let turn = message_id.to_string();
-            state.turn = Some(turn.clone());
-            out.push(Emitted::new(
-                at,
-                Some(turn),
-                TranscriptEvent::TurnStart {
-                    prompt: clamp(text),
-                },
-            ));
+            start_turn(at, message_id, text, state, out);
         }
         Some("text") => {
             let text = part.get("text").and_then(Value::as_str).unwrap_or_default();
@@ -362,6 +378,281 @@ fn emit_part(
         }
         _ => {}
     }
+}
+
+/// Closes the open turn and opens one named `turn` with `prompt`; blank prompts are not turns.
+fn start_turn(
+    at: Option<i64>,
+    turn: &str,
+    prompt: &str,
+    state: &mut OpencodeCursor,
+    out: &mut Vec<Emitted>,
+) {
+    if prompt.trim().is_empty() {
+        return;
+    }
+    if let Some(open) = state.turn.take() {
+        out.push(Emitted::new(
+            at,
+            Some(open),
+            TranscriptEvent::TurnEnd { reason: None },
+        ));
+    }
+    state.turn = Some(turn.to_string());
+    out.push(Emitted::new(
+        at,
+        Some(turn.to_string()),
+        TranscriptEvent::TurnStart {
+            prompt: clamp(prompt),
+        },
+    ));
+}
+
+/// Whether this conversation lives in opencode 2.x's `session_message`. A database
+/// without the table is an older install, and an error reads as "no".
+fn is_v2(conn: &Connection, conversation: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM session_message WHERE session_id = ?1 LIMIT 1",
+        [conversation],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+fn read_v2(
+    conn: &Connection,
+    conversation: &str,
+    state: &mut OpencodeCursor,
+    out: &mut Vec<Emitted>,
+) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT id, type, seq, time_created, data FROM session_message \
+         WHERE session_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(
+        rusqlite::params![conversation, state.after_seq, BATCH as i64],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        },
+    )?;
+    for row in rows {
+        let (id, kind, seq, at, data) = row?;
+        let Ok(data) = serde_json::from_str::<Value>(&data) else {
+            state.after_seq = seq;
+            continue;
+        };
+        let at = Some(at);
+        let text = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or_default();
+        match kind.as_str() {
+            "user" => start_turn(at, &id, text("text"), state, out),
+            // A failed compaction left the context as it was, so it is not drawn.
+            "compaction" if text("status") == "completed" && !text("summary").trim().is_empty() => {
+                let prompt = format!("{COMPACT_SUMMARY_PREFIX}{}", text("summary"));
+                start_turn(at, &id, &prompt, state, out);
+            }
+            "assistant" => {
+                if !emit_assistant_v2(&id, seq, at, &data, state, out) {
+                    // Still streaming: everything after it waits, so order holds.
+                    return Ok(());
+                }
+            }
+            // The agent loop stopped; a turn a "stop" step did not close (an error) ends here.
+            "idle" => {
+                if let Some(open) = state.turn.take() {
+                    out.push(Emitted::new(
+                        at,
+                        Some(open),
+                        TranscriptEvent::TurnEnd {
+                            reason: data
+                                .get("outcome")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+        state.after_seq = seq;
+    }
+    Ok(())
+}
+
+/// Emits what is new in one assistant row. Returns whether the row is finished with.
+fn emit_assistant_v2(
+    id: &str,
+    seq: i64,
+    at: Option<i64>,
+    data: &Value,
+    state: &mut OpencodeCursor,
+    out: &mut Vec<Emitted>,
+) -> bool {
+    if state.open_seq != Some(seq) {
+        state.open_seq = Some(seq);
+        state.open_items = 0;
+        state.pending.clear();
+        out.push(Emitted::new(
+            at,
+            state.turn.clone(),
+            TranscriptEvent::Step {
+                step: id.to_string(),
+                model: data
+                    .pointer("/model/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+        ));
+    }
+    let done = data
+        .pointer("/time/completed")
+        .is_some_and(|t| !t.is_null());
+    let empty = Vec::new();
+    let items = data
+        .get("content")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let item_id = |item: &Value| item.get("id").and_then(Value::as_str).map(str::to_string);
+
+    for pending in std::mem::take(&mut state.pending) {
+        let item = items
+            .iter()
+            .find(|i| item_id(i).as_deref() == Some(&pending));
+        match item.and_then(tool_result_v2) {
+            Some(event) => out.push(Emitted::new(at, state.turn.clone(), event)),
+            // A finished step will never settle it.
+            None if !done && item.is_some() => state.pending.push(pending),
+            None => {}
+        }
+    }
+
+    for (i, item) in items.iter().enumerate().skip(state.open_items) {
+        // Text and reasoning grow in place until something follows them.
+        let settled = done || i + 1 < items.len();
+        let kind = item.get("type").and_then(Value::as_str);
+        match kind {
+            Some("text") | Some("reasoning") => {
+                if !settled {
+                    break;
+                }
+                let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
+                if !text.trim().is_empty() {
+                    let event = if kind == Some("text") {
+                        TranscriptEvent::Assistant {
+                            step: None,
+                            text: clamp(text),
+                        }
+                    } else {
+                        TranscriptEvent::Thinking {
+                            step: None,
+                            text: clamp(text),
+                        }
+                    };
+                    out.push(Emitted::new(at, state.turn.clone(), event));
+                }
+            }
+            Some("tool") => {
+                let status = item.pointer("/state/status").and_then(Value::as_str);
+                // A pending tool's input is still streaming.
+                if !done && matches!(status, None | Some("pending")) {
+                    break;
+                }
+                let Some(call) = item_id(item) else {
+                    state.open_items = i + 1;
+                    continue;
+                };
+                out.push(Emitted::new(
+                    at,
+                    state.turn.clone(),
+                    TranscriptEvent::ToolCall {
+                        call: call.clone(),
+                        name: item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string(),
+                        input: clamp(
+                            &item
+                                .pointer("/state/input")
+                                .map(Value::to_string)
+                                .unwrap_or_else(|| "{}".into()),
+                        ),
+                    },
+                ));
+                match tool_result_v2(item) {
+                    Some(event) => out.push(Emitted::new(at, state.turn.clone(), event)),
+                    None if !done => state.pending.push(call),
+                    None => {}
+                }
+            }
+            _ if !settled => break,
+            _ => {}
+        }
+        state.open_items = i + 1;
+    }
+
+    if !done {
+        return false;
+    }
+    let usage = tokens_of(data.get("tokens"));
+    if !usage.is_zero() {
+        out.push(Emitted::new(
+            at,
+            state.turn.clone(),
+            TranscriptEvent::Usage { step: None, usage },
+        ));
+    }
+    if data.get("finish").and_then(Value::as_str) == Some("stop") {
+        if let Some(open) = state.turn.take() {
+            out.push(Emitted::new(
+                at,
+                Some(open),
+                TranscriptEvent::TurnEnd {
+                    reason: Some("stop".into()),
+                },
+            ));
+        }
+    }
+    state.open_seq = None;
+    state.open_items = 0;
+    state.pending.clear();
+    true
+}
+
+/// A finished v2 tool item as a result event, or `None` while it is still running.
+fn tool_result_v2(item: &Value) -> Option<TranscriptEvent> {
+    let call = item.get("id").and_then(Value::as_str)?;
+    let ok = match item.pointer("/state/status").and_then(Value::as_str)? {
+        "completed" => true,
+        "error" => false,
+        _ => return None,
+    };
+    let output = match item.pointer("/state/content").and_then(Value::as_array) {
+        Some(parts) if !parts.is_empty() => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => match item.pointer("/state/error") {
+            Some(Value::String(text)) => text.clone(),
+            Some(err) => err
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string()),
+            None => String::new(),
+        },
+    };
+    Some(TranscriptEvent::ToolResult {
+        call: call.to_string(),
+        ok,
+        output: clamp(&output),
+    })
 }
 
 /// A finished tool part as a result event, or `None` while it is still running.
@@ -700,6 +991,186 @@ mod tests {
                 text: "ours".into()
             }
         );
+    }
+
+    /// opencode 2.x: the legacy tables exist but are empty; messages are in `session_message`.
+    fn v2_fixture(label: &str) -> Fixture {
+        let fx = Fixture::new(label);
+        fx.conn()
+            .execute_batch(
+                "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);",
+            )
+            .expect("v2 schema");
+        fx
+    }
+
+    fn v2_row(fx: &Fixture, id: &str, kind: &str, seq: i64, data: &str) {
+        fx.conn()
+            .execute(
+                "INSERT OR REPLACE INTO session_message VALUES (?1, 'ses_1', ?2, ?3, ?3, ?3, ?4)",
+                rusqlite::params![id, kind, seq, data],
+            )
+            .expect("insert v2 row");
+    }
+
+    #[test]
+    fn an_opencode_2_conversation_reads_turns_tools_usage_and_compaction() {
+        let fx = v2_fixture("v2");
+        v2_row(&fx, "msg_u", "user", 1, r#"{"text":"fix it","files":[]}"#);
+        v2_row(
+            &fx,
+            "msg_sw",
+            "model-switched",
+            2,
+            r#"{"model":{"id":"m2"}}"#,
+        );
+        v2_row(
+            &fx,
+            "msg_a1",
+            "assistant",
+            3,
+            r#"{"time":{"created":3,"completed":4},"model":{"id":"k3"},"finish":"tool-calls",
+               "content":[{"type":"reasoning","text":"look first"},
+                          {"type":"tool","id":"tool_1","name":"bash","state":{"status":"completed","input":{"command":"ls"},"content":[{"type":"text","text":"a.rs"}]}},
+                          {"type":"tool","id":"tool_2","name":"read","state":{"status":"error","input":{},"error":{"type":"tool.execution","message":"no such file"}}}],
+               "tokens":{"input":100,"output":20,"reasoning":5,"cache":{"read":50,"write":0}}}"#,
+        );
+        v2_row(
+            &fx,
+            "msg_a2",
+            "assistant",
+            4,
+            r#"{"time":{"created":5,"completed":6},"model":{"id":"k3"},"finish":"stop",
+               "content":[{"type":"text","text":"done"}],"tokens":{"input":1,"output":1,"cache":{"read":0,"write":0}}}"#,
+        );
+        v2_row(&fx, "msg_i", "idle", 5, r#"{"outcome":"succeeded"}"#);
+        v2_row(
+            &fx,
+            "msg_cf",
+            "compaction",
+            6,
+            r#"{"status":"failed","summary":"partial"}"#,
+        );
+        v2_row(
+            &fx,
+            "msg_c",
+            "compaction",
+            7,
+            r#"{"status":"completed","reason":"auto","summary":"Objective\n- fix it"}"#,
+        );
+
+        let source = OpencodeSqlite::new();
+        let (events, cursor) = source.read(&fx.binding(), &String::new()).unwrap();
+        assert_eq!(
+            kinds(&events),
+            [
+                "turnStart",
+                "step",
+                "thinking",
+                "toolCall",
+                "toolResult",
+                "toolCall",
+                "toolResult",
+                "usage",
+                "step",
+                "assistant",
+                "usage",
+                "turnEnd",
+                "turnStart"
+            ]
+        );
+        assert_eq!(
+            events[1].event,
+            TranscriptEvent::Step {
+                step: "msg_a1".into(),
+                model: Some("k3".into())
+            }
+        );
+        assert_eq!(
+            events[4].event,
+            TranscriptEvent::ToolResult {
+                call: "tool_1".into(),
+                ok: true,
+                output: "a.rs".into()
+            }
+        );
+        assert_eq!(
+            events[6].event,
+            TranscriptEvent::ToolResult {
+                call: "tool_2".into(),
+                ok: false,
+                output: "no such file".into()
+            }
+        );
+        assert_eq!(
+            events[7].event,
+            TranscriptEvent::Usage {
+                step: None,
+                usage: TokenUsage {
+                    input: 100,
+                    output: 20,
+                    cache_read: 50,
+                    cache_write: 0,
+                    cache_write_1h: 0,
+                    reasoning: 5
+                }
+            }
+        );
+        assert!(events[1..11]
+            .iter()
+            .all(|e| e.turn.as_deref() == Some("msg_u")));
+        // Only the completed compaction, in the shape the Assistant pane draws as a divider.
+        let TranscriptEvent::TurnStart { prompt } = &events[12].event else {
+            unreachable!()
+        };
+        assert!(prompt.starts_with("This session is being continued from a previous conversation"));
+        assert!(prompt.ends_with("Objective\n- fix it"));
+        assert!(!events.iter().any(|e| matches!(&e.event, TranscriptEvent::TurnStart { prompt } if prompt.contains("partial"))));
+
+        let (again, _) = source.read(&fx.binding(), &cursor).unwrap();
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn an_opencode_2_step_still_streaming_is_read_as_it_settles_and_never_twice() {
+        let fx = v2_fixture("v2-stream");
+        v2_row(&fx, "msg_u", "user", 1, r#"{"text":"go"}"#);
+        v2_row(
+            &fx,
+            "msg_a",
+            "assistant",
+            2,
+            r#"{"time":{"created":2},"content":[{"type":"text","text":"work"},
+               {"type":"tool","id":"tool_1","name":"bash","state":{"status":"running","input":{"command":"cargo test"}}}]}"#,
+        );
+        let source = OpencodeSqlite::new();
+        let (first, cursor) = source.read(&fx.binding(), &String::new()).unwrap();
+        assert_eq!(
+            kinds(&first),
+            ["turnStart", "step", "assistant", "toolCall"]
+        );
+
+        // A user message queued behind the open step waits for it.
+        v2_row(&fx, "msg_u2", "user", 3, r#"{"text":"next"}"#);
+        let (idle, cursor) = source.read(&fx.binding(), &cursor).unwrap();
+        assert!(idle.is_empty(), "{idle:?}");
+
+        v2_row(
+            &fx,
+            "msg_a",
+            "assistant",
+            2,
+            r#"{"time":{"created":2,"completed":9},"finish":"tool-calls","content":[{"type":"text","text":"work"},
+               {"type":"tool","id":"tool_1","name":"bash","state":{"status":"completed","input":{"command":"cargo test"},"content":[{"type":"text","text":"ok"}]}},
+               {"type":"text","text":"passed"}],"tokens":{"input":3,"output":4}}"#,
+        );
+        let (settled, cursor) = source.read(&fx.binding(), &cursor).unwrap();
+        assert_eq!(
+            kinds(&settled),
+            ["toolResult", "assistant", "usage", "turnEnd", "turnStart"]
+        );
+        let (after, _) = source.read(&fx.binding(), &cursor).unwrap();
+        assert!(after.is_empty());
     }
 
     #[test]
