@@ -16,17 +16,7 @@ struct SidebarChainRow: View {
     var project: String? = nil
     @State private var hovering = false
 
-    private enum Mark { case waiting, working, idle }
-
-    /// The chain's mark and how many members share it.
-    private var mark: (Mark, Int) {
-        let live = members.filter { model.isLive($0.id) }
-        let waiting = live.filter { model.activity($0.id) == .waitingInput }.count
-        if waiting > 0 { return (.waiting, waiting) }
-        let working = live.filter { model.activity($0.id) == .busy }.count
-        if working > 0 { return (.working, working) }
-        return (.idle, 0)
-    }
+    private var mark: (ChainMark, Int) { model.chainMark(members) }
 
     var body: some View {
         let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
@@ -46,7 +36,7 @@ struct SidebarChainRow: View {
                 HStack(spacing: 6) {
                     Image(systemName: "link")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(SidebarStyle.textDim)
+                        .foregroundStyle(mark.0.tint ?? SidebarStyle.textDim)
                     Text(chain.name)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
@@ -103,5 +93,32 @@ struct SidebarChainRow: View {
             }
         }
         .help(mark == .waiting ? "\(count) waiting for you" : mark == .working ? "\(count) working" : "Nothing running")
+    }
+}
+
+/// A chain's most urgent state (waiting, then working, then idle). Tints its link glyph
+/// and its members' elbows (design E1, juancode-4gvt).
+enum ChainMark {
+    case waiting, working, idle
+
+    /// nil when idle: the caller keeps its own grey.
+    var tint: Color? {
+        switch self {
+        case .waiting: SidebarStyle.waiting
+        case .working: SidebarStyle.working
+        case .idle: nil
+        }
+    }
+}
+
+extension AppModel {
+    /// The chain's mark and how many live members share it.
+    func chainMark(_ members: [SessionMeta]) -> (ChainMark, Int) {
+        let live = members.filter { isLive($0.id) }
+        let waiting = live.filter { activity($0.id) == .waitingInput }.count
+        if waiting > 0 { return (.waiting, waiting) }
+        let working = live.filter { activity($0.id) == .busy }.count
+        if working > 0 { return (.working, working) }
+        return (.idle, 0)
     }
 }

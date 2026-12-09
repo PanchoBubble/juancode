@@ -1874,8 +1874,9 @@ struct SidebarView: View {
                     .selectionDisabled()
                 if open {
                     let guides = ChainElbows.guides(p.section.members.map(\.id), depth: p.group.depth)
+                    let tint = model.chainMark(p.section.members).0.tint
                     ForEach(p.section.members, id: \.id) { meta in
-                        nativeRow(meta, in: p.group, guides: guides[meta.id] ?? [])
+                        nativeRow(meta, in: p.group, guides: guides[meta.id] ?? [], guideTint: tint)
                     }
                 }
             }
@@ -1902,8 +1903,9 @@ struct SidebarView: View {
                 .selectionDisabled()
             if open {
                 let guides = ChainElbows.guides(section.members.map(\.id), depth: group.depth)
+                let tint = model.chainMark(section.members).0.tint
                 ForEach(section.members, id: \.id) { meta in
-                    nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
+                    nativeRow(meta, in: group, guides: guides[meta.id] ?? [], guideTint: tint)
                 }
             }
         }
@@ -2013,9 +2015,10 @@ struct SidebarView: View {
 
     /// A row rendered as a native List cell (selection + keyboard nav via `.tag`).
     @ViewBuilder
-    private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
+    private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
+                           guideTint: Color? = nil) -> some View {
         let external = model.isExternal(meta.id)
-        sessionRow(meta, external: external, guides: guides,
+        sessionRow(meta, external: external, guides: guides, guideTint: guideTint,
                    fold: group.folds[meta.id])
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
@@ -2118,9 +2121,9 @@ struct SidebarView: View {
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
     private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
-                            fold: DispatchTree.Fold? = nil) -> some View {
-        // Grey: a chain's own row now says which chain, so the guide needs no hue.
-        let guide = Color.secondary.opacity(0.35)
+                            guideTint: Color? = nil, fold: DispatchTree.Fold? = nil) -> some View {
+        // Grey unless the chain is waiting or working (design E1): colour means state only.
+        let guide = guideTint ?? Color.secondary.opacity(0.35)
         return HStack(alignment: .top, spacing: SidebarStyle.rowSpacing) {
             // A dispatched child: one 14 pt elbow column per level under its
             // dispatcher (design G option 3). It takes the
@@ -4525,14 +4528,15 @@ private struct SidebarFoldToggle: View {
             HStack(spacing: SidebarStyle.rowSpacing) {
                 Image(systemName: opened ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                    .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
                     .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
                     .background(RoundedRectangle(cornerRadius: 4)
                         .fill(hovering ? SidebarStyle.plusFill : .clear))
                 (Text(opened ? "Show less" : "\(count) more")
-                    .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.textDim)
+                    .fontWeight(.medium)
+                    .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
                  + Text(opened ? " · \(count) idle and done" : " · idle and done")
-                    .foregroundStyle(hovering ? SidebarStyle.textDim : SidebarStyle.textFaint))
+                    .foregroundStyle(SidebarStyle.textDim))
                     .font(.system(size: 12))
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -4542,9 +4546,12 @@ private struct SidebarFoldToggle: View {
             }
             .padding(.horizontal, SidebarStyle.rowPadX)
             .frame(height: SidebarStyle.rowHeight)
+            // A quiet button under a hairline (design E1), not a line of faint text.
             .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
-                .fill(hovering ? SidebarStyle.headerOpen : .clear))
+                .fill(hovering ? SidebarStyle.plusFill : SidebarStyle.headerOpen))
             .padding(.horizontal, SidebarStyle.margin)
+            .overlay(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, SidebarStyle.margin) }
+            .padding(.top, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
