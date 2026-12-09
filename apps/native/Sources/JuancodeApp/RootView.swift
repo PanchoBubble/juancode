@@ -435,6 +435,9 @@ private struct ChainSection: Identifiable {
     var rows: [SessionMeta]
     /// Members tucked behind "N closed" (shown again while that is open).
     var closed = 0
+    /// Exactly one visible member and not pinned (design B): no chain row, the member
+    /// lists as a top-level row carrying the chain's link and done/total.
+    var inline = false
     var id: String { chain.slug }
 }
 
@@ -876,6 +879,8 @@ struct SidebarView: View {
     @State private var confirmingDoneClose: [SessionMeta] = []
     /// Level-2 chain rows the user opened past the two-level fold (juancode-i2hv.4).
     @State private var openFolds: Set<String> = []
+    /// The "N quiet" line is open, listing the quiet projects under it (design B).
+    @State private var quietOpen = false
     /// The folder header currently under a drag (by cwd), for the drop highlight.
     @State private var dropTarget: String?
 
@@ -1053,6 +1058,8 @@ struct SidebarView: View {
     private func revealNewSessionPopoverHeader(_ proxy: ScrollViewProxy, _ groups: [FolderGroup]) {
         guard let project = model.newSessionPopover.pending?.project else { return }
         if filterActive && !groups.contains(where: { $0.cwd == project }) { clearFilters() }
+        // A quiet project's header only mounts once the "N quiet" line is open.
+        if sidebarProjects(groups).quiet.contains(where: { $0.cwd == project }) { quietOpen = true }
         // Deferred a tick so a cleared filter has re-laid the list out first.
         Task { @MainActor in proxy.scrollTo("folder:" + project, anchor: .center) }
     }
@@ -1157,16 +1164,18 @@ struct SidebarView: View {
             let chainSections = chainOrder.compactMap { slug -> ChainSection? in
                 guard let chain = model.chains[slug], let rows = chainRows[slug] else { return nil }
                 let nested = DispatchTree.nest(rows, id: \.id, parent: parentOf)
-                // One level deeper than the chain row, for the elbow under it.
-                for n in nested { chainDepth[n.item.id] = n.depth + 1 }
                 // Closed rows (not live, nothing live below) tuck behind "N closed".
                 let split = DispatchTree.splitClosed(nested, keep: { filterActive || keepsChainRow($0) })
                 let listed = openFolds.contains("closed:" + slug) ? nested : split.shown
                 // The chain row is the first of the two levels shown.
                 let (shown, folds) = foldChains(listed, level: 0)
                 chainFolds.merge(folds) { a, _ in a }
+                let inline = chain.pinnedAt == nil && DispatchTree.chainInlines(visibleMembers: shown.count)
+                // One level deeper than the chain row, for the elbow under it; an
+                // inlined member has no chain row above it.
+                for n in nested { chainDepth[n.item.id] = n.depth + (inline ? 0 : 1) }
                 return ChainSection(chain: chain, members: nested.map(\.item), rows: shown.map(\.item),
-                                    closed: split.closed.count)
+                                    closed: split.closed.count, inline: inline)
             }
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
             let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
@@ -1394,7 +1403,7 @@ struct SidebarView: View {
     /// A folder's session rows as they sit on screen: the kept rows, then the idle and
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
-        let chained = group.chainSections.filter(isChainOpen).flatMap(\.rows)
+        let chained = group.chainSections.filter { $0.inline || isChainOpen($0) }.flatMap(\.rows)
         guard expandedFolders.contains(group.cwd) else { return group.sessions + chained }
         let opened = openedFolded(group)
         return group.sessions + chained + opened.idle + opened.done
@@ -1423,7 +1432,7 @@ struct SidebarView: View {
     private func visibleOrderedIDs(from groups: [FolderGroup], pinned: [PinnedChain]) -> [String] {
         var ids = pinned.filter { isChainOpen($0.section) }.flatMap(\.section.rows)
             .filter { !model.isExternal($0.id) }.map(\.id)
-        for group in groups where !isCollapsed(group.cwd) {
+        for group in shownProjects(groups) where !isCollapsed(group.cwd) {
             for meta in listedSessions(group) where !model.isExternal(meta.id) { ids.append(meta.id) }
         }
         return ids
@@ -1438,7 +1447,13 @@ struct SidebarView: View {
                 rows.append(sessionNavigationRow(meta))
             }
         }
-        for group in groups {
+        let split = sidebarProjects(groups)
+        let quietRow = PanelNavigationRow(id: "quiet", open: {
+            withAnimation(.easeOut(duration: 0.18)) { quietOpen.toggle() }
+        })
+        for group in split.listed + (quietOpen ? split.quiet : []) {
+            // The "N quiet" line sits between the listed and the quiet projects.
+            if group.cwd == split.quiet.first?.cwd { rows.append(quietRow) }
             let folderID = "folder:" + group.cwd
             rows.append(PanelNavigationRow(id: folderID, actions: [
                 PanelRowAction(id: "new", label: "New Session (n)", perform: {
@@ -1453,7 +1468,7 @@ struct SidebarView: View {
                 isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
                 open: { toggleFolder(group.cwd) }))
             guard !isCollapsed(group.cwd) else { continue }
-            for section in group.chainSections {
+            for section in group.chainSections where !section.inline {
                 rows.append(PanelNavigationRow(id: "chain:" + section.chain.slug,
                                                open: { toggleChainFold(section.chain.slug) }))
             }
@@ -1467,6 +1482,7 @@ struct SidebarView: View {
                 }))
             }
         }
+        if !split.quiet.isEmpty, !quietOpen { rows.append(quietRow) }
         return rows
     }
 
@@ -1500,6 +1516,7 @@ struct SidebarView: View {
         // reference (juancode-5qw.8).
         let content = makeGroups(tallyFacets: showingFilters)
         let groups = content.groups
+        let sidebar = sidebarProjects(groups)
         let visibleIDs = visibleOrderedIDs(from: groups, pinned: content.pinned)
         return VStack(spacing: 0) {
             let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
@@ -1640,50 +1657,12 @@ struct SidebarView: View {
                 }
                 // Flat rows, not a Section per project: the sidebar style puts a gap
                 // above every section header.
-                ForEach(groups) { group in
-                        FolderHeader(group: group, collapsed: isCollapsed(group.cwd)) {
-                            toggleFolder(group.cwd)
-                        }
-                        .id("folder:" + group.cwd)
-                        .panelRowFocus(.sessions, id: "folder:" + group.cwd)
-                        // Drag a header onto another to reorder projects (persisted).
-                        .overlay(alignment: .top) {
-                            Rectangle()
-                                .fill(Color.accentColor)
-                                .frame(height: 2)
-                                .opacity(dropTarget == group.cwd ? 1 : 0)
-                        }
-                        .draggable(group.cwd) {
-                            Text(group.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(Color.appSurface.opacity(0.8))
-                        }
-                        .dropDestination(for: String.self) { items, _ in
-                            dropTarget = nil
-                            guard let dragged = items.first else { return false }
-                            reorderProjects(moving: dragged, onto: group.cwd)
-                            return true
-                        } isTargeted: { hovering in
-                            withAnimation(.easeOut(duration: 0.12)) {
-                                dropTarget = hovering ? group.cwd : (dropTarget == group.cwd ? nil : dropTarget)
-                            }
-                        }
-                        // Let the project bar span the full sidebar width (no default
-                        // row inset), so its fill reaches both edges.
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .selectionDisabled()
-                        .background(NativeListSelectionSuppressor())
-                        ForEach(pendingCreates(in: group)) { p in
-                            PendingSessionRow(pending: p)
-                                .modifier(SidebarRowChrome(selected: nil))
-                                .modifier(SidebarListRow())
-                                .tag(p.id)
-                        }
-                        if !isCollapsed(group.cwd) {
-                            sessionList(group)
-                        }
+                ForEach(sidebar.listed) { group in projectRows(group) }
+                if !sidebar.quiet.isEmpty {
+                    quietLine(sidebar.quiet)
+                    if quietOpen {
+                        ForEach(sidebar.quiet) { group in projectRows(group) }
+                    }
                 }
                 if groups.isEmpty {
                     Text(query.isEmpty ? "No sessions yet." : "No matching sessions.")
@@ -1861,6 +1840,109 @@ struct SidebarView: View {
         }
     }
 
+    /// A project's header, its pending creates and (open) its rows.
+    @ViewBuilder
+    private func projectRows(_ group: FolderGroup) -> some View {
+        FolderHeader(group: group, collapsed: isCollapsed(group.cwd)) {
+            toggleFolder(group.cwd)
+        }
+        .id("folder:" + group.cwd)
+        .panelRowFocus(.sessions, id: "folder:" + group.cwd)
+        // Drag a header onto another to reorder projects (persisted).
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(height: 2)
+                .opacity(dropTarget == group.cwd ? 1 : 0)
+        }
+        .draggable(group.cwd) {
+            Text(group.name)
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Color.appSurface.opacity(0.8))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            dropTarget = nil
+            guard let dragged = items.first else { return false }
+            reorderProjects(moving: dragged, onto: group.cwd)
+            return true
+        } isTargeted: { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                dropTarget = hovering ? group.cwd : (dropTarget == group.cwd ? nil : dropTarget)
+            }
+        }
+        // Let the project bar span the full sidebar width (no default
+        // row inset), so its fill reaches both edges.
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .selectionDisabled()
+        .background(NativeListSelectionSuppressor())
+        ForEach(pendingCreates(in: group)) { p in
+            PendingSessionRow(pending: p)
+                .modifier(SidebarRowChrome(selected: nil))
+                .modifier(SidebarListRow())
+                .tag(p.id)
+        }
+        if !isCollapsed(group.cwd) {
+            sessionList(group)
+        }
+    }
+
+    /// Nothing listed (no kept row, chain or pending create) and no filter: the project
+    /// folds into the "N quiet" line at the bottom (design B). Starting a session there
+    /// makes it live, so it lists again.
+    private func isQuiet(_ group: FolderGroup) -> Bool {
+        !filterActive && group.sessions.isEmpty && group.chainSections.isEmpty
+            && pendingCreates(in: group).isEmpty
+    }
+
+    /// The projects listed, and the quiet ones folded into one line.
+    private func sidebarProjects(_ groups: [FolderGroup]) -> (listed: [FolderGroup], quiet: [FolderGroup]) {
+        DispatchTree.partitionQuiet(groups, quiet: isQuiet)
+    }
+
+    /// What is on screen: the listed projects, then the quiet ones once opened.
+    private func shownProjects(_ groups: [FolderGroup]) -> [FolderGroup] {
+        let split = sidebarProjects(groups)
+        return split.listed + (quietOpen ? split.quiet : [])
+    }
+
+    /// "› N quiet  bp-mock (release) · coolblue · …" (design B): one grey line for the
+    /// projects with nothing to show; a click lists them under it.
+    private func quietLine(_ quiet: [FolderGroup]) -> some View {
+        let names = quiet.map { g -> String in
+            guard let git = model.folderGitState(g.cwd), let branch = git.branch,
+                  git.defaultBranch != nil, branch != git.defaultBranch else { return g.name }
+            return "\(g.name) (\(branch))"
+        }.joined(separator: " · ")
+        let toggle = { withAnimation(.easeOut(duration: 0.18)) { quietOpen.toggle() } }
+        return Button(action: toggle) {
+            HStack(spacing: SidebarStyle.headerSpacing) {
+                Image(systemName: quietOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .frame(width: 8)
+                Text("\(quiet.count) quiet").foregroundStyle(SidebarStyle.text)
+                Text(names).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(SidebarStyle.textFaint)
+            .padding(.horizontal, SidebarStyle.rowPadX)
+            .frame(height: SidebarStyle.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hintTarget(toggle)
+        .pointerCursor()
+        .help(quietOpen ? "Hide the projects with nothing running" : "Projects with nothing running: " + names)
+        .padding(.horizontal, SidebarStyle.margin)
+        .id("quiet").panelRowFocus(.sessions, id: "quiet")
+        .modifier(SidebarListRow())
+        .selectionDisabled()
+        .background(NativeListSelectionSuppressor())
+        .onAppear { for g in quiet { model.loadFolderGitState(g.cwd) } }
+    }
+
     /// Pinned chains above the projects (juancode-lrb3.4), each with its rows; drag a
     /// chain row onto another to reorder.
     @ViewBuilder
@@ -1926,6 +2008,10 @@ struct SidebarView: View {
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
         }
         ForEach(group.chainSections) { section in
+            if section.inline, let meta = section.rows.first {
+                nativeRow(meta, in: group, guides: [], inlineChain: section.chain)
+                closedToggle(section)
+            } else {
             let open = isChainOpen(section)
             SidebarChainRow(chain: section.chain, members: section.members, open: open,
                             toggle: { toggleChainFold(section.chain.slug) })
@@ -1939,6 +2025,7 @@ struct SidebarView: View {
                     nativeRow(meta, in: group, guides: guides[meta.id] ?? [], guideTint: tint)
                 }
                 closedToggle(section)
+            }
             }
         }
         let folded = group.idle.count + group.done.count
@@ -2065,10 +2152,10 @@ struct SidebarView: View {
     /// A row rendered as a native List cell (selection + keyboard nav via `.tag`).
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
-                           guideTint: Color? = nil) -> some View {
+                           guideTint: Color? = nil, inlineChain: Chain? = nil) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides, guideTint: guideTint,
-                   fold: group.folds[meta.id])
+                   fold: group.folds[meta.id], inlineChain: inlineChain)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
             .modifier(SidebarListRow())
@@ -2170,7 +2257,8 @@ struct SidebarView: View {
     /// One session's row, as its own view so the per-session state it paints is
     /// observed there instead of here (see `SessionRowHost`).
     private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
-                            guideTint: Color? = nil, fold: DispatchTree.Fold? = nil) -> some View {
+                            guideTint: Color? = nil, fold: DispatchTree.Fold? = nil,
+                            inlineChain: Chain? = nil) -> some View {
         // Grey unless the chain is waiting or working (design E1): colour means state only.
         let guide = guideTint ?? Color.secondary.opacity(0.35)
         return HStack(alignment: .top, spacing: SidebarStyle.rowSpacing) {
@@ -2195,6 +2283,7 @@ struct SidebarView: View {
                                titleHighlight: titleHighlight,
                                bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
                                fold: fold,
+                               inlineChain: inlineChain,
                                onToggleFold: {
                                    if openFolds.contains(meta.id) { openFolds.remove(meta.id) } else { openFolds.insert(meta.id) }
                                },
@@ -2483,6 +2572,8 @@ struct SessionRowHost: View {
     let bodySnippet: String?
     /// This level-2 row's folded subtree, and the click that opens/closes it.
     var fold: DispatchTree.Fold? = nil
+    /// A one-member chain inlined into this row (design B).
+    var inlineChain: Chain? = nil
     var onToggleFold: () -> Void = {}
     /// The hover ellipsis menu's content (the short F list, not the context menu's).
     let hoverMenu: () -> AnyView
@@ -2529,7 +2620,7 @@ struct SessionRowHost: View {
                        ? nil : model.openPr(forSession: meta),
                    trackedIssue: external ? nil : model.trackedIssue(forSession: meta.id),
                    chain: external ? nil : model.chain(forSession: meta.id),
-                   fold: fold, onToggleFold: onToggleFold,
+                   fold: fold, inlineChain: inlineChain, onToggleFold: onToggleFold,
                    unread: model.unreadSessions.contains(meta.id),
                    unseenDone: model.unseenCompletions.contains(meta.id),
                    atRisk: external ? nil : model.workAtRisk(forSession: meta),
@@ -2585,15 +2676,7 @@ private struct FolderHeader: View {
         return "\(group.cwd)\n\(cost) estimated across this project"
     }
 
-    /// Live sessions here that are waiting on you or working: the one number the
-    /// header shows (0 shows nothing).
-    private var activeCount: Int {
-        group.allSessions.filter {
-            model.isLive($0.id) && [.busy, .waitingInput].contains(model.activity($0.id))
-        }.count
-    }
-
-    /// Dim on the default branch (the unremarkable case), brighter on any other.
+    /// On the default branch the header shows no branch at all (design A).
     private var branchIsDefault: Bool {
         guard let git = model.folderGitState(group.cwd) else { return true }
         return git.defaultBranch != nil && git.branch == git.defaultBranch
@@ -2652,12 +2735,12 @@ private struct FolderHeader: View {
     }
 
     var body: some View {
-        // One compact line (design A/H): chevron, name, main-checkout branch, active
-        // count, and "+" on hover. No band, no divider: an open project gets a soft fill.
+        // One compact line (design A/B): chevron, name, a non-default main-checkout
+        // branch, and "+" on hover. No count badge: the waiting row's bold title and
+        // glyph carry it. No band, no divider: an open project gets a soft fill.
         ProjectHeaderBar(name: group.name, nameHelp: folderHelp,
-                         branch: model.folderGitState(group.cwd)?.branch,
-                         branchIsDefault: branchIsDefault, collapsed: collapsed,
-                         activeCount: activeCount, showsPlus: showsActions,
+                         branch: branchIsDefault ? nil : model.folderGitState(group.cwd)?.branch,
+                         collapsed: collapsed, showsPlus: showsActions,
                          plusHelp: "New session in \(group.cwd)",
                          toggle: toggle, onPlus: openNewSession) {
             TiltRuntimeBadge(monitor: model.tiltRuntime, path: group.cwd, project: true)
@@ -2890,6 +2973,9 @@ struct SessionRow: View {
     var chain: Chain? = nil
     /// The '› N' chip of a level-2 row whose deeper subtree folds (juancode-i2hv.4).
     var fold: DispatchTree.Fold? = nil
+    /// A one-member chain inlined into this row (design B): link glyph + done/total
+    /// on the right, the chain's name in the tooltip; clicking it opens the chain.
+    var inlineChain: Chain? = nil
     var onToggleFold: () -> Void = {}
     /// Pending turn-end notification for this session — bolds the title until viewed.
     var unread: Bool = false
@@ -2957,7 +3043,8 @@ struct SessionRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             // Sized before the title, so the git counts keep their width.
             middle.layoutPriority(1)
-            Text(meta.usage?.contextPercent.map { "\($0)%" } ?? "")
+            // Only from 60% at rest (design A): below that it needs no action.
+            Text(meta.usage?.contextPercent.flatMap { $0 >= 60 ? "\($0)%" : nil } ?? "")
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
                 .foregroundStyle(SidebarStyle.contextColor(meta.usage?.contextPercent ?? 0, live: live))
                 .lineLimit(1)
@@ -3014,7 +3101,9 @@ struct SessionRow: View {
     @ViewBuilder
     private var middle: some View {
         HStack(spacing: SidebarStyle.rowSpacing) {
-            if isWorktree {
+            // Worktree folder and git counts only on hover (design A): useful on the
+            // row you are looking at, noise on every other.
+            if isWorktree, hovering {
                 HStack(spacing: 4) {
                     Image(systemName: "folder")
                         .font(.system(size: 10)).foregroundStyle(SidebarStyle.textDim)
@@ -3036,6 +3125,7 @@ struct SessionRow: View {
                 .fixedSize()
             }
             foldCount
+            if let inlineChain { inlineChainMark(inlineChain) }
             // Hidden while hovering: the hover chip covers this spot and carries the pin.
             if pinned, !hovering {
                 Image(systemName: "pin.fill")
@@ -3051,6 +3141,24 @@ struct SessionRow: View {
                 .clickCursor()
             }
         }
+    }
+
+    /// The inlined chain's link glyph and tickets done/total; opens the chain.
+    private func inlineChainMark(_ chain: Chain) -> some View {
+        let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
+        return Button { model.openChain(slug: chain.slug) } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "link").font(.system(size: 9))
+                if progress.total > 0 { Text("\(progress.done)/\(progress.total)") }
+            }
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(SidebarStyle.textDim)
+            .fixedSize()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickCursor()
+        .help("Chain \(chain.name) — click to open it")
     }
 
     /// Hover-revealed row actions for own sessions — the shared `RowHoverActions` chip
@@ -4575,51 +4683,28 @@ struct NewSessionView: View {
 private struct SidebarFoldToggle: View {
     let count: Int
     let opened: Bool
-    var label = "idle and done"
+    /// What the count is of: "more" (idle and done) or a chain's "closed".
+    var label = "more"
     let toggle: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: SidebarStyle.rowSpacing) {
-                Image(systemName: opened ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
-                    .frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
-                    .background(RoundedRectangle(cornerRadius: 4)
-                        .fill(hovering ? SidebarStyle.plusFill : .clear))
-                (Text(opened ? "Show less" : "\(count) more")
-                    .fontWeight(.medium)
-                    .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
-                 + Text(opened ? " · \(count) \(label)" : " · \(label)")
-                    .foregroundStyle(SidebarStyle.textDim))
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if hovering {
-                    Text("Space").font(.system(size: 10)).foregroundStyle(SidebarStyle.textFaint)
-                }
-            }
-            .padding(.horizontal, SidebarStyle.rowPadX)
-            .frame(height: SidebarStyle.rowHeight)
-            // A quiet button under a hairline (design E1), not a line of faint text.
-            .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
-                .fill(hovering ? SidebarStyle.plusFill : SidebarStyle.headerOpen))
-            .padding(.horizontal, SidebarStyle.margin)
-            // A drawn hairline, not Divider(): inside the label's HStack a Divider turns vertical
-            // and drew a line down the middle of the row.
-            .overlay(alignment: .top) {
-                Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
-                    .opacity(0.6).padding(.horizontal, SidebarStyle.margin)
-            }
-            .padding(.top, 2)
-            .contentShape(Rectangle())
+            // 11 pt grey centred text, no fill, bar or hairline (design A/B); opened it
+            // reads "Hide" on the same line, so the click target never moves.
+            (Text("\(count) \(label) · ") + Text(opened ? "Hide" : "Show"))
+                .font(.system(size: 11))
+                .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: SidebarStyle.rowHeight)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .hintTarget(toggle)
         .onHover { hovering = $0 }
         .pointerCursor()
-        .help(opened ? "Hide the \(count) \(label) sessions" : "Show \(count) \(label) sessions")
-        .accessibilityLabel(opened ? "Show less" : "Show \(count) more \(label) sessions")
+        .help(opened ? "Hide these \(count) sessions" : "Show \(count) \(label == "more" ? "idle and done" : label) sessions")
+        .accessibilityLabel(opened ? "Hide \(count) \(label)" : "Show \(count) \(label)")
     }
 }

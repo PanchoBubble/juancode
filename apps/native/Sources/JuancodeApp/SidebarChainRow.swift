@@ -38,8 +38,9 @@ struct SidebarChainRow: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(mark.0.tint ?? SidebarStyle.textDim)
                     Text(chain.name)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(hovering ? SidebarStyle.textStrong : SidebarStyle.text)
+                        // Medium grey (design A): a label for a group, not a thing you open.
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textDim)
                         .lineLimit(1).truncationMode(.tail)
                         .layoutPriority(1)
                     if let project {
@@ -54,7 +55,9 @@ struct SidebarChainRow: View {
                         Text("\(progress.done)/\(progress.total)")
                             .font(.system(size: 11).monospacedDigit())
                             .foregroundStyle(SidebarStyle.textDim)
-                            .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
+                            // Never cut off ("34/…"): at least the context column, wider if needed.
+                            .frame(minWidth: SidebarStyle.contextWidth, alignment: .trailing)
+                            .fixedSize()
                             .help(progress.caption)
                     }
                 }

@@ -179,9 +179,7 @@ struct ProjectHeaderBar<Badge: View>: View {
     let name: String
     var nameHelp: String = ""
     let branch: String?
-    var branchIsDefault = true
     let collapsed: Bool
-    var activeCount = 0
     var showsPlus = false
     var plusHelp = ""
     var toggle: () -> Void = {}
@@ -203,20 +201,20 @@ struct ProjectHeaderBar<Badge: View>: View {
                         .frame(width: 20, height: 20)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(SidebarStyle.projectTile))
                     Text(name)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(collapsed ? SidebarStyle.text : SidebarStyle.textStrong)
                         .lineLimit(1)
                         .help(nameHelp)
                         .layoutPriority(1)
-                    // Hidden on a detached HEAD / non-git dir. Dim on the default branch.
+                    // The caller passes it only off the default branch.
                     if let branch {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.triangle.branch")
                                 .font(.system(size: 9))
-                                .foregroundStyle(branchIsDefault ? SidebarStyle.textFaint : SidebarStyle.textDim)
+                                .foregroundStyle(SidebarStyle.textFaint)
                             Text(branch)
                                 .font(.system(size: 11))
-                                .foregroundStyle(branchIsDefault ? SidebarStyle.textFaint : SidebarStyle.text)
+                                .foregroundStyle(SidebarStyle.textDim)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -231,12 +229,6 @@ struct ProjectHeaderBar<Badge: View>: View {
             .hintTarget(toggle)
             .pointerCursor()
             badge()
-            if activeCount > 0 {
-                Text("\(activeCount)")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(SidebarStyle.textFaint)
-                    .help("\(activeCount) waiting or working session(s)")
-            }
             if showsPlus {
                 // A popover (opened by the owner), not a native Menu, so each agent
                 // option is a real SwiftUI button with a reliable first click.
