@@ -604,6 +604,9 @@ export type GateEvent =
 
 /** Module-level so a listener (the Telegram bridge) can subscribe without opening the DB. */
 export const gateEvents = new EventEmitter<{ event: [GateEvent] }>();
+/** A Today card was written for a Telegram-bound notification (its item id); /gate-events
+ *  pushes it so the Mac shows the card now, not on its next 15 s poll (oracle-20h). */
+export const todayEvents = new EventEmitter<{ item: [string] }>();
 
 export const APPROVAL_WAIT_MS = 570_000; // under the hook's curl -m 590
 const RETENTION_MS = 90 * 86_400_000;
@@ -890,8 +893,9 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
     const limit = Number(req.query.limit);
     res.json({ activity: gate().activity(Number.isFinite(limit) && limit > 0 ? limit : 50) });
   });
-  // SSE push for the Mac: one `gate` event per approval opened or resolved, so it reloads its
-  // snapshot now instead of on the next poll. Ids only; the snapshot carries the details.
+  // SSE push for the Mac: one `gate` event per approval opened or resolved, and one `today`
+  // event per Today card a notification wrote, so it reloads its snapshot now instead of on
+  // the next poll. Ids only; the snapshot carries the details.
   router.get("/gate-events", (_req, res) => {
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -903,12 +907,15 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
       const id = ev.type === "pending" ? ev.approval.id : ev.id;
       res.write(`event: gate\ndata: ${JSON.stringify({ type: ev.type, id })}\n\n`);
     };
+    const today = (id: string) => res.write(`event: today\ndata: ${JSON.stringify({ id })}\n\n`);
     gateEvents.on("event", send);
+    todayEvents.on("item", today);
     // Under the client's idle timeout, so a quiet stream is not mistaken for a dead one.
     const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
     res.on("close", () => {
       clearInterval(ping);
       gateEvents.off("event", send);
+      todayEvents.off("item", today);
     });
   });
 }

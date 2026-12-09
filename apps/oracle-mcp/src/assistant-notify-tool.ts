@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { todayEvents } from "./assistant-gate.ts";
 import type { AssistantStore } from "./assistant-store.ts";
 import type { AssistantService } from "./assistant-service.ts";
 import { MATTERS_KEY, mattersSchema, type MatterState } from "./assistant-notifications.ts";
@@ -75,6 +76,7 @@ export class OwnerNotifier {
       link: input.link,
       dueAt: null,
     });
+    todayEvents.emit("item", itemId);
     const state: MatterState = {
       hash,
       lastNudgeAt: prev?.lastNudgeAt ?? null,
@@ -160,6 +162,7 @@ export function todayCardWriter(store: AssistantStore, assistantId: string) {
       ...(body ? { body } : {}),
       dueAt: null,
     });
+    todayEvents.emit("item", id);
   };
 }
 

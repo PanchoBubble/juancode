@@ -199,7 +199,8 @@ enum AssistantAction: Equatable {
     /// The exact call an approval holds (pretty JSON when it parses).
     func approvalArgs(id: String) async throws -> String
     func activity() async throws -> [AssistantActivityEntry]
-    /// Calls `onEvent` once per trust-gate approval opened or resolved, until the stream ends.
+    /// Calls `onEvent` once per trust-gate approval opened or resolved, and once per Today card a
+    /// notification wrote, until the stream ends.
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws
 }
 
@@ -439,7 +440,8 @@ enum AssistantFailure: LocalizedError {
         let (bytes, response) = try await session.bytes(for: request, delegate: AssistantNoRedirect())
         guard let response = response as? HTTPURLResponse, response.statusCode == 200,
               response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
-        for try await line in bytes.lines where line == "event: gate" { await onEvent() }
+        // `today`: a notification wrote a Today card (oracle-20h).
+        for try await line in bytes.lines where line == "event: gate" || line == "event: today" { await onEvent() }
     }
     func request<T: Decodable>(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> T {
         var request = try ownerRequest(path: path, body: body, query: query)

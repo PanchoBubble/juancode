@@ -1,4 +1,7 @@
 import { afterEach, expect, it } from "vitest";
+import express from "express";
+import type { AddressInfo } from "node:net";
+import { readTrustRules, registerAssistantGateRoutes, TrustGate } from "./assistant-gate.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,4 +122,47 @@ it("every notification sent to Telegram lands once in Today's inbox; held ones o
     summary: approval.summary,
   });
   expect(store.items("owner")).toHaveLength(1);
+});
+
+it("pushes the Today card to the Mac over /gate-events as the Telegram send lands", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "assistant-notify-"));
+  dirs.push(dir);
+  const store = new AssistantStore(join(dir, "assistant.sqlite"));
+  store.ensureAssistant("owner");
+  const router = new NotifyRouter(
+    { isAway: async () => true, onAway: () => () => {} },
+    () => DEFAULT_ROUTING,
+  );
+  router.onSent = todayCardWriter(store, "owner");
+  const gate = new TrustGate(":memory:", () => readTrustRules("/nonexistent"), 5_000);
+  const app = express();
+  const routes = express.Router();
+  registerAssistantGateRoutes(routes, () => gate);
+  app.use(routes);
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const ac = new AbortController();
+  try {
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/gate-events`, { signal: ac.signal });
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    expect((await reader.read()).value).toContain(": open");
+    let sentAt = 0;
+    await router.route({
+      key: "session:s1",
+      class: "blocking",
+      send: async () => void (sentAt = performance.now()),
+      summary: { title: "needs your input", body: "s1 — repo" },
+    });
+    const chunk = (await reader.read()).value!;
+    const ms = performance.now() - sentAt;
+    const id = store.items("owner")[0]!.id;
+    expect(chunk).toBe(`event: today\ndata: ${JSON.stringify({ id })}\n\n`);
+    expect(ms).toBeLessThan(1_000);
+  } finally {
+    ac.abort();
+    server.closeAllConnections();
+    server.close();
+    gate.close();
+  }
 });
