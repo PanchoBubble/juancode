@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AssistantStore } from "./assistant-store.ts";
-import { OwnerNotifier } from "./assistant-notify-tool.ts";
+import { OwnerNotifier, todayCardWriter } from "./assistant-notify-tool.ts";
 import { AssistantNotifications } from "./assistant-notifications.ts";
 import { AssistantScheduler } from "./assistant-scheduler.ts";
 import { ownerQuietNow } from "./assistant-notifications.ts";
@@ -79,4 +79,44 @@ it("one card and one ping per matter; the router holds a quiet-hours ping until 
   expect(store.items("owner")).toHaveLength(3);
   expect(banners.pending().find((b) => b.title === "Mail")?.deliverable).toBe(true);
   store.close();
+});
+
+it("every notification sent to Telegram lands once in Today's inbox; held ones only when sent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "assistant-notify-"));
+  dirs.push(dir);
+  const store = new AssistantStore(join(dir, "assistant.sqlite"));
+  store.ensureAssistant("owner");
+  let away = false;
+  const presence = { isAway: async () => away, onAway: () => () => {} };
+  const router = new NotifyRouter(presence, () => DEFAULT_ROUTING);
+  router.onSent = todayCardWriter(store, "owner");
+  const sent: string[] = [];
+  const approval = {
+    key: "approval:a1",
+    class: "blocking" as const,
+    send: async () => void sent.push("approval"),
+    summary: { title: "Approval needed", body: "git push" },
+  };
+
+  // At the desk a blocking item is held: no Telegram, so no card yet.
+  expect(await router.route(approval)).toBe("held");
+  expect(store.items("owner")).toHaveLength(0);
+
+  away = true;
+  expect(await router.route(approval)).toBe("sent");
+  expect(await router.route(approval)).toBe("sent");
+  expect(sent).toEqual(["approval", "approval"]);
+  const cards = store.items("owner");
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatchObject({ state: "proposed", title: "Approval needed", body: "git push" });
+  expect(cards[0]!.triagedAt).toBeUndefined();
+
+  // A notify_owner ping already has its own card.
+  await router.route({
+    key: "owner:matter:x",
+    class: "urgent",
+    send: async () => {},
+    summary: approval.summary,
+  });
+  expect(store.items("owner")).toHaveLength(1);
 });

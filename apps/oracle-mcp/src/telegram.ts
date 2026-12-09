@@ -1390,6 +1390,8 @@ export async function notifySessionEvent(
   }
   if (chats.length === 0) return;
 
+  // send() names the session in it, so the Today card says which session (oracle-20h).
+  const summary = { title: notifyText(kind), body: "", sessionId: ev.sessionId };
   // Built at send time, so a held ping carries the title as it is when it goes out.
   const send = async (): Promise<SentMessage[]> => {
     const sent: SentMessage[] = [];
@@ -1407,6 +1409,7 @@ export async function notifySessionEvent(
     }
 
     const header = project ? `${title} — ${project}` : title;
+    summary.body = header;
     // A trigger-started session says so: nobody typed it, so "where did this come
     // from" is the first thing the ping has to answer.
     let via = "";
@@ -1461,7 +1464,7 @@ export async function notifySessionEvent(
     key: `session:${ev.sessionId}`,
     class: kind === "needs_input" ? "blocking" : "info",
     send,
-    summary: { title: notifyText(kind), body: "", sessionId: ev.sessionId },
+    summary,
     isResolved: () => state.activity.get(ev.sessionId) !== "waiting_input",
   });
 }

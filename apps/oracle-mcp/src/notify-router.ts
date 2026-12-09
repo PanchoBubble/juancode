@@ -144,6 +144,9 @@ export class NotifyRouter {
     public edit?: EditMessage,
     /** Owner quiet hours; index.ts sets the real one once the assistant store exists. */
     public quietNow: () => boolean = () => false,
+    /** Called after each Telegram send; index.ts sets it so the owner's Today inbox gets a
+     *  card for everything Telegram got (oracle-20h). */
+    public onSent?: (item: NotifyItem) => void,
   ) {
     presence.onAway(() => {
       for (const key of [...this.held.keys()]) void this.release(key, "presence went away");
@@ -332,6 +335,11 @@ export class NotifyRouter {
     try {
       const messages = await item.send();
       if (messages) await this.track(item.key, messages, item.isResolved);
+      try {
+        this.onSent?.(item);
+      } catch (e) {
+        console.warn(`notify ${item.key} today card failed:`, e instanceof Error ? e.message : e);
+      }
       this.decided(item, outcome, why);
       return "sent";
     } catch (e) {

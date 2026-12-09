@@ -136,6 +136,33 @@ export class OwnerNotifier {
   }
 }
 
+/** The router's onSent: every item sent to Telegram becomes one Today inbox card (proposed,
+ *  untriaged), keyed by the item's key so a repeat updates it instead of adding a second.
+ *  A notify_owner ping (owner:…) already has its card. */
+export function todayCardWriter(store: AssistantStore, assistantId: string) {
+  return (item: NotifyItem): void => {
+    const n = item.notice ?? item.summary;
+    if (!n || item.key.startsWith("owner:")) return;
+    const id = `telegram:${digest(item.key).slice(0, 32)}`;
+    const body = n.body || undefined;
+    const old = store.getItem(id);
+    // The same news again leaves the owner's Task / Ignore alone; new news reopens it.
+    if (old && old.title === n.title && old.body === body) return;
+    store.putItem({
+      version: 1,
+      id,
+      assistantId,
+      kind: "suggestion",
+      state: "proposed",
+      sourceRefs: [],
+      whyNow: n.title,
+      title: n.title,
+      ...(body ? { body } : {}),
+      dueAt: null,
+    });
+  };
+}
+
 const notifiers = new WeakMap<AssistantService, OwnerNotifier>();
 /** One notifier and one flush timer per service, however many MCP servers register the tool. */
 export function notifierFor(service: AssistantService): OwnerNotifier {

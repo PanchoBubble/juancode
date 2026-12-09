@@ -122,7 +122,11 @@ import { registerTodayTools } from "./today-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
-import { notifierFor, registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
+import {
+  notifierFor,
+  registerNotifyOwnerTool,
+  todayCardWriter,
+} from "./assistant-notify-tool.ts";
 import { ownerQuietNow } from "./assistant-notifications.ts";
 import { dispatchCheckRunner, registerScheduleTools } from "./assistant-schedule-tools.ts";
 import { askHuman } from "./chain-ask.ts";
@@ -802,6 +806,7 @@ const assistantService = new AssistantService(assistantStore, {
 watchMemoryExport(assistantService);
 notifyRouter.quietNow = () =>
   ownerQuietNow(assistantService.store, assistantService.assistantId, Date.now());
+notifyRouter.onSent = todayCardWriter(assistantService.store, assistantService.assistantId);
 setNudgeHandler(async (itemId, action) => {
   await assistantService.mutate({ version: 1, key: randomUUID(), type: "item", itemId, action });
 });
