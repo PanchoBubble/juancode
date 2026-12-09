@@ -163,21 +163,6 @@ struct ChainElbows: View {
         }
         .accessibilityHidden(true)
     }
-
-    /// For each nested row of `rows` (in display order), whether each of its levels
-    /// continues below it: a level does when the next row at that depth or shallower
-    /// is at exactly that depth.
-    static func guides(_ rows: [String], depth: [String: Int]) -> [String: [Bool]] {
-        var out: [String: [Bool]] = [:]
-        for (i, id) in rows.enumerated() {
-            let d = depth[id] ?? 0
-            guard d > 0 else { continue }
-            out[id] = (1...d).map { level in
-                rows[(i + 1)...].first { (depth[$0] ?? 0) <= level }.map { (depth[$0] ?? 0) == level } ?? false
-            }
-        }
-        return out
-    }
 }
 
 /// A project header's line (design A/H): chevron, name, the main checkout's branch,

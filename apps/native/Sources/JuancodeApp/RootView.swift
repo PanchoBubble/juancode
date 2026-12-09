@@ -2014,7 +2014,7 @@ struct SidebarView: View {
     @ViewBuilder
     private func sessionList(_ group: FolderGroup) -> some View {
         // Chainless sessions first: under a stack of chains they were hard to find.
-        let guides = ChainElbows.guides(group.sessions.map(\.id), depth: group.depth)
+        let guides = elbowGuides(group.sessions, in: group)
         ForEach(group.sessions, id: \.id) { meta in
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
         }
@@ -2032,7 +2032,7 @@ struct SidebarView: View {
             }
         }
         // The floor's recent rows: faded, with their age (the row's own stopped styling).
-        let recentGuides = ChainElbows.guides(group.recent.map(\.id), depth: group.depth)
+        let recentGuides = elbowGuides(group.recent, in: group)
         ForEach(group.recent, id: \.id) { meta in
             nativeRow(meta, in: group, guides: recentGuides[meta.id] ?? [])
         }
@@ -2163,13 +2163,21 @@ struct SidebarView: View {
         }
     }
 
+    /// Guide columns for one listed run of rows, by id, from their levels
+    /// (`ChainFold.guides`): recomputed over what is listed, so a filtered box still ends
+    /// each line at its last shown sibling.
+    private func elbowGuides(_ rows: [SessionMeta], in group: FolderGroup) -> [String: [Bool]] {
+        Dictionary(zip(rows.map(\.id), ChainFold.guides(rows.map { group.depth[$0.id] ?? 0 })),
+                   uniquingKeysWith: { a, _ in a })
+    }
+
     /// One opened section's rows; in a capped box, past `sectionCap` they scroll and a
     /// "+ N older · scroll" hint sits under them.
     @ViewBuilder
     private func foldSection(_ rows: [SessionMeta], in group: FolderGroup, capped: Bool, noun: String) -> some View {
         let cap = SidebarStyle.foldSectionCap
         let scrolls = capped && rows.count > cap
-        let guides = ChainElbows.guides(rows.map(\.id), depth: group.depth)
+        let guides = elbowGuides(rows, in: group)
         ContainedScroll(maxHeight: scrolls ? CGFloat(cap) * (SidebarStyle.rowHeight + SidebarStyle.rowGap) : .greatestFiniteMagnitude) {
             VStack(spacing: 0) {
                 ForEach(rows, id: \.id) { meta in
