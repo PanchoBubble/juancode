@@ -79,6 +79,7 @@ describe("chain MCP tools", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "chain_add",
+      "chain_brief",
       "chain_close",
       "chain_create",
       "chain_list",
@@ -87,6 +88,18 @@ describe("chain MCP tools", () => {
       "chain_remove",
       "chain_show",
     ]);
+  });
+
+  it("chain_brief returns the chain's name and brief, and tolerates a chain without one", async () => {
+    const call = await connect(
+      fakeChainDeps({
+        book: [{ ...BOOK[1]!, name: "Billing", brief: "Ship invoices v2" }, BOOK[2]!],
+      }),
+    );
+    expect((await call("chain_brief", { chain: "billing" })).text).toBe(
+      "Billing\n\nShip invoices v2",
+    );
+    expect((await call("chain_brief", { chain: "launch" })).text).toBe("launch\n\n(no brief set)");
   });
 
   it("chain_list filters by state, active by default", async () => {

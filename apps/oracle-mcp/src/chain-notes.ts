@@ -215,6 +215,13 @@ export async function chainNotesFor(
   return chainNotesText(chain, await readChainNotes(chainKey(chain), dir), limit, kind);
 }
 
+/** The chain's name and brief as text, for agents. */
+export async function chainBriefFor(deps: ChainDeps, target: NoteTarget): Promise<string> {
+  const { chain } = await resolveNoteChain(deps, target);
+  const name = chain.name ?? chain.slug;
+  return chain.brief ? `${name}\n\n${chain.brief}` : `${name}\n\n(no brief set)`;
+}
+
 /** The same notes as JSON, for scripts: {chain, name, summary, notes[]}. */
 export async function chainNotesJson(
   deps: ChainDeps,

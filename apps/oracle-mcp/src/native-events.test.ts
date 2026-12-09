@@ -823,6 +823,15 @@ describe("applyChainFrame", () => {
     expect(parseChain({ state: "active" })).toBeNull();
   });
 
+  it("reads a chain's name, brief and pinnedAt, and leaves them off for an old daemon", () => {
+    expect(
+      parseChain({ slug: "a", name: "A", brief: "why", pinnedAt: 7, members: [] }),
+    ).toMatchObject({ name: "A", brief: "why", pinnedAt: 7 });
+    const old = parseChain({ slug: "a", members: [] });
+    expect(old).not.toHaveProperty("brief");
+    expect(old).not.toHaveProperty("pinnedAt");
+  });
+
   it("keeps a nested chain's parent and leaves a top-level chain without one", () => {
     expect(parseChain({ slug: "child", parent: "epic", members: [] })?.parent).toBe("epic");
     expect(parseChain({ slug: "top", members: [] })).not.toHaveProperty("parent");

@@ -816,6 +816,9 @@ export interface Chain {
   parent?: string;
   /** The beads epic this chain drives, set by a Start-loop orchestrator dispatch. */
   epic?: string;
+  /** The chain's brief and pin time (capability chainWorkspace); absent on old daemons. */
+  brief?: string;
+  pinnedAt?: number;
 }
 
 /** The answer to one chain write. `error` is a code (`chain-exists`,
@@ -1164,6 +1167,9 @@ export function parseChain(raw: unknown): Chain | null {
   };
   if (typeof row.parent === "string") chain.parent = row.parent;
   if (typeof row.epic === "string") chain.epic = row.epic;
+  if (typeof row.name === "string") chain.name = row.name;
+  if (typeof row.brief === "string") chain.brief = row.brief;
+  if (typeof row.pinnedAt === "number") chain.pinnedAt = row.pinnedAt;
   return chain;
 }
 

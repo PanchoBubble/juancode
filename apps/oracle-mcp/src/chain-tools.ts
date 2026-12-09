@@ -21,6 +21,7 @@ import { ok, tool, type ToolResult } from "./tool-result.ts";
 import {
   ATTACHMENT_KINDS,
   CHAIN_NOTE_KINDS,
+  chainBriefFor,
   chainNotesFor,
   postChainNote,
 } from "./chain-notes.ts";
@@ -186,5 +187,16 @@ export function registerChainTools(
       },
     },
     answer((args) => chainNotesFor(deps(), args, args.limit, undefined, args.kind)),
+  );
+
+  server.registerTool(
+    "chain_brief",
+    {
+      title: "Read a chain's brief",
+      description:
+        "The chain's name and the brief the user wrote for it: what the chain is for. Read it when you start work in a chain. Pass fromSessionId (your session id) to get your own chain.",
+      inputSchema: noteTarget,
+    },
+    answer((args) => chainBriefFor(deps(), args)),
   );
 }
