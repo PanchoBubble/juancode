@@ -68,7 +68,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # later page-in. mv relinks the directory entry to a fresh inode instead.
 cp "$BIN" "$APP/Contents/MacOS/juancode.new"
 mv -f "$APP/Contents/MacOS/juancode.new" "$APP/Contents/MacOS/juancode"
-# App icon (regenerate with: swift scripts/make-icon.swift).
+# App icon (AppIcon.icns, checked in; iOS uses Assets.xcassets/AppIcon).
 [ -f "$NATIVE/AppIcon.icns" ] && cp -f "$NATIVE/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R "$NATIVE/.build/$CONFIG/Juancode_JuancodeApp.bundle" "$APP/Contents/Resources/"
 
