@@ -41,6 +41,20 @@ export function registerDesignTools(server: McpServer): void {
     tool(async ({ path }) => ok(JSON.stringify(await listFrames(path)))),
   );
   server.registerTool(
+    "design_comments",
+    {
+      title: "List a frame's comment threads with their regions",
+      description:
+        "A frame's comment threads, resolved ones too: text, replies, and the region the commenter drew (frame-local points; width and height 0 for a pin) with the layer ids inside it (nodeIds). Prefer this to design_call list_comments, which shows only the point anchor. Get the frame id from design_frames; reply with design_call reply_to_comment / resolve_comment.",
+      inputSchema: {
+        path: z.string().min(1).describe("Absolute path of the .fig file"),
+        frame: z.string().min(1).describe("Frame id from design_frames"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    tool(async ({ path, frame }) => ok(JSON.stringify(await listFrameComments(path, frame)))),
+  );
+  server.registerTool(
     "design_tools",
     {
       title: "List OpenPencil design tools",

@@ -522,14 +522,15 @@ can read and edit the same docs without the OpenPencil app running.
 - **Tools:** core's tool set minus anything with network access or code eval
   (`search_stock_photos`, `generate_image`, `generate_vector`, `search_web`,
   `search_icons`, `insert_icon`, `get_icons`, `eval`). They are not registered one by one
-  (~110 schemas in every session's context); agents use four MCP tools:
+  (~110 schemas in every session's context); agents use five MCP tools:
 
-| Tool            | Input                | Does                                                               |
-| --------------- | -------------------- | ------------------------------------------------------------------ |
-| `design_docs`   | `{project}`          | `[{path, name}]` of the project's `.fig` files                     |
-| `design_frames` | `{path}`             | pages with their top-level frames `{id, name, width, height}`      |
-| `design_tools`  | `{name?}`            | list of core tools (`name, mutates, description`), or one's schema |
-| `design_call`   | `{path, tool, args}` | run a core tool on the doc; mutating tools save the file           |
+| Tool              | Input                | Does                                                               |
+| ----------------- | -------------------- | ------------------------------------------------------------------ |
+| `design_docs`     | `{project}`          | `[{path, name}]` of the project's `.fig` files                     |
+| `design_frames`   | `{path}`             | pages with their top-level frames `{id, name, width, height}`      |
+| `design_comments` | `{path, frame}`      | a frame's comment threads with region and layer ids (`nodeIds`)    |
+| `design_tools`    | `{name?}`            | list of core tools (`name, mutates, description`), or one's schema |
+| `design_call`     | `{path, tool, args}` | run a core tool on the doc; mutating tools save the file           |
 
 `design_call` returns the tool's JSON, or an image block for `export_image`.
 
