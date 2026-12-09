@@ -76,6 +76,8 @@ struct AssistantGroup: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @State private var showOlder = false
+    // Folded like a project header; remembered across launches.
+    @AppStorage("sidebar.assistantCollapsed") private var collapsed = false
     @State private var olderQuery = ""
     @State private var choosingProvider = false
     @State private var hoveredChat: String?
@@ -109,13 +111,26 @@ struct AssistantGroup: View {
         let older = olderChats.count
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 16, height: 16)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle))
-                Text("Assistant").font(.system(size: 12, weight: .semibold))
-                Spacer(minLength: 0)
+                Button { withAnimation(.easeInOut(duration: 0.2)) { collapsed.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(SidebarStyle.textFaint)
+                            .frame(width: 8)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 16, height: 16)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle))
+                        Text("Assistant").font(.system(size: 12, weight: .semibold))
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(collapsed ? "Show assistant chats" : "Hide assistant chats")
+                .pointerCursor()
                 Button { choosingProvider = true } label: {
                     Text("+ Chat").font(.system(size: 10, weight: .medium))
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -131,11 +146,13 @@ struct AssistantGroup: View {
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            briefRow
-            ForEach(recent, id: \.id) { chat in
-                row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+            if !collapsed {
+                briefRow
+                ForEach(recent, id: \.id) { chat in
+                    row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+                }
             }
-            if older > 0 {
+            if !collapsed, older > 0 {
                 HStack {
                     Text("\(older) older chat\(older == 1 ? "" : "s")")
                         .foregroundStyle(.secondary)
