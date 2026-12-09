@@ -528,9 +528,13 @@ impl SessionRegistry {
                 _ => return false,
             },
         };
-        if let Err(e) = self.inner.store.upsert(&meta) {
-            warn!(session = id, error = %e, "could not persist a parked session");
-            return false;
+        match self.inner.store.update(&meta) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(e) => {
+                warn!(session = id, error = %e, "could not persist a parked session");
+                return false;
+            }
         }
         info!(session = id, slot, branch = %branch, "parked to reclaim its worktree slot");
         let _ = self.inner.events.send(SessionEvent::Meta {
@@ -682,19 +686,19 @@ impl SessionRegistry {
                     ),
                     at: now_ms(),
                 });
-                let _ = self.inner.store.upsert(&meta);
+                let _ = self.inner.store.update(&meta);
             }
             if handle.is_some() {
                 if meta.status != SessionStatus::Running {
                     meta.status = SessionStatus::Running;
                     meta.exit_code = None;
                     meta.updated_at = now_ms();
-                    let _ = self.inner.store.upsert(&meta);
+                    let _ = self.inner.store.update(&meta);
                 }
             } else if meta.status == SessionStatus::Running {
                 meta.status = SessionStatus::Exited;
                 meta.updated_at = now_ms();
-                let _ = self.inner.store.upsert(&meta);
+                let _ = self.inner.store.update(&meta);
             }
             let mut ring = Ring::new(self.inner.config.scrollback_cap);
             if let Some(Scrollback { bytes, .. }) = scrollback {
@@ -1568,8 +1572,11 @@ impl SessionRegistry {
             meta.updated_at = now_ms();
             meta.clone()
         };
-        if let Err(e) = self.inner.store.upsert(&meta) {
-            warn!(session = id, error = %e, "could not persist a meta edit");
+        match self.inner.store.update(&meta) {
+            // Deleted under a handle someone still held: no row, so nothing to tell.
+            Ok(false) => return false,
+            Ok(true) => {}
+            Err(e) => warn!(session = id, error = %e, "could not persist a meta edit"),
         }
         let _ = self.inner.events.send(SessionEvent::Meta {
             session_id: id.to_string(),
@@ -2193,10 +2200,14 @@ impl SessionRegistry {
             self.start_id_discovery(id, live, provider, since_ms);
         }
         let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.inner
+        if !self
+            .inner
             .store
-            .upsert(&meta)
-            .map_err(|e| StateError::Store(e.to_string()))?;
+            .update(&meta)
+            .map_err(|e| StateError::Store(e.to_string()))?
+        {
+            return Err(StateError::NotFound);
+        }
         // The reviving client learns the row from its own `attached`; every other
         // client learns it here, which is what clears a moon glyph on a second surface.
         let _ = self.inner.events.send(SessionEvent::Meta {
@@ -2513,7 +2524,9 @@ impl SessionRegistry {
         // have to land together or the replay has to guess.
         self.flush_scrollback(id, live, true);
         let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Err(e) = self.inner.store.upsert(&meta) {
+        // `update`, not `upsert`: a delete stops the pty and drops the row before the
+        // exit lands here, and an insert would bring the row back (juancode-j06t).
+        if let Err(e) = self.inner.store.update(&meta) {
             warn!(session = id, error = %e, "could not persist the exit");
         }
         {

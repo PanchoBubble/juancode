@@ -6,7 +6,10 @@
 //! engine's (`juancoded-server::chains`).
 
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension};
+// IMMEDIATE: these transactions read before they write, and a deferred one whose
+// snapshot another connection has written past fails with SQLITE_BUSY_SNAPSHOT (517)
+// at once, busy timeout or not. That lost a deleted session's untag (juancode-j06t).
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use juancoded_core::chain::{Chain, ChainMember, ChainMemberKind, ChainState};
 use juancoded_core::chain::{Handoff, HandoffDelivery, HandoffOwner, HandoffState};
@@ -136,7 +139,7 @@ impl ChainStore for SqliteStore {
 
     fn advance_handoff(&self, predecessor: &str, h: &Handoff, at: i64) -> Result<bool> {
         let mut conn = self.conn_for_chains();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current: Option<(String, String, Option<String>)> = tx
             .query_row(
                 "SELECT state, chain_slug, successor_id FROM handoffs WHERE id=?1",
@@ -349,7 +352,7 @@ impl ChainStore for SqliteStore {
         let mut conn = self.conn_for_chains();
         // One transaction, so the chain this answers "it came from" is the one the
         // upsert actually took it out of.
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = previous_chain(&tx, member.kind, &member.ref_id)?;
         tx.execute(
             "INSERT INTO chain_members (kind, ref, chain_slug, title, url, added_at, done, role) \
@@ -374,7 +377,7 @@ impl ChainStore for SqliteStore {
 
     fn clear_member(&self, kind: ChainMemberKind, ref_id: &str) -> Result<Option<String>> {
         let mut conn = self.conn_for_chains();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = previous_chain(&tx, kind, ref_id)?;
         tx.execute(
             "DELETE FROM chain_members WHERE kind = ?1 AND ref = ?2",

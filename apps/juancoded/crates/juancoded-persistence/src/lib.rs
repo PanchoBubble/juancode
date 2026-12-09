@@ -174,6 +174,11 @@ pub trait SessionStore: Send + Sync {
     }
 
     fn upsert(&self, meta: &SessionMeta) -> Result<()>;
+    /// [`Self::upsert`] that never inserts: `false` when the row is gone. Every write
+    /// but a create goes through this, so a late write from a deleted session (its pty
+    /// exiting after the delete, a meta edit on a stale handle) cannot bring the row
+    /// back as an exited ghost (juancode-j06t).
+    fn update(&self, meta: &SessionMeta) -> Result<bool>;
     fn get(&self, id: &str) -> Result<Option<SessionMeta>>;
     fn all(&self) -> Result<Vec<SessionMeta>>;
     fn delete(&self, id: &str) -> Result<()>;
@@ -362,22 +367,10 @@ const SESSION_COLUMNS: &str = "id, provider, cwd, title, status, exit_code, crea
      title_is_manual, kind, parent_session_id, dispatch_id, preset, pinned_model, parked_branch, \
      prompt_delivery";
 
-impl SessionStore for SqliteStore {
-    fn attention(&self) -> Result<String> {
-        let conn = self.conn();
-        Ok(conn
-            .query_row("SELECT json FROM attention_book WHERE id=1", [], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .unwrap_or_else(|| "[]".into()))
-    }
-    fn save_attention(&self, json: &str) -> Result<()> {
-        self.conn().execute("INSERT INTO attention_book (id,json) VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET json=excluded.json", [json])?;
-        Ok(())
-    }
-
-    fn upsert(&self, meta: &SessionMeta) -> Result<()> {
+impl SqliteStore {
+    /// One statement either way, so a delete cannot land between an existence check
+    /// and the write. `only_existing` turns the insert into a no-op for a missing row.
+    fn write_meta(&self, meta: &SessionMeta, only_existing: bool) -> Result<bool> {
         let status = match meta.status {
             SessionStatus::Running => "running",
             SessionStatus::Exited => "exited",
@@ -394,12 +387,13 @@ impl SessionStore for SqliteStore {
             .prompt_delivery
             .as_ref()
             .and_then(|p| serde_json::to_string(p).ok());
-        self.conn().execute(
+        let changed = self.conn().execute(
             "INSERT INTO sessions (id, provider, cwd, title, status, exit_code, created_at, \
              updated_at, cli_session_id, skip_permissions, worktree_path, usage, archived, \
              dormant, title_is_manual, kind, parent_session_id, dispatch_id, preset, pinned_model, \
              parked_branch, prompt_delivery) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) \
+             SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22 \
+             WHERE ?23 = 0 OR EXISTS (SELECT 1 FROM sessions WHERE id = ?1) \
              ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, cwd=excluded.cwd, \
              title=excluded.title, status=excluded.status, exit_code=excluded.exit_code, \
              updated_at=excluded.updated_at, cli_session_id=excluded.cli_session_id, \
@@ -432,9 +426,34 @@ impl SessionStore for SqliteStore {
                 meta.pinned_model,
                 meta.parked_branch,
                 prompt_delivery,
+                only_existing,
             ],
         )?;
+        Ok(changed > 0)
+    }
+}
+
+impl SessionStore for SqliteStore {
+    fn attention(&self) -> Result<String> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row("SELECT json FROM attention_book WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or_else(|| "[]".into()))
+    }
+    fn save_attention(&self, json: &str) -> Result<()> {
+        self.conn().execute("INSERT INTO attention_book (id,json) VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET json=excluded.json", [json])?;
         Ok(())
+    }
+
+    fn upsert(&self, meta: &SessionMeta) -> Result<()> {
+        self.write_meta(meta, false).map(|_| ())
+    }
+
+    fn update(&self, meta: &SessionMeta) -> Result<bool> {
+        self.write_meta(meta, true)
     }
 
     fn get(&self, id: &str) -> Result<Option<SessionMeta>> {

@@ -117,6 +117,29 @@ async fn a_deleted_session_does_not_come_back_on_the_next_boot() {
     assert!(!ids.contains(&gone.id), "a deleted one is not");
 }
 
+/// juancode-j06t: a delete stops the pty and drops the row, and the pty's exit lands
+/// after that and used to `upsert` the row straight back as an exited ghost, stripped
+/// of its chain. Waiting for the exit before the restart is what the test above skips.
+#[tokio::test]
+async fn the_exit_that_follows_a_delete_does_not_resurrect_the_row() {
+    let harness = Harness::new("forget-late-exit");
+    let mut events = harness.sessions.subscribe();
+    let gone = harness.sessions.create(request("/tmp")).expect("create");
+    harness.sessions.delete(&gone.id).expect("delete");
+    wait_for(
+        &mut events,
+        10,
+        |e| matches!(e, SessionEvent::Exit { session_id, .. } if session_id == &gone.id),
+    )
+    .await;
+
+    let harness = harness.restart();
+    assert!(
+        !harness.sessions.ids().contains(&gone.id),
+        "the late exit wrote the deleted row back"
+    );
+}
+
 /// The resurrection path the tombstone closes. Dropping the row makes the
 /// conversation id unused again, and unused is exactly what `adopt_external` picks up.
 #[tokio::test]
