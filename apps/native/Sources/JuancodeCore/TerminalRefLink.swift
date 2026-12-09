@@ -56,4 +56,19 @@ public enum TerminalRefLink: Equatable, Sendable {
         }
         return spans
     }
+
+    /// `text` with ` (title)` after each known ticket id, so a reader sees what it is about
+    /// without a tooltip (SwiftUI `Text` has none per run). An id the writer already
+    /// followed with a parenthesis, or one with no known title, is left as written.
+    public static func titled(_ text: String, titles: [String: String]) -> String {
+        var out = text
+        for span in ticketSpans(in: text, ticketIds: Array(titles.keys)).reversed() {
+            guard let title = titles[span.id], !title.isEmpty,
+                  !text[span.range.upperBound...].hasPrefix(" (") else { continue }
+            let short = title.count > 60 ? title.prefix(59) + "…" : Substring(title)
+            let at = out.index(out.startIndex, offsetBy: text.distance(from: text.startIndex, to: span.range.upperBound))
+            out.insert(contentsOf: " (\(short))", at: at)
+        }
+        return out
+    }
 }

@@ -110,6 +110,20 @@ async function listIssuesIn(cwd: string): Promise<OracleIssue[]> {
   return toIssues(rows, ready);
 }
 
+/** Ticket id → title over the global board and every project board, closed ones included. */
+export async function allTicketTitles(): Promise<Map<string, string>> {
+  const dirs = [oracleDir(), ...(await listProjects().catch(() => [])).map((p) => p.path)];
+  const titles = new Map<string, string>();
+  await Promise.all(
+    dirs.map(async (dir) => {
+      const rows = await bdJson(["list", "--all", "--limit", "0"], dir).catch(() => null);
+      for (const r of Array.isArray(rows) ? rows.map(asRecord) : [])
+        if (str(r.id) && str(r.title)) titles.set(str(r.id)!, str(r.title)!);
+    }),
+  );
+  return titles;
+}
+
 export interface OracleProject {
   name: string;
   path: string;

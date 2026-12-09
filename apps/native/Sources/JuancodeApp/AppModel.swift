@@ -2074,6 +2074,11 @@ final class AppModel {
     /// Ids of every ticket the Beads boards have loaded.
     var knownTicketIds: [String] { beadsByCwd.flatMap { $1.issues.map(\.id) } }
 
+    /// Ticket id → title across the loaded boards.
+    var knownTicketTitles: [String: String] {
+        Dictionary(beadsByCwd.flatMap { $1.issues.map { ($0.id, $0.title) } }, uniquingKeysWith: { a, _ in a })
+    }
+
     /// ⌘-click on a word in any terminal pane (the Assistant dock included): a session
     /// id reveals that session, a chain slug opens the chain, a ticket id opens it in
     /// Beads with its actions. False when the word is none of those, so the click

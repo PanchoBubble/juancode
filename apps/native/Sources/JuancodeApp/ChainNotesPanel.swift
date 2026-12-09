@@ -15,10 +15,13 @@ struct ChainNotesPanel: View {
     @State private var asSummary = false
     @State private var error: String?
 
-    /// Known ticket ids in agent text become links that open the ticket in Beads.
-    private func linked(_ text: String) -> AttributedString {
+    /// Known ticket ids in agent text gain their title and become links that open the
+    /// ticket in Beads; unknown ids stay as written.
+    private func linked(_ raw: String) -> AttributedString {
+        let titles = model.knownTicketTitles
+        let text = TerminalRefLink.titled(raw, titles: titles)
         var out = AttributedString(text)
-        for span in TerminalRefLink.ticketSpans(in: text, ticketIds: model.knownTicketIds) {
+        for span in TerminalRefLink.ticketSpans(in: text, ticketIds: Array(titles.keys)) {
             guard let lo = AttributedString.Index(span.range.lowerBound, within: out),
                   let hi = AttributedString.Index(span.range.upperBound, within: out),
                   let url = URL(string: "juancode-ticket://\(span.id)") else { continue }
@@ -41,7 +44,7 @@ struct ChainNotesPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Summary", systemImage: "text.badge.star")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
-                    Text(summary.text).font(.callout).textSelection(.enabled)
+                    Text(linked(summary.text)).font(.callout).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("\(author(summary)) · \(relativeTime(summary.at))")
                         .font(.caption2).foregroundStyle(.secondary)

@@ -35,4 +35,11 @@ import Testing
         let ids = TerminalRefLink.ticketSpans(in: text, ticketIds: tickets).map(\.id)
         #expect(ids == ["juancode-abc", "oracle-3m0.10"])
     }
+
+    @Test func titlesKnownIdsOnceAndLeavesTheRestAlone() {
+        let titles = ["juancode-abc": "Cleanup of sessions", "oracle-3m0.10": "Ten"]
+        let text = "juancode-abc, oracle-3m0.10 (ten) and juancode-zzz."
+        #expect(TerminalRefLink.titled(text, titles: titles)
+            == "juancode-abc (Cleanup of sessions), oracle-3m0.10 (ten) and juancode-zzz.")
+    }
 }

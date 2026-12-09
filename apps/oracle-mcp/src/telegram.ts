@@ -27,6 +27,7 @@
 // is the allowlist of Telegram user ids permitted to talk to it (anyone else is
 // ignored). Replies are chunked to Telegram's 4096-char per-message limit.
 
+import { withTicketTitles } from "./ticket-titles.ts";
 import { telegramChat } from "./telegram-chat.ts";
 import { fetchMessages } from "./session-reads.ts";
 import { latestAssistantResponse } from "./session-notifications.ts";
@@ -1637,7 +1638,13 @@ async function sendMessage(
   text: string,
   opts?: SendOptions,
 ): Promise<number | null> {
-  const body: Record<string, unknown> = { chat_id: chatId, text };
+  // Every outgoing message (session events, dispatch relay, owner text) names its tickets;
+  // over Telegram's 4096-char cap the original goes instead.
+  const named = await withTicketTitles(text);
+  const body: Record<string, unknown> = {
+    chat_id: chatId,
+    text: named.length <= 4096 ? named : text,
+  };
   if (opts?.keyboard && opts.keyboard.length > 0) {
     body.reply_markup = {
       inline_keyboard: opts.keyboard.map((row) =>
