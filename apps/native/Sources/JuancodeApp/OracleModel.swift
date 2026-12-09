@@ -136,6 +136,11 @@ final class OracleModel {
     init(app: AppModel) {
         self.app = app
         app.openAssistantChat = { [weak self] id in self?.openAssistantChat(id) }
+        app.focusAssistantChat = { [weak self] id in
+            guard let self, !showTerminal, app.isOracleSession(id) else { return false }
+            focusChat()
+            return true
+        }
     }
 
     deinit { loop?.cancel() }

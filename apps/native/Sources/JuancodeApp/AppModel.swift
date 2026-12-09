@@ -1301,6 +1301,9 @@ final class AppModel {
         consumedPanelFocusSerial = panelFocusRequest?.serial
         panelNavigation.end()
         suppressTerminalAutoFocus = false
+        // The chat's raw terminal sits hidden under its messages: focusing it would
+        // take the keyboard from the composer (⌘N on a chat, oracle-yb1).
+        if let selection, focusAssistantChat?(selection) == true { return }
         if let selection, sessionPairs.pair(for: selection) == nil {
             switch editorTabs.activeTab(for: selection) {
             case .editor: editorFocusToken &+= 1; return
@@ -6161,6 +6164,9 @@ final class AppModel {
     @ObservationIgnored private var chainDrivesSelection = false
     /// Opens an assistant chat in the main pane; set by `OracleModel` (juancode-i2hv.9).
     @ObservationIgnored var openAssistantChat: ((String) -> Void)?
+    /// Focuses an assistant chat's composer when it covers the session's pane; false
+    /// when the session isn't a chat on screen. Set by `OracleModel`.
+    @ObservationIgnored var focusAssistantChat: ((String) -> Bool)?
     /// Opens the in-place approval sheet for a trust-gate approval id (set by AssistantPolling).
     @ObservationIgnored var openApprovalSheet: ((String) -> Void)?
 

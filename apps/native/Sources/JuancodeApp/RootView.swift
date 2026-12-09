@@ -3271,6 +3271,7 @@ func pressureTint(_ pressure: ContextPressure) -> Color {
 
 struct SessionContainer: View {
     @Environment(AppModel.self) private var model
+    @Environment(OracleModel.self) private var oracle
     let meta: SessionMeta
     /// The handoff line the usage badge is tinted against (juancode-u5q).
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
@@ -3702,7 +3703,7 @@ struct SessionContainer: View {
                                     remembersSize: pair == nil,
                                     focusToken: model.terminalFocusToken,
                                     resyncToken: model.terminalResyncToken,
-                                    autoFocusOnAppear: !model.suppressTerminalAutoFocus,
+                                    autoFocusOnAppear: !model.suppressTerminalAutoFocus && !chatCoversPane,
                                     hidden: !visible,
                                     topHitInset: terminalTopHitInset,
                                     passive: isPartner,
@@ -3735,7 +3736,7 @@ struct SessionContainer: View {
             SwiftTermLive(session: session,
                           focusToken: model.terminalFocusToken,
                           resyncToken: model.terminalResyncToken,
-                          autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus,
+                          autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus && !chatCoversPane,
                           topHitInset: terminalTopHitInset,
                           onOpenPath: { path, line in model.openEditorSession(meta.id, file: path, line: line) },
                           onOpenRef: { model.openTerminalRef($0) },
@@ -3752,6 +3753,9 @@ struct SessionContainer: View {
     /// agents, so while there is one the editor's tab and split stand aside.
     private var pair: SessionPair? { model.sessionPair(for: meta.id) }
     private var agentShown: Bool { pair != nil || model.editorTabs.isShown(.agent, for: meta.id) }
+    /// An assistant chat draws its messages over this pane and keeps the keyboard in its
+    /// composer, so the pane mounting or revealing underneath must not take it.
+    private var chatCoversPane: Bool { model.isOracleSession(meta.id) && !oracle.showTerminal }
     private var editorShown: Bool { pair == nil && model.editorTabs.isShown(.editor, for: meta.id) }
     private var splitAxis: SessionSplitAxis? { pair == nil ? model.editorTabs.splitAxis(for: meta.id) : nil }
 
