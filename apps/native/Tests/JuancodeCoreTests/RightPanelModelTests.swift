@@ -122,6 +122,25 @@ import Testing
         #expect(PrSort(rawValue: PrSort.mostThreads.rawValue) == .mostThreads)
     }
 
+    @Test func ciFailingFirstOrdersFailingPendingThenRestByUpdated() {
+        func row(_ n: Int, _ checks: PrChecks, updated: String?) -> ViewerPr {
+            var r = pr(n, .mine, checks: checks)
+            r.pr.updatedAt = updated
+            return r
+        }
+        let result = ViewerPrResult(available: true, rows: [
+            row(1, .passing, updated: "2026-12-08T10:00:00Z"),
+            row(2, .failing, updated: "2026-12-01T10:00:00Z"),
+            row(3, .pending, updated: "2026-12-07T10:00:00Z"),
+            row(4, .failing, updated: "2026-12-05T10:00:00Z"),
+            row(5, .none, updated: "2026-12-09T10:00:00Z"),
+            row(6, .pending, updated: nil),
+        ], viewer: "me")
+        let nums = prPanelFlat(result, slice: .all, sort: .ciFailingFirst).map(\.pr.number)
+        #expect(nums == [4, 2, 3, 6, 5, 1])
+        #expect(PrSort(rawValue: "ciFailingFirst") == .ciFailingFirst)
+    }
+
     @Test func freshnessStates() {
         let now = Date(timeIntervalSince1970: 10_000)
         #expect(prQueueFreshness(fetchedAt: now, now: now, loading: true, error: "x") == .refreshing)

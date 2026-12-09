@@ -144,7 +144,7 @@ final class PanelKeyView: NSView {
         }
         return super.resignFirstResponder()
     }
-    /// ⌘R refreshes and ⌘1–⌘4 pick the PRs panel's sort, only while it has focus
+    /// ⌘R refreshes and ⌘1–⌘5 pick the PRs panel's sort, only while it has focus
     /// (juancode-bgji). Here rather than as menu shortcuts so they never shadow ⌘-digits
     /// anywhere else; the sort's `@AppStorage` picks the write up.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

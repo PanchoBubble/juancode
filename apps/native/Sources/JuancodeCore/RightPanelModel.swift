@@ -163,7 +163,7 @@ public func prPanelGroups(_ result: ViewerPrResult, slice: ViewerPrSlice,
 /// The PRs panel's "Sort:" pull-down (juancode-bgji). `needsYou` is the grouped view
 /// above; every other order is one flat list.
 public enum PrSort: String, Sendable, CaseIterable, Identifiable {
-    case needsYou, recentlyUpdated, recentlyOpened, mostThreads
+    case needsYou, recentlyUpdated, recentlyOpened, mostThreads, ciFailingFirst
     public var id: String { rawValue }
     /// Remembered app-wide, not per filter chip.
     public static let storageKey = "prs.panel.sort"
@@ -176,29 +176,38 @@ public enum PrSort: String, Sendable, CaseIterable, Identifiable {
 }
 
 /// The flat list for a sort other than `needsYou`: the rows in `slice`, decision rows
-/// pinned on top (a stopped agent outranks any sort), the rest newest / most threads
-/// first. Ties and missing stamps keep the queue's own order, missing stamps last.
+/// pinned on top (a stopped agent outranks any sort), the rest newest / most threads /
+/// failing CI first. Ties and missing stamps keep the queue's own order, missing stamps last.
 public func prPanelFlat(_ result: ViewerPrResult, slice: ViewerPrSlice, sort: PrSort,
                         decisions: Set<String> = []) -> [ViewerPr] {
     let rows = viewerPrRows(result, slice: slice, decisions: decisions)
     let pinned = rows.filter { decisions.contains($0.id) }
+    func stamp(_ r: ViewerPr) -> Double? { sort.stamp(r.pr).flatMap(parseIso8601)?.timeIntervalSince1970 }
     func key(_ r: ViewerPr) -> Double? {
         switch sort {
         case .needsYou: nil
         case .mostThreads: Double(r.pr.unresolvedComments)
-        case .recentlyUpdated, .recentlyOpened:
-            sort.stamp(r.pr).flatMap(parseIso8601)?.timeIntervalSince1970
+        case .recentlyUpdated, .recentlyOpened: stamp(r)
+        // failing, then pending, then passing / none.
+        case .ciFailingFirst: r.pr.checks == .failing ? 2 : r.pr.checks == .pending ? 1 : 0
+        }
+    }
+    /// Descending, missing last; nil when the two do not differ.
+    func before(_ x: Double?, _ y: Double?) -> Bool? {
+        switch (x, y) {
+        case let (x?, y?) where x != y: x > y
+        case (_?, nil): true
+        case (nil, _?): false
+        default: nil
         }
     }
     let rest = rows.filter { !decisions.contains($0.id) }.enumerated()
-        .map { (i: $0.offset, row: $0.element, key: key($0.element)) }
+        .map { (i: $0.offset, row: $0.element) }
         .sorted { a, b in
-            switch (a.key, b.key) {
-            case let (x?, y?) where x != y: x > y
-            case (_?, nil): true
-            case (nil, _?): false
-            default: a.i < b.i
-            }
+            if let r = before(key(a.row), key(b.row)) { return r }
+            // CI failing first breaks ties by most recently updated.
+            if sort == .ciFailingFirst, let r = before(stamp(a.row), stamp(b.row)) { return r }
+            return a.i < b.i
         }
         .map(\.row)
     return pinned + rest

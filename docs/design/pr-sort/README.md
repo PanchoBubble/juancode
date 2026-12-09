@@ -18,8 +18,10 @@ Not approved yet. The owner reviews it before anything is built.
    - **Recently updated**: GitHub `updatedAt`, newest first.
    - **Recently opened**: `createdAt`, newest first.
    - **Most unresolved threads**.
+   - **CI failing first** (added, juancode-5ne5): failing checks, then pending, then
+     passing or none; ties by most recently updated.
 
-   ⌘1–⌘4 pick one while the panel has focus. The choice is remembered app-wide, not per
+   ⌘1–⌘5 pick one while the panel has focus. The choice is remembered app-wide, not per
    filter chip.
 3. **Any order except Needs you is one flat list.** Each row ends with a relative time
    (4m, 2h, 1d). Times under an hour are a little brighter. Decision cards still pin on
@@ -45,5 +47,5 @@ Not approved yet. The owner reviews it before anything is built.
 ## Open questions
 
 1. Should the times in C show on every sort, or only on the time-based ones?
-2. Is "Most unresolved threads" useful, or should it be "CI failing first"?
+2. Is "Most unresolved threads" useful, or should it be "CI failing first"? Answered 2026-12-09: keep both.
 3. The OpenPencil document "assistant" is still unsaved; the frame lives in the open tab.

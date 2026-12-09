@@ -23,7 +23,7 @@ struct PrsPanel: View {
     /// The row whose Session popover is open, and whether it was "New session" (a
     /// separate session even on a tracked PR). Here so R/S/G on a focused row reach it.
     @State private var session: PrSessionTarget?
-    /// ⌘1–⌘4 write the same key from `PanelKeyView` while the panel has focus.
+    /// ⌘1–⌘5 write the same key from `PanelKeyView` while the panel has focus.
     @AppStorage(PrSort.storageKey) private var sortRaw = PrSort.needsYou.rawValue
     private var sort: PrSort { PrSort(rawValue: sortRaw) ?? .needsYou }
 
@@ -134,7 +134,7 @@ struct PrsPanel: View {
                 .font(.system(size: 11))
             }
             .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-            .help("Order the list (⌘1–⌘4 while the panel has focus)")
+            .help("Order the list (⌘1–⌘5 while the panel has focus)")
             Spacer(minLength: 4)
             TimelineView(.periodic(from: .now, by: 30)) { ctx in freshness(at: ctx.date) }
         }
@@ -147,6 +147,7 @@ struct PrsPanel: View {
         case .recentlyUpdated: "Recently updated"
         case .recentlyOpened: "Recently opened"
         case .mostThreads: "Most unresolved threads"
+        case .ciFailingFirst: "CI failing first"
         }
     }
 
@@ -156,6 +157,7 @@ struct PrsPanel: View {
         case .recentlyUpdated: "Newest push, comment or CI change"
         case .recentlyOpened: "Newest PR first"
         case .mostThreads: "Most open review threads first"
+        case .ciFailingFirst: "Failing checks, then pending, then the rest"
         }
     }
 
