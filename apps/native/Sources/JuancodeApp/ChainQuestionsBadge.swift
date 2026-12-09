@@ -271,9 +271,15 @@ private struct ChainQuestionDetail: View {
 
             Divider()
             VStack(alignment: .leading, spacing: 8) {
-                TextField("Write a reply…", text: $reply.draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(2...4)
+                // Return is a newline; ⌘Return sends.
+                TextEditor(text: $reply.draft)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 44, maxHeight: 120)
+                    .padding(4)
+                    .background(Color.appPanel)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
                     .focused($composing)
                     .accessibilityLabel("Reply to \(asker?.title ?? "session")")
                     .disabled(reply.sending)
@@ -300,6 +306,7 @@ private struct ChainQuestionDetail: View {
                     Spacer()
                     Button(reply.sending ? "Sending…" : "Send reply", action: send)
                         .buttonStyle(.borderedProminent)
+                        // Several cards share a page outside the panel, so only the panel binds it.
                         .keyboardShortcut(insidePanel ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(reply.sending || reply.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .clickCursor()
@@ -308,7 +315,17 @@ private struct ChainQuestionDetail: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
+        // The draft outlives a relaunch until it is sent.
+        .onAppear {
+            if reply.draft.isEmpty, let saved = UserDefaults.standard.string(forKey: draftKey) { reply.draft = saved }
+        }
+        .onChange(of: reply.draft) { _, draft in
+            if draft.isEmpty { UserDefaults.standard.removeObject(forKey: draftKey) }
+            else { UserDefaults.standard.set(draft, forKey: draftKey) }
+        }
     }
+
+    private var draftKey: String { "questions.draft." + question.id }
 
     private var questionText: some View {
         VStack(alignment: .leading, spacing: 12) {
