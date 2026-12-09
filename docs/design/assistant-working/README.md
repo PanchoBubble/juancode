@@ -7,6 +7,7 @@ Ticket juancode-pki4. Designed in OpenPencil, document "assistant", new page
 - `pki4-B-context-motion.png`: frame "pki4 · B · Context %, Reduce Motion, motion spec" (`559876354:25509`)
 - `pki4-C-alternatives.png`: frame "pki4 · C · Alternatives considered (not recommended)" (`559876354:25787`)
 - `pki4-D-compact-in-place.png`: frame "pki4 · D · Compact in place near the limit (juancode-ffdj)" (`559876354:25862`)
+- `pki4-E-sidebar-chat-rows.png`: frame "pki4 · E · Sidebar chat rows: status mark + context % (lead)" (`559876354:26646`), to the right of A–D
 
 The owner has not approved this design yet. Nothing gets built until they do.
 
@@ -118,9 +119,72 @@ Not available: token-by-token streaming. Replies arrive a message at a time, so
 "Writing" means the latest narration message is shown dimmed while the turn is
 still running.
 
+## E: the sidebar Assistant card's chat rows (lead frame)
+
+The owner, 2026-12-09, looking at the sidebar Assistant card: "the designs are for
+the chat but I meant session item: if we could get a status indicator instead of
+chat icon on those", and "on the assistant session list to have the % and some
+sort of status dot there too". So frame E is about the chat rows in
+`AssistantGroup.swift` (`row(_:asks:kids:)`), not the chat pane. A–D stay as they are.
+
+Each chat row now reads like a sidebar session row:
+
+- **The bubble icon is replaced by the status mark**, in the 10 pt status slot.
+  It is the session row's own vocabulary (`WorkingSpinner` / `sessionDotColor`):
+  - working: the yellow ring, 1.2 s a turn, shared clock (1nrs A, yellow since
+    juancode-cjfb; A–D still draw it green)
+  - waiting for you: the blue dot
+  - idle: the grey dot
+  - exited cleanly: the dark grey dot, % dimmed
+  - error (exited non-zero): a red dot, % dimmed. Clicking opens the chat with
+    frame A's Resume card.
+  - Reduce Motion or an inactive window: the still mark (ring with a centre dot).
+- **The context % closes the row** in a fixed 28 pt column, right-aligned, 11 pt
+  semibold tabular, coloured by `SidebarStyle.contextColor` (grey, orange from
+  60, red past 85), the same as session rows. Because the column is fixed, the %
+  values line up down the card.
+- **Compacting** (juancode-ffdj, frame D): the ring keeps turning and the % slot
+  shows an orange fold glyph. After the compact the slot stays empty until the
+  next turn reports a real %.
+- **The Brief/Today row and the "N older chats" fold are unchanged.** Rows in
+  the older-chats box use the same row view, so they get the same treatment.
+
+Decisions:
+
+- **Age: dropped from the row, kept in the tooltip** ("Waiting for your reply ·
+  last message 9 h ago", plus the chain, open questions and the context in tokens).
+  The card is already sorted newest first, so a row's position carries its age.
+  The trailing slot now holds the %, which changes and matters more. There is no
+  room for both at 287 pt without truncating titles further.
+- **Unread** used to replace the age with a purple dot. It becomes a semibold
+  title, like session rows.
+- **Link + running count: kept, unchanged**, left of the %. It is the only way
+  into the chat's chain and the only sign that dispatched work is still running.
+  The leading mark is the chat's own state and the count is its children's, so
+  they don't repeat each other.
+- **Asks badge (orange count): kept**, between the link and the %. It used to
+  replace the age.
+
+Data: activity, `usage.contextPercent` and `exitCode` are already on
+`SessionMeta`, which the row has. The compacting state needs the same wiring as
+frame D.
+
 ## Open questions
 
-None left. The owner answered all four on 2026-12-08: Stop stays hidden during
+Frame E (2026-12-09):
+
+1. Error vs exited: should a chat that exited non-zero get a red dot (as drawn),
+   or the plain dark grey exited dot that sidebar session rows use today?
+2. The near-full colour: E uses the sidebar's thresholds (orange 60, red 85) so
+   chat rows match session rows, while frame D turns the pane's % orange at 80
+   (the compact line). Align both on one rule?
+3. Is the fold glyph clear enough for compacting at 11 pt, or should the slot
+   show the pre-compact % in orange with the ring doing the talking?
+
+Earlier frames:
+
+
+For A–D, none left. The owner answered all four on 2026-12-08: Stop stays hidden during
 compaction, there is no "Compact now", the tool line shows the tool name with a
 chevron to expand the command, and the "Waiting on" list folds to a chip.
 
