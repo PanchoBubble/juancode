@@ -422,6 +422,8 @@ private struct FolderGroup: Identifiable {
 private struct ChainSection: Identifiable {
     let chain: Chain
     let members: [SessionMeta]
+    /// `members` minus those folded behind a "› N" chip: what lists under the chain row.
+    var rows: [SessionMeta]
     var id: String { chain.slug }
 }
 
@@ -1140,12 +1142,16 @@ struct SidebarView: View {
                 }
             }
             var chainDepth: [String: Int] = [:]
+            var chainFolds: [String: DispatchTree.Fold] = [:]
             let chainSections = chainOrder.compactMap { slug -> ChainSection? in
                 guard let chain = model.chains[slug], let rows = chainRows[slug] else { return nil }
                 let nested = DispatchTree.nest(rows, id: \.id, parent: parentOf)
                 // One level deeper than the chain row, for the elbow under it.
                 for n in nested { chainDepth[n.item.id] = n.depth + 1 }
-                return ChainSection(chain: chain, members: nested.map(\.item))
+                // The chain row is the first of the two levels shown.
+                let (shown, folds) = foldChains(nested, level: 0)
+                chainFolds.merge(folds) { a, _ in a }
+                return ChainSection(chain: chain, members: nested.map(\.item), rows: shown.map(\.item))
             }
             // Two levels show, deeper ones fold; a filter hit must never hide in a fold.
             let (shownRows, shownFolds) = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
@@ -1153,6 +1159,7 @@ struct SidebarView: View {
             let (doneRows, doneFolds) = foldChains(buckets.done)
             let nested = shownRows + idleRows + doneRows
             let folds = shownFolds.merging(idleFolds) { a, _ in a }.merging(doneFolds) { a, _ in a }
+                .merging(chainFolds) { a, _ in a }
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
@@ -1184,8 +1191,10 @@ struct SidebarView: View {
             for section in groups[i].chainSections where section.chain.pinnedAt != nil {
                 if let at = pinned.firstIndex(where: { $0.id == section.id }) {
                     pinned[at].section = ChainSection(chain: section.chain,
-                                                      members: pinned[at].section.members + section.members)
+                                                      members: pinned[at].section.members + section.members,
+                                                      rows: pinned[at].section.rows + section.rows)
                     pinned[at].group.depth.merge(groups[i].depth) { a, _ in a }
+                    pinned[at].group.folds.merge(groups[i].folds) { a, _ in a }
                 } else {
                     pinned.append(PinnedChain(section: section, group: groups[i]))
                 }
@@ -1206,10 +1215,10 @@ struct SidebarView: View {
     /// Two chain levels show and deeper ones fold (juancode-i2hv.4); a waiting or
     /// failing session (or the selection) holds its fold open, and a filter hit never
     /// hides in one.
-    private func foldChains(_ nested: [(item: SessionMeta, depth: Int)])
+    private func foldChains(_ nested: [(item: SessionMeta, depth: Int)], level: Int = 1)
         -> (rows: [(item: SessionMeta, depth: Int)], folds: [String: DispatchTree.Fold]) {
         guard !filterActive else { return (nested, [:]) }
-        return DispatchTree.fold(nested, id: \.id, expanded: openFolds, forced: { meta in
+        return DispatchTree.fold(nested, id: \.id, expanded: openFolds, level: level, forced: { meta in
             meta.id == model.selection || model.activity(meta.id) == .waitingInput
                 || (meta.status == .exited && (meta.exitCode ?? 0) != 0)
         })
@@ -1364,7 +1373,7 @@ struct SidebarView: View {
     /// A folder's session rows as they sit on screen: the kept rows, then the idle and
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
-        let chained = group.chainSections.filter(isChainOpen).flatMap(\.members)
+        let chained = group.chainSections.filter(isChainOpen).flatMap(\.rows)
         guard expandedFolders.contains(group.cwd) else { return group.sessions + chained }
         let opened = openedFolded(group)
         return group.sessions + chained + opened.idle + opened.done
@@ -1391,7 +1400,7 @@ struct SidebarView: View {
     /// and clipped previews respected, externals excluded) — what j/k steps through.
     /// Published into `model.navOrder` so the keyboard monitor can move the selection.
     private func visibleOrderedIDs(from groups: [FolderGroup], pinned: [PinnedChain]) -> [String] {
-        var ids = pinned.filter { isChainOpen($0.section) }.flatMap(\.section.members)
+        var ids = pinned.filter { isChainOpen($0.section) }.flatMap(\.section.rows)
             .filter { !model.isExternal($0.id) }.map(\.id)
         for group in groups where !isCollapsed(group.cwd) {
             for meta in listedSessions(group) where !model.isExternal(meta.id) { ids.append(meta.id) }
@@ -1404,7 +1413,7 @@ struct SidebarView: View {
         for p in pinned {
             rows.append(PanelNavigationRow(id: "chain:" + p.id, open: { toggleChainFold(p.id) }))
             guard isChainOpen(p.section) else { continue }
-            for meta in p.section.members where !model.isExternal(meta.id) {
+            for meta in p.section.rows where !model.isExternal(meta.id) {
                 rows.append(sessionNavigationRow(meta))
             }
         }
@@ -1873,9 +1882,9 @@ struct SidebarView: View {
                     .modifier(SidebarListRow())
                     .selectionDisabled()
                 if open {
-                    let guides = ChainElbows.guides(p.section.members.map(\.id), depth: p.group.depth)
+                    let guides = ChainElbows.guides(p.section.rows.map(\.id), depth: p.group.depth)
                     let tint = model.chainMark(p.section.members).0.tint
-                    ForEach(p.section.members, id: \.id) { meta in
+                    ForEach(p.section.rows, id: \.id) { meta in
                         nativeRow(meta, in: p.group, guides: guides[meta.id] ?? [], guideTint: tint)
                     }
                 }
@@ -1902,9 +1911,9 @@ struct SidebarView: View {
                 .modifier(SidebarListRow())
                 .selectionDisabled()
             if open {
-                let guides = ChainElbows.guides(section.members.map(\.id), depth: group.depth)
+                let guides = ChainElbows.guides(section.rows.map(\.id), depth: group.depth)
                 let tint = model.chainMark(section.members).0.tint
-                ForEach(section.members, id: \.id) { meta in
+                ForEach(section.rows, id: \.id) { meta in
                     nativeRow(meta, in: group, guides: guides[meta.id] ?? [], guideTint: tint)
                 }
             }

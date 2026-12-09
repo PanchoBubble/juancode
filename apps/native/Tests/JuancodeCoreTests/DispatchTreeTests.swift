@@ -48,6 +48,13 @@ import Testing
         #expect(out.folds == ["b": .folded(2)])
     }
 
+    /// Under a chain row (itself a level) the root's children already fold.
+    @Test func chainLevelFoldsUnderTheRoot() {
+        let out = DispatchTree.fold(deepChain, id: \.id, expanded: [], level: 0, forced: { _ in false })
+        #expect(out.rows.map(\.item.id) == ["a"])
+        #expect(out.folds == ["a": .folded(4)])
+    }
+
     @Test func expandedFoldShowsItsSubtreeInPlace() {
         let out = DispatchTree.fold(deepChain, id: \.id, expanded: ["b"], forced: { _ in false })
         #expect(out.rows.map(\.item.id) == ["a", "b", "c", "d", "e"])
