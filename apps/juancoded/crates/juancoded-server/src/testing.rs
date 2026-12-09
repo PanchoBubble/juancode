@@ -59,6 +59,8 @@ pub struct FakeChild {
     pub swallows_enter: AtomicBool,
     pub running: AtomicBool,
     pub busy: AtomicBool,
+    /// A picker or approval prompt is open (activity `WaitingInput`).
+    pub waiting: AtomicBool,
     pub dormant: AtomicBool,
     /// Every advisory published about this child, in order.
     pub stuck: Mutex<Vec<juancoded_state::StuckAlert>>,
@@ -92,6 +94,7 @@ impl FakeChild {
             swallows_enter: AtomicBool::new(false),
             running: AtomicBool::new(true),
             busy: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
             dormant: AtomicBool::new(false),
             stuck: Mutex::new(Vec::new()),
             events,
@@ -193,6 +196,8 @@ impl SessionsApi for FakeChild {
     fn activity(&self, _id: &str) -> Option<SessionActivity> {
         Some(if self.busy.load(Ordering::Relaxed) {
             SessionActivity::Busy
+        } else if self.waiting.load(Ordering::Relaxed) {
+            SessionActivity::WaitingInput
         } else {
             SessionActivity::Idle
         })

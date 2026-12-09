@@ -72,10 +72,20 @@ pub fn deliverable(
     if queue.claimed(session).is_some() {
         return false;
     }
-    if !queue.snapshot(session).items.iter().any(|i| i.is_pending()) {
+    let snapshot = queue.snapshot(session);
+    let Some(head) = snapshot.items.iter().find(|i| i.is_pending()) else {
         return false;
+    };
+    match sessions.activity(session) {
+        Some(SessionActivity::Busy) => false,
+        // A picker or approval prompt is open: text would land in its answer field
+        // (a subscription result typed into AskUserQuestion's "Other"). Keys are how
+        // such a prompt is answered, so they still go.
+        Some(SessionActivity::WaitingInput) if matches!(head.content, Content::Text { .. }) => {
+            false
+        }
+        _ => sessions.is_running(session),
     }
-    sessions.is_running(session) && sessions.activity(session) != Some(SessionActivity::Busy)
 }
 
 /// Claim the head of `session`'s queue, type it, and settle.
@@ -433,6 +443,32 @@ mod tests {
         assert!(
             !deliverable(&sessions, &queue, "s"),
             "an exited session keeps its queue but cannot be typed into"
+        );
+    }
+
+    #[tokio::test]
+    async fn text_waits_while_a_prompt_is_open_but_keys_answer_it() {
+        let child = FakeChild::new(true);
+        let sessions = child.api();
+        let queue = queue();
+        child.waiting.store(true, Ordering::Relaxed);
+        queue.enqueue("s", Content::text("subscription result"), "wire");
+        assert!(
+            !deliverable(&sessions, &queue, "s"),
+            "text must not land in a picker"
+        );
+
+        let q2 = self::queue();
+        q2.enqueue("s", Content::keys("1", vec![b'1']), "native");
+        assert!(
+            deliverable(&sessions, &q2, "s"),
+            "a keypress answers the picker"
+        );
+
+        child.waiting.store(false, Ordering::Relaxed);
+        assert!(
+            deliverable(&sessions, &queue, "s"),
+            "idle again: the text goes"
         );
     }
 

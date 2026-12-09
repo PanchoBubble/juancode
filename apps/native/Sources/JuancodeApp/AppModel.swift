@@ -1555,6 +1555,8 @@ final class AppModel {
         // never ding a notification, bump the Dock badge, or set the sidebar's
         // "done" check. Their activity is still tracked for the spinner.
         let isEditor = s.meta.kind == .editor
+        // A relaunch never sees the busy → idle edge of a turn that already ended.
+        if !isEditor, s.activity == .idle { readProseQuestion(s.id) }
         activityCancels[s.id]?()
         activityCancels[s.id] = s.onActivity { [weak self] st, notify in
             Task { @MainActor in
@@ -5913,7 +5915,7 @@ final class AppModel {
 
     /// Questions a finished turn asked in prose rather than through chain_ask
     /// (juancode-245v), by session; held until that session starts its next turn.
-    /// shortcut: in memory only, so a relaunch forgets them until the session's next turn ends.
+    /// Rebuilt on relaunch from each idle session's last reply (see `watch`), so nothing is stored.
     private(set) var proseQuestions: [String: ProseQuestion] = [:]
 
     struct ProseQuestion: Equatable {
@@ -5928,6 +5930,11 @@ final class AppModel {
             return
         }
         guard prev == .busy, next == .idle else { return }
+        readProseQuestion(id)
+    }
+
+    /// Lists `id`'s last reply if it asks something and the session is still idle on it.
+    private func readProseQuestion(_ id: String) {
         Task { @MainActor in
             guard let reply = try? await core.lastReply(sessionId: id),
                   let questions = ProseQuestions.extract(reply),
