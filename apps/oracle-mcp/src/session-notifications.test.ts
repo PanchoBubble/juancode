@@ -460,6 +460,26 @@ describe("durable session notifications", () => {
     expect((await store.list()).map((r) => r.subscriber)).toEqual(["keep"]);
   });
 
+  it("moves a session's followers to its handoff successor (juancode-1fgy)", async () => {
+    const { store, deliver } = make();
+    await store.subscribe({ subscriber: "waiter", targetType: "session", targetId: "old" });
+    await store.subscribe({ subscriber: "both", targetType: "session", targetId: "old" });
+    await store.subscribe({ subscriber: "both", targetType: "session", targetId: "new" });
+    await store.subscribe({ subscriber: "other", targetType: "session", targetId: "elsewhere" });
+    expect(await store.follow("old", "new")).toEqual(["waiter", "both"]);
+    const rows = await store.list();
+    expect(rows.filter((r) => r.targetId === "old")).toEqual([]);
+    expect(rows.filter((r) => r.targetId === "new").map((r) => r.subscriber).sort()).toEqual([
+      "both",
+      "waiter",
+    ]);
+    // The slept predecessor's exit reaches nobody; the successor's settle does.
+    await store.publish({ sessionId: "old", state: "exited", notify: true });
+    expect(deliver).not.toHaveBeenCalled();
+    await store.publish({ sessionId: "new", state: "idle", notify: true });
+    expect(deliver.mock.calls.map((c) => c[0]).sort()).toEqual(["both", "waiter"]);
+  });
+
   it("retains failure reasons for queued dispatches that never get a session", async () => {
     const { store, output } = make();
     await store.subscribe({ subscriber: "parent", targetType: "dispatch", targetId: "dispatch-1" });

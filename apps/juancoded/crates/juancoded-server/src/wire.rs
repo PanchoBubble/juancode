@@ -532,10 +532,16 @@ pub enum ClientMessage {
     /// `sessionMeta` carrying the new row, which every connection hears including this
     /// one. A session this core does not hold is answered with `error` — a rename that
     /// went nowhere must not look like one that landed.
+    ///
+    /// `parentSessionId` re-points the session waiting on this one: the sidecar sends
+    /// it when a session subscribes to another, so the sidebar nests a delegate under
+    /// whoever follows it rather than a dispatcher that handed it on (juancode-1fgy).
+    /// A parent that would close a loop, or that this core does not hold, is refused.
     SetMeta {
         session_id: String,
         title: Option<String>,
         archived: Option<bool>,
+        parent_session_id: Option<String>,
     },
     /// What this core holds, all of it, once. Not a subscription: `created`,
     /// `sessionMeta`, `exit` and `sessionDeleted` are the deltas, so a client asks
@@ -987,6 +993,8 @@ struct RawClient {
     dispatch_id: Option<String>,
     #[serde(rename = "fromSessionId", default)]
     from_session_id: Option<String>,
+    #[serde(rename = "parentSessionId", default)]
+    parent_session_id: Option<String>,
     #[serde(default)]
     role: Option<String>,
     #[serde(default)]
@@ -1234,6 +1242,7 @@ impl ClientMessage {
                 session_id: need_session()?,
                 title: raw.title,
                 archived: raw.archived,
+                parent_session_id: raw.parent_session_id.filter(|s| !s.is_empty()),
             }),
             "listSessions" => Ok(Self::ListSessions),
             "heavyQueueSubscribe" => Ok(Self::HeavyQueueSubscribe),

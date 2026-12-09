@@ -40,6 +40,7 @@ import {
   type SessionActivityEvent,
 } from "./native-events.ts";
 import { listSessions, queueMessages } from "./oracle.ts";
+import { sessionNotifications } from "./session-notifications.ts";
 import { fetchMessages, fetchTranscript, type SessionMessage } from "./session-reads.ts";
 import { resolveSessionRef, parseSessionList } from "./telegram-format.ts";
 
@@ -139,6 +140,8 @@ export interface HandoffDeps {
   createHandoff: (handoff: HandoffInput) => Promise<HandoffResult>;
   /** Sleep the session; false when the core cannot. */
   sleep: (sessionId: string) => boolean;
+  /** Move `from`'s followers to `to`; returns them. */
+  follow?: (from: string, to: string) => Promise<string[]>;
   newId?: () => string;
   now?: () => number;
   /** How often the session is re-read between activity events. */
@@ -306,6 +309,14 @@ async function completeHandoff(
     summary: note,
   });
   if (!recorded.ok) warnings.push(`the handoff was not recorded (${recorded.error})`);
+
+  // Before the sleep, so its exit is not what the followers hear (juancode-1fgy). The
+  // daemon already moved the predecessor's parent onto the successor.
+  if (deps.follow) {
+    await deps.follow(source.id, successorId).catch((error: unknown) => {
+      warnings.push(`its followers still follow the old session (${errorText(error)})`);
+    });
+  }
 
   const slept = deps.sleep(source.id);
   if (!slept) warnings.push(`${name} could not be put to sleep; it is still running`);
@@ -527,6 +538,7 @@ export function defaultHandoffDeps(): HandoffDeps {
     setMember: (member) => setChainMember(member),
     createHandoff,
     sleep: sleepSession,
+    follow: (from, to) => sessionNotifications().follow(from, to),
   };
 }
 

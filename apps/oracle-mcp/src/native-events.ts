@@ -1017,6 +1017,13 @@ export function sleepSession(sessionId: string): boolean {
   return true;
 }
 
+/** Make `parentSessionId` the session waiting on `sessionId`, so the sidebar nests
+ *  it there (juancode-1fgy). The daemon refuses an unknown parent or a loop; an
+ *  older one ignores the field. */
+export function setSessionParent(sessionId: string, parentSessionId: string): void {
+  if (sessionId !== parentSessionId) sendToNative({ type: "setMeta", sessionId, parentSessionId });
+}
+
 function settleHandoffWrite(msg: Record<string, unknown>): void {
   if (typeof msg.requestId !== "string") return;
   const settle = handoffWrites.get(msg.requestId);

@@ -1471,6 +1471,7 @@ fn handle_client_message(
             session_id,
             title,
             archived,
+            parent_session_id,
         } => {
             // Nothing to push on success: the registry broadcasts the row it wrote, so
             // the acting connection hears the same `sessionMeta` every observer does
@@ -1486,6 +1487,18 @@ fn handle_client_message(
                     session_id: Some(session_id),
                     message: e.to_string(),
                 });
+                return;
+            }
+            if let Some(parent) = parent_session_id {
+                if let Some(message) = parent_refusal(sessions, &session_id, &parent) {
+                    outbound.push(ServerMessage::Error {
+                        session_id: Some(session_id),
+                        message,
+                    });
+                } else {
+                    // Unchanged is not an error; the registry broadcasts a real move.
+                    sessions.set_parent_session(&session_id, &parent);
+                }
             }
         }
 
@@ -2333,6 +2346,23 @@ fn handoff_result(
         id,
         error: outcome.err().map(str::to_string),
     }
+}
+
+/// Why `parent` cannot become `id`'s parent: unknown, itself, or a descendant of
+/// `id` (a loop the escalation walk and the sidebar tree would both chase).
+fn parent_refusal(sessions: &Arc<dyn SessionsApi>, id: &str, parent: &str) -> Option<String> {
+    if sessions.meta(parent).is_none() {
+        return Some("Parent session not found".into());
+    }
+    let mut cur = Some(parent.to_string());
+    for _ in 0..=sessions.sessions().len() {
+        let c = cur?;
+        if c == id {
+            return Some("Parent session would create a loop".into());
+        }
+        cur = sessions.meta(&c).and_then(|m| m.parent_session_id);
+    }
+    None
 }
 
 fn grid_or_default(cols: Option<u16>, rows: Option<u16>) -> (u16, u16) {
@@ -3429,6 +3459,7 @@ mod tests {
                 session_id: id.clone(),
                 title: Some("the refactor".into()),
                 archived: Some(true),
+                parent_session_id: None,
             },
             &mut fanout,
         );
@@ -3468,6 +3499,7 @@ mod tests {
                 session_id: "no-such-session".into(),
                 title: Some("named".into()),
                 archived: None,
+                parent_session_id: None,
             },
             &mut fanout,
         );
@@ -3480,6 +3512,49 @@ mod tests {
         };
         assert_eq!(session_id.as_deref(), Some("no-such-session"));
         assert_eq!(message, "Session not found");
+    }
+
+    /// The session that follows a delegate becomes its parent, so the sidebar nests
+    /// the delegate under it and not under the dispatcher that handed it on
+    /// (juancode-1fgy). A parent that would close a loop is refused and changes nothing.
+    #[tokio::test]
+    async fn set_meta_reparents_a_delegate_to_its_follower_and_refuses_a_loop() {
+        let mut rig = Wire::new();
+        let mut fanout = fanout();
+        let dispatcher = rig.session();
+        let follower = rig.session();
+        let delegate = rig.session();
+        assert!(rig.sessions().set_parent_session(&delegate, &dispatcher));
+        let reparent = |id: &str, parent: &str| ClientMessage::SetMeta {
+            session_id: id.into(),
+            title: None,
+            archived: None,
+            parent_session_id: Some(parent.into()),
+        };
+
+        let frames = rig.step(reparent(&delegate, &follower), &mut fanout);
+        assert!(
+            !frames
+                .iter()
+                .any(|f| matches!(f, ServerMessage::Error { .. })),
+            "{frames:?}"
+        );
+        let parent_of =
+            |rig: &Wire, id: &str| rig.sessions().meta(id).and_then(|m| m.parent_session_id);
+        assert_eq!(
+            parent_of(&rig, &delegate).as_deref(),
+            Some(follower.as_str())
+        );
+
+        // The follower under its own delegate would be a loop.
+        let frames = rig.step(reparent(&follower, &delegate), &mut fanout);
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(f, ServerMessage::Error { .. })),
+            "{frames:?}"
+        );
+        assert_eq!(parent_of(&rig, &follower), None);
     }
 
     /// A frame for a session this core has no live pty for is refused, and refused

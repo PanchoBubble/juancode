@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
+import { setSessionParent } from "./native-events.ts";
 import { listSessions } from "./oracle.ts";
 import { parseSessionList, resolveSessionRef } from "./telegram-format.ts";
 import {
@@ -64,7 +65,10 @@ export async function subscribeToSessionNotifications(
     input.targetType === "session" ? resolveSessionRef(sessions, input.targetId) : input.targetId;
   if (input.targetType === "session" && !sessions.some((s) => s.id === targetId))
     throw new Error("Unknown source session");
-  return sessionNotifications().subscribe({ ...input, subscriber, targetId });
+  const subscription = await sessionNotifications().subscribe({ ...input, subscriber, targetId });
+  // The subscriber is the one waiting on it now: the sidebar nests it there (juancode-1fgy).
+  if (input.targetType === "session") setSessionParent(targetId, subscriber);
+  return subscription;
 }
 
 export function registerNotificationTools(server: McpServer): void {

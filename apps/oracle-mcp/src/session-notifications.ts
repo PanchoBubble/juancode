@@ -244,6 +244,32 @@ export class SessionNotifications {
       return removed;
     });
   }
+  /** A handoff successor carries on `from`'s work: whoever followed `from` now
+   *  follows `to`. Returns those subscribers (juancode-1fgy). */
+  follow(from: string, to: string): Promise<string[]> {
+    return this.serial(() => {
+      const moved = this.db
+        .prepare(
+          `SELECT subscriber FROM subscriptions WHERE target_type = 'session' AND target_id = ?
+           AND subscriber != ? ORDER BY rowid`,
+        )
+        .all(from, to)
+        .map((r) => String(r.subscriber));
+      // OR IGNORE: one already following `to` keeps that row; the stale one goes below.
+      this.db
+        .prepare(
+          `UPDATE OR IGNORE subscriptions SET target_id = ?1, source_session_id = ?1, last_state = NULL
+           WHERE target_type = 'session' AND target_id = ?2 AND subscriber != ?1`,
+        )
+        .run(to, from);
+      this.db
+        .prepare(
+          `DELETE FROM subscriptions WHERE target_type = 'session' AND target_id = ? AND subscriber != ?`,
+        )
+        .run(from, to);
+      return moved;
+    });
+  }
   /** A deleted session can neither receive nor produce notifications: drop every
    *  subscription it is part of and whatever was still undelivered for them. */
   forgetSession(id: string): Promise<number> {

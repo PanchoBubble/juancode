@@ -62,6 +62,7 @@ function world(opts: {
   const members: { ref: string; slug: string }[] = [];
   const handoffs: HandoffInput[] = [];
   const slept: string[] = [];
+  const followed: string[] = [];
   let ids = 0;
 
   const settle = (next: State) => {
@@ -123,10 +124,14 @@ function world(opts: {
       slept.push(id);
       return true;
     },
+    follow: async (from, to) => {
+      followed.push(`${from}->${to} (slept: ${slept.length})`);
+      return ["follower"];
+    },
     newId: () => `id-${++ids}`,
     recheckMs: 2,
   };
-  return { deps, queued, creates, chainsCreated, members, handoffs, slept };
+  return { deps, queued, creates, chainsCreated, members, handoffs, slept, followed };
 }
 
 describe("extractHandoffNote", () => {
@@ -191,6 +196,9 @@ describe("handOffSession", () => {
     ]);
     expect(w.slept).toEqual(["old-session"]);
     expect(outcome.slept).toBe(true);
+    // Whoever followed the old session follows the successor, before the sleep's exit
+    // could reach them (juancode-1fgy).
+    expect(w.followed).toEqual(["old-session->new-session (slept: 0)"]);
   });
 
   it("reuses the chain the old session is already in", async () => {
