@@ -12,6 +12,7 @@
     "dev": "pnpm --parallel --filter \"./apps/*\" dev",
     "loose": "node scripts/worktree-status.mjs",
     "sweep": "node scripts/worktree-sweep.mjs",
+    "purge-resurrected": "node scripts/purge-resurrected-sessions.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
     "backfill:rust": "node scripts/backfill-rust-sessions.mjs",
     "dev:oracle": "pnpm --filter @juancode/oracle-mcp dev",
