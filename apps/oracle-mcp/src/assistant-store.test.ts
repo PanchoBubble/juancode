@@ -203,6 +203,48 @@ describe("assistant SQLite contract", () => {
     expect(reopened.items("assistant").find((i) => i.id === "fresh")?.triagedAt).toBeUndefined();
   });
 
+  it("keeps the owner's tasks through blanket invalidation unless they cite erased evidence", () => {
+    const store = make();
+    seed(store);
+    const task = { ...item, id: "task", sourceRefs: [], title: "Call Ana", triagedAt: now };
+    store.putItem(task);
+    store.putItem({ ...item, id: "cited-task", triagedAt: now });
+    store.putSource({ ...source, externalId: "other", text: "unrelated" });
+    store.putMemory({
+      ...memory,
+      id: "other",
+      predicate: "x",
+      sourceRefs: [{ ...ref, externalId: "other" }],
+    });
+    // An unrelated source deletion (a removed calendar event) must not wipe the task.
+    store.retractSource({ ...ref, externalId: "other" });
+    expect(store.getItem("task")).toMatchObject({ state: "proposed", title: "Call Ana" });
+    expect(store.getItem("cited-task")).toMatchObject({ state: "proposed", whyNow: item.whyNow });
+    expect(store.getItem(item.id)).toMatchObject({ state: "dismissed", whyNow: "" });
+    store.retractSource(ref);
+    expect(store.getItem("task")).toMatchObject({ state: "proposed", title: "Call Ana" });
+    expect(store.getItem("cited-task")).toMatchObject({ state: "dismissed", whyNow: "" });
+  });
+
+  it("restores owner tasks wiped by earlier invalidation, once", () => {
+    const file = path();
+    const initial = make(file);
+    const wiped = { ...item, id: "wiped", sourceRefs: [], whyNow: "", triagedAt: now };
+    initial.putItem(wiped);
+    close(initial);
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE items SET body=? WHERE id='wiped'").run(
+      JSON.stringify({ ...wiped, state: "dismissed", invalidatedState: "proposed" }),
+    );
+    db.exec("DELETE FROM assistant_service_state WHERE key='triaged-invalidation-repair'");
+    db.close();
+    const store = make(file);
+    const restored = store.getItem("wiped")!;
+    expect(restored).toMatchObject({ state: "proposed", triagedAt: now });
+    expect(restored.title).toBeTruthy();
+    expect(restored.invalidatedState).toBeUndefined();
+  });
+
   it("rejects a future schema without clearing data", () => {
     const file = path();
     const store = make(file);

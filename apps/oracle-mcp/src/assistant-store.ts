@@ -142,7 +142,10 @@ export class AssistantStore {
       );`);
       // Items proposed before triage existed were already the owner's tasks; keep them out of the inbox.
       this.transaction(() => {
-        if (this.db.prepare("SELECT 1 FROM assistant_service_state WHERE key='triage-backfill'").get()) return;
+        if (
+          this.db.prepare("SELECT 1 FROM assistant_service_state WHERE key='triage-backfill'").get()
+        )
+          return;
         this.db
           .prepare(
             `UPDATE items SET body=json_set(body,'$.triagedAt',?)
@@ -150,7 +153,37 @@ export class AssistantStore {
                AND json_extract(body,'$.kind') IS NOT 'dispatch'`,
           )
           .run(new Date().toISOString());
-        this.db.prepare("INSERT INTO assistant_service_state(key,body) VALUES ('triage-backfill','true')").run();
+        this.db
+          .prepare(
+            "INSERT INTO assistant_service_state(key,body) VALUES ('triage-backfill','true')",
+          )
+          .run();
+      });
+      // Owner tasks wiped by blanket invalidation before juancode-30p6: put them back in My tasks.
+      this.transaction(() => {
+        if (
+          this.db
+            .prepare(
+              "SELECT 1 FROM assistant_service_state WHERE key='triaged-invalidation-repair'",
+            )
+            .get()
+        )
+          return;
+        this.db
+          .prepare(
+            `UPDATE items SET body=json_remove(json_set(body,
+               '$.state',json_extract(body,'$.invalidatedState'),
+               '$.title',coalesce(nullif(json_extract(body,'$.title'),''),?)),'$.invalidatedState')
+             WHERE json_extract(body,'$.triagedAt') IS NOT NULL AND json_extract(body,'$.state')='dismissed'
+               AND json_extract(body,'$.invalidatedState') IS NOT NULL
+               AND json_array_length(body,'$.sourceRefs')=0`,
+          )
+          .run("This task's text was lost; dismiss it if it's done");
+        this.db
+          .prepare(
+            "INSERT INTO assistant_service_state(key,body) VALUES ('triaged-invalidation-repair','true')",
+          )
+          .run();
       });
       this.transaction(() => {
         for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
@@ -490,7 +523,13 @@ export class AssistantStore {
   private invalidateDerived(assistantId: string): void {
     this.invalidateContextHistory(assistantId);
     this.db.prepare("DELETE FROM briefs WHERE assistant_id=?").run(assistantId);
-    for (const item of this.items(assistantId)) this.invalidateItem(item);
+    for (const item of this.items(assistantId))
+      // The owner's tasks are theirs: only erased or forgotten evidence they cite revokes them.
+      if (
+        !item.triagedAt ||
+        item.sourceRefs.some((ref) => this.isSuppressed(ref) || !this.getSource(ref)?.text)
+      )
+        this.invalidateItem(item);
   }
   private invalidateItem(item: AssistantItem): void {
     const invalidated = { ...item, whyNow: "", title: undefined, body: undefined, link: undefined };
@@ -609,11 +648,12 @@ export class AssistantStore {
           s.externalId === ref.externalId &&
           Date.parse(s.occurredAt) <= Date.parse(deletion.occurredAt),
       )) {
-        for (const row of this.db
+        const rows = this.db
           .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
-          .all(sourceKey(source)))
+          .all(sourceKey(source));
+        this.eraseSource(source); // first, so invalidation sees which tasks cite erased text
+        for (const row of rows)
           this.invalidateDerived(this.getMemory(String(row.memory_id))!.assistantId);
-        this.eraseSource(source);
       }
     });
   }
