@@ -661,15 +661,19 @@ private struct DecisionCard: View {
     }
 }
 
-/// `#28194` muted with tabular digits, then the title; only the title truncates
-/// (docs/design/pr-row-meta decision 1).
+/// `#28194` in a chip with tabular digits, then the title; only the title truncates
+/// (docs/design/pr-row-meta option 2·B, owner's pick over the muted prefix).
 private struct PrNumberTitle: View {
     let pr: PullRequest
     let weight: Font.Weight
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(verbatim: "#\(pr.number)").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+        HStack(spacing: 6) {
+            Text(verbatim: "#\(pr.number)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)))
                 .fixedSize()
             Text(verbatim: pr.title).font(.system(size: 12, weight: weight))
                 .foregroundStyle(pr.draft ? .secondary : .primary)

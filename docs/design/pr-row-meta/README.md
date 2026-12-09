@@ -19,7 +19,7 @@ Not approved yet. The owner reviews it before anything is built.
 
 ## Decisions
 
-1. **The number is a muted prefix, not a chip (2·A).** `#28194` in secondary grey,
+1. **The number is a chip (2·B), the owner's pick on 2026-12-09** (the muted prefix 2·A was the first recommendation). `#28194` in secondary grey,
    with tabular digits (`.monospacedDigit()`), then the title in primary. It is a
    separate `Text`, so the number never truncates; only the title does.
    - A chip (2·B) puts a second chip on the row next to the stack position (2/3), and
