@@ -48,6 +48,12 @@ struct QuestionItem: Identifiable {
         askedAt = question.at; source = .prose
     }
 
+    /// The buttons for ask `index`: the asker's options, or Yes/No for a yes/no prose question.
+    func options(at index: Int) -> [String] {
+        guard options.isEmpty, case .prose = source, asks.indices.contains(index) else { return options }
+        return ProseQuestions.yesNoOptions(asks[index])
+    }
+
     /// The queue row's one line: the first ask's first line.
     var summary: String {
         let first = asks.first.map { String($0.prefix { $0 != "\n" }) } ?? ""
@@ -325,7 +331,8 @@ private struct ChainQuestionDetail: View {
     private var answers: [String] {
         question.asks.indices.map { index in
             let card = index < reply.cards.count ? reply.cards[index] : CardAnswer()
-            let option = card.choice.flatMap { question.options.indices.contains($0) ? question.options[$0] : nil }
+            let options = question.options(at: index)
+            let option = card.choice.flatMap { options.indices.contains($0) ? options[$0] : nil }
             return ProseQuestions.answer(option: option, note: card.note)
         }
     }
@@ -394,12 +401,12 @@ private struct ChainQuestionDetail: View {
                     QuestionCard(
                         number: question.asks.count > 1 ? index + 1 : nil,
                         ask: ask,
-                        options: question.options,
+                        options: question.options(at: index),
                         recommended: question.recommended,
                         answer: $reply.cards[index],
                         folded: reply.cards[index].isAnswered && (index != reply.active || reply.reportOpen),
-                        rows: docked || question.options.contains { $0.count > 40 },
-                        noteOnly: question.options.isEmpty,
+                        rows: docked || question.options(at: index).contains { $0.count > 40 },
+                        noteOnly: question.options(at: index).isEmpty,
                         activate: {
                             if reply.active != index || reply.reportOpen { reply.active = index; reply.reportOpen = false }
                         })

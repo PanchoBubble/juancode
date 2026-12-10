@@ -40,6 +40,28 @@ import Testing
         #expect(ProseQuestions.extract("Shipped.\n\nRESULT\nstatus: done\nverified: why?") == nil)
     }
 
+    /// The list after the RESULT block is the question, not the reply's opening line.
+    @Test func headingAfterResultBlockIsFound() {
+        let reply = """
+        This is the same blocked result I reported a moment ago.
+
+        RESULT
+        status: question
+        changed: chain summary updated
+
+        Questions for you:
+        1. Are the uncommitted edits in luma-adobe-panel yours?
+        """
+        #expect(ProseQuestions.extract(reply) == ["Are the uncommitted edits in luma-adobe-panel yours?"])
+    }
+
+    @Test func yesNoQuestionGetsYesNoOptions() {
+        #expect(ProseQuestions.yesNoOptions("Are the edits yours? Once committed, I'll merge or rebase.") == ["Yes", "No"])
+        #expect(ProseQuestions.yesNoOptions("Should it merge now or wait?") == [])
+        #expect(ProseQuestions.yesNoOptions("Which branch should it use?") == [])
+        #expect(ProseQuestions.yesNoOptions("I need a call on the schema.") == [])
+    }
+
     @Test func plainReportAsksNothing() {
         #expect(ProseQuestions.extract("Fixed the bug in foo.swift and pushed 1234abc.") == nil)
         #expect(ProseQuestions.extract("") == nil)

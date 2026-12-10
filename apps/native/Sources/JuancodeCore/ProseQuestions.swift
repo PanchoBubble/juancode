@@ -25,22 +25,34 @@ public enum ProseQuestions {
     public static func extract(_ reply: String) -> [String]? {
         var lines = reply.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-        var resultAsks = false
-        if let start = lines.lastIndex(where: { strip($0).uppercased() == "RESULT" }) {
-            resultAsks = lines[start...].contains { $0.lowercased().hasPrefix("status:") && $0.lowercased().contains("question") }
-            lines.removeSubrange(start...)
-        }
-        // A "Questions for you" style heading: the list under it, wherever it sits.
+        // A "Questions for you" style heading: the list under it, wherever it sits,
+        // including after the RESULT block.
         if let heading = lines.lastIndex(where: isHeading) {
             let items = lines[(heading + 1)...].drop { $0.isEmpty }.prefix { !$0.isEmpty }
                 .map(strip).filter { !$0.isEmpty }
             if !items.isEmpty { return items }
+        }
+        var resultAsks = false
+        if let start = lines.lastIndex(where: { strip($0).uppercased() == "RESULT" }) {
+            resultAsks = lines[start...].contains { $0.lowercased().hasPrefix("status:") && $0.lowercased().contains("question") }
+            lines.removeSubrange(start...)
         }
         // Otherwise a question in the reply's closing lines.
         let tail = lines.filter { !$0.isEmpty }.suffix(3).map(strip)
         let asked = tail.filter { $0.hasSuffix("?") }
         if !asked.isEmpty { return asked }
         return resultAsks ? (tail.isEmpty ? ["The session has a question for you."] : tail) : nil
+    }
+
+    /// ["Yes", "No"] when `ask` opens with a yes/no question ("Are the edits yours?"),
+    /// else []. A question offering alternatives ("A or B?") gets none.
+    public static func yesNoOptions(_ ask: String) -> [String] {
+        guard let end = ask.firstIndex(of: "?") else { return [] }
+        let first = ask[..<end].lowercased()
+        let opener = #"^(are|is|am|was|were|do|does|did|should|shall|can|could|will|would|may|might|must|have|has|had|want|ok|okay)\b"#
+        guard first.range(of: opener, options: .regularExpression) != nil,
+              first.range(of: #"\bor\b"#, options: .regularExpression) == nil else { return [] }
+        return ["Yes", "No"]
     }
 
     private static func isHeading(_ line: String) -> Bool {
