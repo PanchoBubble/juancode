@@ -75,6 +75,7 @@ struct AssistantPolling: View {
 struct AssistantGroup: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showOlder = false
     // Folded like a project header; remembered across launches.
     @AppStorage("sidebar.assistantCollapsed") private var collapsed = false
@@ -119,7 +120,7 @@ struct AssistantGroup: View {
         let older = olderChats.count
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Button { withAnimation(.easeInOut(duration: 0.2)) { collapsed.toggle() } } label: {
+                Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { collapsed.toggle() } } label: {
                     HStack(spacing: 6) {
                         // No chevron: the badge is the disclosure, filled when open and
                         // outlined when collapsed, like the Projects folder icons.
@@ -155,23 +156,28 @@ struct AssistantGroup: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             if !collapsed {
-                briefRow
-                ForEach(recent, id: \.id) { chat in
-                    row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+                VStack(alignment: .leading, spacing: 1) {
+                    briefRow
+                    ForEach(recent, id: \.id) { chat in
+                        row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+                    }
+                    if older > 0 {
+                        HStack(spacing: 8) {
+                            Text("\(older) older chat\(older == 1 ? "" : "s")")
+                                .foregroundStyle(.secondary)
+                            Button { showOlder.toggle(); olderQuery = "" } label: { ShowPill(text: showOlder ? "Show less" : "Show") }
+                                .buttonStyle(.plain)
+                                .clickCursor()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .font(.system(size: 10))
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks) }
+                    }
                 }
-            }
-            if !collapsed, older > 0 {
-                HStack(spacing: 8) {
-                    Text("\(older) older chat\(older == 1 ? "" : "s")")
-                        .foregroundStyle(.secondary)
-                    Button { showOlder.toggle(); olderQuery = "" } label: { ShowPill(text: showOlder ? "Show less" : "Show") }
-                        .buttonStyle(.plain)
-                        .clickCursor()
-                }
-                .frame(maxWidth: .infinity)
-                .font(.system(size: 10))
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks) }
+                .clipped()
+                // Rows slide out from under the header; Reduce Motion keeps a plain fade.
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(.bottom, 4)
