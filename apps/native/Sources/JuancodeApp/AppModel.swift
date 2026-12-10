@@ -3618,7 +3618,7 @@ final class AppModel {
         PrAddressComments.plan(
             numbers: prs.map(\.number),
             isAddressing: { isAddressingComments(repo: repo, number: $0) },
-            isTracked: { trackedPr(cwd: cwd, number: $0) != nil })
+            isTracked: { trackedPr(cwd: cwd, number: $0).map(trackingSessionIsActive) == true })
     }
 
     /// One agent per PR, each on its own worktree and seeded with the filled-in prompt.
