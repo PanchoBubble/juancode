@@ -675,6 +675,7 @@ name = "juancoded-transcripts"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "juancoded-persistence",
  "rusqlite",
  "serde",

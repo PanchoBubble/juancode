@@ -247,7 +247,7 @@ fn parse_user(value: &Value, at: Option<i64>, state: &mut ClaudeCursor, out: &mu
     if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
         return;
     }
-    let prompt = flatten_text(content);
+    let prompt = with_image_sources(flatten_text(content), content, &image_cache_dir());
     if prompt.trim().is_empty() {
         return;
     }
@@ -388,6 +388,60 @@ fn parse_assistant(
             ));
         }
     }
+}
+
+/// Where pasted images are kept so a chat can show them after the CLI's own copy is gone.
+/// shortcut: the system temp dir is cleared on reboot, so older chats lose their thumbnails;
+/// move it under ~/.juancode if that matters.
+fn image_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("juancode-chat-images")
+}
+
+/// A prompt's inline images live only as base64 in the transcript. Each one is written to
+/// `dir` (named by its content, so a replay rewrites nothing) and named in the prompt as
+/// `[Image: source: <path>]`, the line Claude Code itself uses, replacing the CLI's own
+/// source lines, which point at files that may since have moved.
+fn with_image_sources(prompt: String, content: Option<&Value>, dir: &Path) -> String {
+    use base64::Engine as _;
+    use std::hash::{Hash, Hasher};
+    let mut sources = Vec::new();
+    for block in blocks(content).filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+    {
+        let Some(data) = block.pointer("/source/data").and_then(Value::as_str) else {
+            continue;
+        };
+        let ext = match block.pointer("/source/media_type").and_then(Value::as_str) {
+            Some("image/jpeg") => "jpg",
+            Some("image/gif") => "gif",
+            Some("image/webp") => "webp",
+            _ => "png",
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut hasher);
+        let path = dir.join(format!("{:016x}.{ext}", hasher.finish()));
+        if !path.exists() {
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                continue;
+            };
+            if std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::write(&path, bytes))
+                .is_err()
+            {
+                continue;
+            }
+        }
+        sources.push(format!("[Image: source: {}]", path.display()));
+    }
+    if sources.is_empty() {
+        return prompt;
+    }
+    let mut lines: Vec<String> = prompt
+        .lines()
+        .filter(|l| !l.trim().starts_with("[Image: source: "))
+        .map(str::to_string)
+        .collect();
+    lines.extend(sources);
+    lines.join("\n")
 }
 
 fn blocks(content: Option<&Value>) -> impl Iterator<Item = &Value> {
@@ -679,5 +733,33 @@ mod tests {
             &mut out,
         );
         assert_eq!(out[0].at_ms, Some(1_787_479_798_290));
+    }
+
+    #[test]
+    fn a_pasted_image_is_kept_on_disk_and_named_in_the_prompt() {
+        let dir = std::env::temp_dir().join(format!("juancode-img-test-{}", std::process::id()));
+        // "hi" as base64, plus the CLI's own source line pointing at a file that may be gone.
+        let content: Value = serde_json::from_str(
+            r#"[{"type":"text","text":"[Image #1]look"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}},{"type":"text","text":"[Image: source: /gone.png]"}]"#,
+        )
+        .unwrap();
+        let prompt = with_image_sources(flatten_text(Some(&content)), Some(&content), &dir);
+        let mut lines = prompt.lines();
+        assert_eq!(lines.next(), Some("[Image #1]look"));
+        let path = lines
+            .next()
+            .unwrap()
+            .strip_prefix("[Image: source: ")
+            .unwrap()
+            .strip_suffix(']')
+            .unwrap();
+        assert_eq!(lines.next(), None, "the stale CLI source line is replaced");
+        assert_eq!(std::fs::read(path).unwrap(), b"hi");
+        // Replaying the line names the same file.
+        assert_eq!(
+            with_image_sources(flatten_text(Some(&content)), Some(&content), &dir),
+            prompt
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

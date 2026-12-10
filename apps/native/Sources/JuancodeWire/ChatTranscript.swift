@@ -81,6 +81,14 @@ public enum ChatTranscript {
                 if m.text.hasPrefix("<command-name>/compact") || m.text.hasPrefix("<local-command-") { continue }
                 if isCompactSummary(m) { flush(); inner = nil; rows.append(.compacted(m)); continue }
                 let note = note(m.text)
+                // A `!` command's output often lands as its own user entry: it fills the command's row.
+                if let out = note, out.title == shellOutputTitle {
+                    if case let .note(prev, cmd)? = (inner ?? rows).last, cmd.title.hasPrefix("$ "), cmd.detail.isEmpty {
+                        var merged = cmd; merged.detail = out.detail
+                        if inner != nil { inner![inner!.count - 1] = .note(prev, merged) } else { rows[rows.count - 1] = .note(prev, merged) }
+                        continue
+                    }
+                }
                 if note?.title.hasPrefix("Session") == true { if inner == nil { inner = [] } } else { flush(); inner = nil }
                 append(note.map { .note(m, $0) } ?? .user(m), to: &rows, &inner)
             } else if m.role == "assistant" {
@@ -132,10 +140,52 @@ public enum ChatTranscript {
         return rows
     }
 
+    /// Title of a `!` command's output that arrived without its command.
+    static let shellOutputTitle = "$ (output)"
+
+    /// The text between `<tag>` and `</tag>`, trimmed; nil when the tag is absent.
+    static func tag(_ name: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(name)>"),
+              let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
+        return text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The owner's text without Claude Code's image placeholders (`[Image #1]`), and the files
+    /// the images live in (`[Image: source: …]`, written by the CLI or by juancoded's image cache).
+    public static func images(_ text: String) -> (text: String, paths: [String]) {
+        var paths: [String] = []
+        var kept: [Substring] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[Image: source: "), t.hasSuffix("]") {
+                let path = String(t.dropFirst("[Image: source: ".count).dropLast())
+                if !paths.contains(path) { paths.append(path) }
+            } else { kept.append(line) }
+        }
+        let rest = kept.joined(separator: "\n")
+            .replacingOccurrences(of: #"\[Image #\d+\]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (rest, paths)
+    }
+
     /// Recognises what the sidecar types into the session, so it isn't drawn as your words.
+    /// Also Claude Code's own user-shaped entries: a background task's `<task-notification>`
+    /// and the owner's `!` shell commands (`<bash-input>`, `<bash-stdout>`, `<bash-stderr>`).
     public static func note(_ text: String) -> Note? {
-        // Claude Code records a long typed notification wrapped as `<pasted_content …>`, after blank lines.
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("<task-notification>") {
+            let status = tag("status", in: text) ?? "update"
+            return Note(sessionId: nil, title: "Background task \(status)",
+                        detail: tag("output-file", in: text).map { "Output: \($0)" } ?? text,
+                        summary: tag("summary", in: text))
+        }
+        let command = text.hasPrefix("<bash-input>") ? tag("bash-input", in: text) : nil
+        if command != nil || text.hasPrefix("<bash-stdout>") || text.hasPrefix("<bash-stderr>") {
+            let output = [tag("bash-stdout", in: text), tag("bash-stderr", in: text)]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            return Note(sessionId: nil, title: command.map { "$ \($0)" } ?? shellOutputTitle, detail: output)
+        }
+        // Claude Code records a long typed notification wrapped as `<pasted_content …>`, after blank lines.
         var body = text
         if text.hasPrefix("<pasted_content") {
             var lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst()

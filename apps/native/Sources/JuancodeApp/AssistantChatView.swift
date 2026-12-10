@@ -369,16 +369,37 @@ struct AssistantChatView: View {
         }
     }
 
-    private func userBubble(_ text: String) -> some View {
-        HStack {
-            Spacer(minLength: 60)
-            Text(text)
-                .font(.system(size: 13))
-                .textSelection(.enabled)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor.opacity(0.35)))
+    private func userBubble(_ raw: String) -> some View {
+        let (text, images) = ChatTranscript.images(raw)
+        return VStack(alignment: .trailing, spacing: 6) {
+            if !images.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(images, id: \.self) { path in
+                        Button { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } label: {
+                            if let image = AttachmentChips.thumbnail(URL(fileURLWithPath: path)) {
+                                Image(nsImage: image).resizable().scaledToFill()
+                                    .frame(width: 96, height: 72).clipShape(RoundedRectangle(cornerRadius: 8))
+                            } else {
+                                Label("Image no longer on disk", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help(path)
+                        .accessibilityLabel("Open image \((path as NSString).lastPathComponent)")
+                    }
+                }
+            }
+            if !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 13))
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor.opacity(0.35)))
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 60)
         .padding(.top, 10)
     }
 
@@ -392,7 +413,7 @@ struct AssistantChatView: View {
     private func noteRow(_ note: Note) -> some View {
         let session = note.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
         return DisclosureGroup {
-            Text(note.detail).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(note.detail).font(.system(size: 12, design: note.title.hasPrefix("$ ") ? .monospaced : .default)).foregroundStyle(.secondary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         } label: {
             let (icon, color) = Self.noteStyle(note.title)
@@ -692,7 +713,8 @@ struct AssistantChatView: View {
     /// Icon and colour for a sidecar note, from the session state in its title.
     private static func noteStyle(_ title: String) -> (String, Color) {
         let t = title.lowercased()
-        if t.contains("finished") { return ("checkmark.circle.fill", .green) }
+        if t.hasPrefix("$ ") { return ("apple.terminal", .secondary) }
+        if t.contains("finished") || t.contains("completed") { return ("checkmark.circle.fill", .green) }
         if t.contains("waiting") { return ("exclamationmark.bubble.fill", .orange) }
         if t.contains("error") || t.contains("fail") || t.contains("exited") { return ("xmark.octagon.fill", .red) }
         if t.contains("carried over") { return ("arrow.uturn.backward.circle", .secondary) }
@@ -763,7 +785,7 @@ struct AttachmentChips: View {
     }
 
     /// The image itself for an image file, else nil (the chip shows the file's icon).
-    private static func thumbnail(_ url: URL) -> NSImage? {
+    static func thumbnail(_ url: URL) -> NSImage? {
         guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return nil }
         // The composer re-renders per keystroke; don't reread the file each time.
         if let hit = thumbnails.object(forKey: url as NSURL) { return hit }

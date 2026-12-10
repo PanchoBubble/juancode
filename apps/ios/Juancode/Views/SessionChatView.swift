@@ -63,7 +63,7 @@ struct SessionChatView: View {
 
     private func row(_ row: ChatTranscript.Row) -> AnyView {
         switch row {
-        case let .user(m): AnyView(userBubble(m.text))
+        case let .user(m): AnyView(userBubble(ChatTranscript.images(m.text).text))
         case let .assistant(m, final):
             AnyView(Label { markdown(m.text).foregroundStyle(final ? Tok.text : Tok.secondary) } icon: {
                 Image(systemName: "sparkles").foregroundStyle(final ? Tok.claude : Tok.secondary)

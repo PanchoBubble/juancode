@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 import MarkdownUI
+import JuancodeWire
 @testable import JuancodeApp
 
 @Suite @MainActor struct AssistantTests {
@@ -76,6 +77,39 @@ import MarkdownUI
             }
         }
         #expect(shape == ["user 1", "other 2", "compacted 3", "user 6"])
+    }
+
+    /// oracle-hvk: Claude Code's background-task notices and `!` commands are user entries,
+    /// not the owner's words; and a sent image is a file to show, not "[Image #1]".
+    @Test func claudeCodeSystemEntriesAreRowsNotBubbles() {
+        typealias M = AssistantChatView.ChatMessage
+        let messages = [
+            M(seq: 1, role: "user", tool: nil, text: """
+                <task-notification>
+                <task-id>b0q</task-id>
+                <tool-use-id>toolu_1</tool-use-id>
+                <output-file>/tmp/b0q.output</output-file>
+                <status>completed</status>
+                <summary>Monitor "proof log" stream ended</summary>
+                </task-notification>
+                """),
+            M(seq: 2, role: "user", tool: nil, text: "<bash-input>git status</bash-input>"),
+            M(seq: 3, role: "user", tool: nil, text: "<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"),
+            M(seq: 4, role: "user", tool: nil, text: "<bash-input>ls</bash-input>\n<bash-stdout></bash-stdout><bash-stderr>nope</bash-stderr>"),
+        ]
+        let notes = AssistantChatView.rows(messages).map { row -> [String?] in
+            guard case let .note(_, n) = row else { return ["not a note \(row.id)"] }
+            return [n.title, n.summary, n.detail]
+        }
+        #expect(notes == [
+            ["Background task completed", "Monitor \"proof log\" stream ended", "Output: /tmp/b0q.output"],
+            ["$ git status", nil, "clean"],
+            ["$ ls", nil, "nope"],
+        ])
+
+        let (text, paths) = ChatTranscript.images("[Image #1][Image #2]can we get this sorted?\n[Image: source: /a.png]\n[Image: source: /b.png]")
+        #expect(text == "can we get this sorted?")
+        #expect(paths == ["/a.png", "/b.png"])
     }
 
     @Test func workingPhaseIsTheNewestEntrySinceYourMessage() {
