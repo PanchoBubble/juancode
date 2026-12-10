@@ -37,19 +37,21 @@ struct AgentWorkMotion<Content: View>: View {
 /// with a centre dot, which no other state draws.
 struct WorkingSpinner: View {
     var size: CGFloat = 10
+    /// Yellow for sessions; My tasks draws its working tasks in blue (juancode-tcpa).
+    var color: Color = SidebarStyle.working
 
     var body: some View {
         AgentWorkMotion(working: true) { phase in
             let line = size * 0.2
             ZStack {
-                Circle().stroke(SidebarStyle.working.opacity(phase == nil ? 1 : 0.22), lineWidth: line)
+                Circle().stroke(color.opacity(phase == nil ? 1 : 0.22), lineWidth: line)
                 if let phase {
                     Circle()
                         .trim(from: 0, to: 110.0 / 360)
-                        .stroke(SidebarStyle.working, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                        .stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
                         .rotationEffect(.degrees(phase * 360 - 90))
                 } else {
-                    Circle().fill(SidebarStyle.working).frame(width: size * 0.4, height: size * 0.4)
+                    Circle().fill(color).frame(width: size * 0.4, height: size * 0.4)
                 }
             }
             .padding(line / 2)

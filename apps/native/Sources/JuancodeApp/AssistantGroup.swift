@@ -91,6 +91,14 @@ struct AssistantGroup: View {
     private static let cardStroke = Color(nsColor: .appAdaptive(
         light: NSColor(calibratedRed: 0.84, green: 0.80, blue: 0.93, alpha: 1),
         dark: NSColor(calibratedRed: 0x2E / 255.0, green: 0x26 / 255.0, blue: 0x40 / 255.0, alpha: 1)))
+    private static let badgeStroke = Color(red: 0x7C / 255.0, green: 0x5C / 255.0, blue: 0xFF / 255.0)
+    /// Row hover fill, a lighter step of the card, and the hovered button's lift.
+    private static let rowHover = Color(nsColor: .appAdaptive(
+        light: NSColor(calibratedRed: 0.90, green: 0.87, blue: 0.97, alpha: 1),
+        dark: NSColor(calibratedRed: 0x25 / 255.0, green: 0x1F / 255.0, blue: 0x31 / 255.0, alpha: 1)))
+    static let buttonLift = Color(nsColor: .appAdaptive(
+        light: NSColor(calibratedRed: 0.82, green: 0.78, blue: 0.92, alpha: 1),
+        dark: NSColor(calibratedRed: 0x3D / 255.0, green: 0x34 / 255.0, blue: 0x50 / 255.0, alpha: 1)))
     private static let sparkle = LinearGradient(colors: [.purple, .blue],
                                                 startPoint: .topLeading, endPoint: .bottomTrailing)
 
@@ -113,15 +121,15 @@ struct AssistantGroup: View {
             HStack(spacing: 6) {
                 Button { withAnimation(.easeInOut(duration: 0.2)) { collapsed.toggle() } } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(SidebarStyle.textFaint)
-                            .frame(width: 8)
+                        // No chevron: the badge is the disclosure, filled when open and
+                        // outlined when collapsed, like the Projects folder icons.
                         Image(systemName: "sparkles")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(collapsed ? Self.badgeStroke : .white)
                             .frame(width: 16, height: 16)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle))
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle).opacity(collapsed ? 0 : 1))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Self.badgeStroke, lineWidth: 1)
+                                .opacity(collapsed ? 1 : 0))
                         Text("Assistant").font(.system(size: 12, weight: .semibold))
                         Spacer(minLength: 0)
                     }
@@ -153,15 +161,14 @@ struct AssistantGroup: View {
                 }
             }
             if !collapsed, older > 0 {
-                HStack {
+                HStack(spacing: 8) {
                     Text("\(older) older chat\(older == 1 ? "" : "s")")
                         .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button(showOlder ? "Show less" : "Show") { showOlder.toggle(); olderQuery = "" }
+                    Button { showOlder.toggle(); olderQuery = "" } label: { ShowPill(text: showOlder ? "Show less" : "Show") }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
                         .clickCursor()
                 }
+                .frame(maxWidth: .infinity)
                 .font(.system(size: 10))
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks) }
@@ -204,11 +211,14 @@ struct AssistantGroup: View {
             model.showingToday = true
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "sun.max.fill")
-                    .font(.system(size: 10))
+                Image(systemName: "sun.max")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.orange)
-                Text("Today · \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
-                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                // A pinned entry, not a chat: bold label, muted date, amber tint.
+                (Text("Today").fontWeight(.bold)
+                    + Text(" · \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
+                        .foregroundColor(.secondary))
+                    .font(.system(size: 12))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if needsYou > 0 {
@@ -222,12 +232,12 @@ struct AssistantGroup: View {
             }
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5)
-                .fill(selected ? Color.purple.opacity(0.22) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(selected ? 0.2 : 0.1)))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.orange.opacity(selected ? 0.5 : 0.28), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 2).padding(.bottom, 2)
         .clickCursor()
         .task { if assistant.snapshot == nil { await assistant.load() } }
     }
@@ -267,6 +277,15 @@ struct AssistantGroup: View {
                 }
                 Spacer(minLength: 4)
                 if hoveredChat == chat.id {
+                    // The exact context figure, labelled by colour; the tooltip explains it.
+                    if compacting {
+                        compactingGlyph
+                    } else if let pct {
+                        Text("\(pct)%")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(SidebarStyle.contextColor(pct, live: live))
+                            .lineLimit(1)
+                    }
                     // Buttons, not a context menu: the whole group is ONE List row, and
                     // AppKit gives a row one menu, so every chat's menu hit the same chat.
                     rowButton(pinned ? "pin.slash" : "pin", pinned ? "Unpin chat" : "Pin chat") {
@@ -275,6 +294,14 @@ struct AssistantGroup: View {
                     rowButton("xmark", "Close chat (⌘W): stops it, keeps its history") {
                         oracle.closeAssistantChat(chat.id)
                     }
+                } else if asks > 0 {
+                    // One trailing mark, by priority: open questions › chain › context ring.
+                    Text("\(asks)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.black)
+                        .frame(minWidth: 14, minHeight: 14)
+                        .background(Circle().fill(Color.orange))
+                        .help("\(asks) open question\(asks == 1 ? "" : "s") from work this chat dispatched")
                 } else if let chain {
                     // Grey link + running count, no hue (docs/design/chains, option B).
                     Button { model.openChain(slug: chain.slug) } label: {
@@ -289,35 +316,20 @@ struct AssistantGroup: View {
                     .help("Chain \(chain.name)" + (running > 0 ? " · \(running) running" : "") + " — click to open it")
                 } else if running > 0 {
                     Text("\(running) running").font(.system(size: 9)).foregroundStyle(.secondary)
+                } else if compacting {
+                    compactingGlyph
+                } else if let pct, pct >= 60 {
+                    // Below 60% the slot stays empty: a number never appears without meaning.
+                    ContextRing(pct: pct, live: live)
+                        .padding(.trailing, 2)
                 }
-                if asks > 0, hoveredChat != chat.id {
-                    Text("\(asks)")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.black)
-                        .frame(minWidth: 14, minHeight: 14)
-                        .background(Circle().fill(Color.orange))
-                        .help("\(asks) open question\(asks == 1 ? "" : "s") from work this chat dispatched")
-                }
-                Group {
-                    if compacting {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(SidebarStyle.warn)
-                            .help("Compacting this chat's context")
-                    } else {
-                        Text(pct.map { "\($0)%" } ?? "")
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(SidebarStyle.contextColor(pct ?? 0, live: live))
-                            .lineLimit(1)
-                    }
-                }
-                .frame(width: SidebarStyle.contextWidth, alignment: .trailing)
             }
             .help(rowHelp(chat, live: live, activity: activity, failed: failed, unread: unread,
                           chain: chain, asks: asks))
             .padding(.horizontal, 8)
             .frame(height: Self.rowHeight)
             .background(RoundedRectangle(cornerRadius: 5)
-                .fill(selected ? Color.purple.opacity(0.22) : Color.clear))
+                .fill(selected ? Color.purple.opacity(0.22) : hoveredChat == chat.id ? Self.rowHover : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -344,11 +356,15 @@ struct AssistantGroup: View {
         }
     }
 
+    /// Frame E: compacting swaps the context mark for a fold glyph.
+    private var compactingGlyph: some View {
+        Image(systemName: "arrow.down.right.and.arrow.up.left")
+            .font(.system(size: 10, weight: .semibold)).foregroundStyle(SidebarStyle.warn)
+            .help("Compacting this chat's context")
+    }
+
     private func rowButton(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 10)).foregroundStyle(.secondary)
-                .frame(width: 14, height: 14).contentShape(Rectangle())
-        }
+        Button(action: action) { ChatRowButton(icon: icon) }
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
@@ -375,7 +391,55 @@ struct AssistantGroup: View {
             }
             if let m = u.model { ctx += " · \(m)" }
             lines.append(ctx)
+            lines.append("Ring: shown from 60% · orange to 85% · red above")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// A chat row's context mark from 60%: a 10 pt ring that fills with the %, orange to 85, red above.
+private struct ContextRing: View {
+    let pct: Int
+    let live: Bool
+
+    var body: some View {
+        let color = SidebarStyle.contextColor(pct, live: live)
+        ZStack {
+            Circle().stroke(color.opacity(0.25), lineWidth: 1.6)
+            Circle().trim(from: 0, to: CGFloat(min(pct, 100)) / 100)
+                .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 10, height: 10)
+    }
+}
+
+/// Pin / Close on a hovered chat row: 18x18, the one under the pointer lifts.
+private struct ChatRowButton: View {
+    let icon: String
+    @State private var hovering = false
+
+    var body: some View {
+        Image(systemName: icon).font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(hovering ? Color.primary : Color.secondary)
+            .frame(width: 18, height: 18)
+            .background(RoundedRectangle(cornerRadius: 4).fill(hovering ? AssistantGroup.buttonLift : Color.clear))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+    }
+}
+
+/// The older-chats footer's Show link: gets a pill on hover.
+private struct ShowPill: View {
+    let text: String
+    @State private var hovering = false
+
+    var body: some View {
+        Text(text).fontWeight(.medium)
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Capsule().fill(Color.accentColor.opacity(hovering ? 0.18 : 0)))
+            .contentShape(Capsule())
+            .onHover { hovering = $0 }
     }
 }
