@@ -584,6 +584,24 @@ describe("dispatch guards (one session per request, one session per ticket)", ()
     expect(creates).toHaveLength(2);
   });
 
+  it("refuses a second tester from the same orchestrator unless forced", async () => {
+    await startServer();
+    const tester = { ...req, role: "tester" as const, fromSessionId: "orch-1", subscribe: false };
+
+    await dispatch({ ...tester, prompt: "Verify bd ticket juancode-aaaa." }, 2000, deps);
+    const second = dispatch({ ...tester, prompt: "Verify bd ticket juancode-bbbb." }, 2000, deps);
+    await expect(second).rejects.toThrow(/already ran a tester/);
+    await expect(second).rejects.toBeInstanceOf(DispatchConflictError);
+
+    const forced = await dispatch(
+      { ...tester, prompt: "Verify bd ticket juancode-bbbb.", force: true },
+      2000,
+      deps,
+    );
+    expect(forced.state).toBe("started");
+    expect(creates).toHaveLength(2);
+  });
+
   it("dedupes on a caller-supplied key even when the prompt was edited", async () => {
     await startServer();
 

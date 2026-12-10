@@ -476,6 +476,29 @@ async function runDispatch(
         conflict.sessionId,
       );
     }
+
+    // One tester per chain, at wrap-up (oracle-den): a tester per step bloats the chain.
+    // shortcut: "chain" = same dispatching session; a re-dispatched orchestrator gets a fresh tester.
+    const tester =
+      opts.role === "tester" && opts.fromSessionId
+        ? statuses.find(
+            (s) =>
+              s.request?.role === "tester" &&
+              s.request.fromSessionId === opts.fromSessionId &&
+              s.request.outcome !== "rejected",
+          )?.request
+        : undefined;
+    if (tester) {
+      throw new DispatchConflictError(
+        `Refusing: this chain already ran a tester (dispatch ${tester.dispatchId}${
+          tester.sessionId ? `, session ${tester.sessionId}` : ""
+        }). Run one tester at wrap-up covering every unverified ticket; re-post with ` +
+          `"force": true only if the owner asked for another.`,
+        tester.ticket ?? "",
+        tester.dispatchId,
+        tester.sessionId,
+      );
+    }
   }
 
   const modelSelection = selectDispatchModel(opts);
@@ -519,6 +542,8 @@ async function runDispatch(
       ticket,
       fingerprint,
       idempotencyKey: opts.idempotencyKey ?? null,
+      role: opts.role ?? null,
+      fromSessionId: opts.fromSessionId ?? null,
       outcome,
       sessionId,
       error,

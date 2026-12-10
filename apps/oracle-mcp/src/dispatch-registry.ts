@@ -63,6 +63,9 @@ export interface DispatchRecord {
   fingerprint?: string | null;
   /** The caller-supplied idempotency key the fingerprint was taken from, if any. */
   idempotencyKey?: string | null;
+  /** The loop role and dispatching session, for the one-tester-per-chain guard. */
+  role?: string | null;
+  fromSessionId?: string | null;
   /** The create's immediate outcome: acked live, queued offline, or rejected. */
   outcome: "started" | "queued" | "rejected";
   sessionId: string | null;

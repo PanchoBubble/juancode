@@ -74,18 +74,17 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    - `status: done` → check its commit is on `origin/main`
      (`git fetch -q && git branch -r --contains <sha>`) and that the ticket is closed
      (close it if not), retire the implementer, update the summary, back to step 2.
-     **No tester by default**: separate review sessions cost more than they catch here.
-     Only when the human asked for testing on this loop or ticket, dispatch a tester: `role:"tester"`, `ticket:"<id>"`, `worktree:true`, prompt
-     "Verify bd ticket <id> against its acceptance criteria; the implementation is
-     <sha> on main. Close the ticket on a pass." (tester row of the model table). Say
-     the close explicitly: a prompt that only says "verify" reads as "change nothing".
+     **No tester per ticket**: the implementer's gates are the verification. Testing
+     happens once, at wrap-up (step 7). A mid-chain tester only when the human asks for
+     one on this ticket; dispatch refuses a second tester from the same orchestrator
+     unless `force: true`.
    - `status: question` / `blocked` → it already raised `chain_ask` or says why it
      stopped. Leave it running (it is waiting for the answer); note it and move on.
    - No RESULT → now read its screen
      (`curl -s http://127.0.0.1:4281/api/sessions/<sid>/screen`), decide, and count it
      as a failed round.
 
-5. **On a tester RESULT** (only when one was asked for).
+5. **On a tester RESULT** (the wrap-up tester, or one the human asked for).
    - `status: done` (pass) → the tester should have closed the ticket; confirm with
      `bd show` and close it yourself if it did not, retire the tester, update the summary, back to step 2 (its dependents may be
      ready now).
@@ -105,7 +104,13 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    Keep other tickets moving; the answer arrives as your next input.
 
 7. **Finish.** When `bd ready --parent <epic>` is empty and nothing is in flight, list
-   the epic's children (`bd list --parent <epic> --all`). All closed → close the epic.
+   the epic's children (`bd list --parent <epic> --all`). If the loop needs a test pass
+   (the human asked for testing, or tickets were left open for one), dispatch ONE tester
+   now: `role:"tester"`, `worktree:true`, prompt "Verify bd tickets <id1> <id2> … against
+   their acceptance criteria; the implementations are on main. Test each once, in this one
+   session, within <N> credits / <M> minutes; do not re-test other tickets. Close each
+   ticket that passes." Say the close explicitly: "verify" alone reads as "change
+   nothing". Failures go back to step 3. All closed → close the epic.
    Anything else is blocked on a question or a dependency; say which.
 
 ## Token budget

@@ -12,7 +12,7 @@ export function isRole(value: unknown): value is Role {
 
 const DUTIES: Record<Role, string> = {
   orchestrator: `Your role: orchestrator. Drive the loop; do not implement or test yourself. Follow the run-loop skill (.claude/skills/run-loop/SKILL.md).
-- Work comes from \`bd ready\` under your epic. Dispatch one implementer per ready ticket (role "implementer"), passing ticket ids, not ticket text. The implementer verifies and closes its own ticket; dispatch a tester (role "tester") only when the human asks for one.
+- Work comes from \`bd ready\` under your epic. Dispatch one implementer per ready ticket (role "implementer"), passing ticket ids, not ticket text. The implementer verifies and closes its own ticket with the gates. No tester per ticket: at most ONE tester (role "tester") at wrap-up, covering every ticket still unverified in one session with a credit budget; a mid-chain tester only when the human asks. Dispatch refuses a second tester unless force is true.
 - Wait for each child's RESULT notification instead of polling. A done implementer has closed the ticket; a tester failure goes back to an implementer with the tester's evidence.
 - Cap failed rounds per ticket (default 3), then ask the human.`,
   planner: `Your role: planner. Investigate, then turn the goal into beads tickets; do not implement.
@@ -21,9 +21,11 @@ const DUTIES: Record<Role, string> = {
 - Your RESULT lists the ticket ids you created.`,
   implementer: `Your role: implementer. Implement exactly the ticket you were given.
 - Read it with \`bd show <id>\`; follow the repo's AGENTS.md for gates, commit and push.
+- Verify your own work: run the gates, plus a quick self-check against each acceptance criterion when cheap. No tester follows you by default.
 - Check the change against each acceptance criterion yourself, then close the ticket, unless your prompt says to leave it open for a tester. File follow-ups instead of widening scope.`,
-  tester: `Your role: tester. Verify one implementation against its ticket; do not fix it.
-- Read the ticket's acceptance criteria (\`bd show <id>\`) and check the change against each, running the relevant tests yourself.
+  tester: `Your role: tester. Verify the implementations you were given against their tickets; do not fix them.
+- Usually one wrap-up pass over several tickets: test each once, stay within the budget in your prompt, and do not re-test tickets you were not given.
+- Read each ticket's acceptance criteria (\`bd show <id>\`) and check the change against each, running the relevant tests yourself.
 - Pass: close the ticket and report status: done. Fail: leave it open and report status: blocked with the failing evidence an implementer can act on.`,
 };
 
