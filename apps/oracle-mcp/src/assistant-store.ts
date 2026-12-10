@@ -532,7 +532,9 @@ export class AssistantStore {
         this.invalidateItem(item);
   }
   private invalidateItem(item: AssistantItem): void {
-    const invalidated = { ...item, whyNow: "", title: undefined, body: undefined, link: undefined };
+    // An owner task keeps its title (theirs, not source text) so restoring it never needs a placeholder.
+    const title = item.triagedAt ? item.title : undefined;
+    const invalidated = { ...item, whyNow: "", title, body: undefined, link: undefined };
     if (!item.dispatchId && ["proposed", "accepted", "snoozed"].includes(item.state)) {
       invalidated.invalidatedState = item.state as "proposed" | "accepted" | "snoozed";
       invalidated.state = "dismissed";
@@ -779,6 +781,9 @@ export class AssistantStore {
         throw new Error("Item belongs to another assistant");
       // The owner's triage survives rewrites (planner refresh, notify_owner repeats).
       if (old?.triagedAt && !item.triagedAt) item.triagedAt = old.triagedAt;
+      // An owner task always keeps its text: a rewrite without one keeps the old, else whyNow.
+      if (item.triagedAt && !item.title?.trim())
+        item.title = old?.title?.trim() || item.whyNow.trim() || undefined;
       this.db
         .prepare(
           "INSERT INTO items(id,assistant_id,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",

@@ -226,6 +226,21 @@ describe("assistant SQLite contract", () => {
     expect(store.getItem("cited-task")).toMatchObject({ state: "dismissed", whyNow: "" });
   });
 
+  it("never blanks an owner task's title: invalidation, re-triage and rewrites keep it", () => {
+    const store = make();
+    seed(store);
+    // Captured at creation: a task with only whyNow gets it as its title.
+    store.putItem({ ...item, id: "task", triagedAt: now });
+    expect(store.getItem("task")!.title).toBe(item.whyNow);
+    store.invalidateMemoryEvidence(memory);
+    expect(store.getItem("task")).toMatchObject({ state: "dismissed", title: item.whyNow });
+    store.retractSource(ref);
+    expect(store.getItem("task")!.title).toBe(item.whyNow);
+    // A re-triage or sync rewrite that carries no text keeps the task's.
+    store.putItem({ ...item, id: "task", whyNow: "", title: "", triagedAt: undefined });
+    expect(store.getItem("task")).toMatchObject({ title: item.whyNow, triagedAt: now });
+  });
+
   it("restores owner tasks wiped by earlier invalidation, once", () => {
     const file = path();
     const initial = make(file);
