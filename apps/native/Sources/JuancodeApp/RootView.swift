@@ -1411,7 +1411,14 @@ struct SidebarView: View {
                        choices: ChainFold.decode(foldedChains),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
-                       selected: { filterActive || $0.id == model.selection })
+                       selected: { filterActive || $0.id == model.selection },
+                       chainOpens: .live)
+    }
+
+    /// The card's name: a project- or hash-named chain shows its first member's title.
+    private func chainName(_ section: ChainSection, project: String) -> String {
+        ChainFold.displayName(section.chain.name, project: project,
+                              firstMemberTitle: section.listed.first?.item.title)
     }
 
     /// The sessions a chain lists on screen: its unfolded rows.
@@ -1934,7 +1941,10 @@ struct SidebarView: View {
                 let fold = chainFold(p.section)
                 let dragID = "chain:" + p.id
                 SidebarChainRow(chain: p.section.chain, node: fold.chain,
-                                toggle: { toggleChainFold(p.section) }, project: p.group.name)
+                                toggle: { toggleChainFold(p.section) }, project: p.group.name,
+                                displayName: chainName(p.section, project: p.group.name),
+                                cardPart: fold.rows.isEmpty ? .whole : .top)
+                    .padding(.bottom, fold.rows.isEmpty ? SidebarStyle.railGap : 0)
                     .overlay(alignment: .top) {
                         Rectangle().fill(Color.accentColor).frame(height: 2)
                             .opacity(dropTarget == dragID ? 1 : 0)
@@ -1971,7 +1981,10 @@ struct SidebarView: View {
         // one listed member (juancode-iuvf).
         ForEach(group.chainSections) { section in
             let fold = chainFold(section)
-            SidebarChainRow(chain: section.chain, node: fold.chain, toggle: { toggleChainFold(section) })
+            SidebarChainRow(chain: section.chain, node: fold.chain, toggle: { toggleChainFold(section) },
+                            displayName: chainName(section, project: group.name),
+                            cardPart: fold.rows.isEmpty ? .whole : .top)
+                .padding(.bottom, fold.rows.isEmpty ? SidebarStyle.railGap : 0)
                 .id("chain:" + section.chain.slug).panelRowFocus(.sessions, id: "chain:" + section.chain.slug)
                 .bodyRail(top: railTop && section.id == group.chainSections.first?.id)
                 .modifier(SidebarListRow())
@@ -2024,20 +2037,22 @@ struct SidebarView: View {
         }
     }
 
-    /// "N closed" under a chain's rows: its finished sessions, tucked away until opened.
-    /// An open chain's member rows on grey guides, each titled "role · title"; empty
-    /// when the chain is folded.
+    /// An open chain's member rows inside its card (juancode-v68m): role chip and
+    /// title, a dim ↳ for a member another member dispatched; then "N closed", its
+    /// finished sessions tucked away until opened. Empty when the chain is folded.
     @ViewBuilder
     private func chainMembers(_ rows: [ChainFold.Row<SessionMeta>], of section: ChainSection,
                               in group: FolderGroup, railed: Bool = false) -> some View {
         if !rows.isEmpty {
-            let role = { (meta: SessionMeta) in role(meta, in: section.chain) }
+            let lastID = section.closed > 0 ? nil : rows.last?.item.id
             ForEach(rows, id: \.item.id) { row in
-                nativeRow(row.item, in: group, guides: row.guides, fold: .some(row.node),
+                let label = ChainFold.label(row.item.title, role: role(row.item, in: section.chain),
+                                            depth: row.depth, chainName: section.chain.name)
+                nativeRow(row.item, in: group, guides: [], fold: .some(row.node),
                           onToggleFold: { toggleChainFold(row.item.id, row.node.fold) }, railed: railed,
-                          title: ChainFold.title(row.item.title, role: role(row.item),
-                                                 chainName: section.chain.name,
-                                                 cappedUnder: row.cappedUnder.flatMap(role)))
+                          title: label.title,
+                          member: ChainMemberLook(chip: label.chip, depth: row.depth,
+                                                  part: row.item.id == lastID ? .bottom : .middle))
             }
             closedToggle(section, railed: railed)
         }
@@ -2061,11 +2076,14 @@ struct SidebarView: View {
             let key = "closed:" + section.chain.slug
             let opened = openFolds.contains(key)
             SidebarFoldToggle(count: section.closed, opened: opened, label: "closed",
-                              indent: SidebarStyle.memberTitleInset) {
+                              indent: SidebarStyle.memberPadLeading) {
                 withAnimation(.easeOut(duration: 0.18)) {
                     if opened { openFolds.remove(key) } else { openFolds.insert(key) }
                 }
             }
+            .chainCard(.bottom)
+            .padding(.horizontal, SidebarStyle.margin)
+            .padding(.bottom, SidebarStyle.railGap)
             .id("closed:" + section.chain.slug)
             .bodyRail(on: railed)
             .modifier(SidebarListRow())
@@ -2177,13 +2195,14 @@ struct SidebarView: View {
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
                            fold: ChainFold.Node<SessionMeta>?? = nil, onToggleFold: (() -> Void)? = nil,
-                           railed: Bool = false, title: String? = nil) -> some View {
+                           railed: Bool = false, title: String? = nil,
+                           member: ChainMemberLook? = nil) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
                    fold: fold ?? group.folds[meta.id], onToggleFold: onToggleFold,
-                   title: title ?? looseTitle(meta, in: group))
+                   title: title ?? looseTitle(meta, in: group), member: member)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
-            .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
+            .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id), card: member?.part))
             .bodyRail(on: railed)
             .modifier(SidebarListRow())
             .pointerCursor(enabled: !external)
@@ -2285,7 +2304,7 @@ struct SidebarView: View {
     /// observed there instead of here (see `SessionRowHost`).
     private func sessionRow(_ meta: SessionMeta, external: Bool, guides: [Bool] = [],
                             fold: ChainFold.Node<SessionMeta>? = nil, onToggleFold: (() -> Void)? = nil,
-                            title: String? = nil) -> some View {
+                            title: String? = nil, member: ChainMemberLook? = nil) -> some View {
         // Always grey (design 3): colour in the sidebar belongs to sessions.
         let guide = Color.secondary.opacity(0.35)
         return HStack(alignment: .top, spacing: SidebarStyle.rowSpacing) {
@@ -2310,7 +2329,7 @@ struct SidebarView: View {
                                titleHighlight: titleHighlight,
                                bodySnippet: bodyHits[meta.id].flatMap { $0.isEmpty ? nil : $0 },
                                fold: fold,
-                               title: title,
+                               title: title, member: member,
                                onToggleFold: onToggleFold ?? { toggleChainFold(meta.id, fold?.fold) },
                                hoverMenu: { AnyView(rowHoverMenu(meta)) })
             }
@@ -2549,12 +2568,15 @@ struct SidebarView: View {
 private struct SidebarRowChrome: ViewModifier {
     /// Nil for a row that can't be selected: no hover or selection fill.
     let selected: Bool?
+    /// A chain member: its segment of the card; the row pads itself (`chainMemberRow`).
+    var card: ChainCardPart? = nil
     @State private var hovering = false
 
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, SidebarStyle.rowPadX)
-            .frame(maxWidth: .infinity, minHeight: SidebarStyle.rowHeight, alignment: .leading)
+            .padding(.horizontal, card == nil ? SidebarStyle.rowPadX : 0)
+            .frame(maxWidth: .infinity, minHeight: card == nil ? SidebarStyle.rowHeight : SidebarStyle.memberRowHeight,
+                   alignment: .leading)
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
@@ -2562,8 +2584,18 @@ private struct SidebarRowChrome: ViewModifier {
                           : selected != nil && hovering ? SidebarStyle.hover : Color.clear)
                     .allowsHitTesting(false))
             .onHover { hovering = $0 }
+            .modifier(OptionalChainCard(part: card))
             .padding(.horizontal, SidebarStyle.margin)
-            .padding(.vertical, SidebarStyle.rowGap / 2)
+            // The card runs unbroken through its rows.
+            .padding(.vertical, card == nil ? SidebarStyle.rowGap / 2 : 0)
+            .padding(.bottom, card == .bottom ? SidebarStyle.railGap : 0)
+    }
+}
+
+private struct OptionalChainCard: ViewModifier {
+    let part: ChainCardPart?
+    func body(content: Content) -> some View {
+        if let part { content.chainCard(part) } else { content }
     }
 }
 
@@ -2622,6 +2654,7 @@ struct SessionRowHost: View {
     var fold: ChainFold.Node<SessionMeta>? = nil
     /// Shown in place of the session's title (a chain member's "role · title").
     var title: String? = nil
+    var member: ChainMemberLook? = nil
     var onToggleFold: () -> Void = {}
     /// The hover ellipsis menu's content (the short F list, not the context menu's).
     let hoverMenu: () -> AnyView
@@ -2668,7 +2701,7 @@ struct SessionRowHost: View {
                        ? nil : model.openPr(forSession: meta),
                    trackedIssue: external ? nil : model.trackedIssue(forSession: meta.id),
                    chain: external ? nil : model.chain(forSession: meta.id),
-                   fold: fold, displayTitle: title, onToggleFold: onToggleFold,
+                   fold: fold, displayTitle: title, member: member, onToggleFold: onToggleFold,
                    unread: model.unreadSessions.contains(meta.id),
                    unseenDone: model.unseenCompletions.contains(meta.id),
                    atRisk: external ? nil : model.workAtRisk(forSession: meta),
@@ -3001,6 +3034,14 @@ struct TrackBadge: View {
     }
 }
 
+/// How a chain member row draws (juancode-v68m): its role chip (none when nested),
+/// how deep under a root member it sits, and its segment of the chain card.
+struct ChainMemberLook {
+    var chip: String?
+    var depth: Int
+    var part: ChainCardPart
+}
+
 /// One sidebar session, one line, fixed height (juancode-i2hv.3): provider icon ·
 /// title · worktree folder · ±uncommitted · ↑unpushed · status dot ·
 /// context %. It never expands; PR, issue and change details live in the title's
@@ -3030,6 +3071,8 @@ struct SessionRow: View {
     var fold: ChainFold.Node<SessionMeta>? = nil
     /// Shown in place of `meta.title` (a chain member's "role · title").
     var displayTitle: String? = nil
+    /// Drawn as a chain member inside its card (juancode-v68m).
+    var member: ChainMemberLook? = nil
     var onToggleFold: () -> Void = {}
     /// Pending turn-end notification for this session — bolds the title until viewed.
     var unread: Bool = false
@@ -3078,13 +3121,25 @@ struct SessionRow: View {
     }
 
     var body: some View {
+        if let member {
+            grid.chainMemberRow(nested: member.depth > 0)
+                // Members nested past one level step in further.
+                .padding(.leading, CGFloat(max(member.depth - 1, 0)) * SidebarStyle.levelIndent)
+        } else {
+            grid.frame(height: Self.height)
+        }
+    }
+
+    private var grid: some View {
         // One grid for every row (design A): icon · title · git, then the
         // status dot and context % in fixed columns at the trailing edge, so they line
         // up on every row whether or not the row has them.
-        HStack(spacing: SidebarStyle.rowSpacing) {
+        HStack(spacing: member == nil ? SidebarStyle.rowSpacing : 6) {
+            if member?.depth ?? 0 > 0 { NestedElbow() }
             Group {
                 if meta.kind == .agent {
                     SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
+                                 size: member == nil ? 14 : 10,
                                  help: SessionStatusAppearance.help(live: live, activity: activity, unread: unread,
                                                                     unseenDone: unseenDone, activating: activating))
                 } else {
@@ -3094,10 +3149,13 @@ struct SessionRow: View {
             // In the gutter left of the glyph, like the chain and project chevrons
             // (juancode-dq1p), so the glyph keeps its column under its siblings'.
             .overlay(alignment: .leading) { foldChevron.offset(x: -12) }
+            if let chip = member?.chip { RoleChip(role: chip) }
             highlightedTitle
-                .font(.system(size: 12, weight: unread || unseenDone || waiting || fold?.bold == true ? .semibold : .regular))
+                .font(.system(size: member == nil ? 12 : 11,
+                              weight: unread || unseenDone || waiting || fold?.bold == true ? .semibold : .regular))
                 // A stopped row reads faded (design B·2): grey title beside its stopped glyph.
-                .foregroundStyle(selected ? SidebarStyle.textStrong : stopped ? SidebarStyle.textFaint : SidebarStyle.text)
+                .foregroundStyle(selected ? SidebarStyle.textStrong : stopped ? SidebarStyle.textFaint
+                                 : member != nil ? SidebarStyle.chainTitleQuiet : SidebarStyle.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(titleHelp)
@@ -3120,6 +3178,14 @@ struct SessionRow: View {
                 .fixedSize()
                 .frame(minWidth: SidebarStyle.contextWidth, alignment: .trailing)
                 .opacity(showsHoverActions ? 0 : 1)
+            } else if member != nil {
+                // A ring, not "85%", in a chain card (design "Projects · proposed").
+                Group {
+                    if let pct = meta.usage?.contextPercent, pct >= 60 { ContextRing(pct: pct, live: live) }
+                }
+                .frame(width: 10)
+                .opacity(showsHoverActions ? 0 : 1)
+                .help(usageHelp)
             } else {
             // Only from 60% at rest (design A): below that it needs no action.
             Text(meta.usage?.contextPercent.flatMap { $0 >= 60 ? "\($0)%" : nil } ?? "")
@@ -3132,7 +3198,6 @@ struct SessionRow: View {
                 .help(usageHelp)
             }
         }
-        .frame(height: Self.height)
         // Floated, not laid out: see `hoverActions`.
         .overlay(alignment: .trailing) { hoverActions }
         .onHover { hovering = $0 }
