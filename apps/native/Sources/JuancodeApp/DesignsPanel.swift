@@ -136,6 +136,8 @@ struct DesignsRailPanel: View {
     @Environment(AppModel.self) private var model
     /// The selected session's project.
     let root: String?
+    @State private var dropTargeted = false
+    @State private var dropError: String?
 
     var body: some View {
         let store = model.designs
@@ -150,7 +152,7 @@ struct DesignsRailPanel: View {
                 ProgressView().controlSize(.small).padding(20)
             } else if store.docs.isEmpty {
                 EmptyPanelState(icon: "paintpalette", title: "No design docs",
-                                text: "Put .fig files under designs/ in this project.") { EmptyView() }
+                                text: "Put .fig files under \((root ?? "") as NSString).abbreviatingWithTildeInPath)/designs/ (the project's main checkout).") { EmptyView() }
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -161,7 +163,46 @@ struct DesignsRailPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .padding(4).allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let dropError {
+                Text(dropError).font(.system(size: 10.5)).foregroundStyle(.red).padding(8)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in importFigs(urls) } isTargeted: { dropTargeted = $0 }
         .task(id: root) { await store.poll(project: root) }
+    }
+
+    /// Copies dropped .fig files into `<root>/designs/`, never over an existing file:
+    /// a taken name gets " 2", " 3", … The poll lists them within a few seconds.
+    private func importFigs(_ urls: [URL]) -> Bool {
+        guard let root else { return false }
+        let figs = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "fig" }
+        guard !figs.isEmpty else { dropError = "Only .fig files can be added."; return false }
+        let fm = FileManager.default
+        let dir = URL(fileURLWithPath: root).appendingPathComponent("designs", isDirectory: true)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for src in figs {
+                let stem = src.deletingPathExtension().lastPathComponent
+                var dest = dir.appendingPathComponent(src.lastPathComponent)
+                var n = 2
+                while fm.fileExists(atPath: dest.path) {
+                    dest = dir.appendingPathComponent("\(stem) \(n).fig"); n += 1
+                }
+                try fm.copyItem(at: src, to: dest)
+            }
+            dropError = nil
+            return true
+        } catch {
+            dropError = "Could not add: \(error.localizedDescription)"
+            return false
+        }
     }
 
     @ViewBuilder private func docSection(_ doc: DesignDoc, _ store: DesignsStore) -> some View {
@@ -234,6 +275,9 @@ struct DesignFrameViewer: View {
     @State private var showResolved = false
     @State private var status: String?
     @State private var reloads = 0
+    /// Relative to the fitted frame; `pan` moves its top-left corner (juancode-nhxm).
+    @State private var zoom: CGFloat = 1
+    @State private var pan: CGSize = .zero
 
     private var store: DesignsStore { model.designs }
     private var open: [DesignComment] { comments.filter { !$0.resolved } }
@@ -248,6 +292,10 @@ struct DesignFrameViewer: View {
                 Text(f.name).fontWeight(.semibold).lineLimit(1)
                 Text("\(Int(f.width)) × \(Int(f.height))").foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                Button(zoom == 1 && pan == .zero ? "Fit" : "\(Int((zoom * 100).rounded()))%") { zoom = 1; pan = .zero }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).monospacedDigit()
+                    .keyboardShortcut("0", modifiers: .command)
+                    .help("Pinch or ⌘-scroll to zoom, scroll to pan. Click to fit (⌘0).")
                 Toggle("Resolved", isOn: $showResolved).toggleStyle(.checkbox)
                     .help("Show resolved comments")
                 Button { store.shown = nil } label: { Image(systemName: "xmark") }
@@ -260,13 +308,28 @@ struct DesignFrameViewer: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
             Divider()
             HStack(spacing: 0) {
-                DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: f.id,
-                                                       scale: min(2, 4096 / max(f.width, f.height, 1)),
-                                                       version: version))
-                    .aspectRatio(f.width / max(f.height, 1), contentMode: .fit)
-                    .overlay { GeometryReader { geo in canvas(geo.size) } }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                GeometryReader { geo in
+                    let fit = fitted(in: geo.size)
+                    let origin = CGPoint(x: (geo.size.width - fit.width) / 2, y: (geo.size.height - fit.height) / 2)
+                    // Zoomed in, a sharper render (up to 8192 px on the long side) replaces the fitted one.
+                    // shortcut: one detail level, not tiles; tile renders if frames ever outgrow 8192 px.
+                    let longest = max(f.width, f.height, 1)
+                    DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: f.id,
+                                                           scale: zoom > 1.5 ? min(4, 8192 / longest) : min(2, 4096 / longest),
+                                                           version: version))
+                        .overlay { GeometryReader { inner in canvas(inner.size) } }
+                        .frame(width: fit.width, height: fit.height)
+                        .scaleEffect(zoom, anchor: .topLeading)
+                        .offset(x: origin.x + pan.width, y: origin.y + pan.height)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                        .overlay {
+                            DesignZoomEvents(
+                                pan: { d in pan.width += d.width; pan.height += d.height },
+                                zoom: { factor, p in zoomAbout(p, by: factor, origin: origin) })
+                        }
+                        .clipped()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 todoList.frame(width: 240)
             }
@@ -275,6 +338,7 @@ struct DesignFrameViewer: View {
         // juancode-rr1a: the viewer keeps the doc list polled itself, so an agent's edit
         // or resolve re-renders it with the rail hidden too.
         .task(id: shown.project) { await store.poll(project: shown.project) }
+        .onChange(of: f.id) { zoom = 1; pan = .zero }
         .task(id: "\(shown.path)|\(f.id)|\(version)|\(reloads)") {
             do {
                 comments = try await store.comments(path: shown.path, frame: f.id)
@@ -285,6 +349,22 @@ struct DesignFrameViewer: View {
     }
 
     // MARK: Canvas
+
+    /// The frame fitted, aspect kept, inside `size` less a 24 pt margin.
+    private func fitted(in size: CGSize) -> CGSize {
+        let f = shown.frame
+        let k = min((size.width - 48) / max(f.width, 1), (size.height - 48) / max(f.height, 1))
+        return CGSize(width: max(f.width * k, 1), height: max(f.height * k, 1))
+    }
+
+    /// Zooms about `p` (container points), keeping the design point under it in place.
+    private func zoomAbout(_ p: CGPoint, by factor: CGFloat, origin: CGPoint) {
+        let next = min(max(zoom * factor, 0.25), 16)
+        let r = next / zoom
+        pan = CGSize(width: p.x - origin.x - (p.x - origin.x - pan.width) * r,
+                     height: p.y - origin.y - (p.y - origin.y - pan.height) * r)
+        zoom = next
+    }
 
     private func canvas(_ size: CGSize) -> some View {
         let k = size.width / max(shown.frame.width, 1) // view points per design point
@@ -341,6 +421,7 @@ struct DesignFrameViewer: View {
             .frame(minWidth: 18, minHeight: 18)
             .background(Circle().fill(color))
             .overlay(Circle().stroke(.white, lineWidth: 1.5))
+            .scaleEffect(1 / zoom) // markers keep their size while the frame zooms
     }
 
     @ViewBuilder private func marker(_ c: DesignComment, number: Int, k: Double) -> some View {
@@ -551,5 +632,45 @@ struct DesignFrameImage: View {
             image = loaded
             failed = false
         }
+    }
+}
+
+/// Trackpad and wheel input for the design viewer: scroll pans, pinch or ⌘-scroll zooms
+/// about the cursor. It takes only scroll and magnify events; clicks and drags fall
+/// through to the comment canvas under it.
+struct DesignZoomEvents: NSViewRepresentable {
+    let pan: (CGSize) -> Void
+    let zoom: (CGFloat, CGPoint) -> Void
+
+    func makeNSView(context: Context) -> DesignZoomCatcher { DesignZoomCatcher() }
+    func updateNSView(_ view: DesignZoomCatcher, context: Context) {
+        view.onPan = pan
+        view.onZoom = zoom
+    }
+}
+
+final class DesignZoomCatcher: NSView {
+    var onPan: (CGSize) -> Void = { _ in }
+    var onZoom: (CGFloat, CGPoint) -> Void = { _, _ in }
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        switch NSApp.currentEvent?.type {
+        case .scrollWheel?, .magnify?: super.hitTest(point)
+        default: nil
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let m: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10 // a wheel notch is a line
+        if event.modifierFlags.contains(.command) {
+            onZoom(exp(event.scrollingDeltaY * m * 0.01), convert(event.locationInWindow, from: nil))
+        } else {
+            onPan(CGSize(width: event.scrollingDeltaX * m, height: event.scrollingDeltaY * m))
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        onZoom(1 + event.magnification, convert(event.locationInWindow, from: nil))
     }
 }

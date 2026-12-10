@@ -505,7 +505,8 @@ headless (`src/design.ts`), so the native app can show a project's design frames
 can read and edit the same docs without the OpenPencil app running.
 
 - **Where docs come from:** every `*.fig` file under `<project>/designs/` (recursive). No
-  config. Core 0.18 reads `.fig` only, so `.pen` files are not listed.
+  config. The native Designs panel passes the selected session's main checkout as `<project>`,
+  so a design committed in a worktree shows there only once the main checkout has it. Core 0.18 reads `.fig` only, so `.pen` files are not listed.
 - **One in-memory doc per file**, shared by the HTTP routes and every agent. Operations on a
   file run one at a time. A doc whose file changed on disk (saved from another editor) is
   reloaded before the next operation, never overwritten from the stale copy.
