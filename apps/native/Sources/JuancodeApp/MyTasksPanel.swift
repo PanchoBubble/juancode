@@ -56,7 +56,7 @@ struct MyTasksPanel: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).help(title)
+            .buttonStyle(.plain).help(title).clickCursor()
             if ["proposed", "snoozed"].contains(item.state) {
                 iconButton("sparkles", "Do it: hand this to the Assistant chat") { await assistant.doIt(item) }
             } else if working {
@@ -64,7 +64,6 @@ struct MyTasksPanel: View {
             }
             iconButton("checkmark", "Done") { await assistant.done(item) }
         }
-        .clickCursor()
         .disabled(assistant.pendingItems.contains(item.id))
     }
 
@@ -73,7 +72,7 @@ struct MyTasksPanel: View {
             Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                 .frame(width: 16, height: 16).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(help).accessibilityLabel(help)
+        .buttonStyle(.plain).help(help).accessibilityLabel(help).clickCursor()
     }
 
     /// Opens the task's sheet on the Today board.
