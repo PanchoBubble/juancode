@@ -2080,6 +2080,7 @@ fragment prBits on PullRequest {
     nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
   }
   latestReviews(first: 10) { nodes { author { login } } }
+  latestOpinionatedReviews(first: 20) { nodes { state } }
   reviewThreads(first: 100) { nodes { isResolved } }
   rollup: commits(last: 1) {
     nodes {
@@ -2197,6 +2198,7 @@ struct RawViewerPr {
     review_decision: Option<String>,
     review_requests: Option<RawViewerRequests>,
     latest_reviews: Option<RawViewerReviews>,
+    latest_opinionated_reviews: Option<RawViewerStates>,
     review_threads: Option<RawViewerThreads>,
     rollup: Option<RawViewerRollup>,
 }
@@ -2215,6 +2217,34 @@ struct RawViewerLogins {
 #[derive(Debug, Deserialize)]
 struct RawViewerReviews {
     nodes: Option<Vec<RawReviewer>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawViewerStates {
+    nodes: Option<Vec<RawViewerState>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawViewerState {
+    state: Option<String>,
+}
+
+/// GitHub leaves `reviewDecision` null when the base branch does not require reviews,
+/// even on an approved PR; then each reviewer's latest verdict decides, a request for
+/// changes outranking an approval as it does on GitHub.
+fn fallback_review_decision(raw: &RawViewerPr) -> Option<String> {
+    let states: Vec<&str> = raw
+        .latest_opinionated_reviews
+        .as_ref()?
+        .nodes
+        .as_ref()?
+        .iter()
+        .filter_map(|n| n.state.as_deref())
+        .collect();
+    ["CHANGES_REQUESTED", "APPROVED"]
+        .into_iter()
+        .find(|d| states.contains(d))
+        .map(str::to_string)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2320,7 +2350,10 @@ fn viewer_pull_request(raw: &RawViewerPr) -> Option<PullRequest> {
             .unwrap_or_default(),
         created_at: raw.created_at.clone(),
         updated_at: raw.updated_at.clone(),
-        review_decision: raw.review_decision.clone(),
+        review_decision: raw
+            .review_decision
+            .clone()
+            .or_else(|| fallback_review_decision(raw)),
         review_requests: raw
             .review_requests
             .as_ref()
@@ -3388,6 +3421,35 @@ mod viewer_tests {
         assert_eq!(row.pr.review_requests, vec!["octocat".to_string()]);
         assert_eq!(row.pr.reviewers, vec!["hubber".to_string()]);
         assert_eq!(row.pr.changed_files, Some(3));
+    }
+
+    /// luma-core#26332: approved, but its branch requires no review, so GitHub's
+    /// reviewDecision is null and the panel drew no approval.
+    #[test]
+    fn an_approval_shows_when_github_leaves_the_decision_null() {
+        let with = |states: &str| {
+            node(42, "o/r", "octocat").replacen(
+                r#""reviewThreads""#,
+                &format!(r#""latestOpinionatedReviews":{{"nodes":[{states}]}},"reviewThreads""#),
+                1,
+            )
+        };
+        let decision = |states: &str| {
+            parse_viewer_prs(&envelope(&with(states), "")).unwrap()[0]
+                .pr
+                .review_decision
+                .clone()
+        };
+        assert_eq!(
+            decision(r#"{"state":"APPROVED"}"#).as_deref(),
+            Some("APPROVED")
+        );
+        assert_eq!(
+            decision(r#"{"state":"APPROVED"},{"state":"CHANGES_REQUESTED"}"#).as_deref(),
+            Some("CHANGES_REQUESTED")
+        );
+        assert_eq!(decision(r#"{"state":"DISMISSED"}"#), None);
+        assert_eq!(decision(""), None);
     }
 
     #[test]
