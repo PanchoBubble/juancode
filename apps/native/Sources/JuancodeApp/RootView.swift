@@ -43,10 +43,11 @@ struct RootView: View {
                     PanelNavigationDot()
                 }
             }
-            // The sidebar list scrolls beneath the unified titlebar. Keep an opaque
-            // background so its rows cannot draw under the traffic lights and actions.
-            .toolbarBackground(Color(nsColor: .appWindow), for: .windowToolbar)
-            .toolbarBackground(.visible, for: .windowToolbar)
+            // No window-wide band: one `.toolbarBackground` paints the whole titlebar
+            // (a column's own is ignored), and the sidebar's band must be its surface.
+            // Each column paints its own opaque band instead (`titlebarBand`), which
+            // also keeps scrolled rows from drawing under the traffic lights.
+            .toolbarBackground(.hidden, for: .windowToolbar)
     }
 }
 
@@ -84,6 +85,7 @@ private struct WindowContent: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: sidebarIdeal)
         } detail: {
             DetailView()
+                .titlebarBand(Color(nsColor: .appWindow))
         }
         // Publish the window content width; drives all auto panel defaults.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.windowWidth = $0 }
@@ -775,8 +777,25 @@ private struct SidebarColumn: View {
         // view they hang off, so an environment applied below `.toolbar` never reaches them.
         SidebarView()
             .panelNavigation(.sessions)
+            // One surface: the titlebar over the sidebar takes the sidebar's colour.
+            .titlebarBand(SidebarStyle.surface)
+            .overlay(alignment: .trailing) {
+                SidebarStyle.columnDivider.frame(width: 1).ignoresSafeArea()
+            }
+            .toolbar(removing: .sidebarToggle)
             .toolbar {
-                ToolbarItem { SidebarActionsMenu() }
+                // Pushes the cluster to the sidebar's trailing edge (macOS 26+; before
+                // that it sits by the traffic lights). Collapsed, the sidebar's items
+                // stay in the titlebar, so the toggle still brings it back.
+                if #available(macOS 26, *) { ToolbarSpacer(.flexible) }
+                ToolbarItem {
+                    // One cluster at the sidebar's trailing edge: … then the toggle.
+                    HStack(spacing: 2) {
+                        SidebarActionsMenu()
+                        SidebarToggleButton()
+                    }
+                }
+                .titlebarGlassHidden()
             }
             .navigationTitle(Config.windowTitle)
             .environment(bridge)
@@ -837,10 +856,70 @@ private struct SidebarActionsMenu: View {
         } label: {
             Label("Project actions", systemImage: "ellipsis")
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(TitlebarIconStyle())
         .menuIndicator(.hidden)
         .help("Project actions")
         .clickCursor()
+    }
+}
+
+/// Shows and hides the projects sidebar, in place of the system toggle.
+private struct SidebarToggleButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Shortcuts.self) private var shortcuts
+
+    var body: some View {
+        Button { model.toggleProjectsSidebar() } label: {
+            Label("Toggle Sidebar", systemImage: "sidebar.left")
+        }
+        .buttonStyle(TitlebarIconStyle())
+        .help("Toggle Sidebar (\(shortcuts.binding(for: .toggleProjects).display))")
+        .clickCursor()
+    }
+}
+
+/// The titlebar's one icon-button look (sidebar-titlebar.fig "Titlebar · proposed"):
+/// a 28pt borderless square whose hover fills a 7pt-radius square and brightens the glyph.
+private struct TitlebarIconStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        TitlebarIcon(label: configuration.label, pressed: configuration.isPressed)
+    }
+}
+
+private struct TitlebarIcon<Content: View>: View {
+    let label: Content
+    let pressed: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let lit = hovering || pressed
+        label
+            .labelStyle(.iconOnly)
+            .font(.system(size: 14))
+            .foregroundStyle(lit ? SidebarStyle.titlebarGlyphHover : SidebarStyle.titlebarGlyph)
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(lit ? SidebarStyle.titlebarHover : .clear))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+    }
+}
+
+extension ToolbarContent {
+    /// No Liquid Glass pill behind the item (macOS 26+); `TitlebarIconStyle` draws its own hover.
+    @ToolbarContentBuilder func titlebarGlassHidden() -> some ToolbarContent {
+        if #available(macOS 26, *) { sharedBackgroundVisibility(.hidden) } else { self }
+    }
+}
+
+private extension View {
+    /// Paints this column's slice of the titlebar: a zero-height view at its top whose
+    /// background runs up through the top safe area, i.e. exactly the titlebar band.
+    func titlebarBand(_ color: Color) -> some View {
+        overlay(alignment: .top) {
+            Color.clear.frame(height: 0).background(color.ignoresSafeArea(edges: .top))
+        }
     }
 }
 

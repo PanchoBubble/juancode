@@ -51,6 +51,12 @@ enum SidebarStyle {
 
     // Colours.
     static let surface = tone(0x141416, light: NSColor(calibratedWhite: 0.97, alpha: 1))
+    /// The titlebar's icon buttons (sidebar-titlebar.fig "Titlebar · proposed"): glyph, hovered glyph, hover fill.
+    static let titlebarGlyph = tone(0xA1A1A6, light: NSColor(calibratedWhite: 0.45, alpha: 1))
+    static let titlebarGlyphHover = tone(0xF2F2F2, light: .labelColor)
+    static let titlebarHover = tone(0x2A2A2D, light: NSColor(calibratedWhite: 0, alpha: 0.08))
+    /// The 1pt line between the sidebar column and the content column.
+    static let columnDivider = tone(0x232326, light: NSColor(calibratedWhite: 0, alpha: 0.1))
     static let headerOpen = tone(0x1C1C1E, light: NSColor(calibratedWhite: 0, alpha: 0.05))
     static let selection = tone(0x1E2433, light: NSColor.controlAccentColor.withAlphaComponent(0.14))
     static let hover = Color.appHairline(0.05)
