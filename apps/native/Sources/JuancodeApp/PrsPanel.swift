@@ -401,15 +401,13 @@ private struct PrLine: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
-                .font(.system(size: 10))
-                .foregroundStyle(merged ? Color.purple : pr.draft ? Color.secondary : Color.green)
+            PrStatusGlyph(pr: pr, merged: merged)
             PrNumberTitle(pr: pr, weight: .regular)
             Spacer(minLength: 4)
             if hovering || showingSession.wrappedValue {
                 actions
             } else if !merged {
-                PrFacts(row: row, tracked: tracked)
+                PrFacts(row: row, tracked: tracked, showsStatus: false)
                 if let age = prAgeLabel(stamp) { PrAge(age: age, updated: updated) }
             }
         }
@@ -504,6 +502,8 @@ struct PrFacts: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     let tracked: TrackedPr?
+    /// Threads and CI; off where `PrStatusGlyph` already draws them.
+    var showsStatus = true
 
     private var pr: PullRequest { row.pr }
 
@@ -517,7 +517,7 @@ struct PrFacts: View {
                     .background(RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.08)))
                     .help("Position \(at) of \(stack.size) in its stack")
             }
-            if pr.unresolvedComments > 0 {
+            if showsStatus, pr.unresolvedComments > 0 {
                 HStack(spacing: 1) {
                     Image(systemName: "bubble.left")
                     Text(verbatim: "\(pr.unresolvedComments)").monospacedDigit()
@@ -525,7 +525,7 @@ struct PrFacts: View {
                 .font(.system(size: 10)).foregroundStyle(.orange)
                 .help("\(pr.unresolvedComments) unresolved review thread\(pr.unresolvedComments == 1 ? "" : "s")")
             }
-            ci
+            if showsStatus { ci }
             review
             if let provider, let t = tracked {
                 Button { model.revealInSidebar(t.sessionId) } label: {

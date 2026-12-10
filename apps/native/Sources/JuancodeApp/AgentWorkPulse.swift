@@ -13,7 +13,7 @@ struct AgentWorkPulse: ViewModifier {
 
 /// Drive motion with time rather than implicit animation transactions from the
 /// surrounding List. Idle, inactive and Reduce Motion rows schedule no frames.
-private struct AgentWorkMotion<Content: View>: View {
+struct AgentWorkMotion<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
