@@ -14,9 +14,6 @@ public enum PrAddressComments {
     /// and the PRs left over are one more click once these are done.
     public static let batchCap = 4
 
-    /// What the prompt says when a repo has no review-trigger command configured.
-    public static let noReviewTrigger = "Do not ask for a new review."
-
     /// The repo's re-review trigger read from its checkout: a GitHub Actions workflow that
     /// runs on `issue_comment` and matches a comment starting with `/review` (luma-core's
     /// claude-review.yaml). A local `.claude/commands/review.md` is not one — it runs in the
@@ -81,7 +78,7 @@ public enum PrAddressComments {
                               reviewStep: String? = nil) -> String {
         let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let reviewStep = reviewStep ?? (command.isEmpty
-            ? noReviewTrigger : triggerStep(command, number: pr.number, afterFixes: true))
+            ? "" : triggerStep(command, number: pr.number, afterFixes: true))
         let stackNote = stackSiblings.isEmpty ? "" : """
 
             This PR is part of a stack with \(stackSiblings.map { "#\($0)" }.joined(separator: ", ")). \
@@ -110,7 +107,22 @@ public enum PrAddressComments {
                 rest = tail.dropFirst()
             }
         }
-        return out + rest
+        return reviewStep.isEmpty ? dropEmptySteps(out + rest) : out + rest
+    }
+
+    /// Removes numbered steps left empty (`6. `) and renumbers the ones after them, so a
+    /// prompt with no review step still reads 1…n.
+    private static func dropEmptySteps(_ text: String) -> String {
+        var next = 0
+        var lines: [String] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            guard let dot = line.firstIndex(of: "."), let n = Int(line[..<dot]),
+                  line[line.index(after: dot)...].first == " " else { lines.append(String(line)); continue }
+            let body = line[line.index(after: dot)...].trimmingCharacters(in: .whitespaces)
+            if body.isEmpty { if next == 0 { next = n }; continue }
+            if next == 0 { lines.append(String(line)) } else { lines.append("\(next). " + body); next += 1 }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// The PRs tab's "Start session" (juancode-gxoe.17): one agent on one PR, told to fix
@@ -123,7 +135,7 @@ public enum PrAddressComments {
         let command = reviewCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let review: String
         if !requestReview {
-            review = noReviewTrigger
+            review = ""
         } else if command.isEmpty {
             review = (fixComments ? "Once every thread is answered and your fixes are pushed, " : "")
                 + "re-request review from the people who already reviewed it: list them with "

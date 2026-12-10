@@ -42,7 +42,7 @@ import Testing
         let none = PrAddressComments.prompt(
             template: "{review_step}", pr: p, repo: "acme/widgets",
             reviewCommand: "  ", stackSiblings: [])
-        #expect(none == "Do not ask for a new review.")
+        #expect(none == "")
     }
 
     /// The trigger is read from the checkout: an issue_comment workflow listening for
@@ -103,7 +103,9 @@ import Testing
         #expect(both.contains("gh pr comment 9 --body '/review'"))
         let fixOnly = prompt(true, false, "/review")
         #expect(fixOnly.contains("Address the unresolved"))
-        #expect(fixOnly.contains("Do not ask for a new review."))
+        #expect(!fixOnly.contains("new review"))
+        #expect(fixOnly.contains("\n6. If CI is failing"))
+        #expect(!fixOnly.contains("7."))
         #expect(!fixOnly.contains("gh pr comment"))
         let reviewOnly = prompt(false, true)
         #expect(!reviewOnly.contains("Address the unresolved"))
