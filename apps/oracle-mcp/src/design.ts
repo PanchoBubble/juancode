@@ -5,7 +5,7 @@
 
 import { open, readdir, stat, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import type * as Api from "@open-pencil/core/figma-api";
 import type * as Fig from "@open-pencil/core/io/formats/fig";
 import type * as Raster from "@open-pencil/core/io/formats/raster";
@@ -230,7 +230,9 @@ export async function listFrames(path: string): Promise<DesignPage[]> {
     const { graph } = await doc(abs);
     const frame = (id: string, group?: DesignFrame["group"]): DesignFrame[] => {
       const n = graph.getNode(id);
-      return n ? [{ id: n.id, name: n.name, width: n.width, height: n.height, ...(group && { group }) }] : [];
+      return n
+        ? [{ id: n.id, name: n.name, width: n.width, height: n.height, ...(group && { group }) }]
+        : [];
     };
     return graph.getPages().map((p) => ({
       id: p.id,
@@ -455,6 +457,31 @@ export async function updateFrameComment(
     await run("reply_to_comment", { id, text: change.reply, author: userInfo().username });
   if (change.resolved !== undefined)
     await run("resolve_comment", { id, resolved: change.resolved });
+}
+
+/** What to tell the owner when an agent's design_call replied to or resolved a thread the
+ *  owner started (juancode-qm7c), or null: another tool, a reopen, or someone else's thread. */
+export async function ownerThreadNews(
+  path: string,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<{ matterKey: string; title: string; body: string } | null> {
+  const resolving = tool === "resolve_comment" && args.resolved !== false;
+  if ((tool !== "reply_to_comment" && !resolving) || typeof args.id !== "string") return null;
+  const { comments = [] } = (await callDesignTool(path, "list_comments", {
+    includeResolved: true,
+  })) as { comments?: CoreComment[] };
+  const thread = comments.find((c) => c.id === args.id);
+  if (!thread || thread.author !== userInfo().username) return null;
+  const abs = resolve(path);
+  const name = basename(abs, ".fig");
+  const what = resolving ? "resolved" : "replied to";
+  const reply = !resolving && typeof args.text === "string" ? `\n\nReply: ${args.text}` : "";
+  return {
+    matterKey: `design:${abs}`,
+    title: `Design ${name} needs your review`,
+    body: `An agent ${what} your comment "${thread.text}" in ${abs}.${reply}`,
+  };
 }
 
 /** Drops every open doc (tests). */

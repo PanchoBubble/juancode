@@ -11,9 +11,11 @@ import {
   listDesignDocs,
   listFrameComments,
   listFrames,
+  ownerThreadNews,
   renderFrame,
   updateFrameComment,
 } from "./design.ts";
+import type { OwnerNotify } from "./assistant-service.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 
@@ -24,7 +26,8 @@ const docSessions = new Map<string, string>();
 
 // Core has ~110 tools; registering each would put every schema in every oracle session's
 // context. Agents discover them with design_tools and run them through design_call instead.
-export function registerDesignTools(server: McpServer): void {
+// `notify` is notify_owner's sink: an agent replying to or resolving the owner's comment pings them.
+export function registerDesignTools(server: McpServer, notify?: OwnerNotify): void {
   server.registerTool(
     "design_docs",
     {
@@ -106,6 +109,11 @@ export function registerDesignTools(server: McpServer): void {
       let result: unknown;
       try {
         result = await callDesignTool(path, name, args ?? {});
+        const failed = (result as { error?: unknown } | null)?.error;
+        if (notify && !failed)
+          void ownerThreadNews(path, name, args ?? {})
+            .then((news) => news && notify(news))
+            .catch(() => {}); // the agent's call succeeded; a lost ping must not fail it
         if (fromSessionId?.trim()) {
           const id = await resolveDispatchOrigin(fromSessionId);
           if (id) docSessions.set(resolve(path), id);

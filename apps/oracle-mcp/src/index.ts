@@ -753,7 +753,7 @@ function buildServer(): McpServer {
 
   registerChainTools(server);
   registerAttentionTools(server);
-  registerDesignTools(server);
+  registerDesignTools(server, (n) => notifierFor(assistantService).notify(n));
   registerTodayTools(server, assistantService);
   registerMemoryTools(server, assistantService);
   registerNotifyOwnerTool(server, assistantService);

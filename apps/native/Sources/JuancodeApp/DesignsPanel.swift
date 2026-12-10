@@ -40,7 +40,10 @@ final class DesignsStore {
     /// view, so it survives the rail switching tabs for as long as the app runs.
     var expandedProjects: Set<String> = []
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
-    var shown: ShownDesignFrame?
+    var shown: ShownDesignFrame? { didSet { if let path = shown?.path { markSeen(path) } } }
+    /// Each doc's `mtimeMs` when the owner last looked at it; newer means an agent changed it
+    /// since (juancode-qm7c). A doc first listed counts as seen. Kept across launches.
+    private(set) var seen = UserDefaults.standard.dictionary(forKey: "designs.seenMtimeMs") as? [String: Double] ?? [:]
     /// Comment id → the session it was sent to, so "Send all" skips what is already out.
     /// In memory only: a relaunch can send a comment again.
     var sentTo: [String: String] = [:]
@@ -51,6 +54,12 @@ final class DesignsStore {
 
     func doc(_ path: String) -> DesignDoc? { docs.values.lazy.flatMap { $0 }.first { $0.path == path } }
     func version(_ path: String) -> Double? { doc(path)?.mtimeMs }
+    func unseen(_ doc: DesignDoc) -> Bool { seen[doc.path].map { doc.mtimeMs > $0 } ?? false }
+    private func markSeen(_ path: String) {
+        guard let mtime = version(path), seen[path] != mtime else { return }
+        seen[path] = mtime
+        UserDefaults.standard.set(seen, forKey: "designs.seenMtimeMs")
+    }
 
     /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
     /// sidecar; a doc's frames are refetched only when its `mtimeMs` moved (juancode-g6gr).
@@ -90,6 +99,8 @@ final class DesignsStore {
         loaded = true
         let all = listed.values.flatMap { $0 }
         let paths = Set(all.map(\.path))
+        // The doc on screen is being looked at, so its changes (the owner's own comments too) are seen.
+        for doc in all where seen[doc.path] == nil || shown?.path == doc.path { markSeen(doc.path) }
         pages = pages.filter { paths.contains($0.key) }
         fetchedAt = fetchedAt.filter { paths.contains($0.key) }
         docErrors = docErrors.filter { paths.contains($0.key) }
@@ -335,6 +346,11 @@ struct DesignsRailPanel: View {
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
                     Text(doc.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    if store.unseen(doc) {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                            .help("Changed since you last opened it")
+                            .accessibilityLabel("Changed since you last opened it")
+                    }
                     if store.pages[doc.path] != nil { Text("\(count)").font(.system(size: 10.5)).foregroundStyle(.tertiary) }
                     Spacer(minLength: 4)
                     Text(Date(timeIntervalSince1970: doc.mtimeMs / 1000), format: .relative(presentation: .named))

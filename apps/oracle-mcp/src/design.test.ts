@@ -10,6 +10,7 @@ import {
   listFrameComments,
   listDesignDocs,
   listFrames,
+  ownerThreadNews,
   renderFrame,
   updateFrameComment,
 } from "./design.ts";
@@ -124,6 +125,27 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     expect((await stat(fig)).mtimeMs).not.toBe(mtime); // the viewer's change signal
     const after = (await listFrameComments(fig, card.id)).find((c) => c.id === area.id)!;
     expect(after).toMatchObject({ resolved: true, replies: [{ text: "Done" }] });
+
+    // juancode-qm7c: the owner's thread answered by an agent is news; a reopen or another tool is not.
+    expect(await ownerThreadNews(fig, "resolve_comment", { id: area.id })).toMatchObject({
+      matterKey: `design:${fig}`,
+      body: expect.stringContaining('resolved your comment "Bigger"'),
+    });
+    expect(
+      await ownerThreadNews(fig, "reply_to_comment", { id: pin.id, text: "Ok" }),
+    ).toMatchObject({ body: expect.stringContaining("Reply: Ok") });
+    expect(
+      await ownerThreadNews(fig, "resolve_comment", { id: area.id, resolved: false }),
+    ).toBeNull();
+    expect(await ownerThreadNews(fig, "get_page_tree", { id: area.id })).toBeNull();
+    const theirs = (await callDesignTool(fig, "add_comment", {
+      text: "Mine",
+      node: card.id,
+      x: 1,
+      y: 1,
+      author: "agent",
+    })) as { id: string };
+    expect(await ownerThreadNews(fig, "resolve_comment", { id: theirs.id })).toBeNull();
 
     await updateFrameComment(fig, area.id, { resolved: false });
     expect((await listFrameComments(fig, card.id))[0]!.resolved).toBe(false);

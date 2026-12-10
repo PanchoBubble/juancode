@@ -535,6 +535,11 @@ can read and edit the same docs without the OpenPencil app running.
 
 `design_call` returns the tool's JSON, or an image block for `export_image`.
 
+When a `design_call` replies to (`reply_to_comment`) or resolves (`resolve_comment`) a thread
+the owner started, the owner is pinged through `notify_owner` (Today card + Telegram), one
+matter per doc (`design:<path>`) (juancode-qm7c). The Designs rail also dots a doc that changed
+since the owner last opened it.
+
 HTTP routes for the native Designs panel (behind the same auth as every route; errors are
 `{error}` with 400 bad input, 404 unknown file/node, 500 otherwise):
 
