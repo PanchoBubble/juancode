@@ -68,11 +68,8 @@ struct MyTasksPanel: View {
     }
 
     private func iconButton(_ symbol: String, _ help: String, _ action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                .frame(width: 16, height: 16).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).help(help).accessibilityLabel(help).clickCursor()
+        Button { Task { await action() } } label: { TaskIconTile(symbol: symbol) }
+            .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 
     /// Opens the task's sheet on the Today board.
@@ -80,5 +77,27 @@ struct MyTasksPanel: View {
         oracle.assistant.showBoard = true
         model.openToday()
         Task { await oracle.assistant.perform(.open(itemId: item.id)) }
+    }
+}
+
+/// One row action as a rounded tile, the same shape and fill as `RowHoverActions.tile()`
+/// (20x18, radius 4, `primary` fill); at rest it is bare and the tile fades in on hover
+/// with the glyph going primary, so the highlight is visible. Drawn inside the button's
+/// label, so the highlight and the pointing hand cover the whole hit area.
+private struct TaskIconTile: View {
+    let symbol: String
+    @State private var hovering = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(hovering ? Color.primary : Color.secondary)
+            .frame(width: 20, height: 18)
+            .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.primary.opacity(hovering ? 0.16 : 0)))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .pointerCursor()
+            .animation(.easeOut(duration: 0.10), value: hovering)
     }
 }
