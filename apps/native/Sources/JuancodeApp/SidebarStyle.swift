@@ -58,7 +58,8 @@ enum SidebarStyle {
     /// The 1pt line between the sidebar column and the content column.
     static let columnDivider = tone(0x232326, light: NSColor(calibratedWhite: 0, alpha: 0.1))
     static let headerOpen = tone(0x1C1C1E, light: NSColor(calibratedWhite: 0, alpha: 0.05))
-    static let selection = tone(0x1E2433, light: NSColor.controlAccentColor.withAlphaComponent(0.14))
+    /// The selected row (sidebar-projects.fig "Session · selected"), with a semibold title.
+    static let selection = tone(0x33264D, light: NSColor.controlAccentColor.withAlphaComponent(0.14))
     static let hover = Color.appHairline(0.05)
     static let plusFill = tone(0x2C2C2E, light: NSColor(calibratedWhite: 0, alpha: 0.08))
     /// The folder tile before a project name (design E1), so projects read as a different kind of row.
@@ -340,7 +341,7 @@ struct ProjectHeaderBar<Badge: View>: View {
                         .foregroundStyle(SidebarStyle.textStrong)
                         .frame(width: 18, height: 18)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(plusHovering ? SidebarStyle.selection : SidebarStyle.plusFill))
+                            .fill(plusHovering ? SidebarStyle.titlebarHover : SidebarStyle.plusFill))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

@@ -3236,7 +3236,7 @@ struct SessionRow: View {
             if let chip = member?.chip { RoleChip(role: chip) }
             highlightedTitle
                 .font(.system(size: member == nil ? 12 : 11,
-                              weight: unread || unseenDone || waiting || fold?.bold == true ? .semibold : .regular))
+                              weight: selected || unread || unseenDone || waiting || fold?.bold == true ? .semibold : .regular))
                 // A stopped row reads faded (design B·2): grey title beside its stopped glyph.
                 .foregroundStyle(selected ? SidebarStyle.textStrong : stopped ? SidebarStyle.textFaint
                                  : member != nil ? SidebarStyle.chainTitleQuiet : SidebarStyle.text)
