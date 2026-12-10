@@ -12,12 +12,56 @@ public struct DesignDoc: Decodable, Sendable, Equatable, Identifiable {
     public var id: String { path }
 }
 
-/// A top-level layer of a page, in design points.
+/// A top-level layer of a page, in design points, or a child of a top-level Section
+/// (`group`), which the panel shows as one screen's states.
 public struct DesignFrame: Decodable, Sendable, Equatable, Identifiable, Hashable {
+    public struct Group: Decodable, Sendable, Equatable, Hashable {
+        public var id: String
+        public var name: String
+    }
     public var id: String
     public var name: String
     public var width: Double
     public var height: Double
+    public var group: Group?
+}
+
+/// One screen in the Designs panel: a Section's frames, or frames named
+/// "Screen / State", or a lone frame (one state).
+public struct DesignScreen: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    /// The Section holding the states, deleted as one.
+    public var sectionId: String?
+    public var states: [DesignFrame]
+
+    /// What deleting the screen removes.
+    public var deleteIds: [String] { sectionId.map { [$0] } ?? states.map(\.id) }
+
+    public func stateName(_ f: DesignFrame) -> String {
+        guard states.count > 1 else { return f.name }
+        let prefix = name + " / "
+        return f.name.hasPrefix(prefix) ? String(f.name.dropFirst(prefix.count)) : f.name
+    }
+
+    /// Frames in page order, grouped where they share a Section or a "Screen / " prefix.
+    public static func group(_ frames: [DesignFrame]) -> [DesignScreen] {
+        var out: [DesignScreen] = []
+        var at: [String: Int] = [:]
+        for f in frames {
+            let prefix = f.name.range(of: " / ").map { String(f.name[..<$0.lowerBound]) }
+            let (key, name) = f.group.map { ("s:" + $0.id, $0.name) }
+                ?? prefix.map { ("n:" + $0, $0) } ?? (f.id, f.name)
+            if let i = at[key] { out[i].states.append(f); continue }
+            at[key] = out.count
+            out.append(DesignScreen(id: key, name: name, sectionId: f.group?.id, states: [f]))
+        }
+        // A lone "Screen / State" frame is just a frame.
+        return out.map { s in
+            s.states.count == 1 && s.sectionId == nil
+                ? DesignScreen(id: s.states[0].id, name: s.states[0].name, sectionId: nil, states: s.states) : s
+        }
+    }
 }
 
 public struct DesignPage: Decodable, Sendable, Equatable, Identifiable {
@@ -39,6 +83,8 @@ public enum DesignRoutes {
     public static func comments(_ base: URL, path: String, frame: String) -> URL {
         url(base, "api/designs/comments", ["path": path, "frame": frame])
     }
+
+    public static func deleteFrames(_ base: URL) -> URL { base.appendingPathComponent("api/designs/frames/delete") }
 
     public static func newComment(_ base: URL) -> URL { base.appendingPathComponent("api/designs/comments") }
     public static func updateComment(_ base: URL) -> URL { base.appendingPathComponent("api/designs/comments/update") }

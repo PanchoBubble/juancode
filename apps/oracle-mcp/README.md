@@ -525,13 +525,13 @@ can read and edit the same docs without the OpenPencil app running.
   `search_icons`, `insert_icon`, `get_icons`, `eval`). They are not registered one by one
   (~110 schemas in every session's context); agents use five MCP tools:
 
-| Tool              | Input                | Does                                                               |
-| ----------------- | -------------------- | ------------------------------------------------------------------ |
-| `design_docs`     | `{project}`          | `[{path, name}]` of the project's `.fig` files                     |
-| `design_frames`   | `{path}`             | pages with their top-level frames `{id, name, width, height}`      |
-| `design_comments` | `{path, frame}`      | a frame's comment threads with region and layer ids (`nodeIds`)    |
-| `design_tools`    | `{name?}`            | list of core tools (`name, mutates, description`), or one's schema |
-| `design_call`     | `{path, tool, args}` | run a core tool on the doc; mutating tools save the file           |
+| Tool              | Input                | Does                                                                                                                           |
+| ----------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `design_docs`     | `{project}`          | `[{path, name}]` of the project's `.fig` files                                                                                 |
+| `design_frames`   | `{path}`             | pages with their top-level frames `{id, name, width, height}`; a top-level Section lists its children with `group: {id, name}` |
+| `design_comments` | `{path, frame}`      | a frame's comment threads with region and layer ids (`nodeIds`)                                                                |
+| `design_tools`    | `{name?}`            | list of core tools (`name, mutates, description`), or one's schema                                                             |
+| `design_call`     | `{path, tool, args}` | run a core tool on the doc; mutating tools save the file                                                                       |
 
 `design_call` returns the tool's JSON, or an image block for `export_image`.
 
@@ -542,6 +542,7 @@ HTTP routes for the native Designs panel (behind the same auth as every route; e
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/designs?project=<abs path>`                               | `[{path, name, mtimeMs}]`; `mtimeMs` moves on every save, so the Designs panel polls this to know what to refetch                      |
 | `GET /api/designs/frames?path=<abs .fig path>`                      | `[{id, name, frames: [{id, name, width, height}]}]`                                                                                    |
+| `POST /api/designs/frames/delete` `{path, ids}`                     | delete frames (or a Section) from the doc; saved like an agent edit                                                                    |
 | `GET /api/designs/frame.png?path=…&id=<node>&scale=1`               | `image/png` of that node; `scale` in (0, 4]                                                                                            |
 | `GET /api/designs/comments?path=…&frame=<id>`                       | the frame's threads, resolved too: `[{id, text, author, resolved, region: {x, y, width, height}, nodeIds, replies}]` (juancode-st5u.4) |
 | `POST /api/designs/comments` `{path, frame, region, text}`          | new comment on a frame region (frame points; 0 × 0 = pin)                                                                              |

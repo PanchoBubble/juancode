@@ -123,6 +123,11 @@ const NewComment = z.object({
   text: z.string().trim().min(1),
 });
 
+const FrameDelete = z.object({
+  path: z.string().min(1),
+  ids: z.array(z.string().min(1)).min(1),
+});
+
 const CommentUpdate = z.object({
   path: z.string().min(1),
   id: z.string().min(1),
@@ -189,6 +194,17 @@ export function registerDesignRoutes(app: Express): void {
     const { path, id, ...change } = body.data;
     try {
       await updateFrameComment(path, id, change);
+      res.json({ ok: true });
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  // Deletes frames (or a whole section) from the panel; saved like any agent edit.
+  app.post("/api/designs/frames/delete", async (req, res) => {
+    const body = FrameDelete.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    try {
+      await callDesignTool(body.data.path, "delete_nodes", { ids: body.data.ids });
       res.json({ ok: true });
     } catch (e) {
       designErr(res, e);

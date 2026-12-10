@@ -211,20 +211,34 @@ export async function listDesignDocs(project: string): Promise<DesignDocEntry[]>
   return docs.flat().sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export type DesignFrame = { id: string; name: string; width: number; height: number };
+/** `group` is the top-level Section the frame sits in: the panel shows a section's
+ *  frames as the states of one screen. */
+export type DesignFrame = {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  group?: { id: string; name: string };
+};
 export type DesignPage = { id: string; name: string; frames: DesignFrame[] };
 
-/** Pages of a doc and their top-level layers (the frames). */
+/** Pages of a doc and their top-level layers (the frames); a top-level Section lists
+ *  its children instead, each marked with the section. */
 export async function listFrames(path: string): Promise<DesignPage[]> {
   const abs = checkPath(path);
   return serial(abs, async () => {
     const { graph } = await doc(abs);
+    const frame = (id: string, group?: DesignFrame["group"]): DesignFrame[] => {
+      const n = graph.getNode(id);
+      return n ? [{ id: n.id, name: n.name, width: n.width, height: n.height, ...(group && { group }) }] : [];
+    };
     return graph.getPages().map((p) => ({
       id: p.id,
       name: p.name,
       frames: p.childIds.flatMap((id) => {
         const n = graph.getNode(id);
-        return n ? [{ id: n.id, name: n.name, width: n.width, height: n.height }] : [];
+        if (n?.type !== "SECTION" || n.childIds.length === 0) return frame(id);
+        return n.childIds.flatMap((c) => frame(c, { id: n.id, name: n.name }));
       }),
     }));
   });

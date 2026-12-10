@@ -13,6 +13,8 @@ struct ShownDesignFrame: Equatable {
     var path: String
     var docName: String
     var frame: DesignFrame
+    /// The screen the frame is a state of; the viewer switches between its states.
+    var screen: DesignScreen
 }
 
 @MainActor
@@ -85,6 +87,24 @@ final class DesignsStore {
         }
     }
 
+    /// Shows the screen's next (+1) or previous (-1) state, wrapping; ← / → in the viewer.
+    func stepState(_ by: Int) {
+        guard let shown, shown.screen.states.count > 1,
+              let i = shown.screen.states.firstIndex(of: shown.frame) else { return }
+        let n = shown.screen.states.count
+        self.shown?.frame = shown.screen.states[((i + by) % n + n) % n]
+    }
+
+    /// Removes frames (or a whole Section) from the doc; the next poll lists it without them.
+    func deleteFrames(path: String, ids: [String]) async throws {
+        try await post(DesignRoutes.deleteFrames(base), ["path": path, "ids": ids])
+        if let shown, shown.path == path,
+           ids.contains(shown.frame.id) || shown.screen.sectionId.map(ids.contains) == true {
+            self.shown = nil
+        }
+        lastRefresh = .distantPast
+    }
+
     // MARK: Area comments (juancode-st5u.4)
 
     func comments(path: String, frame: String) async throws -> [DesignComment] {
@@ -138,6 +158,22 @@ struct DesignsRailPanel: View {
     let root: String?
     @State private var dropTargeted = false
     @State private var dropError: String?
+    @State private var query = ""
+    @State private var folded: Set<String> = []
+    @State private var confirming: PendingDelete?
+
+    /// A delete waiting for its confirmation.
+    private enum PendingDelete: Identifiable {
+        case doc(DesignDoc)
+        case screen(DesignDoc, DesignScreen)
+        var id: String {
+            switch self {
+            case .doc(let d): d.path
+            case .screen(let d, let s): d.path + "|" + s.id
+            }
+        }
+        var isDoc: Bool { if case .doc = self { true } else { false } }
+    }
 
     var body: some View {
         let store = model.designs
@@ -154,11 +190,16 @@ struct DesignsRailPanel: View {
                 EmptyPanelState(icon: "paintpalette", title: "No design docs",
                                 text: "Put .fig files under \((root ?? "") as NSString).abbreviatingWithTildeInPath)/designs/ (the project's main checkout).") { EmptyView() }
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(store.docs) { doc in docSection(doc, store) }
+                VStack(spacing: 0) {
+                    TextField("Search designs", text: $query)
+                        .textFieldStyle(.roundedBorder).controlSize(.small)
+                        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(store.docs) { doc in docSection(doc, store) }
+                        }
+                        .padding(6)
                     }
-                    .padding(10)
                 }
             }
         }
@@ -175,6 +216,13 @@ struct DesignsRailPanel: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in importFigs(urls) } isTargeted: { dropTargeted = $0 }
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            presenting: confirming) { pending in
+            Button(pending.isDoc ? "Move to Trash" : "Delete", role: .destructive) { delete(pending) }
+        } message: { pending in
+            Text(pending.isDoc ? "The file goes to the Trash; restore it from there."
+                               : "It is removed from the .fig file on disk.")
+        }
         .task(id: root) { await store.poll(project: root) }
     }
 
@@ -205,56 +253,176 @@ struct DesignsRailPanel: View {
         }
     }
 
+    private var confirmTitle: String {
+        switch confirming {
+        case .doc(let d): "Move \(d.name) to the Trash?"
+        case .screen(_, let sc): sc.states.count > 1 ? "Delete \u{201C}\(sc.name)\u{201D} and its \(sc.states.count) states?" : "Delete \u{201C}\(sc.name)\u{201D}?"
+        case nil: ""
+        }
+    }
+
+    private func matches(_ text: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || text.localizedCaseInsensitiveContains(q)
+    }
+
     @ViewBuilder private func docSection(_ doc: DesignDoc, _ store: DesignsStore) -> some View {
-        Text(doc.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-            .help(doc.path)
-        if let error = store.docErrors[doc.path] {
-            Text(error).font(.system(size: 10.5)).foregroundStyle(.red)
-        } else if let pages = store.pages[doc.path] {
-            ForEach(pages) { page in
-                if pages.count > 1 {
-                    Text(page.name).font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                ForEach(page.frames) { frame in frameRow(doc, frame, store) }
-            }
-        } else {
-            ProgressView().controlSize(.small)
+        let pages = (store.pages[doc.path] ?? []).map { page in
+            (page, DesignScreen.group(page.frames).filter { sc in
+                matches(doc.name) || matches(sc.name) || sc.states.contains { matches($0.name) }
+            })
         }
-    }
-
-    private func frameRow(_ doc: DesignDoc, _ frame: DesignFrame, _ store: DesignsStore) -> some View {
-        let selected = store.shown?.path == doc.path && store.shown?.frame.id == frame.id
-        return Button { open(doc, frame) } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                DesignFrameImage(url: DesignRoutes.png(store.base, path: doc.path, frame: frame.id,
-                                                       scale: DesignRoutes.scale(fitting: 600, width: frame.width),
-                                                       version: doc.mtimeMs))
-                    .aspectRatio(frame.width / max(frame.height, 1), contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 160)
-                HStack {
-                    Text(frame.name).lineLimit(1)
+        let count = pages.reduce(0) { $0 + $1.1.count }
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        if !searching || count > 0 {
+            let open = searching || !folded.contains(doc.path)
+            Button {
+                if folded.contains(doc.path) { folded.remove(doc.path) } else { folded.insert(doc.path) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
+                    Text(doc.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    if store.pages[doc.path] != nil { Text("\(count)").font(.system(size: 10.5)).foregroundStyle(.tertiary) }
                     Spacer(minLength: 4)
-                    Text("\(Int(frame.width)) × \(Int(frame.height))").foregroundStyle(.secondary)
+                    Text(Date(timeIntervalSince1970: doc.mtimeMs / 1000), format: .relative(presentation: .named))
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
                 }
-                .font(.system(size: 10.5))
+                .padding(.horizontal, 6).frame(height: 26).contentShape(Rectangle())
             }
-            .padding(6)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.appSelection : Color.primary.opacity(0.04)))
+            .buttonStyle(.plain).clickCursor().help(doc.path)
+            .contextMenu {
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: doc.path)]) }
+                Divider()
+                Button("Move to Trash…", role: .destructive) { confirming = .doc(doc) }
+            }
+            if open {
+                if let error = store.docErrors[doc.path] {
+                    Text(error).font(.system(size: 10.5)).foregroundStyle(.red).padding(.horizontal, 6)
+                } else if store.pages[doc.path] == nil {
+                    ProgressView().controlSize(.small).padding(.horizontal, 6)
+                } else {
+                    ForEach(pages, id: \.0.id) { page, screens in
+                        if pages.count > 1, !screens.isEmpty {
+                            Text(page.name).font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 6)
+                        }
+                        ForEach(screens) { sc in screenRow(doc, sc, store) }
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .clickCursor()
-        .help("Open \(frame.name)")
     }
 
-    private func open(_ doc: DesignDoc, _ frame: DesignFrame) {
+    private func screenRow(_ doc: DesignDoc, _ sc: DesignScreen, _ store: DesignsStore) -> some View {
+        let shown = store.shown?.path == doc.path ? store.shown : nil
+        let selected = shown.map { sc.states.contains($0.frame) } ?? false
+        let first = sc.states[0]
+        return VStack(alignment: .leading, spacing: 8) {
+            Button { open(doc, selected ? shown!.frame : first, sc) } label: {
+                HStack(spacing: 10) {
+                    thumb(doc, first, store, selected: selected, stacked: sc.states.count > 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sc.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        Text((sc.states.count > 1 ? "\(sc.states.count) states · " : "") + "\(Int(first.width)) × \(Int(first.height))")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).clickCursor().help("Open \(sc.name)")
+            if selected, sc.states.count > 1, let shown {
+                FlowChips(states: sc.states, current: shown.frame, label: sc.stateName) { open(doc, $0, sc) }
+            }
+        }
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Color.appSelection : .clear))
+        .contextMenu {
+            Button(sc.states.count > 1 ? "Delete \u{201C}\(sc.name)\u{201D} and its states…" : "Delete \u{201C}\(sc.name)\u{201D}…",
+                   role: .destructive) { confirming = .screen(doc, sc) }
+        }
+    }
+
+    private func thumb(_ doc: DesignDoc, _ f: DesignFrame, _ store: DesignsStore, selected: Bool, stacked: Bool) -> some View {
+        let card = RoundedRectangle(cornerRadius: 3)
+        return ZStack(alignment: .bottomLeading) {
+            if stacked {
+                card.fill(Color.primary.opacity(0.06)).overlay(card.stroke(.quaternary))
+                    .frame(width: 54, height: 34).offset(x: 6, y: -6)
+                card.fill(Color.primary.opacity(0.08)).overlay(card.stroke(.quaternary))
+                    .frame(width: 54, height: 34).offset(x: 3, y: -3)
+            }
+            DesignFrameImage(url: DesignRoutes.png(store.base, path: doc.path, frame: f.id,
+                                                   scale: DesignRoutes.scale(fitting: 120, width: f.width),
+                                                   version: doc.mtimeMs))
+                .aspectRatio(f.width / max(f.height, 1), contentMode: .fit)
+                .frame(width: 54, height: 34)
+                .background(Color.black, in: card)
+                .clipShape(card)
+                .overlay(card.stroke(selected ? Color.accentColor : Color.primary.opacity(0.15)))
+        }
+        .frame(width: 60, height: 40, alignment: .bottomLeading)
+    }
+
+    private func open(_ doc: DesignDoc, _ frame: DesignFrame, _ screen: DesignScreen) {
         // The viewer draws over the session; the other main-area overlays step aside.
         model.showingGitHub = false
         model.showingBeads = false
         model.showingToday = false
         model.showingDiffReview = false
         guard let root else { return }
-        model.designs.shown = ShownDesignFrame(project: root, path: doc.path, docName: doc.name, frame: frame)
+        model.designs.shown = ShownDesignFrame(project: root, path: doc.path, docName: doc.name, frame: frame, screen: screen)
+    }
+
+    private func delete(_ pending: PendingDelete) {
+        confirming = nil
+        switch pending {
+        case .doc(let doc):
+            do {
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: doc.path), resultingItemURL: nil)
+                if model.designs.shown?.path == doc.path { model.designs.shown = nil }
+                dropError = nil
+            } catch {
+                dropError = "Could not move to Trash: \(error.localizedDescription)"
+            }
+        case .screen(let doc, let sc):
+            Task {
+                do {
+                    try await model.designs.deleteFrames(path: doc.path, ids: sc.deleteIds)
+                    dropError = nil
+                } catch {
+                    dropError = "Could not delete: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
+
+/// A screen's states as chips; the shown one filled.
+private struct FlowChips: View {
+    let states: [DesignFrame]
+    let current: DesignFrame
+    let label: (DesignFrame) -> String
+    let pick: (DesignFrame) -> Void
+
+    var body: some View {
+        // shortcut: fixed rows of 3, not a flow layout; write a Layout if state names run long.
+        let rows = stride(from: 0, to: states.count, by: 3).map { Array(states[$0..<min($0 + 3, states.count)]) }
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(rows.indices, id: \.self) { r in
+                HStack(spacing: 4) {
+                    ForEach(rows[r]) { f in
+                        Button { pick(f) } label: {
+                            Text(label(f)).font(.system(size: 10.5, weight: f == current ? .medium : .regular)).lineLimit(1)
+                                .padding(.horizontal, 8).frame(height: 22)
+                                .foregroundStyle(f == current ? Color.white : Color.primary.opacity(0.8))
+                                .background(Capsule().fill(f == current ? Color.accentColor : Color.primary.opacity(0.1)))
+                        }
+                        .buttonStyle(.plain).clickCursor()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -289,7 +457,16 @@ struct DesignFrameViewer: View {
             HStack(spacing: 6) {
                 Text(shown.docName).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
-                Text(f.name).fontWeight(.semibold).lineLimit(1)
+                if shown.screen.states.count > 1 {
+                    Text(shown.screen.name).fontWeight(.semibold).lineLimit(1)
+                    Picker("State", selection: Binding(get: { f }, set: { store.shown?.frame = $0 })) {
+                        ForEach(shown.screen.states) { Text(shown.screen.stateName($0)).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .help("Switch state (← →)")
+                } else {
+                    Text(f.name).fontWeight(.semibold).lineLimit(1)
+                }
                 Text("\(Int(f.width)) × \(Int(f.height))").foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Button(zoom == 1 && pan == .zero ? "Fit" : "\(Int((zoom * 100).rounded()))%") { zoom = 1; pan = .zero }
@@ -341,7 +518,12 @@ struct DesignFrameViewer: View {
         // juancode-rr1a: the viewer keeps the doc list polled itself, so an agent's edit
         // or resolve re-renders it with the rail hidden too.
         .task(id: shown.project) { await store.poll(project: shown.project) }
-        .onChange(of: f.id) { zoom = 1; pan = .zero }
+        // Same-size states keep the view, so they compare at the same spot.
+        .onChange(of: f.id) { old, _ in
+            if shown.screen.states.first(where: { $0.id == old }).map({ $0.width != f.width || $0.height != f.height }) ?? true {
+                zoom = 1; pan = .zero
+            }
+        }
         .task(id: "\(shown.path)|\(f.id)|\(version)|\(reloads)") {
             do {
                 comments = try await store.comments(path: shown.path, frame: f.id)

@@ -130,6 +130,22 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     await expect(updateFrameComment(fig, "nope", { resolved: true })).rejects.toThrow(/nope/);
   });
 
+  it("lists a section's frames as one group, and deleting the section drops them", async () => {
+    const made = (await callDesignTool(fig, "render", {
+      jsx: '<Section name="Today" x={600}><Frame name="Planned" w={100} h={60} /><Frame name="Empty" w={100} h={60} x={140} /></Section>',
+    })) as { id: string };
+    const grouped = (await listFrames(fig))[0]!.frames.filter((f) => f.group);
+    expect(grouped.map((f) => [f.name, f.group])).toEqual([
+      ["Planned", { id: made.id, name: "Today" }],
+      ["Empty", { id: made.id, name: "Today" }],
+    ]);
+    await callDesignTool(fig, "delete_nodes", { ids: [made.id] });
+    closeAllDesignDocs(); // the delete was saved
+    const frames = (await listFrames(fig))[0]!.frames;
+    expect(frames.some((f) => f.group)).toBe(false);
+    expect(frames.some((f) => f.name === "Card")).toBe(true);
+  });
+
   it("refuses paths that are not .fig", async () => {
     await expect(listFrames(join(project, "x.txt"))).rejects.toThrow(/not a \.fig/);
   });

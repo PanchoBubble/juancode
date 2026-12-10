@@ -513,6 +513,13 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             model.designs.shown = nil
             return true
         }
+        // ← / → step a grouped design's states, from anywhere but a text field.
+        if model.designs.shown != nil, keyCode == 123 || keyCode == 124, !(window.firstResponder is NSTextView),
+           mods.intersection([.command, .shift, .control, .option]).isEmpty,
+           (model.designs.shown?.screen.states.count ?? 0) > 1 {
+            model.designs.stepState(keyCode == 124 ? 1 : -1)
+            return true
+        }
         if model.showingToday, keyCode == 53,
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
             model.showingToday = false
