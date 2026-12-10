@@ -407,16 +407,13 @@ private struct FolderGroup: Identifiable {
     let cwd: String
     /// Last path segment of the cwd, shown as the header label.
     let name: String
-    /// The rows that stay in the list: live, waiting, pinned or selected (with their
-    /// chain), after the chain fold.
+    /// Loose rows listed under "SESSIONS · N": kept ones (live, waiting, pinned or
+    /// selected), then the recent floor, after the chain fold.
     let sessions: [SessionMeta]
     /// Sessions folded behind "N more · idle and done" (juancode-i2hv.5).
     var idle: [SessionMeta] = []
     /// Folded and done: not live and its PR merged.
     var done: [SessionMeta] = []
-    /// Idle rows lifted to fill the floor (design B·2): listed after `sessions`, faded,
-    /// with their age. Not counted by the quiet check, so a quiet project fills it only once opened.
-    var recent: [SessionMeta] = []
     /// Every session here before any fold: what the header's counts and bulk actions
     /// read, so a folded row still counts (juancode-i2hv.13).
     var allSessions: [SessionMeta] = []
@@ -427,10 +424,14 @@ private struct FolderGroup: Identifiable {
     var folds: [String: ChainFold.Node<SessionMeta>] = [:]
     /// Rows nested deeper than the cap: the row each hangs under, for "↳ role".
     var cappedUnder: [String: SessionMeta] = [:]
-    /// Active chains with kept rows here, each a row of its own with those rows
-    /// nested under it (docs/design/chains, option B). Their members are not in
-    /// `sessions`.
+    /// Chains with a member here, finished ones aside (`SidebarProjectLayout`), each a
+    /// card with its members under it. Their members are not in `sessions`.
     var chainSections: [ChainSection] = []
+    /// The N in "SESSIONS · N": every loose session here, listed or behind "N more".
+    var sessionsCount = 0
+    /// Something is open here (a live session or a pending create), or a filter is on;
+    /// otherwise the project lists after the active ones as a dim idle row.
+    var isOpen = true
     var id: String { cwd }
 }
 
@@ -886,8 +887,6 @@ struct SidebarView: View {
     @State private var confirmingDoneClose: [SessionMeta] = []
     /// Level-2 chain rows the user opened past the two-level fold (juancode-i2hv.4).
     @State private var openFolds: Set<String> = []
-    /// The "N quiet" line is open, listing the quiet projects under it (design B).
-    @State private var quietOpen = false
     /// The folder header currently under a drag (by cwd), for the drop highlight.
     @State private var dropTarget: String?
 
@@ -1065,8 +1064,6 @@ struct SidebarView: View {
     private func revealNewSessionPopoverHeader(_ proxy: ScrollViewProxy, _ groups: [FolderGroup]) {
         guard let project = model.newSessionPopover.pending?.project else { return }
         if filterActive && !groups.contains(where: { $0.cwd == project }) { clearFilters() }
-        // A quiet project's header only mounts once the "N quiet" line is open.
-        if sidebarProjects(groups).quiet.contains(where: { $0.cwd == project }) { quietOpen = true }
         // Deferred a tick so a cleared filter has re-laid the list out first.
         Task { @MainActor in proxy.scrollTo("folder:" + project, anchor: .center) }
     }
@@ -1146,48 +1143,41 @@ struct SidebarView: View {
         // its rows, not the sessions themselves (restorable from the footer below).
         var groups = byCwd.filter { !model.isProjectHidden($0.key) }.map { cwd, sessions -> FolderGroup in
             let sorted = sessions.sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
-            // Nested dispatches sit right under their dispatcher (juancode-cmew).
-            let all = DispatchTree.nest(sorted, id: \.id,
-                                        parent: { $0.kind == .agent ? $0.parentSessionId : nil })
-            // Idle and done fold away (juancode-i2hv.5); a filter hit never does.
-            let buckets = DispatchTree.buckets(all, keep: { filterActive || keepsRow($0) },
-                                               done: { !model.isLive($0.id) && model.prMerged(forSession: $0) },
-                                               floor: filterActive ? 0 : rowFloor, recency: \.updatedAt)
-            // Kept rows in an active chain move under that chain's row; the rest
-            // nest again on their own, so a child whose parent left keeps no elbow.
             let parentOf = { (m: SessionMeta) in m.kind == .agent ? m.parentSessionId : nil }
-            var chainOrder: [String] = []
-            var chainRows: [String: [SessionMeta]] = [:]
-            var loose: [SessionMeta] = []
-            for meta in buckets.shown.map(\.item) {
-                if let chain = model.chain(forSession: meta.id), chain.isActive {
-                    if chainRows[chain.slug] == nil { chainOrder.append(chain.slug) }
-                    chainRows[chain.slug, default: []].append(meta)
-                } else {
-                    loose.append(meta)
-                }
-            }
-            let chainSections = chainOrder.compactMap { slug -> ChainSection? in
-                guard let chain = model.chains[slug], let rows = chainRows[slug] else { return nil }
-                let nested = DispatchTree.nest(rows, id: \.id, parent: parentOf)
+            let isDone = { (m: SessionMeta) in !model.isLive(m.id) && model.prMerged(forSession: m) }
+            // Chains first, then loose sessions; "N more" pages loose ones only
+            // (juancode-v68m). A finished chain gets no card: its sessions are loose.
+            let body = SidebarProjectLayout.body(
+                sorted, id: \.id, parent: parentOf,
+                chain: { model.chain(forSession: $0.id)?.slug },
+                chainEnded: { slug in
+                    guard let chain = model.chains[slug] else { return true }
+                    let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
+                    return !chain.isActive || (progress.total > 0 && progress.done >= progress.total)
+                },
+                live: { model.isLive($0.id) },
+                // A filter hit never folds away.
+                keep: { filterActive || keepsRow($0) },
+                done: isDone,
+                floor: filterActive ? 0 : rowFloor, recency: \.updatedAt)
+            let chainSections = body.chains.compactMap { c -> ChainSection? in
+                guard let chain = model.chains[c.slug] else { return nil }
                 // Closed rows (not live, nothing live below) tuck behind "N closed".
-                let split = DispatchTree.splitClosed(nested, keep: { filterActive || keepsChainRow($0) })
-                let listed = openFolds.contains("closed:" + slug) ? nested : split.shown
+                let split = DispatchTree.splitClosed(c.members, keep: { filterActive || keepsChainRow($0) })
+                let listed = openFolds.contains("closed:" + c.slug) ? c.members : split.shown
                 return ChainSection(chain: chain, listed: listed, closed: split.closed.count)
             }
             // Loose nested rows fold like a chain's members; a filter hit never hides in one.
-            let shownRows = foldChains(DispatchTree.nest(loose, id: \.id, parent: parentOf))
-            let recentRows = foldChains(buckets.recent)
-            let idleRows = foldChains(buckets.idle)
-            let doneRows = foldChains(buckets.done)
-            let nested = shownRows + recentRows + idleRows + doneRows
+            let shownRows = foldChains(body.loose)
+            let idleRows = foldChains(body.more.filter { !isDone($0.item) })
+            let doneRows = foldChains(body.more.filter { isDone($0.item) })
+            let nested = shownRows + idleRows + doneRows
             return FolderGroup(
                 cwd: cwd,
                 name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
                 sessions: shownRows.map(\.item),
                 idle: idleRows.map(\.item),
                 done: doneRows.map(\.item),
-                recent: recentRows.map(\.item),
                 allSessions: sessions,
                 depth: Dictionary(nested.filter { $0.level > 0 }.map { ($0.item.id, $0.level) },
                                   uniquingKeysWith: { a, _ in a }),
@@ -1195,7 +1185,10 @@ struct SidebarView: View {
                                   uniquingKeysWith: { a, _ in a }),
                 cappedUnder: Dictionary(nested.compactMap { r in r.cappedUnder.map { (r.item.id, $0) } },
                                         uniquingKeysWith: { a, _ in a }),
-                chainSections: chainSections)
+                chainSections: chainSections,
+                sessionsCount: body.sessionsCount,
+                isOpen: filterActive || sessions.contains { model.isLive($0.id) }
+                    || model.pendingCreates.contains { sidebarProjectKey($0.cwd) == cwd })
         }
         .sorted { a, b in
             // Custom drag order first (folders the user has positioned); anything
@@ -1404,9 +1397,9 @@ struct SidebarView: View {
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
         let chained = group.chainSections.flatMap(chainRowItems)
-        guard expandedFolders.contains(group.cwd) else { return group.sessions + chained + group.recent }
+        guard expandedFolders.contains(group.cwd) else { return chained + group.sessions }
         let opened = openedFolded(group)
-        return group.sessions + chained + group.recent + opened.idle + opened.done
+        return chained + group.sessions + opened.idle + opened.done
     }
 
     /// A chain's rows under option 3 (`ChainFold`): folded once nothing in it waits,
@@ -1463,13 +1456,7 @@ struct SidebarView: View {
                 rows.append(sessionNavigationRow(meta))
             }
         }
-        let split = sidebarProjects(groups)
-        let quietRow = PanelNavigationRow(id: "quiet", open: {
-            withAnimation(.easeOut(duration: 0.18)) { quietOpen.toggle() }
-        })
-        for group in split.listed + (quietOpen ? split.quiet : []) {
-            // The "N quiet" line sits between the listed and the quiet projects.
-            if group.cwd == split.quiet.first?.cwd { rows.append(quietRow) }
+        for group in shownProjects(groups) {
             let folderID = "folder:" + group.cwd
             rows.append(PanelNavigationRow(id: folderID, actions: [
                 PanelRowAction(id: "new", label: "New Session (n)", perform: {
@@ -1484,11 +1471,15 @@ struct SidebarView: View {
                 isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
                 open: { toggleFolder(group.cwd) }))
             guard !isCollapsed(group.cwd) else { continue }
+            // On-screen order: each chain and its members, loose rows, "N more", opened rows.
             for section in group.chainSections {
                 rows.append(PanelNavigationRow(id: "chain:" + section.chain.slug,
                                                open: { toggleChainFold(section) }))
+                for meta in chainRowItems(section) where !model.isExternal(meta.id) {
+                    rows.append(sessionNavigationRow(meta))
+                }
             }
-            for meta in listedSessions(group) where !model.isExternal(meta.id) {
+            for meta in group.sessions where !model.isExternal(meta.id) {
                 rows.append(sessionNavigationRow(meta))
             }
             if !group.idle.isEmpty || !group.done.isEmpty {
@@ -1496,9 +1487,14 @@ struct SidebarView: View {
                     if expandedFolders.contains(group.cwd) { expandedFolders.remove(group.cwd) }
                     else { expandedFolders.insert(group.cwd) }
                 }))
+                if expandedFolders.contains(group.cwd) {
+                    let opened = openedFolded(group)
+                    for meta in opened.idle + opened.done where !model.isExternal(meta.id) {
+                        rows.append(sessionNavigationRow(meta))
+                    }
+                }
             }
         }
-        if !split.quiet.isEmpty, !quietOpen { rows.append(quietRow) }
         return rows
     }
 
@@ -1532,7 +1528,7 @@ struct SidebarView: View {
         // reference (juancode-5qw.8).
         let content = makeGroups(tallyFacets: showingFilters)
         let groups = content.groups
-        let sidebar = sidebarProjects(groups)
+        let projects = shownProjects(groups)
         let visibleIDs = visibleOrderedIDs(from: groups, pinned: content.pinned)
         return VStack(spacing: 0) {
             let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
@@ -1673,12 +1669,9 @@ struct SidebarView: View {
                 }
                 // Flat rows, not a Section per project: the sidebar style puts a gap
                 // above every section header.
-                ForEach(sidebar.listed) { group in projectRows(group) }
-                if !sidebar.quiet.isEmpty {
-                    quietLine(sidebar.quiet)
-                    if quietOpen {
-                        ForEach(sidebar.quiet) { group in projectRows(group) }
-                    }
+                // A hairline divides open projects; idle ones list as plain dim rows.
+                ForEach(projects) { group in
+                    projectRows(group, divided: group.isOpen && group.cwd != projects.first?.cwd)
                 }
                 if groups.isEmpty {
                     Text(query.isEmpty ? "No sessions yet." : "No matching sessions.")
@@ -1858,8 +1851,17 @@ struct SidebarView: View {
 
     /// A project's header, its pending creates and (open) its rows.
     @ViewBuilder
-    private func projectRows(_ group: FolderGroup) -> some View {
-        FolderHeader(group: group, collapsed: isCollapsed(group.cwd)) {
+    private func projectRows(_ group: FolderGroup, divided: Bool) -> some View {
+        // The hairline between one project and the next.
+        if divided {
+            ProjectDivider()
+                .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 3)
+                .modifier(SidebarListRow())
+                .selectionDisabled()
+        }
+        FolderHeader(group: group, collapsed: isCollapsed(group.cwd),
+                     counts: SidebarProjectLayout.counts(group.allSessions, live: { model.isLive($0.id) },
+                                                         busy: { model.activity($0.id) == .busy })) {
             toggleFolder(group.cwd)
         }
         .id("folder:" + group.cwd)
@@ -1893,70 +1895,24 @@ struct SidebarView: View {
         .listRowSeparator(.hidden)
         .selectionDisabled()
         .background(NativeListSelectionSuppressor())
-        ForEach(pendingCreates(in: group)) { p in
+        let pending = pendingCreates(in: group)
+        ForEach(pending) { p in
             PendingSessionRow(pending: p)
                 .modifier(SidebarRowChrome(selected: nil))
+                .bodyRail(top: p.id == pending.first?.id)
                 .modifier(SidebarListRow())
                 .tag(p.id)
         }
         if !isCollapsed(group.cwd) {
-            sessionList(group)
+            sessionList(group, railTop: pending.isEmpty)
         }
     }
 
-    /// Nothing listed (no kept row, chain or pending create) and no filter: the project
-    /// folds into the "N quiet" line at the bottom (design B). Starting a session there
-    /// makes it live, so it lists again.
-    private func isQuiet(_ group: FolderGroup) -> Bool {
-        !filterActive && group.sessions.isEmpty && group.chainSections.isEmpty
-            && pendingCreates(in: group).isEmpty
-    }
-
-    /// The projects listed, and the quiet ones folded into one line.
-    private func sidebarProjects(_ groups: [FolderGroup]) -> (listed: [FolderGroup], quiet: [FolderGroup]) {
-        DispatchTree.partitionQuiet(groups, quiet: isQuiet)
-    }
-
-    /// What is on screen: the listed projects, then the quiet ones once opened.
+    /// On screen order: projects with something open, then the idle ones as dim rows
+    /// in the same list (juancode-v68m).
     private func shownProjects(_ groups: [FolderGroup]) -> [FolderGroup] {
-        let split = sidebarProjects(groups)
-        return split.listed + (quietOpen ? split.quiet : [])
-    }
-
-    /// "› N quiet  bp-mock (release) · coolblue · …" (design B): one grey line for the
-    /// projects with nothing to show; a click lists them under it.
-    private func quietLine(_ quiet: [FolderGroup]) -> some View {
-        let names = quiet.map { g -> String in
-            guard let git = model.folderGitState(g.cwd), let branch = git.branch,
-                  git.defaultBranch != nil, branch != git.defaultBranch else { return g.name }
-            return "\(g.name) (\(branch))"
-        }.joined(separator: " · ")
-        let toggle = { withAnimation(.easeOut(duration: 0.18)) { quietOpen.toggle() } }
-        return Button(action: toggle) {
-            HStack(spacing: SidebarStyle.headerSpacing) {
-                Image(systemName: quietOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .frame(width: 8)
-                Text("\(quiet.count) quiet").foregroundStyle(SidebarStyle.text)
-                Text(names).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(SidebarStyle.textFaint)
-            .padding(.horizontal, SidebarStyle.rowPadX)
-            .frame(height: SidebarStyle.rowHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .hintTarget(toggle)
-        .pointerCursor()
-        .help(quietOpen ? "Hide the projects with nothing running" : "Projects with nothing running: " + names)
-        .padding(.horizontal, SidebarStyle.margin)
-        .id("quiet").panelRowFocus(.sessions, id: "quiet")
-        .modifier(SidebarListRow())
-        .selectionDisabled()
-        .background(NativeListSelectionSuppressor())
-        .onAppear { for g in quiet { model.loadFolderGitState(g.cwd) } }
+        let split = SidebarProjectLayout.partitionIdle(groups, isOpen: \.isOpen)
+        return split.active + split.idle
     }
 
     /// Pinned chains above the projects (juancode-lrb3.4), each with its rows; drag a
@@ -2010,25 +1966,29 @@ struct SidebarView: View {
     /// them under IDLE and DONE headers, in a box that caps at `foldCap` rows, scrolls,
     /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
-    private func sessionList(_ group: FolderGroup) -> some View {
-        // Chainless sessions first: under a stack of chains they were hard to find.
-        let guides = elbowGuides(group.sessions, in: group)
-        ForEach(group.sessions, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: guides[meta.id] ?? [])
-        }
-        // A chain is always a group, even with one listed member (juancode-iuvf).
+    private func sessionList(_ group: FolderGroup, railTop: Bool) -> some View {
+        // Chains first, no header (juancode-v68m); a chain is always a group, even with
+        // one listed member (juancode-iuvf).
         ForEach(group.chainSections) { section in
             let fold = chainFold(section)
             SidebarChainRow(chain: section.chain, node: fold.chain, toggle: { toggleChainFold(section) })
                 .id("chain:" + section.chain.slug).panelRowFocus(.sessions, id: "chain:" + section.chain.slug)
+                .bodyRail(top: railTop && section.id == group.chainSections.first?.id)
                 .modifier(SidebarListRow())
                 .selectionDisabled()
-            chainMembers(fold.rows, of: section, in: group)
+            chainMembers(fold.rows, of: section, in: group, railed: true)
         }
-        // The floor's recent rows: faded, with their age (the row's own stopped styling).
-        let recentGuides = elbowGuides(group.recent, in: group)
-        ForEach(group.recent, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: recentGuides[meta.id] ?? [])
+        if group.sessionsCount > 0 {
+            SessionsLabel(count: group.sessionsCount)
+                .padding(.horizontal, SidebarStyle.margin + SidebarStyle.rowPadX)
+                .padding(.top, 4).padding(.bottom, 2)
+                .bodyRail(top: railTop && group.chainSections.isEmpty)
+                .modifier(SidebarListRow())
+                .selectionDisabled()
+        }
+        let guides = elbowGuides(group.sessions, in: group)
+        ForEach(group.sessions, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
         }
         let folded = group.idle.count + group.done.count
         if folded > 0 {
@@ -2036,7 +1996,7 @@ struct SidebarView: View {
             VStack(spacing: 0) {
                 // One toggle in one place, open or not, so its hint letter and click
                 // target never move (juancode-q876 design 1·D).
-                SidebarFoldToggle(count: folded, opened: opened) {
+                let toggle = {
                     withAnimation(.easeOut(duration: 0.18)) {
                         if opened {
                             expandedFolders.remove(group.cwd)
@@ -2046,8 +2006,15 @@ struct SidebarView: View {
                         }
                     }
                 }
-                if opened { foldedBox(group) }
+                if opened {
+                    SidebarFoldToggle(count: folded, opened: true, toggle: toggle)
+                    foldedBox(group)
+                } else {
+                    MoreRow(count: folded, action: toggle).hintTarget(toggle)
+                }
             }
+            .padding(.horizontal, opened ? 0 : SidebarStyle.margin)
+            .bodyRail()
             .id("fold:" + group.cwd).panelRowFocus(.sessions, id: "fold:" + group.cwd)
             .modifier(SidebarListRow())
             .selectionDisabled()
@@ -2062,17 +2029,17 @@ struct SidebarView: View {
     /// when the chain is folded.
     @ViewBuilder
     private func chainMembers(_ rows: [ChainFold.Row<SessionMeta>], of section: ChainSection,
-                              in group: FolderGroup) -> some View {
+                              in group: FolderGroup, railed: Bool = false) -> some View {
         if !rows.isEmpty {
             let role = { (meta: SessionMeta) in role(meta, in: section.chain) }
             ForEach(rows, id: \.item.id) { row in
                 nativeRow(row.item, in: group, guides: row.guides, fold: .some(row.node),
-                          onToggleFold: { toggleChainFold(row.item.id, row.node.fold) },
+                          onToggleFold: { toggleChainFold(row.item.id, row.node.fold) }, railed: railed,
                           title: ChainFold.title(row.item.title, role: role(row.item),
                                                  chainName: section.chain.name,
                                                  cappedUnder: row.cappedUnder.flatMap(role)))
             }
-            closedToggle(section)
+            closedToggle(section, railed: railed)
         }
     }
 
@@ -2089,7 +2056,7 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func closedToggle(_ section: ChainSection) -> some View {
+    private func closedToggle(_ section: ChainSection, railed: Bool) -> some View {
         if section.closed > 0 {
             let key = "closed:" + section.chain.slug
             let opened = openFolds.contains(key)
@@ -2100,6 +2067,7 @@ struct SidebarView: View {
                 }
             }
             .id("closed:" + section.chain.slug)
+            .bodyRail(on: railed)
             .modifier(SidebarListRow())
             .selectionDisabled()
         }
@@ -2209,13 +2177,14 @@ struct SidebarView: View {
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
                            fold: ChainFold.Node<SessionMeta>?? = nil, onToggleFold: (() -> Void)? = nil,
-                           title: String? = nil) -> some View {
+                           railed: Bool = false, title: String? = nil) -> some View {
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
                    fold: fold ?? group.folds[meta.id], onToggleFold: onToggleFold,
                    title: title ?? looseTitle(meta, in: group))
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
+            .bodyRail(on: railed)
             .modifier(SidebarListRow())
             .pointerCursor(enabled: !external)
             .id(meta.id).panelRowFocus(.sessions, id: meta.id)
@@ -2598,6 +2567,29 @@ private struct SidebarRowChrome: ViewModifier {
     }
 }
 
+/// A project body row behind its rail (juancode-v68m): `ProjectRail` for a row that
+/// already pads itself by `SidebarStyle.margin`, so the rail lines up under the header.
+private struct BodyRail: ViewModifier {
+    var top = false
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, SidebarStyle.railIndent + 1 + SidebarStyle.railContentInset)
+            .padding(.top, top ? SidebarStyle.railTopPad : 0)
+            .background(alignment: .leading) {
+                Rectangle().fill(SidebarStyle.rail).frame(width: 1)
+                    .padding(.leading, SidebarStyle.margin + SidebarStyle.railIndent)
+            }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func bodyRail(top: Bool = false, on: Bool = true) -> some View {
+        if on { modifier(BodyRail(top: top)) } else { self }
+    }
+}
+
 /// Puts a row edge to edge in the sidebar List, which pads every row by
 /// `listInset` per side even with zero row insets (measured), and hides the native
 /// separator.
@@ -2713,6 +2705,8 @@ private struct FolderHeader: View {
     @Environment(AppModel.self) private var model
     let group: FolderGroup
     let collapsed: Bool
+    /// Open sessions and those working right now (`SidebarProjectLayout.counts`).
+    let counts: (open: Int, working: Int)
     let toggle: () -> Void
     @State private var showingAgentPicker = false
 
@@ -2743,12 +2737,6 @@ private struct FolderHeader: View {
     /// dot, an unseen done check, or a work-at-risk notice.
     private var clearableCount: Int {
         model.unreadOrNoticed(sessionIds: group.allSessions.map(\.id))
-    }
-
-    /// Running sessions of this project, its chain members and worktrees included
-    /// (`allSessions` is every one before any fold; exited and dormant ones are not running).
-    private var activeCount: Int {
-        group.allSessions.filter { $0.status == .running }.count
     }
 
     /// Own sessions we can close in bulk. Discovered/external sessions aren't ours
@@ -2803,10 +2791,12 @@ private struct FolderHeader: View {
         // open project gets a soft fill.
         ProjectHeaderBar(name: group.name, nameHelp: folderHelp,
                          branch: branchIsDefault ? nil : model.folderGitState(group.cwd)?.branch,
-                         activeCount: activeCount,
                          collapsed: collapsed, showsPlus: showsActions,
                          plusHelp: "New session in \(group.cwd)",
-                         toggle: toggle, onPlus: openNewSession) {
+                         toggle: toggle, onPlus: openNewSession,
+                         openCount: counts.open, workingCount: counts.working,
+                         // Nothing open: the dim idle row until the user opens it.
+                         idle: collapsed && !group.isOpen) {
             TiltRuntimeBadge(monitor: model.tiltRuntime, path: group.cwd, project: true)
         }
         // The run-command editor; the agent picker below has the line itself.
