@@ -1,0 +1,91 @@
+import Foundation
+import Testing
+@testable import JuancodeCore
+
+/// juancode-v68m.1: what one project shows in the redesigned sidebar.
+@Suite struct SidebarProjectLayoutTests {
+    private struct S {
+        let id: String; let parent: String?; let chain: String?
+        let live: Bool; let busy: Bool; let keep: Bool; let done: Bool; let r: Int
+        init(_ id: String, parent: String? = nil, chain: String? = nil, live: Bool = false,
+             busy: Bool = false, keep: Bool? = nil, done: Bool = false, r: Int = 0) {
+            self.id = id; self.parent = parent; self.chain = chain; self.live = live
+            self.busy = busy; self.keep = keep ?? live; self.done = done; self.r = r
+        }
+    }
+
+    private func body(_ items: [S], ended: Set<String> = [], floor: Int = 0) -> SidebarProjectLayout.Body<S> {
+        SidebarProjectLayout.body(items, id: \.id, parent: \.parent, chain: \.chain,
+                                  chainEnded: { ended.contains($0) }, live: \.live, keep: \.keep,
+                                  done: \.done, floor: floor, recency: \.r)
+    }
+
+    private func ids(_ rows: [(item: S, depth: Int)]) -> [String] { rows.map(\.item.id) }
+
+    @Test func chainsComeFirstAndMembersNeverLoose() {
+        let out = body([S("a", live: true), S("m1", chain: "c", live: true), S("idle"),
+                        S("m2", chain: "c")])
+        #expect(out.chains.map(\.slug) == ["c"])
+        #expect(ids(out.chains[0].members) == ["m1", "m2"])
+        #expect(ids(out.loose) == ["a"])
+        #expect(ids(out.more) == ["idle"])
+        #expect(out.sessionsCount == 2)
+    }
+
+    /// A quiet chain (no live member) with tickets left stays listed, collapsed, and
+    /// its stopped members stay in the card rather than paging behind "N more".
+    @Test func quietUnfinishedChainStaysListed() {
+        let out = body([S("m1", chain: "q", r: 1), S("m2", chain: "q", done: true)])
+        #expect(out.chains.map(\.slug) == ["q"])
+        #expect(out.chains[0].hasLive == false)
+        #expect(out.more.isEmpty && out.loose.isEmpty)
+    }
+
+    /// Owner decision 2026-12-10: a finished chain has no card; its members page
+    /// behind "N more" like any stopped session. A live member keeps it listed.
+    @Test func finishedChainMembersFallIntoMore() {
+        let out = body([S("m1", chain: "f"), S("m2", chain: "f", done: true),
+                        S("n1", chain: "endedButLive", live: true)],
+                       ended: ["f", "endedButLive"])
+        #expect(out.chains.map(\.slug) == ["endedButLive"])
+        #expect(ids(out.more) == ["m1", "m2"])
+        #expect(out.loose.isEmpty)
+    }
+
+    @Test func moreHoldsOnlyLooseRows() {
+        let out = body([S("m", chain: "c", r: 9), S("x", r: 1), S("y", done: true)], floor: 3)
+        #expect(ids(out.chains[0].members) == ["m"])
+        // The floor lifts the idle loose row; the chain member never counts toward it.
+        #expect(ids(out.loose) == ["x"])
+        #expect(ids(out.more) == ["y"])
+    }
+
+    @Test func dispatchedChildStaysWithDispatcher() {
+        let out = body([S("m", chain: "c", live: true), S("kid", parent: "m"),
+                        S("grandkid", parent: "kid"), S("loose", live: true),
+                        S("lkid", parent: "loose")])
+        #expect(ids(out.chains[0].members) == ["m", "kid", "grandkid"])
+        #expect(out.chains[0].members.map(\.depth) == [0, 1, 2])
+        #expect(ids(out.loose) == ["loose", "lkid"])
+        #expect(out.loose.map(\.depth) == [0, 1])
+    }
+
+    @Test func chainsOrderLiveThenNewest() {
+        let out = body([S("a", chain: "old", r: 1), S("b", chain: "new", r: 5),
+                        S("c", chain: "live", live: true, r: 0), S("d", chain: "tie", r: 5)])
+        #expect(out.chains.map(\.slug) == ["live", "new", "tie", "old"])
+    }
+
+    @Test func countsOpenAndWorkingIncludeChainMembers() {
+        let items = [S("a", live: true, busy: true), S("m", chain: "c", live: true, busy: true),
+                     S("n", chain: "c", live: true), S("stopped", busy: true)]
+        let c = SidebarProjectLayout.counts(items, live: \.live, busy: \.busy)
+        #expect(c.open == 3 && c.working == 2)
+    }
+
+    @Test func idlePartitionKeepsOrder() {
+        let p = SidebarProjectLayout.partitionIdle(["b", "A", "c", "D", "e"], isOpen: { $0 == $0.uppercased() })
+        #expect(p.active == ["A", "D"])
+        #expect(p.idle == ["b", "c", "e"])
+    }
+}
