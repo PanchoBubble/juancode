@@ -298,14 +298,17 @@ struct DesignFrameViewer: View {
                     .help("Pinch or ⌘-scroll to zoom, scroll to pan. Click to fit (⌘0).")
                 Toggle("Resolved", isOn: $showResolved).toggleStyle(.checkbox)
                     .help("Show resolved comments")
+                Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
                 Button { store.shown = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                     .keyboardShortcut(.cancelAction)
-                    .help("Close (Esc)")
+                    .help("Close (Esc)").clickCursor()
                     .accessibilityLabel("Close design frame")
             }
             .font(.system(size: 12))
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
             HStack(spacing: 0) {
                 GeometryReader { geo in

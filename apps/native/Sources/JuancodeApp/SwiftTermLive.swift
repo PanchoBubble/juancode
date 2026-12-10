@@ -507,6 +507,12 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             model.beadsBack()
             return true
         }
+        // Not from a comment field: Esc there would drop the draft with the viewer.
+        if model.designs.shown != nil, keyCode == 53, !(window.firstResponder is NSTextView),
+           mods.intersection([.command, .shift, .control, .option]).isEmpty {
+            model.designs.shown = nil
+            return true
+        }
         if model.showingToday, keyCode == 53,
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
             model.showingToday = false
