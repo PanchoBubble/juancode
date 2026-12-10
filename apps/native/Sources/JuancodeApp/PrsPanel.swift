@@ -402,8 +402,9 @@ private struct PrLine: View {
     var body: some View {
         HStack(spacing: 6) {
             PrStatusGlyph(pr: pr, merged: merged)
+            // The title takes every point the trailing facts leave (no Spacer and its gaps).
             PrNumberTitle(pr: pr, weight: .regular)
-            Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if hovering || showingSession.wrappedValue {
                 actions
             } else if !merged {
@@ -697,7 +698,6 @@ private struct PrAge: View {
         }
         .foregroundStyle(old ? AnyShapeStyle(.orange)
                          : updated && age.hasSuffix("m") ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-        .frame(minWidth: 22, alignment: .trailing)
     }
 }
 
