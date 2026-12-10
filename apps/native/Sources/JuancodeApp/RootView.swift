@@ -1220,6 +1220,10 @@ struct SidebarView: View {
         }
         // Projects the user removed from the sidebar drop out here — the folder and
         // its rows, not the sessions themselves (restorable from the footer below).
+        // Built once per pass, on the first chain that asks: it copies every session,
+        // activity and PR check, and building it per chain was most of the sidebar's
+        // body time while scrolling.
+        var chainLive: RightPanelLive?
         var groups = byCwd.filter { !model.isProjectHidden($0.key) }.map { cwd, sessions -> FolderGroup in
             let sorted = sessions.sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
             let parentOf = { (m: SessionMeta) in m.kind == .agent ? m.parentSessionId : nil }
@@ -1231,7 +1235,8 @@ struct SidebarView: View {
                 chain: { model.chain(forSession: $0.id)?.slug },
                 chainEnded: { slug in
                     guard let chain = model.chains[slug] else { return true }
-                    let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
+                    if chainLive == nil { chainLive = model.rightPanelLive }
+                    let progress = chainPanelRow(chain, live: chainLive!).progress
                     return !chain.isActive || (progress.total > 0 && progress.done >= progress.total)
                 },
                 live: { model.isLive($0.id) },

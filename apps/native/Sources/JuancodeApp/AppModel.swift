@@ -2785,7 +2785,9 @@ final class AppModel {
         Task {
             do {
                 let grid = TerminalGrid.spawn
-                _ = try core.resume(meta, cols: grid.cols, rows: grid.rows, priorScrollback: [])
+                _ = try await offMain { [core, meta] in
+                    try core.resume(meta, cols: grid.cols, rows: grid.rows, priorScrollback: [])
+                }
                 refresh()
             } catch {
                 errorMessage = "Couldn't resume terminal session: \(error)"
@@ -2813,7 +2815,9 @@ final class AppModel {
         Task {
             do {
                 let grid = TerminalGrid.spawn
-                _ = try core.resume(meta, cols: grid.cols, rows: grid.rows, priorScrollback: [])
+                _ = try await offMain { [core, meta] in
+                    try core.resume(meta, cols: grid.cols, rows: grid.rows, priorScrollback: [])
+                }
                 refresh()
             } catch {
                 errorMessage = "Couldn't resume terminal session: \(error)"
@@ -2834,8 +2838,8 @@ final class AppModel {
     func loadPrs(_ cwd: String) {
         guard !prsLoading.contains(cwd) else { return }
         guard let reads = core.github else {
-            prsByCwd[cwd] = PrListResult(available: false, prs: [],
-                                         error: core.unavailableReason(.github))
+            let none = PrListResult(available: false, prs: [], error: core.unavailableReason(.github))
+            if prsByCwd[cwd] != none { prsByCwd[cwd] = none }
             return
         }
         prsLoading.insert(cwd)
@@ -2851,8 +2855,11 @@ final class AppModel {
                 let found = await reads.searchPrs(cwd: cwd, query: scoped) ?? []
                 if !found.isEmpty { result.prs = mergePrLists(result.prs, found) }
             }
-            prsByCwd[cwd] = result
-            needsYouByCwd[cwd] = body?.needsYou ?? []
+            // Only on a change: rows reload on every scroll-into-view, and a same-value
+            // write still invalidates the whole sidebar mid-scroll.
+            if prsByCwd[cwd] != result { prsByCwd[cwd] = result }
+            let needsYou = body?.needsYou ?? []
+            if needsYouByCwd[cwd] != needsYou { needsYouByCwd[cwd] = needsYou }
             prsLoading.remove(cwd)
             // Settle anything asked while the list was loading — most branches are
             // answered by the list itself, so this rarely reaches gh.
@@ -3351,7 +3358,7 @@ final class AppModel {
         beadsLoading.insert(cwd)
         Task {
             let result = await Task.detached(priority: .utility) { await getBeads(cwd) }.value
-            beadsByCwd[cwd] = result
+            if beadsByCwd[cwd] != result { beadsByCwd[cwd] = result }  // see loadPrs
             beadsLoading.remove(cwd)
         }
     }
@@ -3394,7 +3401,8 @@ final class AppModel {
         gitStateCwdLoading.insert(cwd)
         Task {
             do {
-                gitStateByCwd[cwd] = try await core.gitState(cwd: cwd)
+                let state = try await core.gitState(cwd: cwd)
+                if gitStateByCwd[cwd] != state { gitStateByCwd[cwd] = state }  // see loadPrs
                 gitStateFailedAt[cwd] = nil
             } catch is CoreCapabilityError {
                 // The one durable "no": this core cannot answer for any folder, and
@@ -3589,9 +3597,19 @@ final class AppModel {
     func addressingSession(repo: String, number: Int) -> SessionMeta? {
         let prefix = PrAddressComments.dispatchIdPrefix(repo: repo, number: number)
         return sessions.first { meta in
-            meta.dispatchId?.hasPrefix(prefix) == true && meta.kind == .agent
-                && meta.status != .exited && !meta.dormant && isLive(meta.id)
+            meta.dispatchId?.hasPrefix(prefix) == true && meta.kind == .agent && isActiveAgent(meta)
         }
+    }
+
+    /// Still running and not closed: a session that can take a PR's work. A closed
+    /// (exited, dormant, archived) one must not block starting a new one.
+    func isActiveAgent(_ meta: SessionMeta) -> Bool {
+        meta.status != .exited && !meta.dormant && !meta.archived && isLive(meta.id)
+    }
+
+    /// Whether `t`'s watching session can still be asked: pending (about to start) or active.
+    func trackingSessionIsActive(_ t: TrackedPr) -> Bool {
+        isTrackPending(t) || sessions.first { $0.id == t.sessionId }.map(isActiveAgent) == true
     }
 
     /// How a batch of "Address comments" would be split right now — what the sheet shows
@@ -4124,7 +4142,9 @@ final class AppModel {
             // size this session's own surface last measured — the dock's for an
             // Oracle, a main pane's for everything else. See `resumeGrid(for:)`.
             let g = grid ?? resumeGrid(for: meta)
-            let session = try core.resume(meta, cols: g.cols, rows: g.rows, priorScrollback: seed)
+            let session = try await offMain { [core, meta] in
+                try core.resume(meta, cols: g.cols, rows: g.rows, priorScrollback: seed)
+            }
             refresh()
             return await confirmResumeSucceeded(session, sessionId: id, priorScrollback: prior,
                                                 settleMs: settleMs)
@@ -4260,13 +4280,23 @@ final class AppModel {
     /// Boot a fresh CLI conversation for an exited session that couldn't be resumed,
     /// keeping its juancode id and pane (see `CoreClient.restartFresh`). No-op
     /// if it's already live or its meta is gone.
+    /// Run a blocking core call off the main actor. `resume`/`restartFresh` wait on a
+    /// semaphore for the daemon's answer (up to 60s, queued behind any in-flight
+    /// create), and doing that on the main actor froze the whole app (juancode-m3cz).
+    nonisolated private func offMain<T: Sendable>(
+        _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated, operation: work).value
+    }
+
     private func startFreshInPlace(_ id: String) async {
         guard !isLive(id) else { return }
         guard let meta = core.session(id) ?? metaCache[id] else { return }
         if core.session(id) == nil { core.insertSession(meta) }
         do {
-            _ = try core.restartFresh(meta, cols: TerminalGrid.spawn.cols,
+            _ = try await offMain { [core] in
+                try core.restartFresh(meta, cols: TerminalGrid.spawn.cols,
                                       rows: TerminalGrid.spawn.rows)
+            }
             refresh()
         } catch {
             errorMessage = "Couldn't start a fresh session: \(error)"

@@ -41,6 +41,9 @@ final class DesignsStore {
     var expandedProjects: Set<String> = []
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
     var shown: ShownDesignFrame?
+    /// Comment id → the session it was sent to, so "Send all" skips what is already out.
+    /// In memory only: a relaunch can send a comment again.
+    var sentTo: [String: String] = [:]
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
     /// The rail and the viewer each run `poll` (juancode-rr1a); this keeps it one refresh per period.
     @ObservationIgnored private var lastRefresh = Date.distantPast
@@ -506,6 +509,10 @@ struct DesignFrameViewer: View {
     }
     private var open: [DesignComment] { comments.filter { !$0.resolved } }
     private var resolved: [DesignComment] { comments.filter(\.resolved) }
+    private var unsent: [DesignComment] { open.filter { store.sentTo[$0.id] == nil } }
+    /// The session the newest send went to, while it is still in the sidebar.
+    @State private var sentSessionId: String?
+    private var sentSession: SessionMeta? { sentSessionId.flatMap { id in model.sessions.first { $0.id == id } } }
 
     var body: some View {
         let f = shown.frame
@@ -738,7 +745,7 @@ struct DesignFrameViewer: View {
             HStack {
                 Button(c.resolved ? "Reopen" : "Resolve") { update(c.id, resolved: !c.resolved) }
                 Spacer()
-                Button("Send to agent") { send([c]) }
+                Button(store.sentTo[c.id] == nil ? "Send to agent" : "Send again") { send([c]) }
                     .help("Send this comment to the design's session, or the selected one")
             }
         }
@@ -767,6 +774,10 @@ struct DesignFrameViewer: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                if !c.resolved, store.sentTo[c.id] != nil {
+                    Image(systemName: "paperplane.fill").font(.system(size: 9)).foregroundStyle(.secondary)
+                        .help("Sent to an agent")
+                }
             }
             .opacity(c.resolved ? 0.6 : 1)
             .padding(6)
@@ -784,10 +795,10 @@ struct DesignFrameViewer: View {
                 Text("Open comments").font(.system(size: 11, weight: .semibold))
                 Text("\(open.count)").font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
-                Button("Send all") { send(open) }
+                Button(unsent.isEmpty && !open.isEmpty ? "All sent" : "Send all") { send(unsent) }
                     .controlSize(.small)
-                    .disabled(open.isEmpty)
-                    .help("Send every open comment to the design's session, or the selected one")
+                    .disabled(unsent.isEmpty)
+                    .help("Send the open comments not sent yet to the design's session, or the selected one")
             }
             .padding(10)
             Divider()
@@ -822,8 +833,17 @@ struct DesignFrameViewer: View {
             }
             if let status {
                 Divider()
-                Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 4) {
+                    Text(status).foregroundStyle(.secondary)
+                    if let s = sentSession, status.hasPrefix("Sent ") {
+                        // Selecting it leaves the viewer, landing on the session.
+                        Button(s.title) { model.selectSidebarSession(s.id) }
+                            .buttonStyle(.link).lineLimit(1).truncationMode(.tail).clickCursor()
+                            .help("Open the session the comments went to")
+                    }
+                }
+                .font(.system(size: 10.5))
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -866,6 +886,7 @@ struct DesignFrameViewer: View {
     /// the frame and its threads.
     private func send(_ cs: [DesignComment]) {
         guard !cs.isEmpty else { return }
+        sentSessionId = nil
         let running = [docSession?.id, model.selection].compactMap { $0 }
             .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
         guard let session = running else {
@@ -878,7 +899,10 @@ struct DesignFrameViewer: View {
         Task {
             let outcome = await withCheckedContinuation { c in session.submit(text) { c.resume(returning: $0) } }
             switch outcome {
-            case .delivered: status = "Sent \(n) comment\(n == 1 ? "" : "s") to the session"
+            case .delivered:
+                for c in cs { store.sentTo[c.id] = session.meta.id }
+                sentSessionId = session.meta.id
+                status = "Sent \(n) comment\(n == 1 ? "" : "s") to"
             case .rejected(let reason), .aborted(let reason): status = "Not sent: \(reason)"
             }
         }

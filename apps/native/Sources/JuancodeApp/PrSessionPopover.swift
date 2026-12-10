@@ -16,7 +16,7 @@ extension AppModel {
     func startPrSession(_ pr: PullRequest, repo: String, cwd: String, provider: ProviderId,
                         model: String?, fixComments: Bool, requestReview: Bool,
                         instructions: String, askAgent: Bool) {
-        if askAgent, let t = trackedPr(cwd: cwd, number: pr.number), !isTrackPending(t) {
+        if askAgent, let t = trackedPr(cwd: cwd, number: pr.number), !isTrackPending(t), trackingSessionIsActive(t) {
             let message = PrAddressComments.agentMessage(
                 pr: pr, fixComments: fixComments, requestReview: requestReview,
                 reviewCommand: addressCommentsReviewCommand(forRepo: repo), instructions: instructions)
@@ -78,7 +78,8 @@ struct PrSessionPopover: View {
     /// Read live: the checkout can close while the popover is open (design 3·D).
     private var cwd: String? { model.folder(forRepo: row.repo) }
     private var tracked: TrackedPr? { cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
-    private var askAgent: Bool { !newSession && tracked != nil }
+    /// A tracked PR whose watching session was closed gets a new session, not a dead letter.
+    private var askAgent: Bool { !newSession && tracked.map(model.trackingSessionIsActive) == true }
     private var watcher: SessionMeta? { tracked.flatMap { t in model.sessions.first { $0.id == t.sessionId } } }
     private var models: [String] { AgentModelPicker.models(for: choice.provider) }
     private var reviewCommand: String { model.addressCommentsReviewCommand(forRepo: row.repo) }

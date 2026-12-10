@@ -74,9 +74,6 @@ public enum DispatchTree {
         /// Idle subtrees lifted out of `idle` to fill the floor (juancode-cd1v.2, design
         /// B·2): shown after `shown`, faded, with their age.
         public var recent: [(item: T, depth: Int)] = []
-        /// Nothing kept: the project folds into the "N quiet" line. The floor never
-        /// counts, so a quiet project fills it only once opened.
-        public var isQuiet: Bool { shown.isEmpty }
     }
 
     /// Splits `nested` (`nest`'s output) by whole top-level subtree, so a dispatched
@@ -131,13 +128,6 @@ public enum DispatchTree {
         let trees = subtrees(nested)
         let ranks = trees.map { $0.map { rank($0.item) }.min() ?? .max }
         return trees.indices.sorted { (ranks[$0], $0) < (ranks[$1], $1) }.flatMap { trees[$0] }
-    }
-
-    /// Projects split into the ones listed and the quiet ones that fold into one
-    /// "N quiet" line (design B), order kept. `quiet` is the caller's: no kept row
-    /// (`Buckets.isQuiet`) and no pending create.
-    public static func partitionQuiet<G>(_ groups: [G], quiet: (G) -> Bool) -> (listed: [G], quiet: [G]) {
-        (groups.filter { !quiet($0) }, groups.filter(quiet))
     }
 
     private static func subtrees<T>(_ nested: [(item: T, depth: Int)]) -> [[(item: T, depth: Int)]] {

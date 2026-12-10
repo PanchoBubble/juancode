@@ -292,7 +292,7 @@ struct ChainContextPanel: View {
     // MARK: Sessions
 
     @ViewBuilder private func sessions(_ place: ChainSessionPlace) -> some View {
-        let working = place.more.filter { model.rightPanelLive.activity[$0] == .busy }.count
+        let working = place.more.filter { model.activity($0) == .busy }.count
         sectionHead(.sessions, "Sessions",
                     digest: "↑\(place.above.count) ↓\(place.below.count) · \(place.more.count) more") { EmptyView() }
         if !fold.isFolded(.sessions) {
@@ -349,7 +349,7 @@ struct ChainContextPanel: View {
                         .background(Capsule().fill(Color.orange.opacity(0.2))).foregroundStyle(.orange)
                 }
                 if let role = role(id) { Text(role).font(.system(size: 10)).foregroundStyle(.secondary) }
-                if model.rightPanelLive.activity[id] == .busy {
+                if model.activity(id) == .busy {
                     ProgressView().controlSize(.mini)
                 }
             }

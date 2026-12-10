@@ -36,17 +36,21 @@ struct PrStatusGlyph: View {
         case .pending: .orange
         case .passing, .none: nil
         }
-        let gap = passed > 0 && passed < 1 ? 0.025 : 0
+        // A lone failing/running check still gets a quarter of the ring, so it reads at a glance.
+        let shown = rest != nil && passed < 1 ? min(passed, 0.75) : passed
+        let gap = shown > 0 && shown < 1 ? 0.025 : 0
         return ZStack {
             if pr.checks == .none && pr.checkCount == 0 {
                 Circle().stroke(Color.secondary.opacity(0.35), lineWidth: line)
             } else {
-                if passed > 0 {
-                    Circle().trim(from: 0, to: max(passed - gap, 0.02)).stroke(Color.green, lineWidth: line)
+                if shown > 0 {
+                    // Faded green unless every check passed, so all-green stands out.
+                    Circle().trim(from: 0, to: max(shown - gap, 0.02))
+                        .stroke(Color.green.opacity(shown < 1 ? 0.4 : 1), lineWidth: line)
                 }
-                if let rest, passed < 1 {
+                if let rest, shown < 1 {
                     AgentWorkMotion(working: pr.checks == .pending) { phase in
-                        Circle().trim(from: passed + gap, to: 1).stroke(rest, lineWidth: line)
+                        Circle().trim(from: shown + gap, to: 1).stroke(rest, lineWidth: line)
                             .opacity(phase.map { 0.675 + 0.325 * cos($0 * 2 * .pi) } ?? 1)
                     }
                 }

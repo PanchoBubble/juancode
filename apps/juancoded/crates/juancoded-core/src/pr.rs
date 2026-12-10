@@ -1075,14 +1075,23 @@ mod tests {
     /// bring the base in, re-request review — and CI-only activity does not.
     #[test]
     fn review_feedback_asks_for_resolve_update_and_a_new_review() {
-        let fix = auto_fix_prompt(7, "feature", &["2 new comments from @a".into()], None, false);
+        let fix = auto_fix_prompt(
+            7,
+            "feature",
+            &["2 new comments from @a".into()],
+            None,
+            false,
+        );
         assert!(fix.contains("STOP and ask me"), "{fix}");
         assert!(fix.contains("resolve the review threads"), "{fix}");
         assert!(fix.contains("latest base branch"), "{fix}");
         assert!(fix.contains("trigger a new review"), "{fix}");
 
         let stacked = auto_fix_prompt(7, "c", &["New review from @a".into()], Some("pr3"), false);
-        assert!(stacked.contains("with `pr3` (by the rebase rule"), "{stacked}");
+        assert!(
+            stacked.contains("with `pr3` (by the rebase rule"),
+            "{stacked}"
+        );
 
         let ci = auto_fix_prompt(7, "feature", &["CI checks are failing".into()], None, false);
         assert!(!ci.contains("trigger a new review"), "{ci}");

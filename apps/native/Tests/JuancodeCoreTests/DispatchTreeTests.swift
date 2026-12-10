@@ -82,16 +82,6 @@ import Testing
         #expect(short.done.map(\.item.id) == ["m"])
     }
 
-    @Test func quietIsNoKeptRowAndTheFloorDoesNotCount() {
-        #expect(floored([R("i", r: 3)]).isQuiet)
-        #expect(!floored([R("a", k: true)]).isQuiet)
-        let groups = ["core", "mock", "panel", "blue"]
-        let quiet: Set = ["mock", "blue"]
-        let out = DispatchTree.partitionQuiet(groups, quiet: { quiet.contains($0) })
-        #expect(out.listed == ["core", "panel"])
-        #expect(out.quiet == ["mock", "blue"])
-    }
-
     @Test func orderPinnedThenLiveThenTheRest() {
         let nested = DispatchTree.nest([R("sel"), R("live"), R("pin"), R("kid", parent: "sel"), R("live2")],
                                        id: \.id, parent: \.parent)
