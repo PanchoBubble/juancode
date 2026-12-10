@@ -492,6 +492,7 @@ struct DesignFrameViewer: View {
     @State private var openThread: String?
     @State private var replyText = ""
     @State private var showResolved = false
+    @State private var resolvedListOpen = false
     @State private var status: String?
     @State private var reloads = 0
     /// Relative to the fitted frame; `pan` moves its top-left corner (juancode-nhxm).
@@ -504,6 +505,7 @@ struct DesignFrameViewer: View {
         store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
     }
     private var open: [DesignComment] { comments.filter { !$0.resolved } }
+    private var resolved: [DesignComment] { comments.filter(\.resolved) }
 
     var body: some View {
         let f = shown.frame
@@ -629,7 +631,8 @@ struct DesignFrameViewer: View {
                         openThread = nil
                     })
             ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                if showResolved || !c.resolved { marker(c, number: i + 1, k: k) }
+                // A resolved thread opened from the sidebar needs its marker for the popover.
+                if showResolved || !c.resolved || openThread == c.id { marker(c, number: i + 1, k: k) }
             }
             if let (a, b) = dragging {
                 Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
@@ -749,7 +752,32 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// The frame's to-do list: its open threads, oldest first.
+    /// One thread in the sidebar; a resolved one is dimmed with a green check.
+    private func listRow(_ c: DesignComment, number: Int) -> some View {
+        Button { openThread = c.id; replyText = ""; draft = nil } label: {
+            HStack(alignment: .top, spacing: 6) {
+                if c.resolved {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).frame(width: 18, height: 18)
+                } else {
+                    badge("\(number)", color: .orange).scaleEffect(0.85)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(c.text).font(.system(size: 11.5)).lineLimit(2)
+                    Text(c.replies.isEmpty ? c.author : "\(c.author) · \(c.replies.count) repl\(c.replies.count == 1 ? "y" : "ies")")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .opacity(c.resolved ? 0.6 : 1)
+            .padding(6)
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 5)
+                .fill(openThread == c.id ? Color.appSelection : .clear))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The frame's to-do list: its open threads, oldest first, resolved ones folded below.
     private var todoList: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -770,23 +798,23 @@ struct DesignFrameViewer: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                        if !c.resolved {
-                            Button { openThread = c.id; replyText = ""; draft = nil } label: {
-                                HStack(alignment: .top, spacing: 6) {
-                                    badge("\(i + 1)", color: .orange).scaleEffect(0.85)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(c.text).font(.system(size: 11.5)).lineLimit(2)
-                                        Text(c.replies.isEmpty ? c.author : "\(c.author) · \(c.replies.count) repl\(c.replies.count == 1 ? "y" : "ies")")
-                                            .font(.system(size: 10)).foregroundStyle(.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(6)
-                                .contentShape(Rectangle())
-                                .background(RoundedRectangle(cornerRadius: 5)
-                                    .fill(openThread == c.id ? Color.appSelection : .clear))
+                        if !c.resolved { listRow(c, number: i + 1) }
+                    }
+                    if !resolved.isEmpty {
+                        Button { resolvedListOpen.toggle() } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: resolvedListOpen ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
+                                Text("Resolved (\(resolved.count))").font(.system(size: 11, weight: .semibold))
+                                Spacer(minLength: 0)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 6).padding(.vertical, 6).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).padding(.top, 6)
+                        if resolvedListOpen {
+                            ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
+                                if c.resolved { listRow(c, number: i + 1) }
+                            }
                         }
                     }
                 }
