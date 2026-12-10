@@ -3582,8 +3582,13 @@ final class AppModel {
 
     /// Whether an agent started by "Address comments" is still alive on this PR.
     func isAddressingComments(repo: String, number: Int) -> Bool {
+        addressingSession(repo: repo, number: number) != nil
+    }
+
+    /// The live agent "Address comments" started on this PR, if any.
+    func addressingSession(repo: String, number: Int) -> SessionMeta? {
         let prefix = PrAddressComments.dispatchIdPrefix(repo: repo, number: number)
-        return sessions.contains { meta in
+        return sessions.first { meta in
             meta.dispatchId?.hasPrefix(prefix) == true && meta.kind == .agent
                 && meta.status != .exited && !meta.dormant && isLive(meta.id)
         }

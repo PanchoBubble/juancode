@@ -30,8 +30,14 @@ extension AppModel {
             template: addressCommentsTemplate, pr: pr, repo: repo,
             fixComments: fixComments, requestReview: requestReview,
             reviewCommand: addressCommentsReviewCommand(forRepo: repo), stackSiblings: siblings), instructions)
-        if fixComments && isAddressingComments(repo: repo, number: pr.number) {
-            errorMessage = "An agent is already addressing PR #\(pr.number)'s comments."
+        // One agent already on it: go there, and hand it what was typed rather than drop it.
+        if fixComments, let existing = addressingSession(repo: repo, number: pr.number) {
+            unhideProject(existing.cwd)
+            unhideProject(projectCwd(for: existing.cwd))
+            revealSession(existing.id)
+            focusTerminal()
+            let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { Task { _ = await queuePrompt(sessionId: existing.id, text: text) } }
             return
         }
         let nonce = String(UUID().uuidString.prefix(8)).lowercased()
