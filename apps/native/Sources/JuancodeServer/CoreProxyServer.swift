@@ -461,10 +461,22 @@ public enum CoreProxyServer {
                 guard let id = ctx.parameters.get("id") else {
                     throw APIError(.notFound, "not found")
                 }
-                return try await proxyRead(sessionId: id, leaf: leaf, query: req.uri.query,
+                return try await proxyRead(path: "/api/sessions/\(id)/\(leaf)", query: req.uri.query,
                                            upstreamBaseURL: upstreamBaseURL,
                                            core: source.backendName)
             }
+        }
+
+        // The desktop PR panel's queue (your PRs and the reviews you owe, across repos),
+        // so the phone lists what the Mac does. `teams` only: `cwd` would let the phone
+        // pick where `gh` runs on this machine, and the daemon's own cwd serves the search.
+        router.get("/api/prs/viewer") { req, _ -> Response in
+            let teams = req.uri.queryParameters["teams"].map(String.init)
+            let query = teams.flatMap { t in
+                var c = URLComponents(); c.queryItems = [URLQueryItem(name: "teams", value: t)]; return c.percentEncodedQuery
+            }
+            return try await proxyRead(path: "/api/prs/viewer", query: query,
+                                       upstreamBaseURL: upstreamBaseURL, core: source.backendName)
         }
 
         // The four working-tree writes. Registered only when the core behind this relay
@@ -603,7 +615,7 @@ public enum CoreProxyServer {
     /// re-encode a body whose `cols`/`rows` are the point of the response. An
     /// unreachable daemon is a 502 rather than a 501 — the route exists, the core
     /// behind it did not answer.
-    static func proxyRead(sessionId: String, leaf: String, query: String?,
+    static func proxyRead(path: String, query: String?,
                           upstreamBaseURL: String, core: String) async throws -> Response {
         guard var comps = URLComponents(string: upstreamBaseURL) else {
             throw APIError(.internalServerError, "not a usable core URL to relay to: \(upstreamBaseURL)")
@@ -612,7 +624,7 @@ public enum CoreProxyServer {
         // hands back the raw segment, so re-encoding it here would turn a `%2F` into a
         // `%252F` and the daemon would look up a session id nobody has. Encoding and
         // decoding are the client's and the daemon's business, and this hop is neither.
-        comps.percentEncodedPath = "/api/sessions/\(sessionId)/\(leaf)"
+        comps.percentEncodedPath = path
         comps.percentEncodedQuery = query
         guard let url = comps.url else {
             throw APIError(.internalServerError, "not a usable core URL to relay to: \(upstreamBaseURL)")
@@ -623,7 +635,7 @@ public enum CoreProxyServer {
             (data, response) = try await URLSession.shared.data(from: url)
         } catch {
             throw APIError(.badGateway,
-                           "the \(core) core did not answer /api/sessions/\(sessionId)/\(leaf): "
+                           "the \(core) core did not answer \(path): "
                            + errMsg(error))
         }
         let http = response as? HTTPURLResponse

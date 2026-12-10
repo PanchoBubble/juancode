@@ -14,6 +14,11 @@ final class RemoteCore {
     private(set) var chains = ChainBook()
     private(set) var handoffs = ChainHandoffBook()
     private(set) var connected = false
+    /// The desktop PR panel's queue (`/api/prs/viewer`); nil until the first answer.
+    private(set) var viewerPrs: ViewerPrResult?
+    private(set) var viewerPrsLoading = false
+    /// The core's refusal of an answer, by question (handoff) id.
+    private(set) var answerErrors: [String: String] = [:]
     private(set) var lastError: String?
 
     /// Terminal bytes for the attached session: `attached` scrollback, then `output`.
@@ -118,7 +123,44 @@ final class RemoteCore {
         upsert(meta)
     }
 
+    /// Same read as the desktop panel's `refreshViewerPrs`, through the relay. A failed read
+    /// keeps the last good queue and only records why.
+    func refreshViewerPrs() async {
+        guard !viewerPrsLoading else { return }
+        viewerPrsLoading = true
+        defer { viewerPrsLoading = false }
+        var req = URLRequest(url: pairing.server.appending(path: "api/prs/viewer"))
+        req.timeoutInterval = 60 // one `gh` search on the Mac; it can take a while
+        req.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                let reason = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+                throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: reason ?? "The Mac answered \(status)."])
+            }
+            let result = try JSONDecoder().decode(ViewerPrResult.self, from: data)
+            if result.available || viewerPrs?.available != true { viewerPrs = result } else { viewerPrs?.error = result.error }
+        } catch {
+            if viewerPrs == nil { viewerPrs = ViewerPrResult(available: false) }
+            viewerPrs?.error = error.localizedDescription
+        }
+    }
+
     // MARK: Client frames
+
+    /// Answer a chain_ask question as the desktop does: closing it with the answer, which the
+    /// core queues to the asker once. A refusal lands in `answerErrors`; success closes the
+    /// handoff, which arrives as a `handoff` frame.
+    func answer(question id: String, _ text: String) {
+        answerErrors[id] = nil
+        send(["type": "closeHandoff", "handoffId": id, "closureReason": text, "requestId": "phone-answer-\(id)"])
+    }
+    /// The preview snapshot cuts summaries; a question's options live in its full text.
+    func loadHandoff(_ id: String) {
+        guard handoffsPreview else { return }
+        send(["type": "fetchHandoffs", "handoffId": id])
+    }
 
     /// Opening a session is driving it: attach, then take the grid at the phone's size, so the pty
     /// reflows to it as it does to the Mac's pane (juancode-3aq8.26).
@@ -254,6 +296,9 @@ final class RemoteCore {
             var handoffs: [ChainHandoff]?
             var handoff: ChainHandoff?
             var preview: Bool?
+            var op: String?
+            var id: String?
+            var error: String?
             var slug: String?
             var owner: String?
             var cols: Int?
@@ -293,6 +338,8 @@ final class RemoteCore {
             handoffsPreview = f.preview == true
         case "handoff":
             if let h = f.handoff { handoffs.upsert(h) }
+        case "handoffResult":
+            if f.op == "close", let id = f.id, let error = f.error { answerErrors[id] = error }
         case "chainRemoved":
             if let slug = f.slug { chains.remove(slug: slug) }
         case "error":

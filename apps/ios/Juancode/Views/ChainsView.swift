@@ -46,7 +46,7 @@ struct ChainsView: View {
                     }
                 } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
                 NavigationLink {
-                    PrListView(core: core, open: open).navigationTitle("Tracked PRs")
+                    PrListView(core: core, open: open).navigationTitle("PRs")
                 } label: { Label("PRs", systemImage: "arrow.triangle.pull") }
             }
         }

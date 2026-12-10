@@ -18,7 +18,7 @@ struct RootView: View {
     @State private var lifted = false
     @State private var keyboardUp = false
 
-    enum Panel: String, Identifiable { case projects, search, chains, prs; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case projects, search, chains, prs, needsYou; var id: String { rawValue } }
     enum Popover { case new, active, keys }
 
 
@@ -87,7 +87,12 @@ struct RootView: View {
                 case .projects: ProjectsView(core: core, open: open)
                 case .search: SearchView(core: core, open: open)
                 case .chains: ChainsView(core: core, open: open)
-                case .prs: NavigationStack { PrListView(core: core, open: open).navigationTitle("Tracked PRs") }
+                case .prs: NavigationStack { PrListView(core: core, open: open).navigationTitle("PRs") }
+                case .needsYou:
+                    NavigationStack {
+                        NeedsYouView(core: core, open: open)
+                            .navigationTitle("Needs you")
+                    }
                 }
             }
             .preferredColorScheme(.dark)
@@ -156,6 +161,7 @@ struct RootView: View {
             case .search: popover = nil; panel = .search
             case .chains: popover = nil; panel = .chains
             case .prs: popover = nil; panel = .prs
+            case .needsYou: popover = nil; panel = .needsYou
             }
         }
     }
@@ -196,16 +202,26 @@ struct ActionDock: View {
     let expanded: Bool
     let tap: (Item) -> Void
 
-    enum Item { case chains, prs, search, active, projects, keys, new }
+    enum Item { case needsYou, chains, prs, search, active, projects, keys, new }
 
     var body: some View {
         let waiting = core.sessions.filter(core.isWaiting).count
         let prAlerts = core.trackedPrs.filter(\.needsAttention).count
-        let n = hasSession ? 6 : 5 // pill items; stagger order counts up from the + button
+        let asks = core.needsYouCount
+        let n = hasSession ? 6 : 5 // pill items below Needs you; stagger order counts up from the + button
         VStack(spacing: 10) {
             VStack(spacing: 4) {
+                button(.needsYou, "hand.raised", "Needs you, \(asks) waiting")
+                    .overlay(alignment: .topTrailing) {
+                        if asks > 0 {
+                            Text("\(asks)").font(.caption2.bold()).foregroundStyle(.black)
+                                .padding(.horizontal, 5).background(Color.orange, in: Capsule())
+                                .offset(x: 4, y: -2)
+                        }
+                    }
+                    .emerge(expanded, order: n + 1, travel: 44)
                 button(.chains, "link", "Chains").emerge(expanded, order: n, travel: 44)
-                button(.prs, "arrow.triangle.pull", "Tracked PRs, \(prAlerts) need attention")
+                button(.prs, "arrow.triangle.pull", "PRs, \(prAlerts) tracked need attention")
                     .overlay(alignment: .topTrailing) {
                         if prAlerts > 0 {
                             Text("\(prAlerts)").font(.caption2.bold()).foregroundStyle(.black)
