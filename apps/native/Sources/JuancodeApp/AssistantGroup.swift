@@ -397,23 +397,6 @@ struct AssistantGroup: View {
     }
 }
 
-/// A chat row's context mark from 60%: a 10 pt ring that fills with the %, orange to 85, red above.
-private struct ContextRing: View {
-    let pct: Int
-    let live: Bool
-
-    var body: some View {
-        let color = SidebarStyle.contextColor(pct, live: live)
-        ZStack {
-            Circle().stroke(color.opacity(0.25), lineWidth: 1.6)
-            Circle().trim(from: 0, to: CGFloat(min(pct, 100)) / 100)
-                .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .frame(width: 10, height: 10)
-    }
-}
-
 /// Pin / Close on a hovered chat row: 18x18, the one under the pointer lifts.
 private struct ChatRowButton: View {
     let icon: String
