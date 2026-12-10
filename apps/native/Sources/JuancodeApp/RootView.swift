@@ -1449,7 +1449,7 @@ struct SidebarView: View {
     private func visibleOrderedIDs(from groups: [FolderGroup], pinned: [PinnedChain]) -> [String] {
         var ids = pinned.flatMap { chainRowItems($0.section) }
             .filter { !model.isExternal($0.id) }.map(\.id)
-        for group in shownProjects(groups) where !isCollapsed(group.cwd) {
+        for group in groups where !isCollapsed(group.cwd) {
             for meta in listedSessions(group) where !model.isExternal(meta.id) { ids.append(meta.id) }
         }
         return ids

@@ -9,6 +9,8 @@ public struct DesignDoc: Decodable, Sendable, Equatable, Identifiable {
     public var path: String
     public var name: String
     public var mtimeMs: Double
+    /// The juancode session that last ran a design tool on it with `fromSessionId`.
+    public var sessionId: String? = nil
     public var id: String { path }
 }
 
@@ -157,7 +159,8 @@ public enum DesignCommentPrompt {
             out += "\n  \(c.author): \(c.text)"
             for reply in c.replies { out += "\n  \(reply.author): \(reply.text)" }
         }
-        out += "\n\nMake each change with the juancode design tools (design_call with path \(path)), "
+        out += "\n\nMake each change with the juancode design tools (design_call with path \(path) "
+            + "and fromSessionId set to your session id, so the Designs viewer links the doc to you), "
             + "then reply with what you changed (design_call reply_to_comment {id, text}) "
             + "and resolve it (design_call resolve_comment {id})."
         return out

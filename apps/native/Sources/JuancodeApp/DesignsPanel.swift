@@ -2,13 +2,20 @@ import AppKit
 import SwiftUI
 import JuancodeCore
 
-// The right rail's Designs tab (juancode-st5u.3): the selected project's design docs
-// (`<project>/designs/**/*.fig`) and their frames, read from the sidecar's design
-// service. A click draws the frame large over the main area (`DesignFrameViewer`).
+// The right rail's Designs tab (juancode-st5u.3): every project's design docs
+// (`<project>/designs/**/*.fig`), one folder per project, and their frames, read from
+// the sidecar's design service. A click draws the frame large over the main area
+// (`DesignFrameViewer`).
+
+extension AppModel {
+    /// Every project a session lives in, archived ones too: the Designs tab lists them
+    /// all, so a design needs no open session in its project.
+    var designProjects: [String] { Array(Set(sessions.map { repoRoot(forSession: $0) })).sorted() }
+}
 
 /// The frame drawn large in the main area.
 struct ShownDesignFrame: Equatable {
-    /// The project the rail listed it from; the viewer keeps that list polled.
+    /// The project folder the rail listed it under.
     var project: String
     var path: String
     var docName: String
@@ -20,14 +27,18 @@ struct ShownDesignFrame: Equatable {
 @MainActor
 @Observable
 final class DesignsStore {
-    private(set) var project: String?
-    private(set) var docs: [DesignDoc] = []
+    private(set) var projects: [String] = []
+    /// Docs by project; a project without any is left out.
+    private(set) var docs: [String: [DesignDoc]] = [:]
     /// Pages by doc path, as of `fetchedAt[path]`.
     private(set) var pages: [String: [DesignPage]] = [:]
     private(set) var docErrors: [String: String] = [:]
-    /// The listing failed (the sidecar is down, most likely).
+    /// Every listing failed (the sidecar is down, most likely).
     private(set) var error: String?
     private(set) var loaded = false
+    /// Project folders the user opened; they start collapsed. Lives here, not in the
+    /// view, so it survives the rail switching tabs for as long as the app runs.
+    var expandedProjects: Set<String> = []
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
     var shown: ShownDesignFrame?
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
@@ -35,53 +46,58 @@ final class DesignsStore {
     @ObservationIgnored private var lastRefresh = Date.distantPast
     let base = NativeAssistantClient.ownerLocalURL
 
-    func version(_ path: String) -> Double? { docs.first { $0.path == path }?.mtimeMs }
+    func doc(_ path: String) -> DesignDoc? { docs.values.lazy.flatMap { $0 }.first { $0.path == path } }
+    func version(_ path: String) -> Double? { doc(path)?.mtimeMs }
 
-    /// Polls the project's doc list until cancelled. The list is a readdir + stat on the
+    /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
     /// sidecar; a doc's frames are refetched only when its `mtimeMs` moved (juancode-g6gr).
     /// shortcut: polling, not a pushed event; switch to a sidecar event if 3 s lag or the
     /// idle requests ever matter.
-    func poll(project: String?) async {
-        if project != self.project {
-            self.project = project
-            docs = []; pages = [:]; docErrors = [:]; fetchedAt = [:]; error = nil; loaded = false
+    func poll(projects: [String]) async {
+        if projects != self.projects {
+            self.projects = projects
             lastRefresh = .distantPast
         }
-        guard let project else { return }
         while !Task.isCancelled {
             if Date().timeIntervalSince(lastRefresh) >= 2.5 {
                 lastRefresh = Date()
-                await refresh(project)
+                await refresh(projects)
             }
             await Nap.duration(.seconds(3))
         }
     }
 
-    private func refresh(_ project: String) async {
-        let listed: [DesignDoc]
-        do {
-            listed = try await get(DesignRoutes.docs(base, project: project))
-        } catch {
-            guard project == self.project else { return }
-            self.error = error.localizedDescription
-            loaded = true
-            return
+    private func refresh(_ projects: [String]) async {
+        var listed: [String: [DesignDoc]] = [:]
+        var failed = 0
+        var failure: String?
+        for project in projects {
+            do {
+                let found: [DesignDoc] = try await get(DesignRoutes.docs(base, project: project))
+                if !found.isEmpty { listed[project] = found }
+            } catch {
+                failed += 1
+                failure = error.localizedDescription
+                listed[project] = docs[project] // keep what it listed last time
+            }
         }
-        guard project == self.project else { return }
-        docs = listed; error = nil; loaded = true
-        let paths = Set(listed.map(\.path))
+        guard projects == self.projects else { return }
+        docs = listed
+        error = !projects.isEmpty && failed == projects.count ? failure : nil
+        loaded = true
+        let all = listed.values.flatMap { $0 }
+        let paths = Set(all.map(\.path))
         pages = pages.filter { paths.contains($0.key) }
         fetchedAt = fetchedAt.filter { paths.contains($0.key) }
-        for doc in listed where fetchedAt[doc.path] != doc.mtimeMs {
+        docErrors = docErrors.filter { paths.contains($0.key) }
+        for doc in all where fetchedAt[doc.path] != doc.mtimeMs {
             // Marked before the fetch: a broken doc is retried when it changes, not every poll.
             fetchedAt[doc.path] = doc.mtimeMs
             do {
                 let p: [DesignPage] = try await get(DesignRoutes.frames(base, path: doc.path))
-                guard project == self.project else { return }
                 pages[doc.path] = p
                 docErrors[doc.path] = nil
             } catch {
-                guard project == self.project else { return }
                 docErrors[doc.path] = error.localizedDescription
             }
         }
@@ -154,7 +170,7 @@ private struct DesignsFailure: LocalizedError {
 
 struct DesignsRailPanel: View {
     @Environment(AppModel.self) private var model
-    /// The selected session's project.
+    /// The selected session's project: where dropped .fig files go.
     let root: String?
     @State private var dropTargeted = false
     @State private var dropError: String?
@@ -178,17 +194,14 @@ struct DesignsRailPanel: View {
     var body: some View {
         let store = model.designs
         Group {
-            if root == nil {
-                EmptyPanelState(icon: "paintpalette", title: "No project",
-                                text: "Select a session to see its project's designs.") { EmptyView() }
-            } else if let error = store.error {
+            if let error = store.error {
                 EmptyPanelState(icon: "exclamationmark.triangle", title: "Designs unavailable",
                                 text: "The juancode sidecar did not answer: \(error)") { EmptyView() }
             } else if !store.loaded {
                 ProgressView().controlSize(.small).padding(20)
             } else if store.docs.isEmpty {
                 EmptyPanelState(icon: "paintpalette", title: "No design docs",
-                                text: "Put .fig files under \((root ?? "") as NSString).abbreviatingWithTildeInPath)/designs/ (the project's main checkout).") { EmptyView() }
+                                text: "Put .fig files under <project>/designs/ (the project's main checkout), or drop them here to add them to the selected session's project.") { EmptyView() }
             } else {
                 VStack(spacing: 0) {
                     TextField("Search designs", text: $query)
@@ -196,7 +209,7 @@ struct DesignsRailPanel: View {
                         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(store.docs) { doc in docSection(doc, store) }
+                            ForEach(projectOrder(store), id: \.self) { project in projectSection(project, store) }
                         }
                         .padding(6)
                     }
@@ -223,13 +236,49 @@ struct DesignsRailPanel: View {
             Text(pending.isDoc ? "The file goes to the Trash; restore it from there."
                                : "It is removed from the .fig file on disk.")
         }
-        .task(id: root) { await store.poll(project: root) }
+        .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
+    }
+
+    /// Most recently changed design first (a project's newest doc mtime).
+    private func projectOrder(_ store: DesignsStore) -> [String] {
+        func newest(_ project: String) -> Double { store.docs[project]?.map(\.mtimeMs).max() ?? 0 }
+        return store.docs.keys.sorted { (newest($0), $1) > (newest($1), $0) }
+    }
+
+    /// A project's folder: its name over its docs.
+    @ViewBuilder private func projectSection(_ project: String, _ store: DesignsStore) -> some View {
+        let docs = store.docs[project] ?? []
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        let open = searching || store.expandedProjects.contains(project)
+        Button {
+            if store.expandedProjects.contains(project) { store.expandedProjects.remove(project) } else { store.expandedProjects.insert(project) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
+                Image(systemName: "folder").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text(URL(fileURLWithPath: project).lastPathComponent)
+                    .font(.system(size: 11.5, weight: .bold)).lineLimit(1).truncationMode(.middle)
+                Text("\(docs.count)").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6).frame(height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).clickCursor().help(project)
+        .contextMenu {
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project).appendingPathComponent("designs")])
+            }
+        }
+        if open {
+            ForEach(docs) { doc in docSection(project, doc, store).padding(.leading, 12) }
+        }
     }
 
     /// Copies dropped .fig files into `<root>/designs/`, never over an existing file:
     /// a taken name gets " 2", " 3", … The poll lists them within a few seconds.
     private func importFigs(_ urls: [URL]) -> Bool {
-        guard let root else { return false }
+        guard let root else { dropError = "Select a session: dropped files go to its project."; return false }
         let figs = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "fig" }
         guard !figs.isEmpty else { dropError = "Only .fig files can be added."; return false }
         let fm = FileManager.default
@@ -266,7 +315,7 @@ struct DesignsRailPanel: View {
         return q.isEmpty || text.localizedCaseInsensitiveContains(q)
     }
 
-    @ViewBuilder private func docSection(_ doc: DesignDoc, _ store: DesignsStore) -> some View {
+    @ViewBuilder private func docSection(_ project: String, _ doc: DesignDoc, _ store: DesignsStore) -> some View {
         let pages = (store.pages[doc.path] ?? []).map { page in
             (page, DesignScreen.group(page.frames).filter { sc in
                 matches(doc.name) || matches(sc.name) || sc.states.contains { matches($0.name) }
@@ -293,6 +342,9 @@ struct DesignsRailPanel: View {
             .buttonStyle(.plain).clickCursor().help(doc.path)
             .contextMenu {
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: doc.path)]) }
+                if let sid = doc.sessionId, model.sessions.contains(where: { $0.id == sid }) {
+                    Button("Open Session") { model.selectSidebarSession(sid) }
+                }
                 Divider()
                 Button("Move to Trash…", role: .destructive) { confirming = .doc(doc) }
             }
@@ -306,19 +358,19 @@ struct DesignsRailPanel: View {
                         if pages.count > 1, !screens.isEmpty {
                             Text(page.name).font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 6)
                         }
-                        ForEach(screens) { sc in screenRow(doc, sc, store) }
+                        ForEach(screens) { sc in screenRow(project, doc, sc, store) }
                     }
                 }
             }
         }
     }
 
-    private func screenRow(_ doc: DesignDoc, _ sc: DesignScreen, _ store: DesignsStore) -> some View {
+    private func screenRow(_ project: String, _ doc: DesignDoc, _ sc: DesignScreen, _ store: DesignsStore) -> some View {
         let shown = store.shown?.path == doc.path ? store.shown : nil
         let selected = shown.map { sc.states.contains($0.frame) } ?? false
         let first = sc.states[0]
         return VStack(alignment: .leading, spacing: 8) {
-            Button { open(doc, selected ? shown!.frame : first, sc) } label: {
+            Button { open(project, doc, selected ? shown!.frame : first, sc) } label: {
                 HStack(spacing: 10) {
                     thumb(doc, first, store, selected: selected, stacked: sc.states.count > 1)
                     VStack(alignment: .leading, spacing: 2) {
@@ -332,7 +384,7 @@ struct DesignsRailPanel: View {
             }
             .buttonStyle(.plain).clickCursor().help("Open \(sc.name)")
             if selected, sc.states.count > 1, let shown {
-                FlowChips(states: sc.states, current: shown.frame, label: sc.stateName) { open(doc, $0, sc) }
+                FlowChips(states: sc.states, current: shown.frame, label: sc.stateName) { open(project, doc, $0, sc) }
             }
         }
         .padding(6)
@@ -364,14 +416,13 @@ struct DesignsRailPanel: View {
         .frame(width: 60, height: 40, alignment: .bottomLeading)
     }
 
-    private func open(_ doc: DesignDoc, _ frame: DesignFrame, _ screen: DesignScreen) {
+    private func open(_ project: String, _ doc: DesignDoc, _ frame: DesignFrame, _ screen: DesignScreen) {
         // The viewer draws over the session; the other main-area overlays step aside.
         model.showingGitHub = false
         model.showingBeads = false
         model.showingToday = false
         model.showingDiffReview = false
-        guard let root else { return }
-        model.designs.shown = ShownDesignFrame(project: root, path: doc.path, docName: doc.name, frame: frame, screen: screen)
+        model.designs.shown = ShownDesignFrame(project: project, path: doc.path, docName: doc.name, frame: frame, screen: screen)
     }
 
     private func delete(_ pending: PendingDelete) {
@@ -448,6 +499,10 @@ struct DesignFrameViewer: View {
     @State private var pan: CGSize = .zero
 
     private var store: DesignsStore { model.designs }
+    /// The session that last ran a design tool on the doc, while it is still in the sidebar.
+    private var docSession: SessionMeta? {
+        store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+    }
     private var open: [DesignComment] { comments.filter { !$0.resolved } }
 
     var body: some View {
@@ -455,6 +510,8 @@ struct DesignFrameViewer: View {
         let version = store.version(shown.path) ?? 0
         VStack(spacing: 0) {
             HStack(spacing: 6) {
+                Text(URL(fileURLWithPath: shown.project).lastPathComponent).foregroundStyle(.tertiary).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
                 Text(shown.docName).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
                 if shown.screen.states.count > 1 {
@@ -469,6 +526,14 @@ struct DesignFrameViewer: View {
                 }
                 Text("\(Int(f.width)) × \(Int(f.height))").foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                if let session = docSession {
+                    // Selecting it leaves the viewer (any navigation does), landing on the session.
+                    Button { model.selectSidebarSession(session.id) } label: {
+                        Label(session.title, systemImage: "terminal").lineLimit(1).truncationMode(.tail)
+                    }
+                    .buttonStyle(.link).frame(maxWidth: 200).clickCursor()
+                    .help("Open the session that last worked on this design")
+                }
                 Button(zoom == 1 && pan == .zero ? "Fit" : "\(Int((zoom * 100).rounded()))%") { zoom = 1; pan = .zero }
                     .buttonStyle(.plain).foregroundStyle(.secondary).monospacedDigit()
                     .keyboardShortcut("0", modifiers: .command)
@@ -517,7 +582,7 @@ struct DesignFrameViewer: View {
         .background(Color.appSurface)
         // juancode-rr1a: the viewer keeps the doc list polled itself, so an agent's edit
         // or resolve re-renders it with the rail hidden too.
-        .task(id: shown.project) { await store.poll(project: shown.project) }
+        .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
         // Same-size states keep the view, so they compare at the same spot.
         .onChange(of: f.id) { old, _ in
             if shown.screen.states.first(where: { $0.id == old }).map({ $0.width != f.width || $0.height != f.height }) ?? true {
@@ -671,7 +736,7 @@ struct DesignFrameViewer: View {
                 Button(c.resolved ? "Reopen" : "Resolve") { update(c.id, resolved: !c.resolved) }
                 Spacer()
                 Button("Send to agent") { send([c]) }
-                    .help("Send this comment to the selected session")
+                    .help("Send this comment to the design's session, or the selected one")
             }
         }
         .padding(12).frame(width: 320)
@@ -694,7 +759,7 @@ struct DesignFrameViewer: View {
                 Button("Send all") { send(open) }
                     .controlSize(.small)
                     .disabled(open.isEmpty)
-                    .help("Send every open comment to the selected session")
+                    .help("Send every open comment to the design's session, or the selected one")
             }
             .padding(10)
             Divider()
@@ -768,11 +833,14 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// Hands the comments to the session the viewer is over; the agent edits the doc,
-    /// replies and resolves, and the next poll re-renders the frame and its threads.
+    /// Hands the comments to the design's session while it runs, else to the selected
+    /// one; the agent edits the doc, replies and resolves, and the next poll re-renders
+    /// the frame and its threads.
     private func send(_ cs: [DesignComment]) {
         guard !cs.isEmpty else { return }
-        guard let id = model.selection, let session = model.liveSession(id), session.isRunning else {
+        let running = [docSession?.id, model.selection].compactMap { $0 }
+            .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
+        guard let session = running else {
             status = "Select a running session to send comments to."
             return
         }

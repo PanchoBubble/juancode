@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Express, Request, Response } from "express";
+import { resolve } from "node:path";
 import { z } from "zod";
 import {
   addFrameComment,
@@ -13,7 +14,13 @@ import {
   renderFrame,
   updateFrameComment,
 } from "./design.ts";
+import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { fail, ok, tool } from "./tool-result.ts";
+
+/** The juancode session that last ran a design tool on each doc, by absolute path: the
+ *  Designs viewer links to it. shortcut: in memory, lost on a sidecar restart; persist
+ *  it if the link going blank after a restart matters. */
+const docSessions = new Map<string, string>();
 
 // Core has ~110 tools; registering each would put every schema in every oracle session's
 // context. Agents discover them with design_tools and run them through design_call instead.
@@ -87,12 +94,22 @@ export function registerDesignTools(server: McpServer): void {
         path: z.string().min(1).describe("Absolute path of the .fig file"),
         tool: z.string().min(1).describe("Tool name from design_tools"),
         args: z.record(z.unknown()).optional().describe("The tool's input object"),
+        fromSessionId: z
+          .string()
+          .optional()
+          .describe(
+            "Your own session id ($CLAUDE_CODE_SESSION_ID in a Claude Code shell, or a juancode session id): the juancode Designs viewer links the doc to your session.",
+          ),
       },
     },
-    async ({ path, tool: name, args }) => {
+    async ({ path, tool: name, args, fromSessionId }) => {
       let result: unknown;
       try {
         result = await callDesignTool(path, name, args ?? {});
+        if (fromSessionId?.trim()) {
+          const id = await resolveDispatchOrigin(fromSessionId);
+          if (id) docSessions.set(resolve(path), id);
+        }
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -152,7 +169,8 @@ export function registerDesignRoutes(app: Express): void {
     const project = q(req, "project");
     if (!project) return void res.status(400).json({ error: "project required" });
     try {
-      res.json(await listDesignDocs(project));
+      const docs = await listDesignDocs(project);
+      res.json(docs.map((d) => ({ ...d, sessionId: docSessions.get(d.path) })));
     } catch (e) {
       designErr(res, e);
     }
