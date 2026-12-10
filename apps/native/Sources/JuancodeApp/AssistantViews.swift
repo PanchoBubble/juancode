@@ -30,7 +30,7 @@ struct AssistantViews: View {
         .task { if assistant.snapshot == nil { await assistant.load() } }
         // Sample data is a Settings switch; the dock follows it whenever it is shown.
         .task(id: sampleData) {
-            while assistant.busy, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            while assistant.busy, !Task.isCancelled { await Nap.ms(200) }
             if assistant.fixtureMode != sampleData { await assistant.selectFixture(sampleData) }
         }
         .sheet(item: $editing) { memory in

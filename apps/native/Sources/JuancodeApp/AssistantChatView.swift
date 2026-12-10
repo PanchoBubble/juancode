@@ -686,7 +686,7 @@ struct AssistantChatView: View {
             session.insert(next) { outcome in
                 guard outcome == .delivered else { return }
                 // A beat for the CLI to read the file and show it as attached before the Enter.
-                Task { @MainActor in try? await Task.sleep(for: .milliseconds(300)); deliver(rest.dropFirst()) }
+                Task { @MainActor in await Nap.ms(300); deliver(rest.dropFirst()) }
             }
         }
         deliver(paths[...])

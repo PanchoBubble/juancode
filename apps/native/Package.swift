@@ -34,6 +34,10 @@ let package = Package(
         // Embedded HTTP + WebSocket server (juancode-u34.3). Mirrors express + ws.
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.0.0"),
         .package(url: "https://github.com/hummingbird-project/hummingbird-websocket.git", from: "2.0.0"),
+        // shortcut: local override of swift-websocket 1.6.2 with its close timer patched off
+        // Task.sleep (aborts in swift_task_dealloc under Swift 6.4.2, see WebSocketHandler.swift
+        // "juancode patch"). Drop vendor/swift-websocket once the toolchain moves past 6.4.2.
+        .package(path: "vendor/swift-websocket"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.0.0"),
         // Native terminal emulator view for the SwiftUI shell (juancode-u34.4).
         //

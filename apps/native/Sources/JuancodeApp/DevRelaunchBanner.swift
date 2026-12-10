@@ -1,4 +1,5 @@
 import Foundation
+import JuancodeCore
 import SwiftUI
 
 /// `pnpm dev:app` only (juancode-vyae.6): the watcher parks a finished build instead of
@@ -29,7 +30,7 @@ struct DevRelaunchBanner: View {
             .task {
                 while !Task.isCancelled {
                     ready = FileManager.default.fileExists(atPath: path)
-                    try? await Task.sleep(for: .seconds(3))
+                    await Nap.duration(.seconds(3))
                 }
             }
         }

@@ -9,6 +9,7 @@
 // keychain prompt of its own. The endpoint is undocumented; anything unexpected —
 // no token, an expired one, a changed shape — just hides the row.
 
+import JuancodeCore
 import SwiftUI
 
 struct ClaudePlanUsage: Sendable, Equatable {
@@ -102,7 +103,7 @@ struct ClaudePlanUsageFooter: View {
         .task {
             while !Task.isCancelled {
                 if let fresh = await ClaudePlanUsage.fetch() { usage = fresh }
-                try? await Task.sleep(for: .seconds(300))
+                await Nap.duration(.seconds(300))
             }
         }
     }

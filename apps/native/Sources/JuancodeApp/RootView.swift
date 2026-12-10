@@ -161,7 +161,7 @@ private struct WindowContent: View {
         .task {
             while !Task.isCancelled {
                 await model.tiltRuntime.refresh()
-                do { try await Task.sleep(for: .seconds(5)) } catch { break }
+                await Nap.duration(.seconds(5)) // cancelled: the while check ends the loop
             }
         }
         .onAppear { if model.degradedReason != nil { showDbRecovery = true } }

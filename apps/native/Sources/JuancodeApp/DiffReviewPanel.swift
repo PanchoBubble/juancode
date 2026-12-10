@@ -269,7 +269,7 @@ struct DiffReviewPanel: View {
             // URL-only reviews have no checkout watcher; refresh while the review is visible.
             while !Task.isCancelled {
                 review.loadPrCommits(sessionId, reads: model.core.github)
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                await Nap.duration(.seconds(30)) // cancelled: the while check ends the loop
             }
         }
         .onDisappear { saveDraft(); saveGeneralDraft() }

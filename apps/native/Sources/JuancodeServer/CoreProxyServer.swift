@@ -174,7 +174,12 @@ public enum CoreProxyServer {
         wsRouter.add(middleware: RemoteAuth.Middleware(token: remoteToken, bindHost: host))
         return Application(
             router: router,
-            server: .http1WebSocketUpgrade(webSocketRouter: wsRouter),
+            // shortcut: auto-ping off. Under Swift 6.4.2 every non-WMO build (debug, the
+            // watch loop, JUANCODE_WMO=0) miscompiles swift-websocket's ping loop, which aborts
+            // in swift_task_dealloc ~30s after a client connects. Dead peers are now noticed
+            // only when a write fails; re-enable once the toolchain moves past 6.4.2.
+            server: .http1WebSocketUpgrade(webSocketRouter: wsRouter,
+                                           configuration: .init(autoPing: .disabled)),
             configuration: .init(address: .hostname(host, port: port), serverName: "juancode")
         )
     }
