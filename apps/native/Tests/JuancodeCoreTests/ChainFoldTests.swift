@@ -140,4 +140,49 @@ import Testing
         #expect(ChainFold.decode(ChainFold.encode(mixed)) == mixed)
         #expect(ChainFold.decode("") == [:])
     }
+
+    /// juancode-v68m: the chain card opens while a member runs, not only on waiting.
+    @Test func chainCardOpensWhileLiveWhenAskedTo() {
+        func live(_ items: [S], choices: [String: ChainFold.Choice] = [:], selected: String? = nil)
+            -> ChainFold.Node<S> {
+            ChainFold.fold(chainKey: "chain", nest(items), id: \.id, choices: choices,
+                           running: \.live, waiting: \.waiting, selected: { $0.id == selected },
+                           chainOpens: .live).chain
+        }
+        let active = live(sidebarPass)
+        #expect(active.fold == .open(7))
+        let quiet = sidebarPass.map { var s = $0; s.live = false; return s }
+        #expect(live(quiet).fold == .folded(7))
+        #expect(live(quiet).strip.items.isEmpty)
+        #expect(live(sidebarPass, choices: ["chain": .folded]).fold == .folded(7))
+        #expect(live(quiet, choices: ["chain": .opened]).fold == .open(7))
+        #expect(live(quiet, choices: ["chain": .folded], selected: "tests2").fold == .forced)
+        // The default option leaves today's waiting rule alone.
+        #expect(fold(sidebarPass).chain.fold == .folded(7))
+    }
+
+    @Test func labelSplitsTheRoleChipFromTheTitle() {
+        #expect(ChainFold.label("Floor of 3 rows", role: "implementer", depth: 0, chainName: "x")
+            == ("impl", "Floor of 3 rows"))
+        #expect(ChainFold.label("Floor", role: "tester", depth: 1, chainName: "x") == (nil, "Floor"))
+        #expect(ChainFold.label("Floor", role: "scout", depth: 0, chainName: "x") == ("scout", "Floor"))
+        #expect(ChainFold.label("Floor", role: "", depth: 0, chainName: "x") == (nil, "Floor"))
+        #expect(ChainFold.label("Pass", role: "reviewer", depth: 0, chainName: "Pass") == ("review", "Pass"))
+        #expect(ChainFold.label(" ", role: "tester", depth: 1, chainName: "x") == (nil, "tests"))
+        #expect(ChainFold.label("", role: nil, depth: 0, chainName: "Pass") == (nil, "Pass"))
+    }
+
+    @Test func chainNamedAfterProjectOrHashShowsFirstMemberTitle() {
+        func name(_ n: String, _ first: String? = "Chain cards") -> String {
+            ChainFold.displayName(n, project: "juancode", firstMemberTitle: first)
+        }
+        #expect(name("Juancode") == "Chain cards")
+        #expect(name("f7934a1") == "Chain cards")
+        #expect(name("f7934a14b2c76556f51b25540c5aa4c0f0da9316") == "Chain cards")
+        #expect(name("Sidebar pass") == "Sidebar pass")
+        #expect(name("f7934a") == "f7934a")
+        #expect(name("decade") == "decade")
+        #expect(name("juancode", nil) == "juancode")
+        #expect(name("juancode", "") == "juancode")
+    }
 }

@@ -42,6 +42,15 @@ public enum ChainFold {
 
     public static let maxLevel = 3
 
+    /// When a chain row with no stored choice and nothing selected opens.
+    public enum DefaultOpen: Sendable {
+        /// While a descendant is waiting (the old sidebar).
+        case waiting
+        /// While any member is running: an active chain's card is open, a quiet one
+        /// collapses to its strip (juancode-v68m).
+        case live
+    }
+
     /// The fold key of a chain's own row, kept apart from member (session id) keys.
     public static func chainKey(_ slug: String) -> String { "chain:" + slug }
 
@@ -67,13 +76,16 @@ public enum ChainFold {
     /// A row with anything below it (the chain row included) is open by default while
     /// a descendant is `waiting` and folded otherwise; a `choices` entry for its key
     /// overrides that default; a `selected` descendant always holds it open (`.forced`).
-    /// Only rows whose ancestors are all open come back in `rows`.
+    /// Only rows whose ancestors are all open come back in `rows`. `chainOpens` sets
+    /// the chain row's default only; member rows keep the waiting rule.
     public static func fold<T>(chainKey: String, _ nested: [(item: T, depth: Int)],
                                id: (T) -> String, choices: [String: Choice],
                                running: (T) -> Bool, waiting: (T) -> Bool,
-                               selected: (T) -> Bool) -> (chain: Node<T>, rows: [Row<T>]) {
+                               selected: (T) -> Bool,
+                               chainOpens: DefaultOpen = .waiting) -> (chain: Node<T>, rows: [Row<T>]) {
         let chain = node(key: chainKey, below: nested.map(\.item), choices: choices,
-                         running: running, waiting: waiting, selected: selected)
+                         running: running, waiting: waiting, selected: selected,
+                         opensWhileLive: chainOpens == .live)
         if case .folded = chain.fold { return (chain, []) }
         return (chain, rows(nested, base: 1, id: id, choices: choices,
                             running: running, waiting: waiting, selected: selected))
@@ -110,7 +122,7 @@ public enum ChainFold {
     /// One row's fold, bold and strip from everything below it.
     private static func node<T>(key: String, below: [T], choices: [String: Choice],
                                 running: (T) -> Bool, waiting: (T) -> Bool,
-                                selected: (T) -> Bool) -> Node<T> {
+                                selected: (T) -> Bool, opensWhileLive: Bool = false) -> Node<T> {
         var out = Node<T>()
         guard !below.isEmpty else { return out }
         let open: Bool
@@ -120,7 +132,7 @@ public enum ChainFold {
         } else if let choice = choices[key] {
             open = choice == .opened
         } else {
-            open = below.contains(where: waiting)
+            open = opensWhileLive ? below.contains(where: running) : below.contains(where: waiting)
         }
         guard !open else { out.fold = .open(below.count); return out }
         out.fold = .folded(below.count)
@@ -159,6 +171,32 @@ public enum ChainFold {
         }
         if let cappedUnder, !cappedUnder.isEmpty { out = "↳ \(short(cappedUnder)) \(out)" }
         return out
+    }
+
+    /// A member's label in the redesigned sidebar (juancode-v68m): the short role as
+    /// a separate chip, then the session's title unchanged. A nested member (`depth`
+    /// >= 1, dispatched by a member) and a member with no role get no chip. An empty
+    /// title falls back to the chip's role, then to the chain's name, never "".
+    public static func label(_ title: String, role: String?, depth: Int,
+                             chainName: String) -> (chip: String?, title: String) {
+        let role = role.flatMap { $0.isEmpty ? nil : short($0) }
+        let chip = depth == 0 ? role : nil
+        let shown = title.trimmingCharacters(in: .whitespaces).isEmpty ? (role ?? chainName) : title
+        return (chip, shown)
+    }
+
+    /// The name a chain card shows: a chain named after its project (case-insensitive
+    /// equal to the project folder name) or after a commit hash (7-40 hex chars) says
+    /// nothing, so it shows its first member's title instead. The caller passes the
+    /// first member in nest order (`DispatchTree.nest`'s first row: the chain's
+    /// earliest root). No usable title: the stored name.
+    public static func displayName(_ name: String, project: String, firstMemberTitle: String?) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let isHash = (7...40).contains(trimmed.count) && trimmed.allSatisfy(\.isHexDigit)
+        guard trimmed.caseInsensitiveCompare(project) == .orderedSame || isHash,
+              let first = firstMemberTitle?.trimmingCharacters(in: .whitespaces), !first.isEmpty
+        else { return name }
+        return first
     }
 
     /// The designs' short role labels (images 4 and 5); an unknown role stays as stored.
