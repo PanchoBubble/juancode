@@ -1,5 +1,6 @@
 import JuancodeCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// ⌘⇧N's ask for a project header's popover, held until a header claims it or the
 /// ask expires. Pure, so the claim/expire rules are testable without a window.
@@ -100,9 +101,9 @@ struct NewSessionInChainSheet: View {
     }
 }
 
-/// "New session in <project>" (sidebar design, state E): provider tiles (keys 1…n),
-/// Model / Where / Chain rows, an optional prompt, Start ⏎. Opened by the project
-/// header's "+" and by ⌘⇧N for the selected session's project.
+/// "New session in <project>" (designs/new-session-popover.fig): one-line provider tiles
+/// (⌘1…n), Model / Worktree / Chain rows, a prompt that takes images, Start ⏎. Opened by
+/// the project header's "+" and by ⌘⇧N for the selected session's project.
 struct NewSessionPopover: View {
     @Environment(AppModel.self) private var model
     let project: String
@@ -113,11 +114,21 @@ struct NewSessionPopover: View {
     @State private var choice: NewSessionChoice
     @State private var worktree = false
     @State private var prompt = ""
+    @State private var attachments: [URL] = []
+    @State private var pickingFiles = false
+    @State private var dropTargeted = false
+    @State private var pasteMonitor: Any?
     @State private var started = false
     @State private var showPreview = false
+    /// "Create chain “…”" was picked: the chain is made on Start, not before.
+    @State private var newChainName: String?
+    @State private var chainLookup = false
+    @State private var chainQuery = ""
+    @State private var chainHighlight = 0
     /// The project's remembered chain, kept as it was when this one is a preset.
     private let rememberedChain: String?
-    @FocusState private var keysFocused: Bool
+    private enum Field { case prompt, chain }
+    @FocusState private var focus: Field?
 
     private let providers = ProviderId.allCases
 
@@ -163,27 +174,16 @@ struct NewSessionPopover: View {
                     }
                 }
                 if isGit {
-                    row("Where") {
-                        Menu(worktree ? "New worktree" : "Main checkout") {
-                            Button("Main checkout") { worktree = false }
-                            Button("New worktree") { worktree = true }
-                        }
+                    row("Worktree") {
+                        Toggle("Worktree", isOn: $worktree).toggleStyle(.switch).controlSize(.small).labelsHidden()
+                            .help("On: the session gets a new worktree. Off: it runs in the main checkout.")
                     }
                 }
-                if model.supportsChains {
-                    row("Chain") {
-                        Menu(model.chains.active.first { $0.slug == choice.chain }?.name ?? "None") {
-                            Button("None") { choice.chain = nil }
-                            ForEach(model.chains.active) { c in Button(c.name) { choice.chain = c.slug } }
-                        }
-                    }
-                }
+                if model.supportsChains { row("Chain") { chainField } }
             }
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
-            TextField("What should it work on? (optional)", text: $prompt, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(3...6)
-                .onSubmit(start)
+            if chainLookup { chainList }
+            promptBox
             if let inChain, let block = chainBlock {
                 HStack(spacing: 4) {
                     let title = model.sessions.first { $0.id == inChain.parent }?.title ?? "parent"
@@ -199,7 +199,7 @@ struct NewSessionPopover: View {
                 }
             }
             HStack {
-                Text("1–\(providers.count) switch · remembers last per project")
+                Text("⌘1–\(providers.count) provider · remembers per project")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 Spacer()
                 Button("Start ⏎", action: start)
@@ -209,22 +209,17 @@ struct NewSessionPopover: View {
             }
         }
         .padding(12)
-        .frame(width: 300)
-        // Keys land here until the prompt field takes focus; there digits are text.
-        .focusable()
-        .focused($keysFocused)
-        .focusEffectDisabled()
-        .onKeyPress(characters: .decimalDigits) { press in
-            guard let n = Int(press.characters), (1...providers.count).contains(n) else { return .ignored }
-            choice.provider = providers[n - 1]
-            return .handled
-        }
-        .onKeyPress(.return) { start(); return .handled }
+        .frame(width: 320)
         .onKeyPress(.escape) { dismiss(); return .handled }
         .onAppear {
             worktree = model.worktreeDefault(forProject: project)
             if inChain == nil { choice.chain = choice.chain(among: model.chains.active) }
-            keysFocused = true
+            DispatchQueue.main.async { focus = .prompt }
+            installPasteMonitor()
+        }
+        .onDisappear {
+            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            pasteMonitor = nil
         }
         .fixesPopoverFirstClick()
     }
@@ -232,19 +227,21 @@ struct NewSessionPopover: View {
     private func tile(_ p: ProviderId, key: Int) -> some View {
         let selected = p == choice.provider
         return Button { choice.provider = p } label: {
-            VStack(spacing: 4) {
-                ProviderIcon(provider: p, size: 16, tint: selected ? .orange : .primary)
-                Text(Providers.spec(for: p).label).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                Text("\(key)").font(.system(size: 9)).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                ProviderIcon(provider: p, size: 13, tint: selected ? .orange : .primary)
+                Text(Providers.spec(for: p).label).font(.system(size: 12, weight: .medium)).lineLimit(1)
             }
             .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .leading)
             .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.orange.opacity(0.12) : .clear))
             .background(RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(selected ? Color.orange : Color.appHairline(0.14), lineWidth: selected ? 1.5 : 1))
         }
         .buttonStyle(.plain)
+        // ⌘digit only: a bare digit is text in the prompt.
+        .keyboardShortcut(KeyEquivalent(Character(String(key))), modifiers: .command)
         .clickCursor()
     }
 
@@ -254,27 +251,213 @@ struct NewSessionPopover: View {
             Spacer()
             control().menuStyle(.borderlessButton).fixedSize()
         }
+        .frame(minHeight: 22)
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
+
+    // MARK: Prompt
+
+    private var promptBox: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !attachments.isEmpty { AttachmentChips(urls: $attachments) }
+            TextField("What should it work on? (optional)", text: $prompt, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .lineLimit(2...8)
+                .focused($focus, equals: .prompt)
+                // A vertical TextField submits on ⇧⏎ too; make it a newline at the caret.
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                        editor.insertNewlineIgnoringFieldEditor(nil)
+                    } else {
+                        prompt += "\n"
+                    }
+                    return .handled
+                }
+                .onSubmit(start)
+            HStack {
+                Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
+                    .buttonStyle(.borderless)
+                    .help("Attach images (or paste / drop them)")
+                    .accessibilityLabel("Attach images")
+                    .clickCursor()
+                    .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.image],
+                                  allowsMultipleSelection: true) { result in
+                        if case let .success(urls) = result { _ = attach(urls) }
+                    }
+                Spacer()
+                Text("⇧⏎ new line").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(dropTargeted ? Color.accentColor : Color.appHairline(0.14)))
+        .dropDestination(for: URL.self) { urls, _ in attach(urls) } isTargeted: { dropTargeted = $0 }
+    }
+
+    /// Adds the image files among `urls`; true when any was new.
+    private func attach(_ urls: [URL]) -> Bool {
+        let images = urls.filter { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }
+        let before = attachments.count
+        attachments = AssistantChatView.adding(images, to: attachments)
+        return attachments.count > before
+    }
+
+    /// ⌘V in the prompt: image data (saved to a temp PNG) or copied image files become
+    /// chips; text falls through to the field.
+    private func installPasteMonitor() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard focus == .prompt,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v" else { return event }
+            return attach(AssistantChatView.pastedFiles(from: .general)) ? nil : event
+        }
+    }
+
+    // MARK: Chain lookup
+
+    private enum ChainPick: Hashable { case chain(String), create(String), none }
+
+    private var chainLabel: String {
+        if let newChainName { return "\(newChainName) (new)" }
+        return model.chains.active.first { $0.slug == choice.chain }?.name ?? "None"
+    }
+
+    @ViewBuilder private var chainField: some View {
+        if chainLookup {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Find or create", text: $chainQuery)
+                    .textFieldStyle(.plain)
+                    .focused($focus, equals: .chain)
+                    .onSubmit { if chainPicks.indices.contains(chainHighlight) { pick(chainPicks[chainHighlight]) } }
+                    .onKeyPress(.downArrow) { chainHighlight = min(chainHighlight + 1, chainPicks.count - 1); return .handled }
+                    .onKeyPress(.upArrow) { chainHighlight = max(chainHighlight - 1, 0); return .handled }
+                    .onKeyPress(.escape) { closeChainLookup(); return .handled }
+                    .onChange(of: chainQuery) { _, _ in chainHighlight = 0 }
+            }
+            .font(.system(size: 12))
+            .frame(width: 160)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor))
+        } else {
+            Button {
+                chainLookup = true
+                DispatchQueue.main.async { focus = .chain }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Text(chainLabel).lineLimit(1).truncationMode(.middle)
+                }
+                .font(.system(size: 12))
+                .frame(maxWidth: 160)
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.appHairline(0.06)))
+            }
+            .buttonStyle(.plain)
+            .clickCursor()
+        }
+    }
+
+    /// Active chains whose name contains the query, then "Create chain" for a name no
+    /// chain has, then None.
+    private var chainPicks: [ChainPick] {
+        let q = chainQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let active = model.chains.active
+        var picks = (q.isEmpty ? active : active.filter { $0.name.localizedCaseInsensitiveContains(q) })
+            .map { ChainPick.chain($0.slug) }
+        if !q.isEmpty, !active.contains(where: { $0.name.caseInsensitiveCompare(q) == .orderedSame }) {
+            picks.append(.create(q))
+        }
+        picks.append(.none)
+        return picks
+    }
+
+    private var chainList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(chainPicks.enumerated()), id: \.element) { i, p in
+                Button { pick(p) } label: {
+                    pickLabel(p)
+                        .font(.system(size: 12))
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                        .background(RoundedRectangle(cornerRadius: 4)
+                            .fill(i == chainHighlight ? Color.accentColor.opacity(0.25) : .clear))
+                }
+                .buttonStyle(.plain)
+                .clickCursor()
+            }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
+    }
+
+    @ViewBuilder private func pickLabel(_ p: ChainPick) -> some View {
+        switch p {
+        case .chain(let slug):
+            Label(model.chains.active.first { $0.slug == slug }?.name ?? slug, systemImage: "link")
+        case .create(let name):
+            Label("Create chain “\(name)”", systemImage: "plus").foregroundStyle(.green)
+        case .none:
+            Label("None", systemImage: "xmark").foregroundStyle(.secondary)
+        }
+    }
+
+    private func pick(_ p: ChainPick) {
+        switch p {
+        case .chain(let slug): choice.chain = slug; newChainName = nil
+        case .create(let name): choice.chain = nil; newChainName = name
+        case .none: choice.chain = nil; newChainName = nil
+        }
+        closeChainLookup()
+    }
+
+    private func closeChainLookup() {
+        chainLookup = false
+        chainQuery = ""
+        chainHighlight = 0
+        focus = .prompt
+    }
+
+    // MARK: Start
 
     private func start() {
         guard !started else { return }
         started = true
-        let choice = choice, worktree = isGit && worktree, project = project
+        let choice = choice, worktree = isGit && worktree, project = project, newChainName = newChainName
+        let inChain = inChain
         var text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Claude Code and Codex read an image from a path in the prompt.
+        if !attachments.isEmpty {
+            let paths = attachments.map { shellQuote($0.path) }.joined(separator: " ")
+            text = text.isEmpty ? paths : text + "\n\n" + paths
+        }
         if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
         var remembered = choice
         if inChain != nil { remembered.chain = rememberedChain }
         NewSessionChoice.save(remembered, project: project)
         if isGit { model.setWorktreeDefault(worktree, forProject: project) }
         Task {
+            var chain = choice.chain
+            if let newChainName {
+                // On failure the session still starts, outside any chain (the error shows).
+                chain = await model.createChain(named: newChainName)
+                if let chain, inChain == nil {
+                    remembered.chain = chain
+                    NewSessionChoice.save(remembered, project: project)
+                }
+            }
             guard let session = await model.create(
                 provider: choice.provider, cwd: project, skipPermissions: true,
                 isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
                 model: choice.models[choice.provider.rawValue],
                 // The daemon records the parent and puts the session in the parent's chain.
                 fromSessionId: inChain?.parent) else { return }
-            if let slug = choice.chain { await model.setChain(slug, for: .session, ref: session.id) }
+            if let chain { await model.setChain(chain, for: .session, ref: session.id) }
         }
         dismiss()
     }

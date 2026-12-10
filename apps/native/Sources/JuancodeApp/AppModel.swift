@@ -6135,10 +6135,15 @@ final class AppModel {
     /// Returns the routing ID, or nil when either write failed.
     @discardableResult
     func startChain(forTicket t: LinearTicket) async -> String? {
-        let slug = UUID().uuidString.lowercased()
-        guard await chainWrite({ try await $0.createChain(id: slug, name: t.identifier) }),
+        guard let slug = await createChain(named: t.identifier),
               await setChain(slug, forTicket: t) else { return nil }
         return slug
+    }
+
+    /// Start an empty UUID chain called `name`. Returns its routing ID, or nil when the write failed.
+    func createChain(named name: String) async -> String? {
+        let slug = UUID().uuidString.lowercased()
+        return await chainWrite({ try await $0.createChain(id: slug, name: name) }) ? slug : nil
     }
 
     private func chainWrite(_ write: (CoreClient) async throws -> Void) async -> Bool {

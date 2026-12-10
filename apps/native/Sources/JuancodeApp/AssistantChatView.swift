@@ -436,7 +436,7 @@ struct AssistantChatView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if kidsFolded, kidsUnfolded, !runningKids.isEmpty { kidsList }
-            if !attachments.isEmpty { attachmentChips }
+            if !attachments.isEmpty { AttachmentChips(urls: $attachments) }
             TextField("Message the assistant", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
@@ -604,42 +604,6 @@ struct AssistantChatView: View {
         return result
     }
 
-    private var attachmentChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(attachments, id: \.self) { url in
-                    HStack(spacing: 4) {
-                        if let thumb = Self.thumbnail(url) {
-                            Image(nsImage: thumb).resizable().scaledToFill()
-                                .frame(width: 28, height: 28)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                        } else {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                                .resizable().frame(width: 16, height: 16)
-                        }
-                        Text(url.lastPathComponent).font(.caption).lineLimit(1)
-                        Button { attachments.removeAll { $0 == url } } label: { Image(systemName: "xmark").font(.system(size: 9)) }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove \(url.lastPathComponent)")
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Color.appDivider.opacity(0.5), in: Capsule())
-                }
-            }
-        }
-    }
-
-    /// The image itself for an image file, else nil (the chip shows the file's icon).
-    private static func thumbnail(_ url: URL) -> NSImage? {
-        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return nil }
-        // The composer re-renders per keystroke; don't reread the file each time.
-        if let hit = thumbnails.object(forKey: url as NSURL) { return hit }
-        guard let image = NSImage(contentsOf: url) else { return nil }
-        thumbnails.setObject(image, forKey: url as NSURL)
-        return image
-    }
-    private static let thumbnails = NSCache<NSURL, NSImage>()
-
     /// ⌘V while the composer has focus: an image or a copied file becomes an attachment;
     /// plain text falls through to the field. A SwiftUI TextField pastes text only.
     private func installPasteMonitor() {
@@ -766,4 +730,46 @@ extension Theme {
         }
         .strong { FontWeight(.semibold); ForegroundColor(.orange) }
         .link { ForegroundColor(.accentColor) }
+}
+
+/// Attached files as removable chips (a thumbnail for an image), shared by the
+/// assistant composer and the new-session popover.
+struct AttachmentChips: View {
+    @Binding var urls: [URL]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(urls, id: \.self) { url in
+                    HStack(spacing: 4) {
+                        if let thumb = Self.thumbnail(url) {
+                            Image(nsImage: thumb).resizable().scaledToFill()
+                                .frame(width: 28, height: 28)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        } else {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                .resizable().frame(width: 16, height: 16)
+                        }
+                        Text(url.lastPathComponent).font(.caption).lineLimit(1)
+                        Button { urls.removeAll { $0 == url } } label: { Image(systemName: "xmark").font(.system(size: 9)) }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(url.lastPathComponent)")
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.appDivider.opacity(0.5), in: Capsule())
+                }
+            }
+        }
+    }
+
+    /// The image itself for an image file, else nil (the chip shows the file's icon).
+    private static func thumbnail(_ url: URL) -> NSImage? {
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { return nil }
+        // The composer re-renders per keystroke; don't reread the file each time.
+        if let hit = thumbnails.object(forKey: url as NSURL) { return hit }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        thumbnails.setObject(image, forKey: url as NSURL)
+        return image
+    }
+    private static let thumbnails = NSCache<NSURL, NSImage>()
 }
