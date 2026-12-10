@@ -2798,7 +2798,7 @@ private struct FolderHeader: View {
     }
 
     var body: some View {
-        // One compact line (design A/B): chevron, name, the running-session count, a
+        // One compact line (design A/B): folder, name, the running-session count, a
         // non-default main-checkout branch, and "+" on hover. No band, no divider: an
         // open project gets a soft fill.
         ProjectHeaderBar(name: group.name, nameHelp: folderHelp,

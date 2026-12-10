@@ -147,7 +147,7 @@ struct ChainElbows: View {
     }
 }
 
-/// A project header's line (design A/H): chevron, name, the main checkout's branch,
+/// A project header's line (design A/H): folder (closed/open), name, the main checkout's branch,
 /// the active count and, when wanted, "+". Layout only; `FolderHeader` owns the
 /// state, popovers and menus around it.
 struct ProjectHeaderBar<Badge: View>: View {
@@ -168,13 +168,10 @@ struct ProjectHeaderBar<Badge: View>: View {
         HStack(spacing: SidebarStyle.headerSpacing) {
             Button(action: toggle) {
                 HStack(spacing: SidebarStyle.headerSpacing) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(SidebarStyle.textFaint)
-                        .frame(width: 8)
-                    Image(systemName: "folder")
+                    // The folder is the disclosure: outline closed, filled open.
+                    Image(systemName: collapsed ? "folder" : "folder.fill")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(SidebarStyle.textDim)
+                        .foregroundStyle(collapsed ? SidebarStyle.textDim : SidebarStyle.textStrong)
                         .frame(width: 20, height: 20)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(SidebarStyle.projectTile))
                     Text(name)
@@ -185,8 +182,10 @@ struct ProjectHeaderBar<Badge: View>: View {
                         .layoutPriority(1)
                     if activeCount > 0 {
                         Text("\(activeCount)")
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(SidebarStyle.textDim)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(SidebarStyle.textStrong)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(SidebarStyle.plusFill))
                             .help("\(activeCount) active session\(activeCount == 1 ? "" : "s")")
                     }
                     // The caller passes it only off the default branch.
