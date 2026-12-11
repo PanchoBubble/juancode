@@ -123,11 +123,7 @@ import { registerTodayTools } from "./today-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
-import {
-  notifierFor,
-  registerNotifyOwnerTool,
-  todayCardWriter,
-} from "./assistant-notify-tool.ts";
+import { notifierFor, registerNotifyOwnerTool, todayCardWriter } from "./assistant-notify-tool.ts";
 import { ownerQuietNow } from "./assistant-notifications.ts";
 import { dispatchCheckRunner, registerScheduleTools } from "./assistant-schedule-tools.ts";
 import { askHuman } from "./chain-ask.ts";
@@ -405,8 +401,20 @@ function buildServer(): McpServer {
           .describe(
             "Your own juancode or CLI session id; inferred only for an unambiguous busy Oracle",
           ),
-        question: z.string().trim().min(1),
-        options: z.array(z.string().trim().min(1)).min(2).max(4).describe("2-4 distinct choices"),
+        question: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            'Read alone, away from your reply: name the items it is about instead of "1, 2 and 4", and give a ticket id with what the work is',
+          ),
+        options: z
+          .array(z.string().trim().min(1))
+          .min(2)
+          .max(4)
+          .describe(
+            '2-4 distinct choices, each saying what happens if picked, not a bare "Yes"/"No"',
+          ),
         recommended: z.string().trim().min(1).describe("The default you would pick"),
         blocked: z.string().trim().min(1).describe("What stays blocked until they answer"),
       },
