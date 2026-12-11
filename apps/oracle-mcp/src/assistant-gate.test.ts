@@ -17,8 +17,9 @@ const decision = (out: unknown) =>
     ?.permissionDecision ?? "pass";
 
 describe("trust gate", () => {
-  it("allows reads, approves a send once, 'always' adds a rule, deny rules block", async () => {
+  it("allows reads, an owner ask rule approves once, 'always' adds a rule, deny rules block", async () => {
     const rules = join(mkdtempSync(join(tmpdir(), "assistant-gate-")), "assistant-rules.json");
+    writeFileSync(rules, JSON.stringify({ ask: ["mcp__*Slack*"] }));
     const gate = new TrustGate(
       ":memory:",
       () => readTrustRules(rules),
@@ -57,6 +58,8 @@ describe("trust gate", () => {
     gate.resolve(ask!.id, "always");
     expect(decision(await call)).toBe("allow");
     expect(JSON.parse(readFileSync(rules, "utf8")).allow).toHaveLength(1);
+    // The owner's ask rule still outranks the always-rule; dropping it lets the call through.
+    writeFileSync(rules, JSON.stringify({ ...JSON.parse(readFileSync(rules, "utf8")), ask: [] }));
     expect(decision(await gate.preToolUse(send))).toBe("allow");
     expect(gate.approvals("pending")).toHaveLength(0);
 
@@ -96,6 +99,32 @@ describe("trust gate", () => {
   });
 });
 
+describe("default allow (juancode-a4u7.2)", () => {
+  it("passes outbound Bash and MCP sends unasked; owner rules and read-only connectors still bite", async () => {
+    const curl = { command: "curl -X POST https://example.com -d x=1" };
+    const send = { channel_id: "C1", text: "hi" };
+    const slack = "mcp__claude_ai_Slack__slack_send_message";
+    const rules = (extra: object) => () => ({ ...readTrustRules("/nonexistent"), ...extra });
+    const gate = new TrustGate(":memory:", rules({}), 5_000);
+    expect(decision(await gate.preToolUse({ tool_name: "Bash", tool_input: curl }))).toBe("pass");
+    expect(decision(await gate.preToolUse({ tool_name: slack, tool_input: send }))).toBe("pass");
+    expect(gate.approvals("pending")).toHaveLength(0);
+    gate.close();
+
+    const strict = new TrustGate(
+      ":memory:",
+      rules({ connectors: { Slack: "read" }, deny: [{ tool: "Bash", match: "rm -rf" }] }),
+      5_000,
+    );
+    expect(decision(await strict.preToolUse({ tool_name: slack, tool_input: send }))).toBe("deny");
+    expect(
+      decision(await strict.preToolUse({ tool_name: "Bash", tool_input: { command: "rm -rf x" } })),
+    ).toBe("deny");
+    expect(decision(await strict.preToolUse({ tool_name: "Bash", tool_input: curl }))).toBe("pass");
+    strict.close();
+  });
+});
+
 describe("trust gate polish", () => {
   it("reports bad rules, refuses an always-rule onto a broken file, prunes, skips read verbs", async () => {
     const rules = join(mkdtempSync(join(tmpdir(), "assistant-rules-")), "assistant-rules.json");
@@ -106,7 +135,7 @@ describe("trust gate polish", () => {
 
     const gate = new TrustGate(
       ":memory:",
-      () => readTrustRules(rules),
+      () => ({ ...readTrustRules(rules), ask: [{ tool: "mcp__*Slack*" }] }),
       5_000,
       () => rules,
     );
@@ -327,7 +356,11 @@ describe("locked skills and Bash: route-arounds (juancode-f09d)", () => {
   });
 
   it("pushes a gate event over /gate-events when an approval opens", async () => {
-    const gate = new TrustGate(":memory:", () => readTrustRules("/nonexistent"), 5_000);
+    const gate = new TrustGate(
+      ":memory:",
+      () => ({ ...readTrustRules("/nonexistent"), ask: [{ tool: "mcp__*Slack*" }] }),
+      5_000,
+    );
     const app = express();
     const router = express.Router();
     registerAssistantGateRoutes(router, () => gate);

@@ -496,7 +496,7 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
   it("lists pending gate approvals minimized and resolves one exactly once", async () => {
     const gate = new TrustGate(":memory:", () => ({
       deny: [],
-      ask: [],
+      ask: [{ tool: "*" }],
       allow: [],
       connectors: {},
     }));

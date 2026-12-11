@@ -1575,7 +1575,7 @@ describe("approval buttons", () => {
   it("pings the owner, Approve releases the waiting call, a second tap does nothing", async () => {
     const gate = new TrustGate(":memory:", () => ({
       deny: [],
-      ask: [],
+      ask: [{ tool: "*" }],
       allow: [],
       connectors: {},
     }));
@@ -1624,7 +1624,7 @@ describe("approval prompts across a sidecar restart", () => {
   it("edits the old prompt after a restart, and Details shows the full args", async () => {
     const dir = mkdtempSync(join(tmpdir(), "approval-refs-"));
     const path = join(dir, "assistant.sqlite");
-    const noRules = () => ({ deny: [], ask: [], allow: [], connectors: {} });
+    const noRules = () => ({ deny: [], ask: [{ tool: "*" }], allow: [], connectors: {} });
     const gate1 = new TrustGate(path, noRules, 50);
     const store = new ApprovalRefs(path);
     const edits: string[] = [];
@@ -1670,7 +1670,7 @@ describe("approval prompts across a sidecar restart", () => {
   it("keeps the ref when the edit fails, and edits it on the next pass", async () => {
     const dir = mkdtempSync(join(tmpdir(), "approval-refs-"));
     const path = join(dir, "assistant.sqlite");
-    const noRules = () => ({ deny: [], ask: [], allow: [], connectors: {} });
+    const noRules = () => ({ deny: [], ask: [{ tool: "*" }], allow: [], connectors: {} });
     const gate1 = new TrustGate(path, noRules, 50);
     const store = new ApprovalRefs(path);
     const edits: string[] = [];

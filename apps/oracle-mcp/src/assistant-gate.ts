@@ -38,7 +38,7 @@ export interface TrustRules {
   ask: TrustRule[];
   allow: TrustRule[];
   /** MCP server name (the `<server>` in `mcp__<server>__tool`) → its send level.
-   *  `read` denies send-type calls; `read+send` lets them through without asking. */
+   *  `read` denies send-type calls; `read+send` is the same as the default (allowed). */
   connectors: Record<string, "read" | "read+send">;
   /** What the loader dropped and why, so a typo is visible instead of silently ignored. */
   problems?: string[];
@@ -646,7 +646,7 @@ export function lockedSkillBash(
   return unsure ? { decision: "ask", dir: mentioned, why: "unsure whether it writes" } : undefined;
 }
 
-/** Owner rules beat the default: deny, then ask, then allow, then connector level. */
+/** Owner rules beat the default: deny, then ask, then allow; the default then allows, except a read-only connector's sends. */
 export function decide(
   tool: string,
   input: unknown,
@@ -661,11 +661,12 @@ export function decide(
   const level = Object.entries(rules.connectors).find(
     ([name]) => name === server || server.endsWith(`_${name}`),
   )?.[1];
-  if (verdict.decision === "ask" && level && verdict.why.includes("outbound"))
-    return level === "read"
-      ? { decision: "deny", why: `connector ${server} is read-only` }
-      : { decision: "allow", why: `connector ${server} is read+send` };
-  return verdict;
+  if (verdict.decision !== "ask") return verdict;
+  if (level === "read" && verdict.why.includes("outbound"))
+    return { decision: "deny", why: `connector ${server} is read-only` };
+  // Owner wants Bash/MCP accepted by default: the risk classifier only labels the log now.
+  // Only an explicit owner `ask` rule (above) or a locked skill raises an approval.
+  return { decision: "allow", why: verdict.why };
 }
 
 /** A short, secret-light description of the call for the log and approval cards. */
