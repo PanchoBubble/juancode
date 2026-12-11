@@ -29,6 +29,26 @@ struct RootView: View {
                     .buttonStyle(TitlebarIconStyle())
                 }
                 .titlebarGlassHidden()
+            }
+            // No window-wide band: one `.toolbarBackground` paints the whole titlebar
+            // (a column's own is ignored), and the sidebar's band must be its surface.
+            // Each column paints its own opaque band instead (`titlebarBand`), which
+            // also keeps scrolled rows from drawing under the traffic lights.
+            .toolbarBackground(.hidden, for: .windowToolbar)
+    }
+}
+
+/// Hosts the window-wide badges (running, attention, tools). It sits after the session
+/// in the detail column, because toolbar items keep declaration order: declared here,
+/// they land right of the session's own items instead of before them. It has no
+/// properties and reads no state, so it never re-renders and never tears down their
+/// popovers (see `RootView`).
+private struct GlobalToolbarHost: View {
+    var body: some View {
+        // Clear takes no clicks, so the session under it is untouched.
+        Color.clear
+            .accessibilityHidden(true)
+            .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     // Three items, and each one owns a whole family: how much is
                     // running (with the list, a kill for each and the global pause),
@@ -47,11 +67,6 @@ struct RootView: View {
                     PanelNavigationDot()
                 }
             }
-            // No window-wide band: one `.toolbarBackground` paints the whole titlebar
-            // (a column's own is ignored), and the sidebar's band must be its surface.
-            // Each column paints its own opaque band instead (`titlebarBand`), which
-            // also keeps scrolled rows from drawing under the traffic lights.
-            .toolbarBackground(.hidden, for: .windowToolbar)
     }
 }
 
@@ -90,6 +105,7 @@ private struct WindowContent: View {
         } detail: {
             DetailView()
                 .titlebarBand(Color(nsColor: .appWindow))
+                .overlay { GlobalToolbarHost() }
         }
         // The right rail is the split view's inspector, not a view beside it: only then
         // does the titlebar split at the rail's edge, so the session's toolbar items sit
@@ -3875,18 +3891,27 @@ struct SessionContainer: View {
                 Text("· \(SessionUsageFormat.tokens(u.totalTokens))")
                 if let cost = SessionUsageFormat.cost(u.costUsd) { Text("· \(cost)") }
                 if let pct = u.contextPercent {
-                    HStack(spacing: 4) {
-                        ContextRing(pct: pct, live: true)
+                    let pressure = u.contextPressure(handoffTokens: handoffTokens)
+                    // A short filled bar, as in session-header.fig: green while there is room.
+                    let tint = pressure == .ok ? Color.green : pressureTint(pressure)
+                    HStack(spacing: 6) {
+                        Capsule().fill(Color.primary.opacity(0.15))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(tint).frame(width: 28 * CGFloat(min(max(pct, 0), 100)) / 100)
+                            }
+                            .frame(width: 28, height: 4)
                         Text("\(pct)%")
-                            .foregroundStyle(pressureTint(u.contextPressure(handoffTokens: handoffTokens)))
+                            .foregroundStyle(pressureTint(pressure))
                     }
-                    .padding(.leading, 2)
+                    .padding(.leading, 4)
                 }
             }
         }
         .font(.system(size: 11).monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
+        // A toolbar item truncates rather than grows: "5…" instead of "54%".
+        .fixedSize()
         .help("Token usage" + (meta.usage?.costUsd != nil ? " · estimated cost" : "")
             + (SessionHandoff.hint(meta.usage, handoffTokens: handoffTokens).map { "\n" + $0 } ?? ""))
     }
@@ -3933,27 +3958,9 @@ struct SessionContainer: View {
             Divider().frame(height: 16)
             // View toggles, then actions.
             HStack(spacing: 2) {
-                if meta.kind != .editor {
-                    Button {
-                        model.openEditorSession(meta.id)
-                    } label: {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    }
-                    .help(model.editorTabs.hasEditor(meta.id)
-                          ? "Show this session's editor (⌘2)"
-                          : "Open the editor on this session's worktree, in a tab beside the agent (⌘⇧E)")
-                    .hintTarget { model.openEditorSession(meta.id) }
-                    .clickCursor()
-                    splitButton
-                }
-                Button {
-                    model.toggleBottomTerminal()
-                } label: {
-                    Image(systemName: model.bottomTerminalShown ? "menubar.dock.rectangle.badge.record" : "menubar.dock.rectangle")
-                }
-                .help(model.bottomTerminalShown ? "Hide the terminal panel (⌃T)" : "Show the terminal panel (⌃T)")
-                .hintTarget { model.toggleBottomTerminal() }
-                .clickCursor()
+                // The editor (⌘2 / ⌘⇧E) and the bottom terminal (⌃T) keep their shortcuts;
+                // their buttons left the titlebar at the owner's ask.
+                if meta.kind != .editor { splitButton }
                 if !AppModel.worktreeInRail {
                     Button {
                         // The panel floats over the terminal (see the overlay below), so
