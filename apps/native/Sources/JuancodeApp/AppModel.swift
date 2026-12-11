@@ -483,6 +483,9 @@ final class AppModel {
     /// Sessions whose handoff to a fresh session is under way (juancode-u5q) — see
     /// `SessionHandoff.swift`. The row menu reads it to offer the action once.
     var handoffsInFlight: Set<String> = []
+    /// The last handoff outcome per source session this launch (juancode-npx3.5), shown
+    /// on the source as a card. A relaunch falls back to the recorded chain handoff.
+    var handoffOutcomes: [String: SessionHandoffOutcome] = [:]
     /// A create waiting on "delete this session to free its worktree slot?".
     var pendingReclaim: PendingReclaim?
     struct PendingReclaim: Identifiable {

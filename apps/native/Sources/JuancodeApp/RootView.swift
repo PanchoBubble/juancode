@@ -3940,6 +3940,7 @@ struct SessionContainer: View {
                     .frame(minWidth: 160, idealWidth: 360, maxWidth: 420)
             }
             usageGroup
+            HandoffTitlebarButton(meta: meta)
             changeReviewBanner
             // When this session's branch has an open PR, offer a one-click jump
             // into the in-app PR view (scoped + deep-linked to that PR).
@@ -4023,6 +4024,7 @@ struct SessionContainer: View {
                     // the visible pane container, not the pooled panes inside `terminal`.
                     .overlay { FocusRimFlash(token: model.focusRimFlashToken) }
                     .overlay(alignment: .topLeading) { sessionRestoredBadge }
+                    .overlay(alignment: .topTrailing) { HandoffStatusCard(meta: meta) }
                     // "Starting agent…" over a live-but-unpainted pane, faded out on
                     // its first pty byte (juancode-p6tw).
                     .overlay { paneBootingHint }
