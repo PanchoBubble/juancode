@@ -1,0 +1,613 @@
+import SwiftUI
+import JuancodeCore
+import JuancodeClient
+
+// The design chat beside the frame (juancode-r9e3.7, designs/design-chat.fig): the owner's
+// pinned messages to the session working on the doc, its replies and its live edits. The
+// log lives in the sidecar (`apps/oracle-mcp/src/design-chat.ts`); drafts too, so they
+// survive a relaunch and never reach the .fig before Send.
+
+/// The owner's unsent message on one doc: pins dropped on frames plus free text.
+struct DesignDraft: Equatable {
+    var id: String?
+    var text = ""
+    var pins: [DesignChatPin] = []
+    var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pins.isEmpty }
+}
+
+extension DesignsStore {
+    func loadChat(_ path: String) async {
+        do {
+            let entries: [DesignChatEntry] = try await get(DesignRoutes.chat(base, path: path))
+            chats[path] = entries
+            chatErrors[path] = nil
+            // A local draft being typed wins over the stored copy.
+            if drafts[path] == nil, let d = entries.last(where: { $0.kind == "owner" && $0.state == "draft" }) {
+                drafts[path] = DesignDraft(id: d.id, text: d.text, pins: d.pins)
+            }
+        } catch {
+            if !Task.isCancelled { chatErrors[path] = "Chat unavailable: \(error.localizedDescription)" }
+        }
+    }
+
+    /// Changes the draft and saves it to the sidecar shortly after the last change.
+    func editDraft(_ path: String, _ change: (inout DesignDraft) -> Void) {
+        var d = drafts[path] ?? DesignDraft()
+        change(&d)
+        drafts[path] = d
+        draftSaves[path]?.cancel()
+        draftSaves[path] = Task {
+            await Nap.duration(.milliseconds(500))
+            if !Task.isCancelled { _ = try? await saveDraft(path) }
+        }
+    }
+
+    /// Saves the draft now; its id, which Send needs.
+    @discardableResult
+    func saveDraft(_ path: String, to: String? = nil) async throws -> String {
+        let d = drafts[path] ?? DesignDraft()
+        var body: [String: Any] = [
+            "path": path, "text": d.text,
+            "pins": d.pins.map { p -> [String: Any] in
+                var pin: [String: Any] = ["key": p.key, "frameId": p.frameId, "text": p.text,
+                                          "region": ["x": p.region.x, "y": p.region.y,
+                                                     "width": p.region.width, "height": p.region.height]]
+                pin["commentId"] = p.commentId
+                return pin
+            },
+        ]
+        body["id"] = d.id
+        body["to"] = to
+        let saved = try JSONDecoder().decode(DesignChatEntry.self, from: try await post(DesignRoutes.chatAction(base, "draft"), body))
+        if drafts[path] != nil { drafts[path]?.id = saved.id }
+        return saved.id
+    }
+
+    /// Sends the draft as one turn to `session`: the sidecar makes its pins comments and
+    /// returns the prompt, the pty gets it, and the outcome is reported back.
+    func sendDraft(_ path: String, to session: any LiveSession) async {
+        draftSaves[path]?.cancel()
+        do {
+            let id = try await saveDraft(path, to: session.id)
+            let sent = try JSONDecoder().decode(DesignChatSent.self, from: try await post(
+                DesignRoutes.chatAction(base, "send"), ["path": path, "draftId": id, "to": session.id]))
+            drafts[path] = DesignDraft()
+            await deliver(path, sent, to: session)
+        } catch {
+            chatErrors[path] = "Not sent: \(error.localizedDescription)"
+        }
+    }
+
+    /// Sends a sent message's same prompt again: no new comments.
+    func retry(_ path: String, _ entry: DesignChatEntry, to session: any LiveSession) async {
+        do {
+            let sent = try JSONDecoder().decode(DesignChatSent.self, from: try await post(
+                DesignRoutes.chatAction(base, "send"), ["path": path, "draftId": entry.id, "to": session.id]))
+            await deliver(path, sent, to: session)
+        } catch {
+            chatErrors[path] = "Not sent: \(error.localizedDescription)"
+        }
+    }
+
+    private func deliver(_ path: String, _ sent: DesignChatSent, to session: any LiveSession) async {
+        let outcome = await withCheckedContinuation { c in session.submit(sent.prompt) { c.resume(returning: $0) } }
+        var body: [String: Any] = ["path": path, "turn": sent.entry.turn ?? 0, "ok": true]
+        switch outcome {
+        case .delivered: break
+        case .rejected(let reason), .aborted(let reason): body["ok"] = false; body["reason"] = reason
+        }
+        do { try await post(DesignRoutes.chatAction(base, "delivery"), body) } catch {
+            chatErrors[path] = "Delivery not recorded: \(error.localizedDescription)"
+        }
+        await loadChat(path)
+    }
+}
+
+/// A pin's marker, on the canvas and in the chat: dashed while a draft, accent while open,
+/// dimmed with a check once addressed, amber with "?" while the agent asks.
+struct DesignPinBadge: View {
+    let number: Int
+    let state: String
+    var selected = false
+    var quote = false
+
+    var body: some View {
+        let fill: Color = switch state {
+        case "addressed": .gray.opacity(0.6)
+        case "question": .orange
+        case "draft": .clear
+        default: .accentColor
+        }
+        Text(quote ? "↩\(number)" : "\(number)")
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .foregroundStyle(state == "draft" ? Color.accentColor : .white)
+            .frame(minWidth: 18, minHeight: 18)
+            .background(Circle().fill(fill))
+            .overlay {
+                if state == "draft" {
+                    Circle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
+                } else {
+                    Circle().stroke(.white, lineWidth: 1.5)
+                }
+            }
+            .overlay { if selected { Circle().stroke(Color.accentColor, lineWidth: 2).padding(-4) } }
+            .overlay(alignment: .topTrailing) {
+                if state == "addressed" {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 9)).foregroundStyle(.green)
+                        .background(Circle().fill(Color.appSurface)).offset(x: 5, y: -5)
+                } else if state == "question" {
+                    Image(systemName: "questionmark.circle.fill").font(.system(size: 9)).foregroundStyle(.orange)
+                        .background(Circle().fill(Color.appSurface)).offset(x: 5, y: -5)
+                }
+            }
+            .accessibilityLabel("Pin \(number), \(state)")
+    }
+}
+
+/// A pin as the canvas and the chat both address it: `id` is "<message id>|<key>", or
+/// "draft|<key>" for the draft's.
+struct DesignPinRef: Identifiable {
+    var id: String
+    var entryId: String?
+    var number: Int
+    var pin: DesignChatPin
+    var state: String
+}
+
+enum DesignChatPins {
+    /// Every sent pin by its comment id, numbered within its message.
+    static func sent(_ entries: [DesignChatEntry]) -> [String: DesignPinRef] {
+        var out: [String: DesignPinRef] = [:]
+        for e in entries where e.kind == "owner" && e.state != "draft" {
+            for (i, p) in e.pins.enumerated() where p.quote != true {
+                if let c = p.commentId {
+                    out[c] = DesignPinRef(id: e.id + "|" + p.key, entryId: e.id, number: i + 1, pin: p, state: p.state ?? "open")
+                }
+            }
+        }
+        return out
+    }
+
+    /// What the canvas marks on `frame`: the draft's pins, the latest turn's, and any older
+    /// pin still open or asked about.
+    static func onCanvas(_ entries: [DesignChatEntry], draft: DesignDraft?, frame: String) -> [DesignPinRef] {
+        let latest = entries.last { $0.kind == "owner" && $0.state != "draft" }?.id
+        var out: [DesignPinRef] = []
+        for e in entries where e.kind == "owner" && e.state != "draft" {
+            for (i, p) in e.pins.enumerated() where p.frameId == frame && p.quote != true {
+                let state = p.state ?? "open"
+                if e.id == latest || state != "addressed" {
+                    out.append(DesignPinRef(id: e.id + "|" + p.key, entryId: e.id, number: i + 1, pin: p, state: state))
+                }
+            }
+        }
+        for (i, p) in (draft?.pins ?? []).enumerated() where p.frameId == frame && p.commentId == nil {
+            out.append(DesignPinRef(id: "draft|" + p.key, entryId: nil, number: i + 1, pin: p, state: "draft"))
+        }
+        return out
+    }
+}
+
+struct DesignChatPanel: View {
+    @Environment(AppModel.self) private var model
+    let shown: ShownDesignFrame
+    @Binding var selected: String?
+    @State private var showAll = false
+    @State private var linking: String?
+    @FocusState private var focus: String?
+
+    private var store: DesignsStore { model.designs }
+    private var path: String { shown.path }
+    private var entries: [DesignChatEntry] { store.chats[path] ?? [] }
+    private var draft: DesignDraft { store.drafts[path] ?? DesignDraft() }
+    private var refs: [String: DesignPinRef] { DesignChatPins.sent(entries) }
+
+    /// The session that last ran a design tool on the doc, while it is still in the sidebar.
+    private var docSession: SessionMeta? {
+        store.doc(path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+    }
+    /// Where Send goes: the session the owner picked, else the last turn's, else the
+    /// design's own, while it runs. Never the sidebar selection (juancode-khpn.1).
+    private var target: (any LiveSession)? {
+        let lastTo = entries.last { $0.kind == "owner" && $0.to != nil }?.to
+        return [store.recipients[path], lastTo, docSession?.id].compactMap { $0 }
+            .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
+    }
+    /// Who the To menu offers: the design's session, then the project's other running ones.
+    private var candidates: [SessionMeta] {
+        let running = { (id: String) in model.liveSession(id)?.isRunning == true }
+        let own = docSession.map { [$0] }?.filter { running($0.id) } ?? []
+        return own + model.liveSessions(inProject: shown.project).filter { s in running(s.id) && !own.contains { $0.id == s.id } }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let session = target {
+                header(session.meta)
+                Divider()
+                messages(session.meta)
+                composer(session.meta).padding(10)
+            } else {
+                linkSession
+            }
+        }
+        .task(id: path) { await store.loadChat(path) }
+    }
+
+    // MARK: Header
+
+    private func status(_ id: String) -> (String, Color) {
+        switch model.activity(id) {
+        case .busy?: ("Busy", .green)
+        case .waitingInput?: ("Needs you", .orange)
+        default: ("Idle", .secondary)
+        }
+    }
+
+    private func header(_ s: SessionMeta) -> some View {
+        let (label, color) = status(s.id)
+        let editing = store.editing[path].flatMap { e in e.sessionId == s.id ? e : nil }
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "terminal").font(.system(size: 12)).foregroundStyle(.secondary)
+                .frame(width: 26, height: 26).background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(s.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(s.provider.rawValue.capitalized).foregroundStyle(.secondary)
+                    Circle().fill(color).frame(width: 6, height: 6)
+                    Text(editing.map { "\(label) · editing \(frameLabel($0))" } ?? label).foregroundStyle(color)
+                }
+                .font(.system(size: 10.5)).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            // Selecting it leaves the viewer (any navigation does), landing on the session.
+            Button("Open session") { model.selectSidebarSession(s.id) }
+                .buttonStyle(.link).font(.system(size: 10.5)).clickCursor()
+                .help("Open the session this chat talks to")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+    }
+
+    private func frameLabel(_ e: DesignEvent) -> String {
+        e.frames.first.flatMap { store.frameName(path, $0) } ?? "the doc"
+    }
+
+    // MARK: Link a session
+
+    private var linkSession: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Link a session").font(.system(size: 13, weight: .semibold))
+            Text("Choose who gets your messages and pins. Their replies and edits will appear here.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("RUNNING SESSIONS").font(.system(size: 10, weight: .semibold)).kerning(0.6).foregroundStyle(.secondary)
+            if candidates.isEmpty {
+                Text("No running session in this project.").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            ForEach(candidates, id: \.id) { s in
+                Button { linking = s.id } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(s.title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                            Text("\(s.provider.rawValue.capitalized) · \(status(s.id).0)")
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        if linking == s.id { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                    }
+                    .padding(8).contentShape(Rectangle())
+                    .background(RoundedRectangle(cornerRadius: 6).fill(linking == s.id ? Color.appSelection : .clear))
+                }
+                .buttonStyle(.plain).clickCursor()
+                .accessibilityAddTraits(linking == s.id ? .isSelected : [])
+            }
+            if let id = linking ?? candidates.first?.id, let s = candidates.first(where: { $0.id == id }) {
+                Button { store.recipients[path] = s.id } label: {
+                    Text("Link \(s.title)").lineLimit(1).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+    }
+
+    // MARK: Messages
+
+    private func messages(_ s: SessionMeta) -> some View {
+        let shownEntries = entries.filter { $0.kind != "owner" || $0.state != "draft" }
+        let visible = showAll ? shownEntries : Array(shownEntries.suffix(20))
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if visible.count < shownEntries.count {
+                        Button { showAll = true } label: { Label("Earlier messages", systemImage: "chevron.right") }
+                            .buttonStyle(.borderless).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                    if shownEntries.isEmpty {
+                        Text("Click the frame to drop a pin, or drag to mark a region. Pins and your message go to \(s.title) as one turn.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(visible) { e in entry(e, s).id(e.id) }
+                    if let note = silentNote(s) {
+                        HStack(spacing: 4) {
+                            Text(note).foregroundStyle(.secondary)
+                            Button("Open session") { model.selectSidebarSession(s.id) }.buttonStyle(.link).clickCursor()
+                        }
+                        .font(.system(size: 10.5))
+                    }
+                    if store.editing[path]?.sessionId == s.id {
+                        HStack(spacing: 6) {
+                            Circle().fill(.green).frame(width: 6, height: 6)
+                            Text("\(s.title) is editing…").foregroundStyle(.green)
+                        }
+                        .font(.system(size: 11)).id("editing")
+                    }
+                    if let error = store.chatErrors[path] {
+                        Text(error).font(.system(size: 10.5)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(10)
+            }
+            .frame(maxHeight: .infinity)
+            .onChange(of: entries.last?.id) { _, last in
+                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+            }
+            .onChange(of: selected) { _, sel in
+                guard let entryId = sel?.split(separator: "|").first.map(String.init), entryId != "draft" else { return }
+                withAnimation { proxy.scrollTo(entryId, anchor: .center) }
+            }
+            .onAppear { if let last = entries.last?.id { proxy.scrollTo(last, anchor: .bottom) } }
+        }
+    }
+
+    /// Step 7 of the data flow: a delivered turn, the session idle, and no reply through the
+    /// tool. shortcut: a note, no transcript scraping.
+    private func silentNote(_ s: SessionMeta) -> String? {
+        guard let last = entries.last(where: { $0.kind == "owner" && $0.state != "draft" }),
+              last.state == "delivered", last.to == s.id,
+              !entries.contains(where: { $0.kind == "agent" && $0.turn == last.turn }),
+              model.activity(s.id) != .busy, store.editing[path] == nil,
+              Date().timeIntervalSince1970 * 1000 - last.at > 10_000 else { return nil }
+        return "\(s.title) answered in its session."
+    }
+
+    private func time(_ ms: Double) -> some View {
+        Text(Date(timeIntervalSince1970: ms / 1000), format: .dateTime.hour().minute())
+            .font(.system(size: 10)).foregroundStyle(.tertiary)
+    }
+
+    @ViewBuilder private func entry(_ e: DesignChatEntry, _ s: SessionMeta) -> some View {
+        switch e.kind {
+        case "owner": ownerEntry(e, s)
+        case "agent": agentEntry(e)
+        default: editEntry(e)
+        }
+    }
+
+    private func sessionTitle(_ id: String?) -> String {
+        id.flatMap { id in model.sessions.first { $0.id == id }?.title } ?? "Agent"
+    }
+
+    private func ownerEntry(_ e: DesignChatEntry, _ s: SessionMeta) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("You").font(.system(size: 11.5, weight: .semibold))
+                if let to = e.to, to != s.id {
+                    Text("to \(sessionTitle(to))").font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                time(e.at)
+            }
+            if !e.text.isEmpty {
+                Text(e.text).font(.system(size: 11.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(Array(e.pins.enumerated()), id: \.element.key) { i, p in
+                let original = p.quote == true ? p.commentId.flatMap { refs[$0] } : nil
+                let id = original?.id ?? e.id + "|" + p.key
+                pinRow(id: id, number: original?.number ?? i + 1, state: original?.state ?? p.state ?? "open",
+                       text: p.text, quote: p.quote == true, frameId: p.frameId)
+            }
+            switch e.state {
+            case "failed": retryBox(e, reason: e.reason)
+            case "sending" where Date().timeIntervalSince1970 * 1000 - e.at > 20_000: retryBox(e, reason: "No delivery report")
+            case "sending": Text("Sending…").font(.system(size: 10.5)).foregroundStyle(.secondary)
+            default: EmptyView()
+            }
+        }
+    }
+
+    private func retryBox(_ e: DesignChatEntry, reason: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Not delivered").font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+                Spacer()
+                Button("Retry") {
+                    guard let session = target else { return }
+                    Task { await store.retry(path, e, to: session) }
+                }
+                .buttonStyle(.link).clickCursor()
+                .help("Send the same message and pins again; no pin is duplicated")
+            }
+            if let reason { Text(reason).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2) }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.12)))
+    }
+
+    private func pinRow(id: String, number: Int, state: String, text: String, quote: Bool = false,
+                        frameId: String, trailing: AnyView? = nil) -> some View {
+        Button { select(id, frameId) } label: {
+            HStack(alignment: .top, spacing: 8) {
+                DesignPinBadge(number: number, state: state, quote: quote)
+                Text(text.isEmpty ? "(no note)" : text).font(.system(size: 11.5))
+                    .foregroundStyle(state == "question" ? Color.orange : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                if let trailing { trailing }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : .clear))
+        }
+        .buttonStyle(.plain).clickCursor()
+        .help(frameId == shown.frame.id ? "Show this pin" : "Show this pin on \(store.frameName(path, frameId) ?? "its frame")")
+    }
+
+    private func select(_ id: String, _ frameId: String) {
+        selected = id
+        if frameId != shown.frame.id { store.show(path: path, frameId: frameId) }
+    }
+
+    private func agentEntry(_ e: DesignChatEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(sessionTitle(e.sessionId)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.accentColor)
+                Spacer()
+                time(e.at)
+            }
+            Text(e.text).font(.system(size: 11.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            ForEach(e.replies, id: \.commentId) { r in
+                if let ref = refs[r.commentId], r.status == "question" || r.note != nil {
+                    let question = r.status == "question" && ref.state == "question"
+                    pinRow(id: ref.id, number: ref.number, state: question ? "question" : ref.state,
+                           text: r.note ?? "", frameId: ref.pin.frameId,
+                           trailing: question ? AnyView(Button("Reply") { reply(to: ref) }
+                               .buttonStyle(.link).font(.system(size: 10.5)).clickCursor()) : nil)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(question ? Color.orange.opacity(0.1) : .clear))
+                }
+            }
+        }
+    }
+
+    private func editEntry(_ e: DesignChatEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "rectangle.on.rectangle").font(.system(size: 11)).foregroundStyle(.secondary)
+                ForEach(e.frames.prefix(2), id: \.self) { f in
+                    Button(store.frameName(path, f) ?? "Frame") { store.show(path: path, frameId: f) }
+                        .buttonStyle(.link).font(.system(size: 11, weight: .medium)).lineLimit(1).clickCursor()
+                }
+                Spacer(minLength: 0)
+                Text("\(e.count) edit\(e.count == 1 ? "" : "s")").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            if let summary = e.summary {
+                Text("\(sessionTitle(e.sessionId)): \(summary)").font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2)
+            }
+            ForEach(e.edited, id: \.self) { c in
+                if let ref = refs[c] {
+                    pinRow(id: ref.id, number: ref.number, state: ref.state,
+                           text: ref.pin.text + (e.likely ? " (likely)" : ""), frameId: ref.pin.frameId)
+                }
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+    }
+
+    // MARK: Composer
+
+    /// Answering the agent's question quotes its pin into the draft: Send replies on that thread.
+    private func reply(to ref: DesignPinRef) {
+        let key = "q" + UUID().uuidString.prefix(6)
+        store.editDraft(path) { d in
+            if !d.pins.contains(where: { $0.commentId == ref.pin.commentId }) {
+                d.pins.append(DesignChatPin(key: key, frameId: ref.pin.frameId, region: ref.pin.region,
+                                            text: "", commentId: ref.pin.commentId, quote: true))
+            }
+        }
+        focus = draft.pins.first { $0.commentId == ref.pin.commentId }?.key ?? key
+    }
+
+    private func composer(_ s: SessionMeta) -> some View {
+        let d = draft
+        let n = d.pins.count
+        return VStack(alignment: .leading, spacing: 6) {
+            if n > 0 {
+                HStack {
+                    Text("Draft").foregroundStyle(Color.accentColor)
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(Set(d.pins.map(\.frameId)).compactMap { store.frameName(path, $0) }.sorted().joined(separator: ", "))
+                        .foregroundStyle(Color.accentColor).lineLimit(1)
+                    Spacer()
+                    Text(d.id == nil ? "Not saved" : "Saved").foregroundStyle(.secondary)
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                ForEach(Array(d.pins.enumerated()), id: \.element.key) { i, p in draftPinRow(p, number: i + 1) }
+            }
+            TextField(n > 0 ? "Add a message…" : "Message \(s.title)…", text: Binding(
+                get: { draft.text }, set: { v in store.editDraft(path) { $0.text = v } }), axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(2...6)
+                .focused($focus, equals: "text")
+            Divider()
+            HStack(spacing: 6) {
+                recipientMenu
+                Spacer(minLength: 4)
+                Button {
+                    guard let session = target else { return }
+                    Task { await store.sendDraft(path, to: session) }
+                } label: {
+                    Label(sendLabel(d), systemImage: "arrow.up").labelStyle(.titleAndIcon).lineLimit(1)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(d.isEmpty || target == nil)
+                .help("Send the pins and message as one turn (⌘↩)")
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(n > 0 ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.3)))
+    }
+
+    private func sendLabel(_ d: DesignDraft) -> String {
+        let fresh = d.pins.filter { $0.quote != true }.count
+        if fresh == 0 { return d.pins.isEmpty ? "Send" : "Send reply" }
+        return "Send \(fresh) pin\(fresh == 1 ? "" : "s")"
+    }
+
+    private func draftPinRow(_ p: DesignChatPin, number: Int) -> some View {
+        let original = p.commentId.flatMap { refs[$0] }
+        let id = original?.id ?? "draft|" + p.key
+        return HStack(spacing: 8) {
+            Button { select(id, p.frameId) } label: {
+                DesignPinBadge(number: original?.number ?? number, state: original == nil ? "draft" : original!.state,
+                               selected: selected == id, quote: original != nil)
+            }
+            .buttonStyle(.plain).clickCursor()
+            TextField(original.map { "Reply on pin \($0.number)…" } ?? "Note for pin \(number)…", text: Binding(
+                get: { draft.pins.first { $0.key == p.key }?.text ?? "" },
+                set: { v in store.editDraft(path) { d in
+                    if let i = d.pins.firstIndex(where: { $0.key == p.key }) { d.pins[i].text = v }
+                } }))
+                .textFieldStyle(.plain).font(.system(size: 11.5))
+                .focused($focus, equals: p.key)
+            Button {
+                store.editDraft(path) { $0.pins.removeAll { $0.key == p.key } }
+            } label: { Image(systemName: "xmark").font(.system(size: 9)) }
+                .buttonStyle(.borderless).foregroundStyle(.secondary).clickCursor()
+                .help("Remove this pin").accessibilityLabel("Remove pin \(number)")
+        }
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : Color.primary.opacity(0.04)))
+        .onAppear { if p.text.isEmpty { focus = p.key } }
+    }
+
+    /// The visible choice of who gets the turn; the design's own session comes first.
+    private var recipientMenu: some View {
+        HStack(spacing: 4) {
+            Text("To").foregroundStyle(.secondary)
+            Menu {
+                ForEach(candidates, id: \.id) { s in
+                    Button(s.id == docSession?.id ? "\(s.title) (edited this design)" : s.title) {
+                        store.recipients[path] = s.id
+                    }
+                }
+                if candidates.isEmpty { Text("No running session in this project") }
+            } label: {
+                Text(target?.meta.title ?? "Choose a session").lineLimit(1).truncationMode(.tail)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: false, vertical: true)
+            .help("The session the message goes to")
+            .accessibilityLabel("Send to")
+        }
+        .font(.system(size: 11))
+    }
+}

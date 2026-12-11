@@ -126,6 +126,34 @@ reason}`).
 - The header shows the linked session with its live status and an "Open session" link.
   The session view gets a chip back to the doc.
 
+### As built (juancode-r9e3.1, .2, .4, .6, .7)
+
+Where the implementation differs from or adds to the plan above:
+
+- **Events.** `GET /api/designs/events` sends `event: design` with `kind` `edit`, `comment`
+  or `chat`. `frames: []` means the whole doc (an on-disk reload). A client that connects
+  gets the last event per doc, nothing older. Code: `apps/oracle-mcp/src/design-events.ts`.
+- **Chat log.** It is append-only JSONL: a changed entry is appended again with the same
+  id, and the last copy wins. A per-doc lock serializes draft, send, delivery, reply and
+  edit recording, so a double Send is one turn. `GET /api/designs/chat` returns the
+  entries with each owner pin's derived `state`. Code: `apps/oracle-mcp/src/design-chat.ts`.
+- **Follow-ups.** A draft pin with a `commentId` quotes a sent pin (`quote: true`). On
+  Send it replies on that thread as the owner and reopens it, without making a new
+  comment. Answering the agent's question works this way.
+- **Edits.** An edit is attributed to the latest turn sent to its session, or else the
+  latest turn. A doc with no sent turn gets no chat entries.
+- **Replies.** `design_chat_reply` takes a pin's comment id or its `P<n>` from the prompt.
+  A `question` pin gets the note as a reply and stays open.
+- **App.** The poll drops to every 15 s while the stream is up. PNGs are versioned per
+  frame, so an edit refetches only the frames it touched. A new frame URL waits 150 ms,
+  so a burst of edits fetches only the last render; it does not fetch 1x first. The
+  "agent answered in its session" note appears 10 s after a delivered turn with no reply
+  while the session is not busy. A send that has had no delivery report for 20 s offers
+  Retry. Threads made outside the chat still show as orange markers, with the reply and
+  resolve popover.
+- **Not built.** The pins filter in the chat header, watch mode (juancode-r9e3.3) and the
+  chip from the session view back to the doc (juancode-r9e3.5).
+
 ## Foundation: the live view (push per edit)
 
 ### Measured (throwaway script on a copy of `designs/chains.fig`, 11 frames)

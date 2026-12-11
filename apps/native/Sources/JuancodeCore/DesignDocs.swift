@@ -100,6 +100,15 @@ public enum DesignRoutes {
         url(base, "api/designs/comments", ["path": path, "frame": frame])
     }
 
+    /// Server-sent design events (juancode-r9e3.1).
+    public static func events(_ base: URL) -> URL { base.appendingPathComponent("api/designs/events") }
+
+    /// A doc's design chat; `chat/draft`, `chat/send` and `chat/delivery` under it (juancode-r9e3.4).
+    public static func chat(_ base: URL, path: String) -> URL { url(base, "api/designs/chat", ["path": path]) }
+    public static func chatAction(_ base: URL, _ action: String) -> URL {
+        base.appendingPathComponent("api/designs/chat/\(action)")
+    }
+
     public static func deleteFrames(_ base: URL) -> URL { base.appendingPathComponent("api/designs/frames/delete") }
 
     public static func newComment(_ base: URL) -> URL { base.appendingPathComponent("api/designs/comments") }
@@ -156,29 +165,114 @@ public struct DesignComment: Decodable, Sendable, Equatable, Identifiable {
     public var replies: [Reply]
 }
 
-/// What a session gets when comments are sent to it: where each one is and what it says,
-/// and how to answer it, so the agent edits, replies and resolves with the design tools.
-public enum DesignCommentPrompt {
-    public static func text(path: String, frame: DesignFrame, comments: [DesignComment]) -> String {
-        let n = comments.count
-        var out = "Design feedback on frame \"\(frame.name)\" (id \(frame.id), \(Int(frame.width)) × \(Int(frame.height))) "
-            + "in \(path): \(n) comment\(n == 1 ? "" : "s").\n"
-        for c in comments {
-            let r = c.region
-            let place = r.isPin
-                ? "pin at \(fmt(r.x)), \(fmt(r.y))"
-                : "region \(fmt(r.x)), \(fmt(r.y)) \(fmt(r.width)) × \(fmt(r.height))"
-            out += "\n- Comment \(c.id), \(place) in frame points"
-            if !c.nodeIds.isEmpty { out += "; layers: \(c.nodeIds.joined(separator: ", "))" }
-            out += "\n  \(c.author): \(c.text)"
-            for reply in c.replies { out += "\n  \(reply.author): \(reply.text)" }
-        }
-        out += "\n\nMake each change with the juancode design tools (design_call with path \(path) "
-            + "and fromSessionId set to your session id, so the Designs viewer links the doc to you), "
-            + "then reply with what you changed (design_call reply_to_comment {id, text}) "
-            + "and resolve it (design_call resolve_comment {id})."
-        return out
+/// A change to a design doc, pushed by the sidecar per edit (juancode-r9e3.1,
+/// `apps/oracle-mcp/src/design-events.ts`) over `GET /api/designs/events`.
+public struct DesignEvent: Decodable, Sendable, Equatable {
+    public struct Node: Decodable, Sendable, Equatable {
+        public var id: String
+        public var frameId: String
+        public var x: Double
+        public var y: Double
+        public var width: Double
+        public var height: Double
+    }
+    /// edit, comment or chat.
+    public var kind: String
+    public var path: String
+    public var mtimeMs: Double?
+    /// Touched top-level frames; empty means the whole doc.
+    public var frames: [String]
+    public var nodes: [Node]
+    public var sessionId: String?
+    public var tool: String?
+    public var summary: String?
+    public var at: Double
+
+    /// The event in one SSE `data:` line, or nil for any other line.
+    public static func parse(sseLine line: String) -> DesignEvent? {
+        guard line.hasPrefix("data:") else { return nil }
+        return try? JSONDecoder().decode(DesignEvent.self, from: Data(line.dropFirst(5).utf8))
+    }
+}
+
+/// A pin of an owner message in the design chat (juancode-r9e3.4): a draft until Send makes
+/// it a core comment (`commentId`). `quote` marks a follow-up on an earlier pin's thread.
+public struct DesignChatPin: Codable, Sendable, Equatable, Identifiable {
+    public var key: String
+    public var frameId: String
+    public var region: DesignRegion
+    public var nodeIds: [String]
+    public var text: String
+    public var commentId: String?
+    public var quote: Bool?
+    /// draft, open, addressed or question; derived by the sidecar.
+    public var state: String?
+    public var id: String { key }
+    public init(key: String, frameId: String, region: DesignRegion, nodeIds: [String] = [], text: String,
+                commentId: String? = nil, quote: Bool? = nil, state: String? = nil) {
+        self.key = key; self.frameId = frameId; self.region = region; self.nodeIds = nodeIds
+        self.text = text; self.commentId = commentId; self.quote = quote; self.state = state
+    }
+}
+
+/// One line of a doc's design chat: the owner's message (`owner`), the agent's reply
+/// (`agent`) or a run of its edits (`edit`).
+public struct DesignChatEntry: Decodable, Sendable, Equatable, Identifiable {
+    public struct AgentPin: Decodable, Sendable, Equatable {
+        public var commentId: String
+        public var status: String
+        public var note: String?
+    }
+    public var kind: String
+    public var id: String
+    public var turn: Int?
+    public var at: Double
+    public var text: String
+    /// owner: the session it went to; agent / edit: who wrote it.
+    public var to: String?
+    public var sessionId: String?
+    /// owner: draft, sending, delivered or failed.
+    public var state: String?
+    public var reason: String?
+    public var pins: [DesignChatPin]
+    public var replies: [AgentPin]
+    /// edit: frames touched, pins addressed, what changed.
+    public var frames: [String]
+    public var nodes: [DesignEvent.Node]
+    public var edited: [String]
+    public var summary: String?
+    public var likely: Bool
+    public var count: Int
+
+    enum CodingKeys: String, CodingKey {
+        case kind, id, turn, at, text, to, sessionId, state, reason, pins, frames, nodes, summary, likely, count
     }
 
-    private static func fmt(_ v: Double) -> String { String(Int(v.rounded())) }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        id = try c.decode(String.self, forKey: .id)
+        turn = try c.decodeIfPresent(Int.self, forKey: .turn)
+        at = try c.decode(Double.self, forKey: .at)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        to = try c.decodeIfPresent(String.self, forKey: .to)
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+        state = try c.decodeIfPresent(String.self, forKey: .state)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        // `pins` differs per kind: owner pins, the agent's per-pin status, an edit's comment ids.
+        pins = kind == "owner" ? try c.decodeIfPresent([DesignChatPin].self, forKey: .pins) ?? [] : []
+        replies = kind == "agent" ? try c.decodeIfPresent([AgentPin].self, forKey: .pins) ?? [] : []
+        edited = kind == "edit" ? try c.decodeIfPresent([String].self, forKey: .pins) ?? [] : []
+        frames = try c.decodeIfPresent([String].self, forKey: .frames) ?? []
+        nodes = try c.decodeIfPresent([DesignEvent.Node].self, forKey: .nodes) ?? []
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        likely = try c.decodeIfPresent(Bool.self, forKey: .likely) ?? false
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 1
+    }
+}
+
+/// POST /api/designs/chat/send's answer: the sent message and the text for the agent's pty.
+public struct DesignChatSent: Decodable, Sendable {
+    public var entry: DesignChatEntry
+    public var prompt: String
 }

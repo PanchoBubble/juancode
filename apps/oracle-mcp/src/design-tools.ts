@@ -129,7 +129,9 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
         const failed = (result as { error?: unknown } | null)?.error;
         // A chat pin's answer reaches the owner through the chat's one ping per turn.
         const chatThread =
-          typeof args?.id === "string" && (await isChatPin(path, args.id).catch(() => false));
+          /comment/.test(name) &&
+          typeof args?.id === "string" &&
+          (await isChatPin(path, args.id).catch(() => false));
         if (notify && !failed && !chatThread)
           void ownerThreadNews(path, name, args ?? {})
             .then((news) => news && notify(news))

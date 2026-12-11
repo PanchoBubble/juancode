@@ -47,15 +47,33 @@ final class DesignsStore {
     /// Each doc's `mtimeMs` when the owner last looked at it; newer means an agent changed it
     /// since (juancode-qm7c). A doc first listed counts as seen. Kept across launches.
     private(set) var seen = UserDefaults.standard.dictionary(forKey: "designs.seenMtimeMs") as? [String: Double] ?? [:]
-    /// Comment id → the session it was sent to, so "Send all" skips what is already out.
-    /// In memory only: a relaunch can send a comment again.
-    var sentTo: [String: String] = [:]
     /// Doc path → the session the owner picked to get its comments (juancode-khpn.1).
     var recipients: [String: String] = [:]
+    /// Each doc's last edit by a session, while it is fresh (~5 s): the "is editing" badge and
+    /// the layer outline (juancode-r9e3.2).
+    private(set) var editing: [String: DesignEvent] = [:]
+    /// Whether the sidecar's event stream is connected; the poll slows to a fallback while it is.
+    private(set) var streaming = false
+    /// Render stamps: a frame's PNG is refetched when its own stamp or its doc's moves, so an
+    /// event naming one frame does not refetch the others.
+    private(set) var frameStamps: [String: Double] = [:]
+    private(set) var docStamps: [String: Double] = [:]
+    /// Each doc's design chat (juancode-r9e3.7), and the owner's unsent draft.
+    var chats: [String: [DesignChatEntry]] = [:]
+    var drafts: [String: DesignDraft] = [:]
+    var chatErrors: [String: String] = [:]
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
+    /// The mtime each doc was last known at, by an event or a listing.
+    @ObservationIgnored private var knownMtime: [String: Double] = [:]
     /// The rail and the viewer each run `poll` (juancode-rr1a); this keeps it one refresh per period.
     @ObservationIgnored private var lastRefresh = Date.distantPast
+    @ObservationIgnored private var stream: Task<Void, Never>?
+    @ObservationIgnored var draftSaves: [String: Task<Void, Never>] = [:]
     let base = NativeAssistantClient.ownerLocalURL
+
+    func frameVersion(_ path: String, _ frame: String) -> Double {
+        max(docStamps[path] ?? 0, frameStamps[path + "|" + frame] ?? 0)
+    }
 
     func doc(_ path: String) -> DesignDoc? { docs.values.lazy.flatMap { $0 }.first { $0.path == path } }
     func version(_ path: String) -> Double? { doc(path)?.mtimeMs }
@@ -68,15 +86,16 @@ final class DesignsStore {
 
     /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
     /// sidecar; a doc's frames are refetched only when its `mtimeMs` moved (juancode-g6gr).
-    /// shortcut: polling, not a pushed event; switch to a sidecar event if 3 s lag or the
-    /// idle requests ever matter.
+    /// Edits arrive pushed (`listen`); the poll is the fallback, slow while the stream is up,
+    /// and still catches files added or changed by other editors.
     func poll(projects: [String]) async {
         if projects != self.projects {
             self.projects = projects
             lastRefresh = .distantPast
         }
+        if stream == nil { stream = Task { [weak self] in await self?.listen() } }
         while !Task.isCancelled {
-            if Date().timeIntervalSince(lastRefresh) >= 2.5 {
+            if Date().timeIntervalSince(lastRefresh) >= (streaming ? 15 : 2.5) {
                 lastRefresh = Date()
                 await refresh(projects)
             }
@@ -105,6 +124,11 @@ final class DesignsStore {
         loaded = true
         let all = listed.values.flatMap { $0 }
         let paths = Set(all.map(\.path))
+        // A change no event explained (another editor, a missed event) re-renders the whole doc.
+        for doc in all where knownMtime[doc.path] != doc.mtimeMs {
+            knownMtime[doc.path] = doc.mtimeMs
+            docStamps[doc.path] = doc.mtimeMs
+        }
         // The doc on screen is being looked at, so its changes (the owner's own comments too) are seen.
         for doc in all where seen[doc.path] == nil || shown?.path == doc.path { markSeen(doc.path) }
         pages = pages.filter { paths.contains($0.key) }
@@ -123,6 +147,80 @@ final class DesignsStore {
                 docErrors[doc.path] = error.localizedDescription
             }
         }
+    }
+
+    // MARK: Pushed changes (juancode-r9e3.2)
+
+    /// Reads the sidecar's design events until the app quits, reconnecting after a drop;
+    /// while it is down the poll runs at its fast rate.
+    private func listen() async {
+        while !Task.isCancelled {
+            do {
+                let (bytes, response) = try await URLSession.shared.bytes(from: DesignRoutes.events(base))
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                streaming = true
+                lastRefresh = .distantPast // catch up on what changed while it was down
+                for try await line in bytes.lines {
+                    if let e = DesignEvent.parse(sseLine: line) { apply(e) }
+                }
+            } catch {}
+            streaming = false
+            await Nap.duration(.seconds(5))
+        }
+    }
+
+    private func apply(_ e: DesignEvent) {
+        if e.kind == "chat" {
+            if chats[e.path] != nil { Task { await loadChat(e.path) } }
+            return
+        }
+        guard let mtime = e.mtimeMs else { return }
+        knownMtime[e.path] = mtime
+        if e.frames.isEmpty { docStamps[e.path] = mtime }
+        for f in e.frames { frameStamps[e.path + "|" + f] = mtime }
+        for (project, list) in docs {
+            if let i = list.firstIndex(where: { $0.path == e.path }) { docs[project]?[i].mtimeMs = mtime }
+        }
+        if shown?.path == e.path { markSeen(e.path) }
+        if e.kind == "edit", e.sessionId != nil {
+            editing[e.path] = e
+            Task {
+                await Nap.duration(.seconds(5))
+                if editing[e.path] == e { editing[e.path] = nil }
+            }
+        }
+        Task { await refetchPages(e.path, mtime) }
+    }
+
+    /// One frame listing per doc at a time; a newer change while one runs refetches once more.
+    @ObservationIgnored private var pagesBusy: Set<String> = []
+    @ObservationIgnored private var pagesAgain: Set<String> = []
+    private func refetchPages(_ path: String, _ mtime: Double) async {
+        guard !pagesBusy.contains(path) else { pagesAgain.insert(path); return }
+        pagesBusy.insert(path)
+        defer { pagesBusy.remove(path) }
+        repeat {
+            pagesAgain.remove(path)
+            fetchedAt[path] = mtime
+            if let p: [DesignPage] = try? await get(DesignRoutes.frames(base, path: path)) { pages[path] = p }
+        } while pagesAgain.contains(path)
+    }
+
+    /// Opens a frame of a doc by id (a chat pin or edit on another frame).
+    func show(path: String, frameId: String) {
+        guard let shown, shown.path == path, shown.frame.id != frameId else { return }
+        for page in pages[path] ?? [] {
+            for screen in DesignScreen.group(page.frames) {
+                if let f = screen.states.first(where: { $0.id == frameId }) {
+                    self.shown = ShownDesignFrame(project: shown.project, path: path, docName: shown.docName, frame: f, screen: screen)
+                    return
+                }
+            }
+        }
+    }
+
+    func frameName(_ path: String, _ id: String) -> String? {
+        pages[path]?.lazy.flatMap(\.frames).first { $0.id == id }?.name
     }
 
     /// Shows the screen's next (+1) or previous (-1) state, wrapping; ← / → in the viewer.
@@ -168,16 +266,18 @@ final class DesignsStore {
         try await post(DesignRoutes.updateComment(base), body)
     }
 
-    private func post(_ url: URL, _ body: [String: Any]) async throws {
+    @discardableResult
+    func post(_ url: URL, _ body: [String: Any]) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
         try check(data, response)
+        return data
     }
 
-    private func get<T: Decodable>(_ url: URL) async throws -> T {
+    func get<T: Decodable>(_ url: URL) async throws -> T {
         let (data, response) = try await URLSession.shared.data(from: url)
         try check(data, response)
         return try JSONDecoder().decode(T.self, from: data)
@@ -432,6 +532,7 @@ struct DesignsRailPanel: View {
                 Divider()
                 Button("Move to Trash…", role: .destructive) { confirming = .doc(doc) }
             }
+            ownerCaption(doc, store)
             if open {
                 if let error = store.docErrors[doc.path] {
                     Text(error).font(.system(size: 10.5)).foregroundStyle(.red).padding(.horizontal, 6)
@@ -447,6 +548,28 @@ struct DesignsRailPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Which agent owns the doc (juancode-khpn.5), and while it edits, what it is editing
+    /// (juancode-r9e3.2).
+    @ViewBuilder private func ownerCaption(_ doc: DesignDoc, _ store: DesignsStore) -> some View {
+        let editing = store.editing[doc.path]
+        if let sid = editing?.sessionId ?? doc.sessionId, let s = model.sessions.first(where: { $0.id == sid }) {
+            Button { model.selectSidebarSession(s.id) } label: {
+                Group {
+                    if let e = editing, e.sessionId == s.id {
+                        Text("\(s.title) is editing \(e.frames.first.flatMap { store.frameName(doc.path, $0) } ?? "the doc")")
+                            .foregroundStyle(.green)
+                    } else {
+                        Text(s.title).foregroundStyle(Color.accentColor)
+                    }
+                }
+                .font(.system(size: 10)).lineLimit(1).truncationMode(.tail)
+                .padding(.leading, 38).padding(.trailing, 6).frame(height: 16, alignment: .leading)
+            }
+            .buttonStyle(.plain).clickCursor()
+            .help("Open the session that works on this design")
         }
     }
 
@@ -535,22 +658,21 @@ private extension View {
     }
 }
 
-/// A frame large in the main area, re-rendered when its doc changes, with its comment
-/// threads over it (juancode-st5u.4): click for a pin or drag a box to comment; a marker
-/// opens its thread. One inspector on the right (juancode-gokx) holds everything about
-/// the frame: what it is, its states, its comments and the send to the session. The image
-/// is exactly the frame's aspect ratio, so frame coordinates map onto it linearly.
+/// A frame large in the main area, re-rendered when an edit touches it, with the design
+/// chat's pins over it (juancode-r9e3.7): click for a pin or drag a box to add one to the
+/// draft. One inspector on the right (juancode-gokx) holds what the frame is, its states
+/// and the chat with the session working on the doc. The image is exactly the frame's
+/// aspect ratio, so frame coordinates map onto it linearly.
 struct DesignFrameViewer: View {
     @Environment(AppModel.self) private var model
     let shown: ShownDesignFrame
+    /// Threads made outside the chat (OpenPencil, an agent's add_comment), still open.
     @State private var comments: [DesignComment] = []
     @State private var dragging: (CGPoint, CGPoint)?
-    @State private var draft: DesignRegion?
-    @State private var draftText = ""
     @State private var openThread: String?
     @State private var replyText = ""
-    /// The Open / All filter: All lists resolved threads too, and draws their markers.
-    @State private var showResolved = false
+    /// The pin selected on the canvas or in the chat ("<message id>|<key>").
+    @State private var selectedPin: String?
     @State private var status: String?
     @State private var reloads = 0
     @State private var confirming: ConfirmDelete?
@@ -565,28 +687,15 @@ struct DesignFrameViewer: View {
     private enum ConfirmDelete { case doc, screen }
 
     private var store: DesignsStore { model.designs }
-    /// The session that last ran a design tool on the doc, while it is still in the sidebar.
-    private var docSession: SessionMeta? {
-        store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+    private var chat: [DesignChatEntry] { store.chats[shown.path] ?? [] }
+    private var pins: [DesignPinRef] {
+        DesignChatPins.onCanvas(chat, draft: store.drafts[shown.path], frame: shown.frame.id)
     }
-    /// Where Send goes: the session the owner picked, else the design's own while it runs.
-    /// Never the sidebar selection: that is whatever was open before, so comments on one
-    /// doc reached the agent of another (juancode-khpn.1).
-    private var target: (any LiveSession)? {
-        [store.recipients[shown.path], docSession?.id].compactMap { $0 }
-            .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
+    /// Comment ids the chat owns; the rest are drawn as plain threads.
+    private var chatComments: Set<String> {
+        Set(chat.flatMap { $0.pins.compactMap(\.commentId) })
     }
-    /// Who the To menu offers: the design's session, then the project's other running ones.
-    private var candidates: [SessionMeta] {
-        let running = { (id: String) in model.liveSession(id)?.isRunning == true }
-        let own = docSession.map { [$0] }?.filter { running($0.id) } ?? []
-        return own + model.liveSessions(inProject: shown.project).filter { s in running(s.id) && !own.contains { $0.id == s.id } }
-    }
-    private var open: [DesignComment] { comments.filter { !$0.resolved } }
-    private var unsent: [DesignComment] { open.filter { store.sentTo[$0.id] == nil } }
-    /// The session the newest send went to, while it is still in the sidebar.
-    @State private var sentSessionId: String?
-    private var sentSession: SessionMeta? { sentSessionId.flatMap { id in model.sessions.first { $0.id == id } } }
+    private var otherComments: [DesignComment] { comments.filter { !$0.resolved && !chatComments.contains($0.id) } }
     private var fittedView: Bool { zoom == 1 && pan == .zero }
     /// The picked reference, else the first other state (the other one of a pair); nil out
     /// of compare or when no other state is left, which shows the single view.
@@ -633,6 +742,7 @@ struct DesignFrameViewer: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) { editingBanner.padding(.top, 12) }
             .background(Color.black.opacity(0.25))
             // ⌘0 fits even while the pill is hidden.
             .background {
@@ -641,7 +751,7 @@ struct DesignFrameViewer: View {
                     .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
             Divider()
-            inspector.frame(width: 260)
+            inspector.frame(width: 300)
         }
         .background(Color.appSurface)
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -701,7 +811,7 @@ struct DesignFrameViewer: View {
         let longest = max(frame.width, frame.height, 1)
         return DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: frame.id,
                                                       scale: zoom > 1.5 ? min(4, 8192 / longest) : min(2, 4096 / longest),
-                                                      version: version))
+                                                      version: store.frameVersion(shown.path, frame.id)))
             .overlay { if active { GeometryReader { inner in canvas(inner.size) } } }
             .frame(width: fit.width, height: fit.height)
             .scaleEffect(zoom, anchor: .topLeading)
@@ -775,18 +885,6 @@ struct DesignFrameViewer: View {
             }
             .foregroundStyle(.primary)
             .padding(.horizontal, 10).frame(height: 40)
-            if let session = docSession {
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal").font(.system(size: 10)).foregroundStyle(.secondary)
-                    Text("Edited by").foregroundStyle(.secondary)
-                    // Selecting it leaves the viewer (any navigation does), landing on the session.
-                    Button(session.title) { model.selectSidebarSession(session.id) }
-                        .buttonStyle(.link).lineLimit(1).truncationMode(.tail).clickCursor()
-                        .help("Open the session that last worked on this design")
-                }
-                .font(.system(size: 10.5))
-                .padding(.horizontal, 10).frame(height: 22)
-            }
             Divider().padding(.top, 4)
             if states.count > 1 {
                 sectionHeader("STATES") {
@@ -820,29 +918,28 @@ struct DesignFrameViewer: View {
                 }
                 Divider().padding(.top, 4)
             }
-            sectionHeader("COMMENTS") {
-                Picker("Comments", selection: $showResolved) {
-                    Text("Open \(open.count)").tag(false)
-                    Text("All \(comments.count)").tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+            DesignChatPanel(shown: shown, selected: $selectedPin)
+            if let status {
+                Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6)
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if (showResolved ? comments : open).isEmpty {
-                        Text("Click the frame for a pin, or drag a box, to comment.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary).padding(10)
-                    }
-                    ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                        if showResolved || !c.resolved { listRow(c, number: i + 1) }
-                    }
-                }
-            }
-            .frame(maxHeight: .infinity)
-            Divider()
-            sendFooter.padding(10)
         }
         .background(Color.appSurface)
+    }
+
+    /// "<session> is editing <frame>" for a few seconds after an agent's last edit.
+    @ViewBuilder private var editingBanner: some View {
+        if let e = store.editing[shown.path], let id = e.sessionId {
+            let who = model.sessions.first { $0.id == id }?.title ?? "An agent"
+            let frame = e.frames.first.flatMap { store.frameName(shown.path, $0) } ?? shown.docName
+            HStack(spacing: 6) {
+                Circle().fill(.green).frame(width: 6, height: 6)
+                Text("\(who) is editing \(frame)").fontWeight(.semibold)
+            }
+            .font(.system(size: 11.5)).foregroundStyle(.green)
+            .padding(.horizontal, 12).frame(height: 26)
+            .background(Capsule().fill(Color.green.opacity(0.15)))
+            .transition(.opacity)
+        }
     }
 
     private func sectionHeader<Trailing: View>(_ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
@@ -852,62 +949,6 @@ struct DesignFrameViewer: View {
             trailing()
         }
         .padding(.horizontal, 10).frame(height: 30)
-    }
-
-    /// The one primary: send the unsent open comments, naming where they go. Once all
-    /// are out it reads "Sent" with the session's link, in place of the old status line.
-    @ViewBuilder private var sendFooter: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let status, !status.hasPrefix("Sent ") {
-                Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if unsent.isEmpty, let s = sentSession {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark").foregroundStyle(.green)
-                    Text("Sent to").foregroundStyle(.secondary)
-                    // Selecting it leaves the viewer, landing on the session.
-                    Button(s.title) { model.selectSidebarSession(s.id) }
-                        .buttonStyle(.link).lineLimit(1).truncationMode(.tail).clickCursor()
-                        .help("Open the session the comments went to")
-                }
-                .font(.system(size: 11)).frame(maxWidth: .infinity).frame(height: 28)
-            } else {
-                recipientMenu
-                Button { send(unsent) } label: {
-                    Label(unsent.isEmpty ? "No open comments to send"
-                                         : target.map { "Send \(unsent.count) to \($0.meta.title)" } ?? "Send \(unsent.count)",
-                          systemImage: "paperplane.fill")
-                        .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity).frame(height: 22)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.regular)
-                .disabled(unsent.isEmpty || target == nil)
-                .help("Send the open comments not sent yet to the session named above")
-            }
-        }
-    }
-
-    /// The visible choice of who gets the comments; the design's own session comes first.
-    private var recipientMenu: some View {
-        HStack(spacing: 4) {
-            Text("To").foregroundStyle(.secondary)
-            Menu {
-                ForEach(candidates, id: \.id) { s in
-                    Button(s.id == docSession?.id ? "\(s.title) (edited this design)" : s.title) {
-                        store.recipients[shown.path] = s.id
-                    }
-                }
-                if candidates.isEmpty { Text("No running session in this project") }
-            } label: {
-                Text(target?.meta.title ?? "Choose a session").lineLimit(1).truncationMode(.tail)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: false, vertical: true)
-            .help("The session the comments go to")
-            .accessibilityLabel("Send comments to")
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 11))
     }
 
     // MARK: Canvas
@@ -933,18 +974,25 @@ struct DesignFrameViewer: View {
 
     private func canvas(_ size: CGSize) -> some View {
         let k = size.width / max(shown.frame.width, 1) // view points per design point
+        let outline = store.editing[shown.path]?.nodes.filter { $0.frameId == shown.frame.id } ?? []
         return ZStack(alignment: .topLeading) {
             Color.clear.contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { dragging = ($0.startLocation, $0.location) }
                     .onEnded { v in
                         dragging = nil
-                        draft = region(v.startLocation, v.location, size: size, k: k)
-                        draftText = ""
-                        openThread = nil
+                        addPin(region(v.startLocation, v.location, size: size, k: k))
                     })
-            ForEach(Array(comments.enumerated()), id: \.element.id) { _, c in
-                if showsMarker(c) { box(c.region, k: k, color: c.resolved ? .secondary : .orange) }
+            ForEach(pins) { p in
+                box(p.pin.region, k: k, color: p.state == "addressed" ? .secondary : .accentColor, dashed: p.state == "draft")
+            }
+            ForEach(otherComments) { c in box(c.region, k: k, color: .orange) }
+            // The layers the agent's last call touched: its presence, fading with the badge.
+            ForEach(outline, id: \.id) { n in
+                Rectangle().stroke(Color.green, lineWidth: 2)
+                    .frame(width: max(n.width * k, 2), height: max(n.height * k, 2))
+                    .offset(x: n.x * k, y: n.y * k)
+                    .allowsHitTesting(false)
             }
             if let (a, b) = dragging {
                 Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
@@ -952,8 +1000,8 @@ struct DesignFrameViewer: View {
                     .offset(x: min(a.x, b.x), y: min(a.y, b.y))
                     .allowsHitTesting(false)
             }
-            if let draft { box(draft, k: k, color: .accentColor) }
         }
+        .animation(.easeOut(duration: 0.6), value: outline.map(\.id))
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipped()
     }
@@ -971,74 +1019,50 @@ struct DesignFrameViewer: View {
                             width: (abs(b.x - a.x) / k).rounded(), height: (abs(b.y - a.y) / k).rounded())
     }
 
-    @ViewBuilder private func box(_ r: DesignRegion, k: Double, color: Color) -> some View {
+    @ViewBuilder private func box(_ r: DesignRegion, k: Double, color: Color, dashed: Bool = false) -> some View {
         if !r.isPin {
             Rectangle().fill(color.opacity(0.08))
-                .overlay(Rectangle().stroke(color, lineWidth: 1.5))
+                .overlay(Rectangle().stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: dashed ? [4, 3] : [])))
                 .frame(width: r.width * k, height: r.height * k)
                 .offset(x: r.x * k, y: r.y * k)
                 .allowsHitTesting(false)
         }
     }
 
-    private func badge(_ label: String, color: Color) -> some View {
-        Text(label).font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.white)
-            .frame(minWidth: 18, minHeight: 18)
-            .background(Circle().fill(color))
-            .overlay(Circle().stroke(.white, lineWidth: 1.5))
-    }
-
-    /// A resolved thread opened from the sidebar needs its marker for the popover.
-    private func showsMarker(_ c: DesignComment) -> Bool { showResolved || !c.resolved || openThread == c.id }
-
     /// The badges, in viewer points: `k` is view points per design point at this zoom,
     /// `at` where the frame's top-left corner is.
     private func markers(k: Double, at o: CGPoint) -> some View {
         ZStack(alignment: .topLeading) {
             Color.clear.allowsHitTesting(false)
-            ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                if showsMarker(c) {
-                    marker(c, number: i + 1).position(x: o.x + c.region.x * k, y: o.y + c.region.y * k)
+            ForEach(pins) { p in
+                Button { selectedPin = p.id } label: {
+                    DesignPinBadge(number: p.number, state: p.state, selected: selectedPin == p.id)
                 }
+                .buttonStyle(.plain).clickCursor()
+                .help(p.pin.text)
+                .position(x: o.x + p.pin.region.x * k, y: o.y + p.pin.region.y * k)
             }
-            if let draft {
-                draftMarker(draft).position(x: o.x + draft.x * k, y: o.y + draft.y * k)
+            ForEach(Array(otherComments.enumerated()), id: \.element.id) { i, c in
+                marker(c, number: i + 1).position(x: o.x + c.region.x * k, y: o.y + c.region.y * k)
             }
         }
     }
 
+    /// A thread made outside the chat: an orange badge opening it in a popover.
     private func marker(_ c: DesignComment, number: Int) -> some View {
-        let color: Color = c.resolved ? .secondary : .orange
-        return Button { openThread = c.id; replyText = ""; draft = nil } label: { badge("\(number)", color: color) }
+        Button { openThread = c.id; replyText = "" } label: {
+            Text("\(number)").font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                .frame(minWidth: 18, minHeight: 18)
+                .background(Circle().fill(Color.orange))
+                .overlay(Circle().stroke(.white, lineWidth: 1.5))
+        }
             .buttonStyle(.plain)
             .clickCursor()
-            .help(c.text)
+            .help("\(c.author): \(c.text)")
             .accessibilityLabel("Comment \(number): \(c.text)")
             .popover(isPresented: Binding(get: { openThread == c.id },
                                           set: { if !$0, openThread == c.id { openThread = nil } })) {
                 thread(c, number: number)
-            }
-    }
-
-    private func draftMarker(_ r: DesignRegion) -> some View {
-        badge("+", color: .accentColor)
-            .popover(isPresented: Binding(get: { draft != nil }, set: { if !$0 { draft = nil } })) {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("Comment", text: $draftText, axis: .vertical)
-                        .lineLimit(3...8)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { post(r) }
-                    HStack {
-                        Text(r.isPin ? "Pin" : "\(Int(r.width)) × \(Int(r.height))")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Cancel") { draft = nil }
-                        Button("Comment") { post(r) }
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }
-                .padding(12).frame(width: 300)
             }
     }
 
@@ -1050,9 +1074,6 @@ struct DesignFrameViewer: View {
                 Text("#\(number)").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
                 if c.resolved { Text("Resolved").font(.system(size: 10.5)).foregroundStyle(.green) }
                 Spacer()
-                Button(store.sentTo[c.id] == nil ? "Send to agent" : "Send again") { send([c]) }
-                    .buttonStyle(.link).font(.system(size: 10.5)).clickCursor()
-                    .help("Send this comment to the session named under Comments")
             }
             entry(c.author, c.text)
             ForEach(c.replies) { entry($0.author, $0.text) }
@@ -1088,34 +1109,6 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// One thread in the sidebar; a resolved one is dimmed with a green check.
-    private func listRow(_ c: DesignComment, number: Int) -> some View {
-        Button { openThread = c.id; replyText = ""; draft = nil } label: {
-            HStack(alignment: .top, spacing: 6) {
-                if c.resolved {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).frame(width: 18, height: 18)
-                } else {
-                    badge("\(number)", color: .orange).scaleEffect(0.85)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(c.text).font(.system(size: 11.5)).lineLimit(2)
-                    Text(c.replies.isEmpty ? c.author : "\(c.author) · \(c.replies.count) repl\(c.replies.count == 1 ? "y" : "ies")")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                if !c.resolved, store.sentTo[c.id] != nil {
-                    Image(systemName: "paperplane.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-                        .help("Sent to an agent")
-                }
-            }
-            .opacity(c.resolved ? 0.6 : 1)
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .contentShape(Rectangle())
-            .background(openThread == c.id ? Color.appSelection : .clear)
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: Actions
 
     private var confirmTitle: String {
@@ -1140,20 +1133,13 @@ struct DesignFrameViewer: View {
         }
     }
 
-    private func post(_ r: DesignRegion) {
-        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        draft = nil
-        Task {
-            do {
-                try await store.addComment(path: shown.path, frame: shown.frame.id, region: r, text: text)
-                status = nil
-            } catch {
-                draftText = text
-                status = "Comment not saved: \(error.localizedDescription)"
-            }
-            reloads += 1
+    /// A click or drag on the frame adds a pin to the draft; its note is typed in the chat.
+    private func addPin(_ r: DesignRegion) {
+        let key = String(UUID().uuidString.prefix(8))
+        store.editDraft(shown.path) { d in
+            d.pins.append(DesignChatPin(key: key, frameId: shown.frame.id, region: r, text: ""))
         }
+        selectedPin = "draft|" + key
     }
 
     private func update(_ id: String, reply: String? = nil, resolved: Bool? = nil) {
@@ -1171,29 +1157,6 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// Hands the comments to the chosen session (`target`); the agent edits the doc, replies and resolves, and the next poll re-renders
-    /// the frame and its threads.
-    private func send(_ cs: [DesignComment]) {
-        guard !cs.isEmpty else { return }
-        sentSessionId = nil
-        guard let session = target else {
-            status = "Choose the session to send comments to."
-            return
-        }
-        let text = DesignCommentPrompt.text(path: shown.path, frame: shown.frame, comments: cs)
-        let n = cs.count
-        status = "Sending…"
-        Task {
-            let outcome = await withCheckedContinuation { c in session.submit(text) { c.resume(returning: $0) } }
-            switch outcome {
-            case .delivered:
-                for c in cs { store.sentTo[c.id] = session.meta.id }
-                sentSessionId = session.meta.id
-                status = "Sent \(n) comment\(n == 1 ? "" : "s") to"
-            case .rejected(let reason), .aborted(let reason): status = "Not sent: \(reason)"
-            }
-        }
-    }
 }
 
 /// A frame render. Keeps the last image up while a newer version loads, so an
@@ -1215,6 +1178,12 @@ struct DesignFrameImage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: url) {
+            // A burst of agent edits moves the URL per call: wait out the burst, so only the
+            // newest render is fetched (a newer URL cancels this task).
+            if image != nil {
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { return }
+            }
             guard let (data, response) = try? await URLSession.shared.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let loaded = NSImage(data: data) else {

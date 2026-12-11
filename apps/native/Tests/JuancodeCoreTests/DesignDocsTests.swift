@@ -41,20 +41,34 @@ import Testing
         #expect(DesignRoutes.scale(fitting: 600, width: 100_000) > 0)
     }
 
-    /// Wire shape of GET /api/designs/comments, and what the agent is handed for it.
-    @Test func decodesCommentsAndTellsTheAgentWhereAndHowToAnswer() throws {
+    /// Wire shape of GET /api/designs/comments.
+    @Test func decodesComments() throws {
         let comments = try JSONDecoder().decode([DesignComment].self, from: Data(#"""
             [{"id":"c1","text":"Bigger","author":"juan","createdAt":"2026-12-09T21:00:00Z","resolved":false,
               "region":{"x":10,"y":20,"width":50,"height":30},"nodeIds":["1:3","1:4"],
               "replies":[{"id":"r1","author":"agent","text":"On it","createdAt":"2026-12-09T21:01:00Z"}]}]
             """#.utf8))
         #expect(comments[0].region == DesignRegion(x: 10, y: 20, width: 50, height: 30))
-        let prompt = DesignCommentPrompt.text(path: "/p/designs/card.fig",
-                                              frame: DesignFrame(id: "1:2", name: "Card", width: 200, height: 120),
-                                              comments: comments)
-        for needle in ["/p/designs/card.fig", "1:2", "c1", "10, 20 50 × 30", "1:3, 1:4", "Bigger", "On it",
-                       "reply_to_comment", "resolve_comment"] {
-            #expect(prompt.contains(needle), "missing \(needle)")
-        }
+        #expect(comments[0].replies.map(\.text) == ["On it"])
+    }
+
+    /// juancode-r9e3.1/.4: the event stream and the chat as the sidecar sends them
+    /// (apps/oracle-mcp/src/design-events.ts, design-chat.ts); `pins` differs per kind.
+    @Test func decodesEditEventsAndEveryChatEntryKind() throws {
+        let e = try #require(DesignEvent.parse(sseLine: #"data: {"kind":"edit","path":"/p/designs/a.fig","mtimeMs":5,"frames":["1:2"],"nodes":[{"id":"1:3","frameId":"1:2","x":1,"y":2,"width":3,"height":4}],"sessionId":"s1","tool":"set_text","summary":"set_text on Title","pins":["c1"],"at":9}"#))
+        #expect(e.sessionId == "s1" && e.frames == ["1:2"] && e.nodes[0].frameId == "1:2")
+        #expect(DesignEvent.parse(sseLine: ": hb") == nil)
+        let chat = try JSONDecoder().decode([DesignChatEntry].self, from: Data(#"""
+            [{"kind":"owner","id":"o1","turn":1,"at":1,"text":"Keep it","to":"s1","state":"failed","reason":"exited",
+              "pins":[{"key":"a","frameId":"1:2","region":{"x":0,"y":0,"width":0,"height":0},"nodeIds":["1:3"],
+                       "text":"Bold","commentId":"c1","state":"question"}]},
+             {"kind":"edit","id":"e1","turn":1,"at":2,"sessionId":"s1","frames":["1:2"],"nodes":[],"tool":"set_text",
+              "summary":"set_text on Title","pins":["c1"],"likely":true,"count":2},
+             {"kind":"agent","id":"a1","turn":1,"at":3,"sessionId":"s1","text":"Done",
+              "pins":[{"commentId":"c1","status":"question","note":"Which?"}]}]
+            """#.utf8))
+        #expect(chat[0].pins[0].state == "question" && chat[0].state == "failed" && chat[0].reason == "exited")
+        #expect(chat[1].edited == ["c1"] && chat[1].likely && chat[1].count == 2)
+        #expect(chat[2].replies[0].note == "Which?")
     }
 }
