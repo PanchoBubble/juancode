@@ -546,6 +546,9 @@ final class AppModel {
     /// Per repo root, the head branches of its recently merged PRs and when they
     /// were fetched: what makes a dead session "done" in the sidebar (juancode-i2hv.5).
     private var mergedBranchesByRoot: [String: (branches: Set<String>, at: Date)] = [:]
+    /// Bumped with every `mergedBranchesByRoot` write, which isn't Equatable, so the
+    /// sidebar's grouping cache can tell `prMerged` may have moved.
+    private(set) var mergedBranchesVersion = 0
     @ObservationIgnored private var mergedBranchesLoading: Set<String> = []
 
     private var activityCancels: [String: () -> Void] = [:]
@@ -711,7 +714,7 @@ final class AppModel {
                 self.pendingCrashOrphans.remove(s.id)
                 self.watch(s)
                 self.pruneSessionsPerProject()
-                self.refresh()
+                self.scheduleRefresh()
             }
         }
         for s in core.liveSessions() { watch(s) }
@@ -870,7 +873,43 @@ final class AppModel {
     /// Persisted sessions (incl. exited), with live registry meta preferred for
     /// running ones so status/title/usage reflect the live pty.
     func refresh() {
-        let persisted = core.sessions()
+        refreshGate.noteSynchronousRefresh()
+        applyRefresh(persisted: core.sessions())
+    }
+
+    /// Orders `scheduleRefresh`'s off-main reads against synchronous rebuilds and
+    /// meta patches (juancode-kelq.1).
+    @ObservationIgnored private var refreshGate = SessionRefreshGate()
+
+    /// `refresh()` for the session-start path, where several triggers land within
+    /// moments: they fold into one pass on a ~100 ms trailing edge, and the store read
+    /// (all rows, ~35 ms on a large store) runs off the main actor. The snapshot is
+    /// dropped if a synchronous refresh landed meanwhile, and rows patched during the
+    /// read keep their patch.
+    func scheduleRefresh() {
+        guard refreshGate.request() else { return }
+        Task { @MainActor [weak self] in
+            await Nap.ms(100)
+            guard let self else { return }
+            let read = self.refreshGate.beginRead()
+            let core = self.core
+            let persisted = await Task.detached(priority: .userInitiated) { core.sessions() }.value
+            guard let rows = self.refreshGate.finishRead(read, persisted: persisted) else { return }
+            self.applyRefresh(persisted: rows)
+        }
+    }
+
+    /// Show a live session's row now, ahead of the scheduled refresh that reconciles
+    /// the whole list, so a fresh session never blinks out between its placeholder
+    /// and that refresh.
+    private func insertLiveRow(_ meta: SessionMeta) {
+        guard !sessions.contains(where: { $0.id == meta.id }) else { return }
+        sessions.append(meta)
+        metaCache[meta.id] = meta
+        refreshGate.notePatch(meta)
+    }
+
+    private func applyRefresh(persisted: [SessionMeta]) {
         let liveSessions = core.liveSessions()
         let live = Dictionary(liveSessions.map { ($0.id, $0.meta) }, uniquingKeysWith: { a, _ in a })
         var merged = persisted.map { live[$0.id] ?? $0 }
@@ -910,8 +949,8 @@ final class AppModel {
     /// SwiftUI re-renders only the changed row (juancode-5qw.8). The incoming `meta`
     /// is the live registry meta `refresh()` would itself prefer, so patching with
     /// it matches a full rebuild without the DB round-trip, prune, or worktree scan.
-    /// Falls back to a full `refresh()` when the id isn't in the current list yet
-    /// (an unseen create/adopt — create/exit/adopt keep the full path).
+    /// An id not in the current list yet (an unseen create/adopt) gets its row at once
+    /// and a coalesced full refresh (`scheduleRefresh`).
     func applyMetaPatch(_ meta: SessionMeta) {
         switch metaPatchOutcome(for: meta, in: sessions) {
         case .patch(let idx):
@@ -919,13 +958,16 @@ final class AppModel {
                 || sessions[idx].worktreePath != meta.worktreePath
             sessions[idx] = meta
             metaCache[meta.id] = meta
+            refreshGate.notePatch(meta)
             // Title/usage patches don't touch the folder, so the at-risk index only
             // needs rebuilding on the rare patch that relocates a session.
             if moved { rebuildWorkAtRiskSessionIndex() }
         case .noChange:
             break
         case .fullRefresh:
-            refresh()
+            // An unseen create/adopt: its row now, the full reconcile coalesced.
+            insertLiveRow(meta)
+            scheduleRefresh()
         }
     }
 
@@ -1144,6 +1186,8 @@ final class AppModel {
     }
 
     func isLive(_ id: String) -> Bool { core.liveSession(id) != nil }
+    /// Every id `isLive` is true for, in one pass.
+    func liveSessionIds() -> Set<String> { Set(core.liveSessions().map(\.id)) }
 
     func liveSession(_ id: String) -> (any LiveSession)? { core.liveSession(id) }
 
@@ -2198,7 +2242,8 @@ final class AppModel {
                         }
                     })
             }.value
-            refresh()
+            insertLiveRow(s.meta)
+            scheduleRefresh()
             let stillWanted = pending.map { selection == $0.id } ?? false
             settlePending(landingOn: s.id)
             if stillWanted {
@@ -3230,6 +3275,7 @@ final class AppModel {
         Task {
             if let found = await reads.mergedBranches(cwd: root) {
                 mergedBranchesByRoot[root] = (Set(found), Date())
+                mergedBranchesVersion += 1
             }
             mergedBranchesLoading.remove(root)
         }

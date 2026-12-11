@@ -46,3 +46,69 @@ public func metaPatchOutcome(for meta: SessionMeta, in sessions: [SessionMeta]) 
     }
     return .patch(index: idx)
 }
+
+/// Orders the app's coalesced, off-main session refreshes (juancode-kelq.1) against
+/// everything else that writes the sessions list. Many refresh requests fold into one
+/// pending pass; the store read then runs off the main actor, and its snapshot is only
+/// applied if nothing newer landed meanwhile: a synchronous refresh supersedes it, and
+/// a meta patch that arrived during the read wins over that row of the snapshot.
+public struct SessionRefreshGate: Sendable {
+    public struct Read: Sendable, Equatable {
+        let seq: Int
+        let syncGeneration: Int
+        let patchSeq: Int
+    }
+
+    private var readSeq = 0
+    private var appliedSeq = 0
+    private var syncGeneration = 0
+    private var patchSeq = 0
+    private var readsInFlight = 0
+    private var patches: [String: (seq: Int, meta: SessionMeta)] = [:]
+    public private(set) var pending = false
+
+    public init() {}
+
+    /// A refresh was asked for. True only for the first ask since the last pass began:
+    /// the caller arms one trailing-edge timer, later asks ride on it.
+    public mutating func request() -> Bool {
+        guard !pending else { return false }
+        pending = true
+        return true
+    }
+
+    /// The timer fired and the store read starts now. Asks from here on arm a new pass,
+    /// since this read may already have missed what they announce.
+    public mutating func beginRead() -> Read {
+        pending = false
+        readsInFlight += 1
+        readSeq += 1
+        return Read(seq: readSeq, syncGeneration: syncGeneration, patchSeq: patchSeq)
+    }
+
+    /// A single row was patched in place; kept while a read is in flight so the read's
+    /// older copy of that row cannot overwrite it.
+    public mutating func notePatch(_ meta: SessionMeta) {
+        guard readsInFlight > 0 else { return }
+        patchSeq += 1
+        patches[meta.id] = (patchSeq, meta)
+    }
+
+    /// The list was rebuilt synchronously; any read started before this is stale.
+    public mutating func noteSynchronousRefresh() {
+        syncGeneration += 1
+    }
+
+    /// The read finished. Returns the rows to apply (the snapshot with newer patches
+    /// laid over it), or nil when a newer rebuild (synchronous, or a read that started
+    /// later) already landed.
+    public mutating func finishRead(_ read: Read, persisted: [SessionMeta]) -> [SessionMeta]? {
+        readsInFlight -= 1
+        defer { if readsInFlight == 0 { patches = [:] } }
+        guard read.syncGeneration == syncGeneration, read.seq > appliedSeq else { return nil }
+        appliedSeq = read.seq
+        let newer = patches.filter { $0.value.seq > read.patchSeq }
+        guard !newer.isEmpty else { return persisted }
+        return persisted.map { newer[$0.id]?.meta ?? $0 }
+    }
+}

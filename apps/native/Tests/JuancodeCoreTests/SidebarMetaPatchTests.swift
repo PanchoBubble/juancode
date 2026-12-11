@@ -111,3 +111,75 @@ import Testing
         #expect(sessions.contains { $0.id == "c" })
     }
 }
+
+/// The coalesced off-main refresh (juancode-kelq.1): a slow store snapshot must never
+/// clobber a newer meta patch or a newer synchronous rebuild — that would roll a rename
+/// or an archive back on screen.
+@Suite struct SessionRefreshGateTests {
+    private func meta(_ id: String, title: String) -> SessionMeta {
+        SessionMeta(id: id, provider: .claude, cwd: "/w", title: title, status: .exited,
+                    exitCode: 0, createdAt: 0, updatedAt: 0,
+                    cliSessionId: nil, skipPermissions: true, worktreePath: nil, usage: nil)
+    }
+
+    @Test func requestsCoalesceUntilTheReadStarts() {
+        var gate = SessionRefreshGate()
+        let asks = [gate.request(), gate.request(), gate.request()]
+        #expect(asks == [true, false, false])
+        _ = gate.beginRead()
+        // Asked during the read: the read may predate the change, so a new pass arms.
+        let duringRead = gate.request()
+        #expect(duringRead)
+    }
+
+    @Test func patchDuringReadWinsOverSnapshot() {
+        var gate = SessionRefreshGate()
+        _ = gate.request()
+        let read = gate.beginRead()
+        gate.notePatch(meta("a", title: "renamed"))
+        let applied = gate.finishRead(read, persisted: [meta("a", title: "old"), meta("b", title: "b")])
+        #expect(applied?.map(\.title) == ["renamed", "b"])
+    }
+
+    @Test func patchBeforeReadDoesNotOverrideSnapshot() {
+        var gate = SessionRefreshGate()
+        gate.notePatch(meta("a", title: "older"))
+        _ = gate.request()
+        let read = gate.beginRead()
+        let applied = gate.finishRead(read, persisted: [meta("a", title: "fresh")])
+        #expect(applied?.map(\.title) == ["fresh"])
+    }
+
+    @Test func synchronousRefreshSupersedesInFlightRead() {
+        var gate = SessionRefreshGate()
+        _ = gate.request()
+        let read = gate.beginRead()
+        gate.noteSynchronousRefresh()
+        let applied = gate.finishRead(read, persisted: [meta("a", title: "stale")])
+        #expect(applied == nil)
+    }
+
+    @Test func olderOverlappingReadIsDropped() {
+        var gate = SessionRefreshGate()
+        _ = gate.request()
+        let first = gate.beginRead()
+        _ = gate.request()
+        let second = gate.beginRead()
+        let newer = gate.finishRead(second, persisted: [meta("a", title: "new")])
+        let older = gate.finishRead(first, persisted: [meta("a", title: "old")])
+        #expect(newer != nil)
+        #expect(older == nil)
+    }
+
+    @Test func laterReadStillAppliesAfterAnEarlierOne() {
+        var gate = SessionRefreshGate()
+        _ = gate.request()
+        let first = gate.beginRead()
+        _ = gate.request()
+        let second = gate.beginRead()
+        let earlier = gate.finishRead(first, persisted: [meta("a", title: "old")])
+        let later = gate.finishRead(second, persisted: [meta("a", title: "new")])
+        #expect(earlier != nil)
+        #expect(later?.map(\.title) == ["new"])
+    }
+}

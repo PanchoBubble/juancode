@@ -386,6 +386,8 @@ private struct SidebarContent {
     var facetCounts: [SessionFacet: Int]
     /// Pinned chains, lifted out of their projects into the Pinned section.
     var pinned: [PinnedChain] = []
+    /// `SidebarView.structureKey(groups)`, computed with the groups.
+    var structureKey = 0
 }
 
 /// A pinned chain in the sidebar's Pinned section (juancode-lrb3.4): moved there with
@@ -401,6 +403,51 @@ private struct PinnedChain: Identifiable {
 private struct BodySearchKey: Equatable {
     var query: String
     var on: Bool
+}
+
+/// Everything `makeGroups` reads when no facet is on (juancode-kelq.1). The sidebar's
+/// body re-runs on any observed change, activity ticks included; when this key is
+/// unchanged the grouped list cannot have moved, so the last one is reused. Busy/idle
+/// is deliberately absent: only "waiting" changes a row (it holds a fold open).
+/// Arrays, sets and dictionaries compare by storage identity first, so an unchanged
+/// key costs a few pointer checks plus the live/waiting sets.
+private struct SidebarGroupsKey: Equatable {
+    var sessions: [SessionMeta]
+    var externals: [SessionMeta]
+    var live: Set<String>
+    var waiting: Set<String>
+    var selection: String?
+    var pinned: Set<String>
+    var hidden: Set<String>
+    var projectOrder: [String]
+    var pendingCwds: [String]
+    var repoRoots: [String: String]
+    var chains: ChainBook
+    var pairs: SessionPairs
+    var ghostty: Bool
+    var unread: Set<String>
+    var unseen: Set<String>
+    var gitState: [String: GitState]
+    var mergedVersion: Int
+    var query: String
+    var bodyHits: [String: String]
+    var showArchived: Bool
+    var openFolds: Set<String>
+    var foldedChains: String
+    var rowFloor: Int
+}
+
+/// `makeGroups`' last result and per-cwd memos. A class held in `@State` so writing
+/// it from `body` is not a state change.
+private final class SidebarGroupsCache {
+    var key: SidebarGroupsKey?
+    var content = SidebarContent(groups: [], facetCounts: [:])
+    var structureKey = 0
+    /// `Config.isUnderWorkspaceRoot` per cwd; the root is fixed for the process.
+    var inWorkspace: [String: Bool] = [:]
+    /// `sidebarProjectKey` per cwd, valid for `projectKeyRoots`.
+    var projectKeys: [String: String] = [:]
+    var projectKeyRoots: [String: String] = [:]
 }
 
 /// A folder's sessions, mirroring the web `FolderGroup` (groupByFolder).
@@ -957,6 +1004,7 @@ struct SidebarView: View {
     /// Chain fold choices, `ChainFold.encode`d (remembered across launches). Once a
     /// folded-only slug list, which `ChainFold.decode` still reads as folded.
     @AppStorage("sidebar.foldedChains") private var foldedChains = ""
+    @State private var groupsCache = SidebarGroupsCache()
     /// Rows each open project shows at least (design B·2); 0 is the pre-floor list.
     @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
     /// Per folder, the "Filter N more…" text over its opened idle and done rows.
@@ -995,9 +1043,9 @@ struct SidebarView: View {
     /// Sessions that would show with no filter applied (same visibility rules as
     /// `groups`, minus the query) — the denominator for the "showing N of M" hint.
     private var unfilteredVisibleCount: Int {
-        let nonOracle = model.sidebarUniverse.filter { $0.cwd != OraclePaths.controlDir }
-        let inWorkspace = nonOracle.filter { Config.isUnderWorkspaceRoot($0.cwd) }
-        return (showArchived ? inWorkspace : inWorkspace.filter { !$0.archived }).count
+        model.sidebarUniverse.filter {
+            (showArchived || !$0.archived) && $0.cwd != OraclePaths.controlDir && isInWorkspace($0.cwd)
+        }.count
     }
 
     /// Sessions currently shown after the filter is applied.
@@ -1160,17 +1208,68 @@ struct SidebarView: View {
     /// local and threads that value through every consumer, instead of re-deriving
     /// the whole filter/group/sort on each of the ~6 references per body eval
     /// (juancode-5qw.8).
+    ///
+    /// With no facet on, the result is cached on `SidebarGroupsKey` (juancode-kelq.1):
+    /// the body re-runs on every activity tick, and rebuilding over thousands of
+    /// sessions each time was what made scrolling and session starts stall.
     private func makeGroups(tallyFacets: Bool) -> SidebarContent {
+        // Facets read PR, tracking and at-risk state the key does not cover.
+        guard !tallyFacets, facets.isEmpty else { return buildGroups(tallyFacets: tallyFacets) }
+        let key = groupsKey()
+        if groupsCache.key != key {
+            groupsCache.content = buildGroups(tallyFacets: false)
+            groupsCache.key = key
+        }
+        return groupsCache.content
+    }
+
+    private func groupsKey() -> SidebarGroupsKey {
+        let live = model.liveSessionIds()
+        return SidebarGroupsKey(
+            sessions: model.sessions, externals: model.externalSessions, live: live,
+            waiting: live.filter { model.activity($0) == .waitingInput },
+            selection: model.selection, pinned: model.pinnedSessions, hidden: model.hiddenProjects,
+            projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
+            repoRoots: model.worktreeRepoRoots, chains: model.chains, pairs: model.sessionPairs,
+            ghostty: TerminalBackend.shared.useGhostty, unread: model.unreadSessions,
+            unseen: model.unseenCompletions, gitState: model.gitStateByCwd,
+            mergedVersion: model.mergedBranchesVersion, query: query, bodyHits: bodyHits,
+            showArchived: showArchived, openFolds: openFolds, foldedChains: foldedChains,
+            rowFloor: rowFloor)
+    }
+
+    /// `Config.isUnderWorkspaceRoot`, memoized per cwd.
+    private func isInWorkspace(_ cwd: String) -> Bool {
+        if let hit = groupsCache.inWorkspace[cwd] { return hit }
+        let under = Config.isUnderWorkspaceRoot(cwd)
+        groupsCache.inWorkspace[cwd] = under
+        return under
+    }
+
+    /// `sidebarProjectKey`, memoized per cwd until the worktree map changes.
+    private func cachedProjectKey(_ cwd: String) -> String {
+        if groupsCache.projectKeyRoots != model.worktreeRepoRoots {
+            groupsCache.projectKeyRoots = model.worktreeRepoRoots
+            groupsCache.projectKeys = [:]
+        }
+        if let hit = groupsCache.projectKeys[cwd] { return hit }
+        let key = sidebarProjectKey(cwd)
+        groupsCache.projectKeys[cwd] = key
+        return key
+    }
+
+    private func buildGroups(tallyFacets: Bool) -> SidebarContent {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         // Own sessions + discovered terminal sessions, grouped by project together.
         // Hide the pinned Oracle agent session — it's reachable from the Oracle dock,
-        // not the per-project sidebar (juancode-wjg).
-        let nonOracle = model.sidebarUniverse.filter { $0.cwd != OraclePaths.controlDir }
+        // not the per-project sidebar (juancode-wjg). Archived rows go first: they are
+        // most of the store, and the checks below cost more than a flag.
         // Only show folders that live under the workspace root (~/workdir); sessions
         // discovered elsewhere on disk are noise. Worktrees of in-workspace repos sit
         // in sibling `<repo>-worktrees/…` dirs, still under the root, so they survive.
-        let inWorkspace = nonOracle.filter { Config.isUnderWorkspaceRoot($0.cwd) }
-        let visible = showArchived ? inWorkspace : inWorkspace.filter { !$0.archived }
+        let visible = model.sidebarUniverse.filter {
+            (showArchived || !$0.archived) && $0.cwd != OraclePaths.controlDir && isInWorkspace($0.cwd)
+        }
         let matchingQuery = q.isEmpty
             ? visible
             : visible.filter {
@@ -1202,11 +1301,11 @@ struct SidebarView: View {
         // instead of floating as their own folder. Prefer git's authoritative
         // worktree→repo map (`worktreeRepoRoots`); fall back to the path heuristic
         // (`<repo>-worktrees/…`) until that async scan lands.
-        var byCwd = Dictionary(grouping: filtered, by: { sidebarProjectKey($0.cwd) })
+        var byCwd = Dictionary(grouping: filtered, by: { cachedProjectKey($0.cwd) })
         // A first session in a folder the sidebar has no section for yet still needs
         // somewhere for its placeholder row to sit.
         for p in model.pendingCreates {
-            let key = sidebarProjectKey(p.cwd)
+            let key = cachedProjectKey(p.cwd)
             if byCwd[key] == nil { byCwd[key] = [] }
         }
         // A session started in a subfolder of a project the sidebar already lists
@@ -1219,10 +1318,8 @@ struct SidebarView: View {
         }
         // Projects the user removed from the sidebar drop out here — the folder and
         // its rows, not the sessions themselves (restorable from the footer below).
-        // Built once per pass, on the first chain that asks: it copies every session,
-        // activity and PR check, and building it per chain was most of the sidebar's
-        // body time while scrolling.
-        var chainLive: RightPanelLive?
+        // Built once per pass, on the first chain that asks.
+        var exited: Set<String>?
         var groups = byCwd.filter { !model.isProjectHidden($0.key) }.map { cwd, sessions -> FolderGroup in
             let sorted = sessions.sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
             let parentOf = { (m: SessionMeta) in m.kind == .agent ? m.parentSessionId : nil }
@@ -1234,9 +1331,10 @@ struct SidebarView: View {
                 chain: { model.chain(forSession: $0.id)?.slug },
                 chainEnded: { slug in
                     guard let chain = model.chains[slug] else { return true }
-                    if chainLive == nil { chainLive = model.rightPanelLive }
-                    let progress = chainPanelRow(chain, live: chainLive!).progress
-                    return !chain.isActive || (progress.total > 0 && progress.done >= progress.total)
+                    if exited == nil {
+                        exited = Set(model.sessions.lazy.filter { $0.status == .exited }.map(\.id))
+                    }
+                    return !chain.isActive || chainProgressComplete(chain, exited: exited!.contains)
                 },
                 live: { model.isLive($0.id) },
                 // A filter hit never folds away.
@@ -1271,7 +1369,7 @@ struct SidebarView: View {
                 chainSections: chainSections,
                 sessionsCount: body.sessionsCount,
                 isOpen: filterActive || sessions.contains { model.isLive($0.id) }
-                    || model.pendingCreates.contains { sidebarProjectKey($0.cwd) == cwd })
+                    || model.pendingCreates.contains { cachedProjectKey($0.cwd) == cwd })
         }
         .sorted { a, b in
             // Custom drag order first (folders the user has positioned); anything
@@ -1304,7 +1402,8 @@ struct SidebarView: View {
             groups[i].chainSections.removeAll { $0.chain.pinnedAt != nil }
         }
         pinned.sort { ($0.section.chain.pinnedAt!, $0.id) < ($1.section.chain.pinnedAt!, $1.id) }
-        return SidebarContent(groups: groups, facetCounts: counts, pinned: pinned)
+        return SidebarContent(groups: groups, facetCounts: counts, pinned: pinned,
+                              structureKey: structureKey(groups))
     }
 
     /// A row that never folds away as idle or done: live (so working or waiting),
@@ -1776,7 +1875,7 @@ struct SidebarView: View {
             .scrollContentBackground(.hidden)
             .modifier(FloatingScrollIndicator())
             // Animate structural changes while creation order stays fixed.
-            .animation(.easeInOut(duration: 0.28), value: structureKey(groups))
+            .animation(.easeInOut(duration: 0.28), value: content.structureKey)
             .focused($listFocused)
             // ⌃H asks the list to take focus; j/k then move the selection (juancode-vgm).
             .onChange(of: model.sidebarFocusToken) { _, _ in listFocused = true }

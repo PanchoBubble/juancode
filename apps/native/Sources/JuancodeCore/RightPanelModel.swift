@@ -97,13 +97,10 @@ public func chainPanelRow(_ chain: Chain, live: RightPanelLive) -> ChainPanelRow
         .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     let asking = Set(questions.compactMap { $0.source.sessionId })
     let failing = chain.members.filter { $0.kind == .trackedPr && live.prChecks[$0.ref] == .failing }
-    let hasRoles = chain.members.contains { $0.kind == .session && $0.role != "orchestrator" && $0.role != nil }
-
     var row = ChainPanelRow(chain: chain, questions: questions, failingPrs: failing.map(\.ref),
                             progress: ChainProgress(), plan: RoleStage(), build: RoleStage(),
                             test: RoleStage())
-    for m in chain.members where m.kind == .session && m.role != "orchestrator" {
-        if hasRoles && m.role == nil { continue }
+    for m in progressMembers(chain) {
         let state = workState(m, live: live, asking: asking)
         switch state {
         case .done: row.progress.done += 1
@@ -119,6 +116,23 @@ public func chainPanelRow(_ chain: Chain, live: RightPanelLive) -> ChainPanelRow
         }
     }
     return row
+}
+
+/// The members a chain's progress counts: its sessions minus the orchestrator, and
+/// once any has a role, only those with one.
+func progressMembers(_ chain: Chain) -> [ChainMember] {
+    let sessions = chain.members.filter { $0.kind == .session && $0.role != "orchestrator" }
+    let hasRoles = sessions.contains { $0.role != nil }
+    return hasRoles ? sessions.filter { $0.role != nil } : sessions
+}
+
+/// `chainPanelRow(...).progress` is complete (`total > 0 && done >= total`), read
+/// without activity, handoffs or PR checks: done depends on none of them, so the
+/// sidebar can ask this without busy/idle ticks invalidating its grouping
+/// (juancode-kelq.1).
+public func chainProgressComplete(_ chain: Chain, exited: (String) -> Bool) -> Bool {
+    let members = progressMembers(chain)
+    return !members.isEmpty && members.allSatisfy { $0.done == true || exited($0.ref) }
 }
 
 /// Done wins: a member flagged done, or a session that exited, is finished whatever else
