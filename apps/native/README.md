@@ -575,6 +575,19 @@ to its `/ws` on `:4280` to bridge sessions to Telegram / the phone console.
 (`swift run juancode` does build and launch the app, but without the `.app`
 wrapper — expect hanging file pickers and a flaky Dock icon. Use `dev-app.sh`.)
 
+#### Swift Testing suites on a Command Line Tools-only host
+
+XCTest is absent without Xcode, but Swift Testing suites run from a scratch SwiftPM
+package: either symlink the needed `Sources`/`Tests` files into it, or (cheaper) add
+`.package(path: "<repo>/apps/native")` and test targets depending on its products
+(`JuancodeCore`/`Server`/`Desktop`), symlinking only the test files (`@testable` works on
+products in debug). With `F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks`:
+
+```sh
+swift test -Xswiftc -F$F -Xlinker -F$F -Xlinker -rpath -Xlinker $F \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+```
+
 ### Native agent notifications
 
 Choose **View → Enable Native Notifications…** and allow notifications in macOS.

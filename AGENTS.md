@@ -79,17 +79,7 @@ Several tests here only fail on a loaded machine, so measuring them means genera
 load. Do that with a **bounded** workload that ends by itself, typically one real
 `cargo test --workspace` run you wait for. Never with a spin loop.
 
-This rule exists because a spin loop already cost a night of a hot laptop. An agent
-generating load wrote:
-
-```sh
-for i in $(seq 1 12); do (while :; do :; done) & done   # do NOT do this
-...
-kill $(jobs -p) 2>/dev/null                             # never reached them
-```
-
-The shell owning that job table exited before the `kill` ran, the subshells were
-reparented to `launchd`, and 84 of them span for 14 hours at load average 150.
+(A backgrounded spin loop whose `kill` never ran once span 84 orphans for 14 hours.)
 
 - Do not use `while :` / `while true` as a load source.
 - Anything you background must be torn down by a trap that fires on every exit path,
@@ -128,28 +118,14 @@ Orchestrated plan/implement/test chains follow `.claude/skills/run-loop/SKILL.md
 
 ## Worktree hygiene
 
-Agent sessions each get a worktree and nothing used to prune them; on 2026-09-19 that was
-a full disk (56 worktrees, 214G) and builds failing for reasons unrelated to their ticket.
-
-- `pnpm loose` — what is uncommitted, unpushed, PR-less or prunable across every worktree.
-- `pnpm sweep` — DRY RUN by default: what a sweep would remove, and why it keeps the rest.
-  `--apply` removes. It keeps anything dirty, with unpushed commits, with an open PR, with
-  a running session (asked of the daemon AND of the process table), younger than two days,
-  or that it could not read; and it refuses to remove anything at all when the daemon is
-  not answering, because then it cannot know what is live. `--apply` also takes
-  `~/.juancode/worktree-reclaim.lock` first so two sweeps cannot race; a lock whose owner
-  pid is gone is taken over automatically, so a killed run cannot block the next one.
-  Every run appends to `~/.juancode/logs/worktree-sweep.log`.
-- `apps/native/scripts/worktree-sweeper-agent.sh` installs the daily LaunchAgent
-  (`com.juanone.juancode-sweeper`). It installs DISARMED — the daily run is a dry run
-  until `... arm`. Read a dry run first.
+`pnpm loose` lists uncommitted/unpushed/PR-less/prunable worktrees. `pnpm sweep` is a dry
+run (it says why it keeps each one); `--apply` removes. The daily LaunchAgent
+(`apps/native/scripts/worktree-sweeper-agent.sh`) installs disarmed; read a dry run before
+`arm`. Background: `docs/worktree-reclaim-2026-09-19.md`.
 
 ## Beads (`bd`)
 
-Track all work in `bd`, not markdown TODOs or TodoWrite; keep persistent notes with
-`bd remember`. A SessionStart hook runs `bd prime` with the full command reference and
-memories; run `bd prime` yourself if that context is missing (e.g. after compaction).
-
+Track work in `bd` (a SessionStart hook runs `bd prime`; rerun it after compaction).
 Whenever you mention a ticket id (reports, chain notes, commit bodies), follow it with a few words
 saying what it is about, e.g. `juancode-slz1 (cleanup of resurrected sessions)`; the owner cannot
 decode bare ids.

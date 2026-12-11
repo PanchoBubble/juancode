@@ -45,3 +45,10 @@ Tracked-PR frame parsing check (from `apps/ios`):
 swiftc Juancode/Models/TrackedPrs.swift Tests/TrackedPrsCheck.swift -o /tmp/juancode-prs-check
 /tmp/juancode-prs-check
 ```
+
+## Troubleshooting: "Verify App" does nothing
+
+On a free-signed dev build, tapping Verify App can silently fail: `online-auth-agent`
+logs "Failed to create BAA info / copy system key" (device attestation), so the request
+never leaves the phone. A hard restart (volume up, volume down, hold side) fixed it.
+Diagnose with Homebrew's libimobiledevice: `idevicesyslog -p online-auth-agent`.
