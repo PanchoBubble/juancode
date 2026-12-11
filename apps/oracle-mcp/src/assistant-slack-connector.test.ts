@@ -1,96 +1,111 @@
 import { describe, expect, it } from "vitest";
-import { slackConnectorFetch, type ConnectorRun } from "./assistant-slack-connector.ts";
+import {
+  createSlackSearchSource,
+  previousWorkdayStart,
+  type ConnectorRun,
+} from "./assistant-slack-connector.ts";
 
-const channel = JSON.stringify({
-  messages:
-    "Channel: #general (C111)\n\n" +
-    "=== Message from Ann <ann@x.test> (U0AAA) at 2026-12-02 18:47:35 GMT === \n" +
-    "Message TS: 1796237255.841909\n> line one\n> Reactions: are text\n> Thread: 1 replies (latest: x)\n> Reactions: bulb (5)\n\n" +
-    "=== Message from Bob <bob@x.test> (U0BBB) at 2026-12-01 23:26:21 GMT === \n" +
-    "Message TS: 1796167581.112359\n> hi\n",
-  pagination_info: "There are more messages available. To view the next page, use cursor: `abc=`\n",
-});
-const thread = JSON.stringify({
-  messages:
-    "=== THREAD PARENT MESSAGE ===\nFrom: Ann <ann@x.test> (U0AAA)\nTime: t\nMessage TS: 1796237255.841909\n> line one\n\n" +
-    "=== THREAD REPLIES (1 total) ===\n\n--- Reply 1 of 1 ---\nFrom: Cy <cy@x.test> (U0CCC)\nTime: t\nMessage TS: 1796238138.162349\n> reply\n",
-  pagination_info: "There are no more messages in this thread.\n",
-});
-
-describe("slackConnectorFetch", () => {
-  const calls: Parameters<ConnectorRun>[] = [];
-  const run: ConnectorRun = async (...args) => {
-    calls.push(args);
-    return args[0] === "slack_read_thread"
-      ? thread
-      : args[0] === "slack_read_channel"
-        ? channel
-        : "User ID: U0AAA\n";
-  };
-  const transport = slackConnectorFetch({ workspaceId: "T1", domain: "acme", run });
-  const call = async (method: string, params: Record<string, string>) => {
-    const url = new URL(`https://slack.com/api/${method}`);
-    Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-    return (await (await transport(url)).json()) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-  };
-
-  it("maps history text to Slack messages, keeping text that only looks like metadata", async () => {
-    const data = await call("conversations.history", {
-      channel: "C111",
-      oldest: "1796000000.000000",
-      latest: "1796300000.000000",
-      inclusive: "true",
-      limit: "15",
-    });
-    expect(data).toEqual({
-      ok: true,
-      has_more: true,
-      response_metadata: { next_cursor: "abc=" },
-      messages: [
-        {
-          type: "message",
-          ts: "1796237255.841909",
-          user: "U0AAA",
-          text: "line one\nReactions: are text",
-          thread_ts: "1796237255.841909",
-        },
-        { type: "message", ts: "1796167581.112359", user: "U0BBB", text: "hi" },
-      ],
-    });
-    expect(calls.at(-1)![1]).toMatchObject({
-      oldest: "1795999999.999999",
-      latest: "1796300000.000001",
-    });
+// Same shape as a real slack_search_public_and_private "detailed" result.
+const hit = (n: number, channel: string, from: string, ts: string, text: string, link = "") =>
+  `### Result ${n} of 3\nChannel: ${channel}\nParticipants: x\nFrom: ${from} \n` +
+  `Time: t\nMessage_ts: ${ts}\nPermalink: [link](https://acme.slack.com/archives/x/p1${link})\n` +
+  `Text: \n${text}\n\n---\n\n`;
+const results = (body: string, cursor?: string) =>
+  JSON.stringify({
+    results: `# Search Results for: \n\n## Messages (3 results)\n${body}`,
+    ...(cursor
+      ? { pagination_info: `For the next page of results use cursor \`${cursor}\`\n` }
+      : {}),
   });
 
-  it("emulates inclusive exact-ts reads and keeps the thread parent", async () => {
-    const data = await call("conversations.replies", {
-      channel: "C111",
-      ts: "1796237255.841909",
-      oldest: "1796238138.162349",
-      latest: "1796238138.162349",
-      inclusive: "true",
-      limit: "1",
-    });
-    expect(
-      data.messages.map((m: { ts: string; thread_ts: string }) => [m.ts, m.thread_ts]),
-    ).toEqual([
-      ["1796237255.841909", "1796237255.841909"],
-      ["1796238138.162349", "1796237255.841909"],
+describe("previousWorkdayStart", () => {
+  const at = (iso: string) => previousWorkdayStart(new Date(iso)).toString();
+  const local = (y: number, m: number, d: number) => new Date(y, m - 1, d).toString();
+  it("reaches the previous workday: Monday and the weekend go back to Friday", () => {
+    expect(at("2026-12-14T10:00:00")).toBe(local(2026, 12, 11)); // Monday
+    expect(at("2026-12-15T10:00:00")).toBe(local(2026, 12, 14)); // Tuesday
+    expect(at("2026-12-13T10:00:00")).toBe(local(2026, 12, 11)); // Sunday
+  });
+});
+
+describe("createSlackSearchSource", () => {
+  const now = "2026-12-11T12:00:00.000Z";
+  const start = Math.floor(previousWorkdayStart(new Date(now)).getTime() / 1000);
+  const setup = (pages: string[], user = "U0OWN") => {
+    const calls: Parameters<ConnectorRun>[] = [];
+    const run: ConnectorRun = async (...args) => {
+      calls.push(args);
+      return args[0] === "slack_read_user_profile" ? `User ID: ${user}\n` : pages.shift()!;
+    };
+    const source = createSlackSearchSource(
+      { workspaceId: "T1", ownerUserId: "U0OWN", domain: "acme" },
+      { run, now: () => now },
+    );
+    return { source, calls };
+  };
+
+  it("reads DMs, group DMs and bot DMs since the previous workday, then resumes after the newest", async () => {
+    const { source, calls } = setup([
+      results(
+        hit(1, "DM (ID: D0DM)", "Ann <a@x> (ID: U0ANN)", "1796900000.000100", "> hi\n> there") +
+          hit(2, "Group DM (ID: C0GRP)", "Me <m@x> (ID: U0OWN)", "1796900001.000200", "> mine") +
+          hit(
+            3,
+            "DM (ID: D0LIN)",
+            "Linear (ID: U0LIN)  [BOT]",
+            "1796900002.000300",
+            "> VFL-1 issue",
+            "?thread_ts=1796800000.000001",
+          ),
+        "next=",
+      ),
+      results(""),
     ]);
+    const first = await source.readPage({ limit: 100 });
+    expect(calls.map((c) => c[0])).toEqual([
+      "slack_read_user_profile",
+      "slack_search_public_and_private",
+    ]);
+    expect(calls[1]![1]).toMatchObject({
+      after: String(start),
+      sort: "timestamp",
+      sort_dir: "asc",
+      include_bots: true,
+      only_my_channels: true,
+      limit: 20,
+    });
+    expect(calls[1]![1]).not.toHaveProperty("cursor");
+    expect(
+      first.records.map((r) => [r.externalId, r.threadId, r.authorId, r.text, r.ownerAuthored]),
+    ).toEqual([
+      ["D0DM:1796900000.000100", "D0DM:1796900000.000100", "T1:U0ANN", "hi\nthere", false],
+      ["C0GRP:1796900001.000200", "C0GRP:1796900001.000200", "T1:U0OWN", "mine", true],
+      ["D0LIN:1796900002.000300", "D0LIN:1796800000.000001", "T1:U0LIN", "VFL-1 issue", false],
+    ]);
+    expect(first.records[0]!.uri).toBe("https://acme.slack.com/archives/D0DM/p1796900000000100");
+    expect(first.coverage.lastSuccessAt).toBe(now);
+
+    const second = await source.readPage({ cursor: first.nextCursor! });
+    // Same query, next page; identity is read once per process.
+    expect(calls.length).toBe(3);
+    expect(calls[2]![1]).toMatchObject({ after: String(start), cursor: "next=" });
+    expect(second.records).toEqual([]);
+    // Caught up: the next scan starts at the newest message's second.
+    expect(JSON.parse(second.nextCursor!)).toMatchObject({ a: 1796900002 });
+    expect(JSON.parse(second.nextCursor!)).not.toHaveProperty("p");
   });
 
-  it("answers identity and permalinks without extra connector calls", async () => {
-    const before = calls.length;
-    expect(await call("auth.test", {})).toEqual({ ok: true, team_id: "T1", user_id: "U0AAA" });
-    await call("auth.test", {});
-    expect(calls.length).toBe(before + 1);
-    expect(
-      await call("chat.getPermalink", { channel: "C111", message_ts: "1796237255.841909" }),
-    ).toEqual({
-      ok: true,
-      channel: "C111",
-      permalink: "https://acme.slack.com/archives/C111/p1796237255841909",
-    });
+  it("does not search when the connector account is not the approved owner", async () => {
+    const { source, calls } = setup([], "U0ELSE");
+    const page = await source.readPage();
+    expect(page.coverage.status).toBe("unauthorized");
+    expect(calls.map((c) => c[0])).toEqual(["slack_read_user_profile"]);
+  });
+
+  it("moves a stale caught-up cursor forward to the new window", async () => {
+    const { source, calls } = setup([results("")]);
+    const stale = JSON.stringify({ v: 2, s: source.scope.slice(6, 22), a: start - 7 * 86_400 });
+    await source.readPage({ cursor: stale });
+    expect(calls[1]![1]).toMatchObject({ after: String(start) });
   });
 });

@@ -204,3 +204,23 @@ it("does not read Slack messages with an over-scoped installed token", async () 
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(String(fetch.mock.calls[0]![0])).toBe("https://slack.com/api/auth.test");
 });
+
+it("loads the Slack connector as a search source, ignoring an older file's channel list", () => {
+  const [source] = createConnectedSources(
+    {
+      version: 1,
+      slackConnector: {
+        workspaceId: "T123",
+        ownerUserId: "U123",
+        domain: "acme",
+        channels: [{ id: "C123", kind: "public" }],
+        from: selection.from,
+        to: selection.to,
+      },
+    },
+    store,
+  );
+  expect(source).toMatchObject({ sourceKind: "slack", accountId: "T123" });
+  // No connector call at load: reads happen only on poll.
+  expect(source!.scope).toMatch(/^slack:[a-f0-9]{64}$/);
+});

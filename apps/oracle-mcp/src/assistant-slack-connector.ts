@@ -7,15 +7,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import {
+  SourcePageSchema,
+  SourceRecordSchema,
+  type Coverage,
+  type SourceRecord,
+} from "./assistant-sources.ts";
 
 const PREFIX = "mcp__claude_ai_Slack__";
 const MODEL = process.env.JUANCODE_SLACK_CONNECTOR_MODEL ?? "claude-haiku-4-5-20251001";
 const STREAM_BYTES = 1_048_576;
 
-export type ConnectorTool = "slack_read_user_profile" | "slack_read_channel" | "slack_read_thread";
+export type ConnectorTool = "slack_read_user_profile" | "slack_search_public_and_private";
 export type ConnectorRun = (
   tool: ConnectorTool,
-  input: Record<string, string | number>,
+  input: Record<string, string | number | boolean>,
   signal: AbortSignal,
 ) => Promise<string>;
 
@@ -120,129 +128,244 @@ export const runConnectorTool: ConnectorRun = async (tool, input, signal) => {
   }
 };
 
-interface ParsedMessage {
-  type: "message";
-  ts: string;
+/** Local midnight of the previous workday: Monday reaches back to Friday, weekends to Friday. */
+export function previousWorkdayStart(now: Date): Date {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  do day.setDate(day.getDate() - 1);
+  while (day.getDay() === 0 || day.getDay() === 6);
+  return day;
+}
+
+export interface SearchHit {
+  channel: string;
   user: string;
+  ts: string;
+  threadTs?: string;
   text: string;
-  thread_ts?: string;
 }
 
-const AUTHOR = /^(?:=== Message from |From: ).*\(([UBW][A-Z0-9]{2,31})\)(?: at .*)?\s*$/;
-
-/** Parses the connector's detailed channel/thread text back into Slack history messages. */
-export function parseConnectorMessages(text: string): {
-  messages: ParsedMessage[];
-  repliesOf: Set<string>;
-} {
-  const messages: ParsedMessage[] = [];
-  const repliesOf = new Set<string>();
-  const lines = text.split("\n");
-  let author: string | undefined;
-  for (let i = 0; i < lines.length; i++) {
-    const who = AUTHOR.exec(lines[i]!);
-    if (who) author = who[1];
-    const ts = /^Message TS: (\d{10}\.\d{6})\s*$/.exec(lines[i]!)?.[1];
-    if (!ts) continue;
-    if (!author) throw new Error("Slack connector message without author");
-    const body: string[] = [];
-    while (i + 1 < lines.length && lines[i + 1]!.startsWith(">"))
-      body.push(lines[++i]!.replace(/^> ?/, ""));
-    // The connector appends at most one "Thread:" then one "Reactions:" line after the text.
-    // shortcut: a message whose own last line starts "Reactions: " loses it, rare enough here.
-    if (body.at(-1)?.startsWith("Reactions: ")) body.pop();
-    if (body.at(-1)?.startsWith("Thread: ")) {
-      repliesOf.add(ts);
-      body.pop();
-    }
-    messages.push({ type: "message", ts, user: author, text: body.join("\n").trimEnd() });
-    author = undefined;
+/** Parses the connector's detailed search text; a hit missing an id is skipped, not guessed. */
+export function parseSearchHits(text: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  for (const block of text.split(/^### Result \d+ of \d+\s*$/m).slice(1)) {
+    const field = (re: RegExp) => re.exec(block)?.[1];
+    const channel = field(/^Channel: .*\(ID: ([CDG][A-Z0-9]{2,31})\)\s*$/m);
+    const user = field(/^From: .*\(ID: ([UBW][A-Z0-9]{2,31})\)/m);
+    const ts = field(/^Message_ts: (\d{10}\.\d{6})\s*$/m);
+    if (!channel || !user || !ts) continue;
+    const body = /^Text: *\n((?:>.*(?:\n|$))*)/m.exec(block)?.[1] ?? "";
+    hits.push({
+      channel,
+      user,
+      ts,
+      threadTs: field(/^Permalink: .*[?&]thread_ts=(\d{10}\.\d{6})/m),
+      text: body
+        .split("\n")
+        .filter((line) => line.startsWith(">"))
+        .map((line) => line.replace(/^> ?/, ""))
+        .join("\n")
+        .trimEnd(),
+    });
   }
-  return { messages, repliesOf };
+  return hits;
 }
 
-const json = (value: unknown) =>
-  new Response(JSON.stringify(value), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-// Exact µs arithmetic: a float shift can round back onto ts and drop the inclusive endpoint.
-const shift = (ts: string, micros: number) => {
-  const value = (BigInt(ts.replace(".", "")) + BigInt(micros)).toString().padStart(7, "0");
-  return `${value.slice(0, -6)}.${value.slice(-6)}`;
-};
-const nextCursor = (info: unknown) => /cursor:\s*`([^`]+)`/.exec(String(info ?? ""))?.[1];
+const cursorSchema = z
+  .object({
+    v: z.literal(2),
+    s: z.string().regex(/^[a-f0-9]{16}$/),
+    // Search lower bound (Unix seconds, inclusive), the search page cursor, the newest ts read.
+    a: z.number().int().nonnegative(),
+    p: z.string().min(1).max(128).optional(),
+    w: z
+      .string()
+      .regex(/^\d{10}\.\d{6}$/)
+      .optional(),
+  })
+  .strict();
+type Cursor = z.infer<typeof cursorSchema>;
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const day = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
+
+export interface SlackSearchSource {
+  readonly sourceKind: "slack";
+  readonly accountId: string;
+  readonly scope: string;
+  readonly authorized: boolean;
+  includesRecord(record: SourceRecord): boolean;
+  readPage(request?: {
+    cursor?: string;
+    limit?: number;
+    maxBytes?: number;
+    signal?: AbortSignal;
+  }): Promise<z.infer<typeof SourcePageSchema>>;
+  disconnect(): void;
+}
 
 /**
- * A fetch that answers the four Slack REST methods createSlackSource uses from the claude.ai
- * connector. The adapter keeps every check (allowlist, window, identity, permalink shape).
+ * Every Slack message the owner can see in their channels, DMs and group DMs (bots such as the
+ * Linear app included) since the previous workday, through the connector's search: no channel
+ * list. Shallow by design: threads and links are not opened here. Each page is one search call
+ * sorted oldest first; once caught up the cursor resumes after the newest message read.
  */
-export function slackConnectorFetch(options: {
-  workspaceId: string;
-  domain: string;
-  run?: ConnectorRun;
-}): typeof fetch {
-  const run = options.run ?? runConnectorTool;
+export function createSlackSearchSource(
+  config: { workspaceId: string; ownerUserId: string; domain: string },
+  access: { run?: ConnectorRun; now?: () => string; timeoutMs?: number } = {},
+): SlackSearchSource {
+  const run = access.run ?? runConnectorTool;
+  const now = access.now ?? (() => new Date().toISOString());
+  const scope = `slack:${digest([config.workspaceId, config.ownerUserId, "claude-connector", "search-since-workday"])}`;
+  const prefix = scope.slice(6, 22);
+  const controller = new AbortController();
   let userId: string | undefined;
-  return async (url, init) => {
-    const signal = init?.signal ?? new AbortController().signal;
-    const target = new URL(String(url));
-    const method = target.pathname.replace(/^\/api\//, "");
-    const q = Object.fromEntries(target.searchParams);
-    if (method === "auth.test") {
-      userId ??= /User ID: ([UW][A-Z0-9]{2,31})/.exec(
-        await run("slack_read_user_profile", {}, signal),
-      )?.[1];
-      if (!userId) return json({ ok: false, error: "not_authed" });
-      return json({ ok: true, team_id: options.workspaceId, user_id: userId });
-    }
-    if (method === "chat.getPermalink") {
-      // Connector replies carry no permalink; this is Slack's documented archive link shape.
-      return json({
-        ok: true,
-        channel: q.channel,
-        permalink: `https://${options.domain}.slack.com/archives/${q.channel}/p${q.message_ts!.replace(".", "")}`,
-      });
-    }
-    if (method !== "conversations.history" && method !== "conversations.replies")
-      return json({ ok: false, error: "unknown_method" });
-    const input: Record<string, string | number> = {
-      channel_id: q.channel!,
-      limit: Number(q.limit ?? 15),
-    };
-    if (method === "conversations.replies") input.message_ts = q.ts!;
-    // The connector has no `inclusive`: widen by 1µs, then filter back to the exact bounds.
-    if (q.oldest) input.oldest = shift(q.oldest, q.inclusive === "true" ? -1 : 0);
-    if (q.latest) input.latest = shift(q.latest, q.inclusive === "true" ? 1 : 0);
-    if (q.cursor) input.cursor = q.cursor;
-    const raw = JSON.parse(
-      await run(
-        method === "conversations.history" ? "slack_read_channel" : "slack_read_thread",
-        input,
-        signal,
-      ),
-    ) as { messages?: unknown; pagination_info?: unknown; error?: unknown };
-    if (typeof raw.messages !== "string") return json({ ok: false, error: "access_denied" });
-    const parsed = parseConnectorMessages(raw.messages);
-    const within = (ts: string) =>
-      (!q.oldest || (q.inclusive === "true" ? ts >= q.oldest : ts > q.oldest)) &&
-      (!q.latest || (q.inclusive === "true" ? ts <= q.latest : ts < q.latest));
-    const messages = parsed.messages
-      // conversations.replies always returns the parent, as Slack's API does.
-      .filter((m) => within(m.ts) || (method === "conversations.replies" && m.ts === q.ts))
-      .map((m) =>
-        method === "conversations.replies"
-          ? { ...m, thread_ts: q.ts }
-          : parsed.repliesOf.has(m.ts)
-            ? { ...m, thread_ts: m.ts }
-            : m,
-      );
-    const cursor = nextCursor(raw.pagination_info);
-    return json({
-      ok: true,
-      messages,
-      has_more: Boolean(cursor),
-      ...(cursor ? { response_metadata: { next_cursor: cursor } } : {}),
-    });
+  const source: SlackSearchSource = {
+    sourceKind: "slack",
+    accountId: config.workspaceId,
+    scope,
+    includesRecord: (record) => record.revision.startsWith(`${prefix}:`),
+    get authorized() {
+      return !controller.signal.aborted;
+    },
+    disconnect() {
+      controller.abort();
+    },
+    async readPage(request = {}) {
+      request.signal?.throwIfAborted();
+      const fetchedAt = now();
+      const start = Math.floor(previousWorkdayStart(new Date(fetchedAt)).getTime() / 1000);
+      const page = (
+        records: SourceRecord[],
+        cursor: string | null,
+        status: Coverage["status"],
+        reason: string,
+      ) =>
+        SourcePageSchema.parse({
+          version: 1,
+          records,
+          nextCursor: cursor,
+          coverage: {
+            version: 1,
+            sourceKind: "slack",
+            accountId: config.workspaceId,
+            scope,
+            status,
+            lastSuccessAt: reason.startsWith("Read ") ? fetchedAt : null,
+            coveredFrom: null,
+            coveredTo: null,
+            reason,
+          },
+        });
+      if (!source.authorized)
+        return page([], request.cursor ?? null, "disabled", "Slack disconnected; reads disabled");
+      const signal = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout(access.timeoutMs ?? 55_000),
+        ...(request.signal ? [request.signal] : []),
+      ]);
+      let cursor: Cursor = { v: 2, s: prefix, a: start };
+      try {
+        const prior = request.cursor
+          ? cursorSchema.safeParse(JSON.parse(request.cursor))
+          : undefined;
+        if (prior?.success && prior.data.s === prefix) cursor = prior.data;
+        // The window moves on each day; an unfinished scan keeps its own bound.
+        if (!cursor.p && cursor.a < start) cursor = { v: 2, s: prefix, a: start };
+        userId ??= /User ID: ([UW][A-Z0-9]{2,31})/.exec(
+          await run("slack_read_user_profile", {}, signal),
+        )?.[1];
+        if (userId !== config.ownerUserId)
+          return page(
+            [],
+            request.cursor ?? null,
+            "unauthorized",
+            "Slack connector identity does not match the approved owner",
+          );
+        const raw = JSON.parse(
+          await run(
+            "slack_search_public_and_private",
+            {
+              // The date filter is day-granular and exclusive; `after` holds the exact bound.
+              filters: `after:${day(cursor.a - 2 * 86_400)}`,
+              after: String(cursor.a),
+              sort: "timestamp",
+              sort_dir: "asc",
+              content_types: "messages",
+              include_bots: true,
+              include_context: false,
+              only_my_channels: true,
+              limit: Math.min(request.limit ?? 20, 20),
+              ...(cursor.p ? { cursor: cursor.p } : {}),
+            },
+            signal,
+          ),
+        ) as { results?: unknown; pagination_info?: unknown };
+        if (typeof raw.results !== "string")
+          return page([], request.cursor ?? null, "unavailable", "Slack search unavailable");
+        const records = parseSearchHits(raw.results)
+          .filter((hit) => Number(hit.ts) >= cursor.a)
+          .map((hit) => {
+            const authorId = `${config.workspaceId}:${hit.user}`;
+            const threadId = `${hit.channel}:${hit.threadTs ?? hit.ts}`;
+            // Shallow evidence: a long bot post is clipped; the permalink leads to the rest.
+            const text = hit.text.slice(0, 8000);
+            return SourceRecordSchema.parse({
+              version: 1,
+              sourceKind: "slack",
+              accountId: config.workspaceId,
+              externalId: `${hit.channel}:${hit.ts}`,
+              revision: `${prefix}:${digest([text, authorId, threadId, hit.ts])}`,
+              threadId,
+              authorId,
+              occurredAt: new Date(Number(hit.ts) * 1000).toISOString(),
+              fetchedAt,
+              uri: `https://${config.domain}.slack.com/archives/${hit.channel}/p${hit.ts.replace(".", "")}`,
+              text,
+              ownerAuthored: hit.user === config.ownerUserId,
+            });
+          });
+        const newest = records.reduce((w, r) => {
+          const ts = r.externalId.split(":")[1]!;
+          return !w || ts > w ? ts : w;
+        }, cursor.w);
+        const next = /cursor\s*`([^`]{1,128})`/.exec(String(raw.pagination_info ?? ""))?.[1];
+        if (next && next === cursor.p)
+          return page([], request.cursor ?? null, "partial", "Slack search repeated its cursor");
+        // Caught up: the next scan starts at the newest second read (inclusive; upserts dedupe).
+        const after: Cursor = next
+          ? { ...cursor, p: next, ...(newest ? { w: newest } : {}) }
+          : {
+              v: 2,
+              s: prefix,
+              a: newest ? Math.max(cursor.a, Math.floor(Number(newest))) : cursor.a,
+              ...(newest ? { w: newest } : {}),
+            };
+        const output = page(
+          records,
+          JSON.stringify(after),
+          "partial",
+          `Read Slack search since ${new Date(start * 1000).toISOString()} (channels, DMs, group DMs, bots); ${next ? "more pages pending" : "caught up"}; threads and links not opened`,
+        );
+        if (Buffer.byteLength(JSON.stringify(output)) > (request.maxBytes ?? 262_144))
+          return page([], request.cursor ?? null, "partial", "Slack page byte budget reached");
+        return output;
+      } catch (error) {
+        request.signal?.throwIfAborted();
+        if (!source.authorized)
+          return page(
+            [],
+            request.cursor ?? null,
+            "disabled",
+            "Slack disconnected during read; no records imported",
+          );
+        return page(
+          [],
+          request.cursor ?? null,
+          "partial",
+          `Slack connector search failed; checkpoint retained (${error instanceof Error ? error.message : "unknown"})`,
+        );
+      }
+    },
   };
+  return source;
 }
