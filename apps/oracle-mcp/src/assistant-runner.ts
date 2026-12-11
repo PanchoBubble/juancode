@@ -14,6 +14,9 @@ export const ASSISTANT_RUN_LIMITS = {
   outputBytes: 65_536,
   processBytes: 262_144,
   timeoutMs: 60_000,
+  // Longest a caller may ask for. The brief plan alone uses it (it measures 30-40 s on owner data and
+  // grows with evidence); the scheduler's brief timer and 120 s lease must stay above it.
+  maxTimeoutMs: 90_000,
 } as const;
 
 const requestSchema = z
@@ -147,7 +150,7 @@ export async function generateAssistant<T>(
   const input = requestText(request);
   if ((options.provider ?? "claude") !== "claude") fail("unsupported provider");
   const timeoutMs = options.timeoutMs ?? ASSISTANT_RUN_LIMITS.timeoutMs;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > ASSISTANT_RUN_LIMITS.timeoutMs) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > ASSISTANT_RUN_LIMITS.maxTimeoutMs) {
     fail("invalid timeout");
   }
   const signal = AbortSignal.any([

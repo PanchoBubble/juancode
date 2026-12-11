@@ -155,7 +155,7 @@ describe("constrained assistant generation", () => {
       { ...request, task: "字".repeat(ASSISTANT_RUN_LIMITS.requestBytes) },
     ])
       await expect(generateAssistant(invalid, output)).rejects.toThrow("Assistant generation:");
-    await expect(generateAssistant(request, output, { timeoutMs: 60_001 })).rejects.toThrow(
+    await expect(generateAssistant(request, output, { timeoutMs: 90_001 })).rejects.toThrow(
       "invalid timeout",
     );
     expect(() => readFileSync(join(dir, "capture.json"))).toThrow();

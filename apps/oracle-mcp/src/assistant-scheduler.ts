@@ -23,6 +23,8 @@ import {
 const MINUTE = 60_000;
 const MAX_ATTEMPTS = 3;
 const LEASE_MS = 120_000;
+// Above the plan's own cap (ASSISTANT_RUN_LIMITS.maxTimeoutMs), with room before the lease expires.
+const BRIEF_TIMEOUT_MS = 100_000;
 const identity = (schedule: string, key: string) =>
   createHash("sha256")
     .update(JSON.stringify([schedule, key]))
@@ -349,7 +351,7 @@ export class AssistantScheduler {
               timeout = setTimeout(() => {
                 controller.abort();
                 reject(new Error("Generation timeout"));
-              }, 60_000);
+              }, BRIEF_TIMEOUT_MS);
             }),
           ]);
         } finally {

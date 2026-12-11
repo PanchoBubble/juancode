@@ -220,6 +220,17 @@ it("isolates assistants and explicit source scopes even in a shared store", asyn
   );
 });
 
+it("asks the planner for the long generation cap, which the scheduler's timer outlasts", async () => {
+  const f = fixture();
+  let timeoutMs: number | undefined;
+  const fake = createFakeAssistantGenerator(f.output);
+  await f.plan((req, schema, opts) => {
+    timeoutMs = opts?.timeoutMs;
+    return fake(req, schema, opts);
+  }).refresh(request());
+  expect(timeoutMs).toBe(ASSISTANT_RUN_LIMITS.maxTimeoutMs);
+});
+
 it("preserves denied/partial/missing/empty coverage and excludes denied evidence", async () => {
   const f = fixture();
   for (const c of f.store.coverage()) {

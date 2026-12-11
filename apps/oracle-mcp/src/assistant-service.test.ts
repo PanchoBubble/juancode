@@ -765,7 +765,7 @@ describe("owner-local assistant composition", () => {
     });
     s.start();
     await ready;
-    await vi.advanceTimersByTimeAsync(60_001);
+    await vi.advanceTimersByTimeAsync(100_001);
     expect(aborted).toBe(true);
     expect(s.snapshot().brief).toBeUndefined();
     await s.stop();

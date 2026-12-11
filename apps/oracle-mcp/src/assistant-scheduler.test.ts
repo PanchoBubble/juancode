@@ -389,7 +389,7 @@ describe("assistant durable scheduler (synthetic only)", () => {
         return new Promise(() => {});
       });
       const pending = runner.tick();
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(100_000);
       await pending;
       expect(signal.aborted).toBe(true);
       expect(runner.inspect()[0]!.occurrences[0]).toMatchObject({ state: "pending", attempts: 1 });

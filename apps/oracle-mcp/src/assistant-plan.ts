@@ -317,7 +317,7 @@ export class AssistantPlan {
       await (this.options.generate ?? generateAssistant)(
         { version: 1, task: task(), evidence },
         planResponseSchema,
-        { signal: request.signal },
+        { signal: request.signal, timeoutMs: ASSISTANT_RUN_LIMITS.maxTimeoutMs },
       ),
     );
     request.signal.throwIfAborted();
