@@ -41,7 +41,7 @@ final class ExternalDiscoveryTests: XCTestCase {
         await discoverExternalSessions(
             limit: 50, excluding: [],
             roots: TitleRoots(claudeProjects: root, codexSessions: "/nonexistent",
-                              opencodeDb: "/nonexistent/opencode.db")
+                              opencodeDb: "/nonexistent/opencode.db", kimiHome: "/nonexistent")
         ).sessions
     }
 
