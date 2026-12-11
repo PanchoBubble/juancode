@@ -184,6 +184,10 @@ private struct DesignsFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+enum DesignSort: String, CaseIterable {
+    case changed = "Last changed", created = "Created", name = "Name"
+}
+
 struct DesignsRailPanel: View {
     @Environment(AppModel.self) private var model
     /// The selected session's project: where dropped .fig files go.
@@ -191,6 +195,7 @@ struct DesignsRailPanel: View {
     @State private var dropTargeted = false
     @State private var dropError: String?
     @State private var query = ""
+    @AppStorage("designs.sort") private var sort: DesignSort = .changed
     @State private var confirming: PendingDelete?
 
     /// A delete waiting for its confirmation.
@@ -219,9 +224,22 @@ struct DesignsRailPanel: View {
                                 text: "Put .fig files under <project>/designs/ (the project's main checkout), or drop them here to add them to the selected session's project.") { EmptyView() }
             } else {
                 VStack(spacing: 0) {
-                    TextField("Search designs", text: $query)
-                        .textFieldStyle(.roundedBorder).controlSize(.small)
-                        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+                    HStack(spacing: 6) {
+                        TextField("Search designs", text: $query)
+                            .textFieldStyle(.roundedBorder).controlSize(.small)
+                        Menu {
+                            Picker("Sort by", selection: $sort) {
+                                ForEach(DesignSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Sort designs: \(sort.rawValue)")
+                        .accessibilityLabel("Sort designs, \(sort.rawValue)")
+                    }
+                    .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(projectOrder(store), id: \.self) { project in projectSection(project, store) }
@@ -254,15 +272,32 @@ struct DesignsRailPanel: View {
         .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
     }
 
-    /// Most recently changed design first (a project's newest doc mtime).
+    /// Folders and the docs in them, by `sort`: newest first for the dates (a folder by its
+    /// newest doc), A–Z for names.
     private func projectOrder(_ store: DesignsStore) -> [String] {
-        func newest(_ project: String) -> Double { store.docs[project]?.map(\.mtimeMs).max() ?? 0 }
+        if sort == .name {
+            return store.docs.keys.sorted { URL(fileURLWithPath: $0).lastPathComponent.localizedStandardCompare(URL(fileURLWithPath: $1).lastPathComponent) == .orderedAscending }
+        }
+        func newest(_ project: String) -> Double { store.docs[project]?.map(sortDate).max() ?? 0 }
         return store.docs.keys.sorted { (newest($0), $1) > (newest($1), $0) }
+    }
+
+    private func sortedDocs(_ docs: [DesignDoc]) -> [DesignDoc] {
+        if sort == .name { return docs.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+        let dates = Dictionary(uniqueKeysWithValues: docs.map { ($0.path, sortDate($0)) })
+        return docs.sorted { (dates[$0.path]!, $1.name) > (dates[$1.path]!, $0.name) }
+    }
+
+    /// Creation date comes from the file itself: the app and the sidecar share the disk.
+    private func sortDate(_ doc: DesignDoc) -> Double {
+        guard sort == .created else { return doc.mtimeMs }
+        let created = (try? FileManager.default.attributesOfItem(atPath: doc.path)[.creationDate]) as? Date
+        return created.map { $0.timeIntervalSince1970 * 1000 } ?? doc.mtimeMs
     }
 
     /// A project's folder: its name over its docs.
     @ViewBuilder private func projectSection(_ project: String, _ store: DesignsStore) -> some View {
-        let docs = (store.docs[project] ?? []).sorted { ($0.mtimeMs, $1.name) > ($1.mtimeMs, $0.name) }
+        let docs = sortedDocs(store.docs[project] ?? [])
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         let open = searching || store.expandedProjects.contains(project)
         Button {
