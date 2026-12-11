@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Express, Request, Response } from "express";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { z } from "zod";
 import {
   addFrameComment,
@@ -16,6 +16,17 @@ import {
   updateFrameComment,
 } from "./design.ts";
 import type { OwnerNotify } from "./assistant-service.ts";
+import {
+  ChatError,
+  getChat,
+  isChatPin,
+  markDelivery,
+  replyTurn,
+  saveDraft,
+  sendTurn,
+  watchDesignEdits,
+} from "./design-chat.ts";
+import { registerDesignEventRoute } from "./design-events.ts";
 import { docSession, linkDocSession } from "./design-sessions.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { fail, ok, tool } from "./tool-result.ts";
@@ -24,6 +35,7 @@ import { fail, ok, tool } from "./tool-result.ts";
 // context. Agents discover them with design_tools and run them through design_call instead.
 // `notify` is notify_owner's sink: an agent replying to or resolving the owner's comment pings them.
 export function registerDesignTools(server: McpServer, notify?: OwnerNotify): void {
+  registerChatReplyTool(server, notify);
   server.registerTool(
     "design_docs",
     {
@@ -99,24 +111,33 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
           .describe(
             "Your own session id ($CLAUDE_CODE_SESSION_ID in a Claude Code shell, or a juancode session id). Pass it on every edit: the juancode Designs viewer links the doc to your session, and the owner's comments on it are sent to you.",
           ),
+        pins: z
+          .array(z.string().min(1))
+          .optional()
+          .describe(
+            "Design chat pins (comment ids) this call addresses, from the chat turn's prompt; links the edit to them in the owner's chat.",
+          ),
       },
     },
-    async ({ path, tool: name, args, fromSessionId }) => {
+    async ({ path, tool: name, args, fromSessionId, pins }) => {
       let result: unknown;
       try {
-        result = await callDesignTool(path, name, args ?? {});
+        const sessionId = fromSessionId?.trim()
+          ? ((await resolveDispatchOrigin(fromSessionId).catch(() => null)) ?? undefined)
+          : undefined;
+        result = await callDesignTool(path, name, args ?? {}, { sessionId, pins });
         const failed = (result as { error?: unknown } | null)?.error;
-        if (notify && !failed)
+        // A chat pin's answer reaches the owner through the chat's one ping per turn.
+        const chatThread =
+          typeof args?.id === "string" && (await isChatPin(path, args.id).catch(() => false));
+        if (notify && !failed && !chatThread)
           void ownerThreadNews(path, name, args ?? {})
             .then((news) => news && notify(news))
             .catch(() => {}); // the agent's call succeeded; a lost ping must not fail it
         // Only an edit links the doc: an agent reading another doc for reference must not
         // become the one its comments go to.
         const edits = (await designTools()).find((t) => t.name === name)?.mutates;
-        if (edits && fromSessionId?.trim()) {
-          const id = await resolveDispatchOrigin(fromSessionId);
-          if (id) linkDocSession(resolve(path), id);
-        }
+        if (edits && sessionId) linkDocSession(resolve(path), sessionId);
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -135,6 +156,49 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
   );
 }
 
+/** One owner ping per chat turn; registered next to design_call (juancode-r9e3.6). */
+function registerChatReplyTool(server: McpServer, notify?: OwnerNotify): void {
+  server.registerTool(
+    "design_chat_reply",
+    {
+      title: "Answer a design chat turn",
+      description:
+        "Finish a design chat turn the owner sent from the juancode Designs panel: your reply text and, per pin, addressed (its comment gets your note as a reply and is resolved) or question (the note is your question; the comment stays open). Call once per turn, after the design_call edits.",
+      inputSchema: {
+        path: z.string().min(1).describe("Absolute path of the .fig file"),
+        turn: z.number().int().positive().describe("The turn number from the prompt"),
+        text: z.string().trim().min(1).describe("What you changed, for the owner"),
+        pins: z
+          .array(
+            z.object({
+              id: z.string().min(1).describe("The pin's comment id (or P1, P2… as in the prompt)"),
+              status: z.enum(["addressed", "question"]),
+              note: z.string().optional(),
+            }),
+          )
+          .default([]),
+        fromSessionId: z.string().optional().describe("Your own session id, as on design_call"),
+      },
+    },
+    tool(async ({ path, turn, text, pins, fromSessionId }) => {
+      const sessionId = fromSessionId?.trim()
+        ? ((await resolveDispatchOrigin(fromSessionId).catch(() => null)) ?? undefined)
+        : undefined;
+      const entry = await replyTurn(path, { turn, text, pins, sessionId });
+      if (notify) {
+        const abs = resolve(path);
+        const questions = entry.pins.filter((p) => p.status === "question").length;
+        void notify({
+          matterKey: `design-chat:${abs}:${turn}`,
+          title: `Design ${basename(abs, ".fig")} ${questions ? "has a question for you" : "was updated"}`,
+          body: text,
+        }).catch(() => {});
+      }
+      return ok(JSON.stringify(entry));
+    }),
+  );
+}
+
 const NewComment = z.object({
   path: z.string().min(1),
   frame: z.string().min(1),
@@ -145,6 +209,44 @@ const NewComment = z.object({
     height: z.number().finite().min(0),
   }),
   text: z.string().trim().min(1),
+});
+
+const RegionSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+  width: z.number().finite().min(0),
+  height: z.number().finite().min(0),
+});
+
+const ChatDraft = z.object({
+  path: z.string().min(1),
+  id: z.string().min(1).optional(),
+  text: z.string().default(""),
+  to: z.string().min(1).optional(),
+  pins: z
+    .array(
+      z.object({
+        key: z.string().min(1),
+        frameId: z.string().min(1),
+        region: RegionSchema,
+        text: z.string().default(""),
+        commentId: z.string().min(1).optional(),
+      }),
+    )
+    .default([]),
+});
+
+const ChatSend = z.object({
+  path: z.string().min(1),
+  draftId: z.string().min(1),
+  to: z.string().min(1),
+});
+
+const ChatDelivery = z.object({
+  path: z.string().min(1),
+  turn: z.number().int().positive(),
+  ok: z.boolean(),
+  reason: z.string().optional(),
 });
 
 const FrameDelete = z.object({
@@ -166,12 +268,54 @@ function q(req: Request, key: string): string | null {
 
 function designErr(res: Response, e: unknown): void {
   const msg = e instanceof Error ? e.message : String(e);
+  if (e instanceof ChatError) return void res.status(400).json({ error: msg });
   const notFound = e instanceof DesignNotFound || (e as { code?: string })?.code === "ENOENT";
   res.status(notFound ? 404 : /not a \.fig/.test(msg) ? 400 : 500).json({ error: msg });
 }
 
 /** Routes the native Designs panel reads (juancode-st5u.3). Behind remoteAuth like the rest. */
 export function registerDesignRoutes(app: Express): void {
+  registerDesignEventRoute(app);
+  watchDesignEdits();
+  // The design chat (juancode-r9e3.4).
+  app.get("/api/designs/chat", async (req, res) => {
+    const path = q(req, "path");
+    if (!path) return void res.status(400).json({ error: "path required" });
+    try {
+      res.json(await getChat(path));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  app.post("/api/designs/chat/draft", async (req, res) => {
+    const body = ChatDraft.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    const { path, ...draft } = body.data;
+    try {
+      res.json(await saveDraft(path, draft));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  app.post("/api/designs/chat/send", async (req, res) => {
+    const body = ChatSend.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    try {
+      res.json(await sendTurn(body.data.path, body.data.draftId, body.data.to));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  app.post("/api/designs/chat/delivery", async (req, res) => {
+    const body = ChatDelivery.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    const { path, turn, ok: delivered, reason } = body.data;
+    try {
+      res.json(await markDelivery(path, turn, delivered, reason));
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
   app.get("/api/designs", async (req, res) => {
     const project = q(req, "project");
     if (!project) return void res.status(400).json({ error: "project required" });

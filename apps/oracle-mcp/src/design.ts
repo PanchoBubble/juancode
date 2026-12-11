@@ -12,6 +12,7 @@ import type * as Raster from "@open-pencil/core/io/formats/raster";
 import type * as NodeFs from "@open-pencil/core/node/fs";
 import type * as Text from "@open-pencil/core/text";
 import type { ToolDef } from "@open-pencil/core/tools";
+import { publishDesignEvent, type DesignEvent, type DesignEventNode } from "./design-events.ts";
 
 /** Where a project keeps its design docs, relative to its root. */
 export const DESIGNS_DIR = "designs";
@@ -178,6 +179,21 @@ async function doc(path: string): Promise<Doc> {
   const next = load(path);
   docs.set(path, next);
   next.catch(() => docs.delete(path));
+  // Another editor saved it: the viewer refetches the whole doc (juancode-r9e3.1).
+  if (cached)
+    void next.then(
+      (d) =>
+        publishDesignEvent({
+          kind: "edit",
+          path,
+          mtimeMs: d.mtimeMs,
+          frames: [],
+          nodes: [],
+          summary: "reloaded from disk",
+          at: Date.now(),
+        }),
+      () => {},
+    );
   return next;
 }
 
@@ -286,22 +302,116 @@ export async function designToolSchema(name: string): Promise<unknown> {
   return toolJSONSchema(toolInputFor(t, "mcp"));
 }
 
-/** Runs one core tool against the doc's shared graph; a mutating tool saves the file. */
+/** Who made a call, carried on its change event (juancode-r9e3.1, .6). */
+export type CallMeta = { sessionId?: string; pins?: string[] };
+
+/** Runs one core tool against the doc's shared graph; a mutating tool saves the file and
+ *  publishes one change event naming the frames and layers it touched. */
 export async function callDesignTool(
   path: string,
   name: string,
   args: Record<string, unknown>,
+  meta: CallMeta = {},
 ): Promise<unknown> {
   const abs = checkPath(path);
   return serial(abs, async () => {
     const d = await doc(abs);
-    const { result, mutates } = await exec(d, name, args);
+    const touched = watchNodes(d.graph);
+    let ran: Awaited<ReturnType<typeof exec>>;
+    try {
+      ran = await exec(d, name, args);
+    } finally {
+      touched.stop();
+    }
+    const { result, mutates } = ran;
+    const failed = (result as { error?: unknown } | null)?.error;
     if (mutates) {
       d.renders.clear();
       await save(d);
+      // A failed call that changed nothing is not news.
+      if (!failed || touched.ids.size || touched.deleted.size) {
+        const change = changeOf(d, touched);
+        publishDesignEvent({
+          ...change,
+          summary: change.summary ? `${name} on ${change.summary}` : name,
+          kind: /comment/.test(name) ? "comment" : "edit",
+          path: abs,
+          mtimeMs: d.mtimeMs,
+          tool: name,
+          ...(meta.sessionId && { sessionId: meta.sessionId }),
+          ...(meta.pins?.length && { pins: meta.pins }),
+          at: Date.now(),
+        });
+      }
     }
     return result;
   });
+}
+
+type Touched = { ids: Set<string>; deleted: Map<string, string | null>; stop: () => void };
+
+/** Collects the node ids core reports changed until `stop`. */
+function watchNodes(graph: SceneGraph): Touched {
+  const ids = new Set<string>();
+  const deleted = new Map<string, string | null>();
+  const add = (id: string) => void ids.add(id);
+  const stop = graph.onNodeEvents({
+    created: (n: { id: string }) => add(n.id),
+    updated: (id: string) => add(id),
+    deleted: (id: string, parentId: string | null) => {
+      ids.delete(id);
+      deleted.set(id, parentId);
+    },
+    reparented: (id: string) => add(id),
+    reordered: (id: string) => add(id),
+  } as Parameters<SceneGraph["onNodeEvents"]>[0]);
+  return { ids, deleted, stop };
+}
+
+/** The top-level frame holding `id` (a top-level Section's child counts, as in
+ *  listFrames), or null for a page or a node outside any page. */
+function frameOf(graph: SceneGraph, id: string): string | null {
+  for (let n = graph.getNode(id); n?.parentId; ) {
+    const p = graph.getNode(n.parentId);
+    if (!p) return null;
+    if (p.type === "CANVAS") return n.id;
+    const gp = p.parentId ? graph.getNode(p.parentId) : undefined;
+    if (p.type === "SECTION" && gp?.type === "CANVAS") return n.id;
+    n = p;
+  }
+  return null;
+}
+
+const MAX_EVENT_NODES = 50;
+
+function changeOf(d: Doc, t: Touched): Pick<DesignEvent, "frames" | "nodes" | "summary"> {
+  const g = d.graph;
+  const frames = new Set<string>();
+  const nodes: DesignEventNode[] = [];
+  for (const id of t.ids) {
+    const frameId = frameOf(g, id);
+    const n = g.getNode(id);
+    if (!frameId || !n) continue;
+    frames.add(frameId);
+    if (nodes.length >= MAX_EVENT_NODES) continue;
+    const p = g.getAbsolutePosition(id);
+    const o = g.getAbsolutePosition(frameId);
+    nodes.push({ id, frameId, x: p.x - o.x, y: p.y - o.y, width: n.width, height: n.height });
+  }
+  for (const [id, parentId] of t.deleted) {
+    const parent = parentId ? g.getNode(parentId) : undefined;
+    // A deleted frame names itself; a deleted layer its frame.
+    const f =
+      !parent || parent.type === "CANVAS" || parent.type === "SECTION" ? id : frameOf(g, parent.id);
+    if (f) frames.add(f);
+  }
+  const names = [...t.ids].flatMap((id) => g.getNode(id)?.name ?? []);
+  const shown = [...new Set(names)].slice(0, 3);
+  return {
+    frames: [...frames],
+    nodes,
+    summary: shown.length ? `${shown.join(", ")}${names.length > 3 ? ", …" : ""}` : undefined,
+  };
 }
 
 /** One core tool on an open doc, unsaved; the caller holds the doc's `serial` slot. */
@@ -415,32 +525,146 @@ export async function addFrameComment(
   region: Region,
   text: string,
 ): Promise<FrameComment> {
+  return (await addFrameComments(path, [{ frameId, region, text }]))[0]!;
+}
+
+/** Several region comments in one serial op and one save, all or none (juancode-r9e3.4:
+ *  a chat turn's pins). */
+export async function addFrameComments(
+  path: string,
+  items: { frameId: string; region: Region; text: string }[],
+): Promise<FrameComment[]> {
   const abs = checkPath(path);
-  const r = {
-    x: region.x,
-    y: region.y,
-    width: Math.max(0, region.width),
-    height: Math.max(0, region.height),
+  return serial(abs, async () => {
+    const d = await doc(abs);
+    for (const { frameId } of items)
+      if (!d.graph.getNode(frameId)) throw new DesignNotFound(`no node ${frameId} in ${abs}`);
+    const out: FrameComment[] = [];
+    const regions = await readRegions(abs);
+    try {
+      for (const { frameId, region, text } of items) {
+        const r = {
+          x: region.x,
+          y: region.y,
+          width: Math.max(0, region.width),
+          height: Math.max(0, region.height),
+        };
+        const origin = d.graph.getAbsolutePosition(frameId);
+        const nodeIds = layersIn(d.graph, frameId, { ...r, x: origin.x + r.x, y: origin.y + r.y });
+        const { result } = await exec(d, "add_comment", {
+          text,
+          node: frameId,
+          x: r.x,
+          y: r.y,
+          author: userInfo().username,
+        });
+        const made = result as CoreComment & { error?: string };
+        if (made.error) throw new Error(made.error);
+        regions[made.id] = { ...r, frameId, nodeIds };
+        const { node: _node, position: _position, ...c } = made;
+        out.push({ ...c, region: r, nodeIds });
+      }
+    } catch (e) {
+      // Nothing saved yet: core cannot delete a comment, so drop the graph and reopen the
+      // file on next use, losing only this half-made batch (every other edit is saved).
+      docs.delete(abs);
+      throw e;
+    }
+    await writeRegions(abs, regions);
+    await save(d);
+    publishDesignEvent({
+      kind: "comment",
+      path: abs,
+      mtimeMs: d.mtimeMs,
+      frames: [...new Set(items.map((i) => i.frameId))],
+      nodes: [],
+      at: Date.now(),
+    });
+    return out;
+  });
+}
+
+/** Every core comment thread of a doc, resolved ones too, as core lists them. */
+export async function listDocComments(path: string): Promise<
+  {
+    id: string;
+    text: string;
+    author: string;
+    resolved: boolean;
+    replies: FrameComment["replies"];
+  }[]
+> {
+  const r = (await callDesignTool(path, "list_comments", { includeResolved: true })) as {
+    comments?: CoreComment[];
   };
+  return (r.comments ?? []).map(({ id, text, author, resolved, replies }) => ({
+    id,
+    text,
+    author,
+    resolved,
+    replies,
+  }));
+}
+
+/** Replies to and optionally resolves or reopens several threads in one serial op and one
+ *  save (juancode-r9e3.6: an agent's chat reply; the owner's quoted pins). Unknown ids throw
+ *  before anything changes. */
+export async function answerComments(
+  path: string,
+  items: { id: string; reply?: string; author: string; resolved?: boolean }[],
+): Promise<void> {
+  const abs = checkPath(path);
+  await serial(abs, async () => {
+    const d = await doc(abs);
+    const { result } = await exec(d, "list_comments", { includeResolved: true });
+    const known = new Set(
+      ((result as { comments?: CoreComment[] }).comments ?? []).map((c) => c.id),
+    );
+    const missing = items.find((i) => !known.has(i.id));
+    if (missing) throw new DesignNotFound(`no comment ${missing.id} in ${abs}`);
+    let changed = false;
+    for (const i of items) {
+      if (i.reply) {
+        await exec(d, "reply_to_comment", { id: i.id, text: i.reply, author: i.author });
+        changed = true;
+      }
+      if (i.resolved !== undefined) {
+        await exec(d, "resolve_comment", { id: i.id, resolved: i.resolved });
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    await save(d);
+    publishDesignEvent({
+      kind: "comment",
+      path: abs,
+      mtimeMs: d.mtimeMs,
+      frames: [],
+      nodes: [],
+      at: Date.now(),
+    });
+  });
+}
+
+/** The layers of a frame under a frame-local region, without touching the doc (a draft pin). */
+export async function layersInFrame(
+  path: string,
+  frameId: string,
+  region: Region,
+): Promise<string[]> {
+  const abs = checkPath(path);
   return serial(abs, async () => {
     const d = await doc(abs);
     if (!d.graph.getNode(frameId)) throw new DesignNotFound(`no node ${frameId} in ${abs}`);
-    const origin = d.graph.getAbsolutePosition(frameId);
-    const nodeIds = layersIn(d.graph, frameId, { ...r, x: origin.x + r.x, y: origin.y + r.y });
-    const { result } = await exec(d, "add_comment", {
-      text,
-      node: frameId,
-      x: r.x,
-      y: r.y,
-      author: userInfo().username,
-    });
-    const made = result as CoreComment & { error?: string };
-    if (made.error) throw new Error(made.error);
-    await writeRegions(abs, { ...(await readRegions(abs)), [made.id]: { ...r, frameId, nodeIds } });
-    await save(d);
-    const { node: _node, position: _position, ...c } = made;
-    return { ...c, region: r, nodeIds };
+    const o = d.graph.getAbsolutePosition(frameId);
+    return layersIn(d.graph, frameId, { ...region, x: o.x + region.x, y: o.y + region.y });
   });
+}
+
+/** A frame's name, for prompts and chat entries. */
+export async function frameName(path: string, frameId: string): Promise<string | null> {
+  const abs = checkPath(path);
+  return serial(abs, async () => (await doc(abs)).graph.getNode(frameId)?.name ?? null);
 }
 
 /** Replies to, resolves or reopens a thread, as the person at the app. */
