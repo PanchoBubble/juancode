@@ -78,7 +78,8 @@ final class LineReviewTests: XCTestCase {
         let rows = reviewRows(for: file("src/a.ts", sample))
         let c = makeReviewComment(path: "src/a.ts", rows: rows, from: 3, to: 0, text: "why", id: "x")
         XCTAssertEqual(c, ReviewComment(id: "x", path: "src/a.ts", startLabel: "1", endLabel: "2",
-                                        endKey: "n2", excerpt: [" one", "-two", "+TWO"], text: "why"))
+                                        endKey: "n2", excerpt: [" one", "-two", "+TWO"], text: "why",
+                                        startKey: "n1"))
     }
 
     func testARangeOfOnlyHeadersIsNoComment() {
@@ -193,7 +194,7 @@ final class LineReviewTests: XCTestCase {
         XCTAssertEqual(run(chars("40G")), [.goToLine(40)])
         XCTAssertEqual(run(chars("40gg")), [.goToLine(40)])
         XCTAssertEqual(run([.ctrl("d"), .ctrl("u")]), [.halfPageDown, .halfPageUp])
-        XCTAssertEqual(run(chars("0")), [], "a lone 0 is not a count")
+        XCTAssertEqual(run(chars("0")), [.lineStart], "a lone 0 is the line-start motion, not a count")
     }
 
     func testSequences() {
