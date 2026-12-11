@@ -299,7 +299,9 @@ export class SessionNotifications {
         .run(event.state, row.id);
     }
   }
-  publish(event: NotificationEvent): Promise<void> {
+  /** flush: false only queues the outbox rows; the caller flushes once with retry()
+   *  (reconnect replays thousands of exits, and each flush lists every session). */
+  publish(event: NotificationEvent, { flush = true } = {}): Promise<void> {
     return this.serial(async () => {
       let output: string | undefined;
       let outputError: string | undefined;
@@ -400,7 +402,7 @@ export class SessionNotifications {
           throw e;
         }
       }
-      await this.flushPending();
+      if (flush) await this.flushPending();
     });
   }
   /** The daemon queue accepting a result is not the subscriber reading it: one that
@@ -457,13 +459,16 @@ export class SessionNotifications {
       await this.flushPending();
     });
   }
-  private async flushPending(): Promise<void> {
+  /** snapshot: a session list the caller already fetched, used instead of a new one. */
+  private async flushPending(snapshot?: Map<string, SessionLiveness> | null): Promise<void> {
     const rows = this.db
       .prepare("SELECT * FROM notifications WHERE delivered = 0 ORDER BY rowid")
       .all();
     const sessions =
       rows.length && this.deps.sessions && this.deps.toHuman
-        ? await this.deps.sessions().catch(() => null)
+        ? snapshot !== undefined
+          ? snapshot
+          : await this.deps.sessions().catch(() => null)
         : null;
     const blocked = new Set<string>();
     for (const row of rows) {
@@ -555,8 +560,8 @@ export class SessionNotifications {
       await this.flushPending();
     });
   }
-  retry(): Promise<void> {
-    return this.serial(() => this.flushPending());
+  retry(sessions?: Map<string, SessionLiveness> | null): Promise<void> {
+    return this.serial(() => this.flushPending(sessions));
   }
   inbox(subscriber: string): Promise<SessionNotification[]> {
     return this.serial(() =>
@@ -586,6 +591,20 @@ function resultFinishes(output: string): boolean {
   return block !== null && !/^status:\s*question\b/im.test(block);
 }
 
+/** The /api/sessions payload as liveness; null when it is not a session list. */
+export function sessionLiveness(raw: unknown): Map<string, SessionLiveness> | null {
+  const list = Array.isArray(raw) ? raw : (raw as { sessions?: unknown })?.sessions;
+  if (!Array.isArray(list)) return null;
+  const out = new Map<string, SessionLiveness>();
+  for (const r of list as Record<string, unknown>[])
+    if (typeof r?.id === "string")
+      out.set(r.id, {
+        running: r.status === "running",
+        ...(typeof r.parentSessionId === "string" ? { parent: r.parentSessionId } : {}),
+      });
+  return out;
+}
+
 const instances = new Map<string, SessionNotifications>();
 export function sessionNotifications(): SessionNotifications {
   const path = join(oracleDir(), "session-notifications.sqlite");
@@ -594,19 +613,7 @@ export function sessionNotifications(): SessionNotifications {
   const instance = new SessionNotifications(join(oracleDir(), "session-notifications.sqlite"), {
     output: async (id) => latestAssistantResponse((await fetchMessages(id, 12)).messages),
     deliver: deliverSessionNotification,
-    sessions: async () => {
-      const raw = (await listSessions()) as unknown;
-      const list = Array.isArray(raw) ? raw : (raw as { sessions?: unknown })?.sessions;
-      if (!Array.isArray(list)) return null;
-      const out = new Map<string, SessionLiveness>();
-      for (const r of list as Record<string, unknown>[])
-        if (typeof r?.id === "string")
-          out.set(r.id, {
-            running: r.status === "running",
-            ...(typeof r.parentSessionId === "string" ? { parent: r.parentSessionId } : {}),
-          });
-      return out;
-    },
+    sessions: async () => sessionLiveness(await listSessions()),
     protect: protectFromReaper,
     // Every record: one result can sit behind any number of later turns.
     received: async (id) =>

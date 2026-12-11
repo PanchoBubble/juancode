@@ -109,7 +109,7 @@ import {
   subscribeToSessionNotifications,
   notificationFilterSchema,
 } from "./notification-tools.ts";
-import { sessionNotifications } from "./session-notifications.ts";
+import { sessionLiveness, sessionNotifications } from "./session-notifications.ts";
 import { startStallWatchdog } from "./stall-watchdog.ts";
 import { readDispatchResults, startDispatchResultsWatcher } from "./dispatch-results.ts";
 import {
@@ -1800,35 +1800,50 @@ app.listen(port, host, (error?: Error) => {
       notifications.raise(subscriptionId, sessionId, "stalled", text),
   );
   const recover = async () => {
-    // A dispatch can fail while the sidecar is down; replay durable outcomes.
-    for (const result of await readDispatchResults()) {
-      if (!result.ok && result.dispatchId)
-        await notifications.publish({
-          sessionId: result.sessionId ?? "",
-          dispatchId: result.dispatchId,
-          state: "failed",
-          notify: true,
-          error: result.error ?? "Dispatch failed",
-        });
+    // Replays only queue outbox rows; the one flush at the end reuses the snapshot
+    // below instead of listing every session once per replayed exit.
+    const quiet = { flush: false };
+    // Whatever got queued still goes out if a step below throws; undefined lists anew.
+    let raw: unknown;
+    try {
+      // A dispatch can fail while the sidecar is down; replay durable outcomes.
+      for (const result of await readDispatchResults()) {
+        if (!result.ok && result.dispatchId)
+          await notifications.publish(
+            {
+              sessionId: result.sessionId ?? "",
+              dispatchId: result.dispatchId,
+              state: "failed",
+              notify: true,
+              error: result.error ?? "Dispatch failed",
+            },
+            quiet,
+          );
+      }
+      // The one reconnect snapshot also covers processes that exited offline.
+      raw = await listSessions();
+      const sessions = parseSessionStates(raw);
+      for (const session of sessions) {
+        if (session.status === "exited")
+          await notifications.publish(
+            {
+              sessionId: session.id,
+              ...(session.dispatchId ? { dispatchId: session.dispatchId } : {}),
+              state: "exited",
+              notify: true,
+            },
+            quiet,
+          );
+      }
+      // Sessions deleted while the sidecar was down; an empty list proves nothing.
+      const known = new Set(sessions.map((s) => s.id));
+      if (known.size)
+        for (const row of await notifications.list())
+          if (row.targetType === "session" && !known.has(row.targetId))
+            await notifications.forgetSession(row.targetId);
+    } finally {
+      await notifications.retry(raw === undefined ? undefined : sessionLiveness(raw));
     }
-    // The one reconnect snapshot also covers processes that exited offline.
-    const sessions = parseSessionStates(await listSessions());
-    for (const session of sessions) {
-      if (session.status === "exited")
-        await notifications.publish({
-          sessionId: session.id,
-          ...(session.dispatchId ? { dispatchId: session.dispatchId } : {}),
-          state: "exited",
-          notify: true,
-        });
-    }
-    // Sessions deleted while the sidecar was down; an empty list proves nothing.
-    const known = new Set(sessions.map((s) => s.id));
-    if (known.size)
-      for (const row of await notifications.list())
-        if (row.targetType === "session" && !known.has(row.targetId))
-          await notifications.forgetSession(row.targetId);
-    await notifications.retry();
   };
   onNativeConnection(() => {
     void recover().catch(report);

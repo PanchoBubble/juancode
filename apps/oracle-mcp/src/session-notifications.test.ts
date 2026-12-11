@@ -780,6 +780,37 @@ describe("durable session notifications", () => {
       });
     });
 
+    it("a reconnect replay lists sessions once, not once per exited session (juancode-zzwl.2)", async () => {
+      const { store, deliver, toHuman, sessions } = escalating({ parent: { running: true } });
+      deliver.mockRejectedValueOnce(new Error("busy"));
+      await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "stuck" });
+      // One undelivered row is pending, so every flush would list sessions.
+      await store.publish({ sessionId: "stuck", state: "exited", notify: true });
+      sessions.mockClear();
+      for (let i = 0; i < 50; i++)
+        await store.subscribe({ subscriber: "parent", targetType: "session", targetId: `s${i}` });
+      for (let i = 0; i < 50; i++)
+        await store.publish({ sessionId: `s${i}`, state: "exited", notify: true }, { flush: false });
+      expect(sessions).not.toHaveBeenCalled();
+      expect(deliver).toHaveBeenCalledTimes(1);
+      await store.retry();
+      expect(sessions).toHaveBeenCalledTimes(1);
+      // The pending row and every replayed exit go out exactly once.
+      const ids = deliver.mock.calls.slice(1).map((c) => /notification (\S+)\]/.exec(c[1])![1]);
+      expect(ids).toHaveLength(51);
+      expect(new Set(ids).size).toBe(51);
+      expect((await store.inbox("parent")).every((n) => n.delivered)).toBe(true);
+      expect(toHuman).not.toHaveBeenCalled();
+      // A snapshot the caller already fetched replaces the fetch.
+      deliver.mockRejectedValueOnce(new Error("busy"));
+      await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "late" });
+      await store.publish({ sessionId: "late", state: "exited", notify: true });
+      sessions.mockClear();
+      await store.retry(new Map([["parent", { running: true }]]));
+      expect(sessions).not.toHaveBeenCalled();
+      expect(deliver).toHaveBeenCalledTimes(54);
+    });
+
     it("escalates nothing while the core cannot list sessions", async () => {
       const { store, deliver, toHuman, sessions } = escalating({});
       sessions.mockRejectedValue(new Error("app down"));
