@@ -238,9 +238,33 @@ private struct WindowBackground: NSViewRepresentable {
         guard let window else { return }
         window.backgroundColor = color
         window.titlebarAppearsTransparent = true
+        pinMinimumSize(window)
         onResolve?(window)
     }
+
+    /// SwiftUI's default window sizing lays the whole root out again at its minimum
+    /// size after graph updates (~200 of 1,267 main-thread samples when busy). Turn it
+    /// off and hold the minimum with constraints instead: with sizing off SwiftUI keeps
+    /// resetting `contentMinSize` to zero, but it leaves constraints alone.
+    private func pinMinimumSize(_ window: NSWindow) {
+        guard let content = window.contentView, let host = content as? SizingOptionsHost,
+              !host.sizingOptions.isEmpty else { return }
+        host.sizingOptions = []
+        (window.contentViewController as? SizingOptionsHost)?.sizingOptions = []
+        NSLayoutConstraint.activate([
+            content.widthAnchor.constraint(greaterThanOrEqualToConstant: 900),
+            content.safeAreaLayoutGuide.heightAnchor.constraint(greaterThanOrEqualToConstant: 560),
+        ])
+    }
 }
+
+/// `NSHostingView`/`NSHostingController` are generic; this reaches `sizingOptions` on
+/// the window's host without knowing its content type.
+@MainActor private protocol SizingOptionsHost: AnyObject {
+    var sizingOptions: NSHostingSizingOptions { get set }
+}
+extension NSHostingView: SizingOptionsHost {}
+extension NSHostingController: SizingOptionsHost {}
 
 /// An `NSScrollView` that keeps its scroll wheel events to itself: within bounds it
 /// scrolls natively, but once pinned at the top/bottom it swallows the gesture instead

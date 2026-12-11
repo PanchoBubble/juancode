@@ -363,7 +363,7 @@ struct JuancodeApp: App {
                 .environment(oracle)
                 .environment(shortcuts)
                 .overlay(alignment: .topTrailing) { PerfOverlay().environment(model) }
-                .frame(minWidth: 900, minHeight: 560)
+                // The 900x560 minimum is held by constraints in RootView's WindowBackground.
         }
         .commands {
             // `replacing` drops SwiftUI's default "New Window ⌘N", which otherwise
