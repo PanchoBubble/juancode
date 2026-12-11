@@ -51,6 +51,7 @@
       "handoffPreview",
       "chainParent",
       "chainEpic",
+      "chainEpicSet",
       "chainWorkspace",
       "programStatus"
     ],
@@ -123,6 +124,7 @@
       "chainAutoClose": ["setChainMember.done"],
       "chainParent": ["setChainParent"],
       "chainEpic": ["create.epic"],
+      "chainEpicSet": ["setChainEpic"],
       "chainWorkspace": ["setChainPinned", "setChainBrief", "renameChain"],
       "chainHandoffs": [
         "subscribeHandoffs",
@@ -483,6 +485,12 @@
       "optional": ["parent", "requestId"],
       "capability": "chainParent",
       "notes": "Nest chain `slug` under chain `parent`, or lift it to the top when `parent` is absent or null. Nesting never changes membership: an item is still in at most one chain, and a child chain is drawn in its parent as one node. A chain cannot be its own ancestor (`chain-parent-cycle`); a `parent` that names no chain is `chain-parent-not-found`. Setting the parent it already has is a no-op and publishes nothing. Deleting a parent lifts its children to the top, and each is published whole after the `chainRemoved`. A core advertising `chainParent` also nests on its own: a `create` with `fromSessionId` and `role: orchestrator` from a chained session starts a new chain holding only the new session, with `parent` set to the source's chain. Answered by `chainResult` (`op: setParent`) to the asker and by the change stream to every subscriber."
+    },
+    "setChainEpic": {
+      "required": ["sessionId", "epic"],
+      "optional": ["requestId"],
+      "capability": "chainEpicSet",
+      "notes": "An orchestrator links the epic it created to its own chain (juancode-hd99.8). `epic` is trimmed and must be non-empty, at most 200 characters and free of whitespace (`chain-epic-invalid`, checked first). `sessionId` names the caller, never the chain: it must be a session member of a chain (`chain-not-found`) whose role there is `orchestrator` (`chain-epic-not-orchestrator`). Setting the epic the chain already has is a no-op; a chain that already has a different epic refuses with `chain-epic-conflict`. Answered by `chainResult` (`op: setEpic`, `slug` the chain's) to the asker and by the change stream to every subscriber."
     },
     "setChainPinned": {
       "required": ["slug"],

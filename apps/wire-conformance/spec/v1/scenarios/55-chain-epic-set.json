@@ -1,0 +1,40 @@
+{
+  "id": "chain-epic-set",
+  "title": "setChainEpic refuses a bad epic and a session in no chain",
+  "asserts": "a core that advertises `chainEpicSet` answers `setChainEpic` with `chainResult` (`op: setEpic`): an epic with whitespace is `chain-epic-invalid` before anything is looked up, and a session that is in no chain is `chain-not-found`. Linking the epic for a chain's orchestrator, the no-op retry and `chain-epic-conflict` need a live orchestrator session and are covered by the core's own tests.",
+  "capabilities": ["chains", "chainEpicSet"],
+  "steps": [
+    {
+      "send": {
+        "type": "setChainEpic",
+        "sessionId": "conformance-no-such-session",
+        "epic": "not an id",
+        "requestId": "$requestId"
+      }
+    },
+    {
+      "expect": {
+        "type": "chainResult",
+        "op": "setEpic",
+        "ok": false,
+        "error": "chain-epic-invalid",
+        "requestId": "$requestId"
+      }
+    },
+    {
+      "send": {
+        "type": "setChainEpic",
+        "sessionId": "conformance-no-such-session",
+        "epic": "juancode-conformance"
+      }
+    },
+    {
+      "expect": {
+        "type": "chainResult",
+        "op": "setEpic",
+        "ok": false,
+        "error": "chain-not-found"
+      }
+    }
+  ]
+}
