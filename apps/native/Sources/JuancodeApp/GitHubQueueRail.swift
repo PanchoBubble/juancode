@@ -143,9 +143,9 @@ struct RightRailPanels: View {
         let visible = visiblePanels
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if stacked { Text("Panels").font(.system(size: 11, weight: .semibold)).padding(.leading, 10) }
-                else { panelSwitch(p) }
-                Spacer(minLength: 0)
+                // Stacked, the show/hide chips take the label row's place: one row, not two.
+                if stacked { stackSelector }
+                else { panelSwitch(p); Spacer(minLength: 0) }
                 headButton("scope", on: follow,
                            help: follow ? "Stop following the selected session" : "Follow the selected session") {
                     follow.toggle()
@@ -167,10 +167,7 @@ struct RightRailPanels: View {
             if follow {
                 followLine
                 Divider()
-            } else if stacked {
-                stackSelector
-                Divider()
-            } else if visible[0].isQueue {
+            } else if !stacked, visible[0].isQueue {
                 scopeLine(visible[0])
                 Divider()
             }
@@ -343,7 +340,7 @@ struct RightRailPanels: View {
                 .accessibilityLabel("Hide \(panel.title)")
         }
         .font(.system(size: 11, weight: .semibold))
-        .padding(.horizontal, 8).padding(.vertical, 8)
+        .padding(.horizontal, 8).padding(.vertical, 5)
         .background(Color.appPanelElevated)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.primary.opacity(0.16)).frame(height: 1)

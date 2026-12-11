@@ -21,10 +21,14 @@ struct RootView: View {
         WindowContent()
             .onAppear { LaunchClock.markFirstPaint() }
             .toolbar {
-                ToolbarItemGroup(placement: .navigation) {
-                    SessionBackButton()
-                    SessionForwardButton()
+                ToolbarItem(placement: .navigation) {
+                    HStack(spacing: 0) {
+                        SessionBackButton()
+                        SessionForwardButton()
+                    }
+                    .buttonStyle(TitlebarIconStyle())
                 }
+                .titlebarGlassHidden()
                 ToolbarItemGroup(placement: .primaryAction) {
                     // Three items, and each one owns a whole family: how much is
                     // running (with the list, a kill for each and the global pause),
@@ -965,9 +969,10 @@ private struct TitlebarIcon<Content: View>: View {
     let label: Content
     let pressed: Bool
     @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        let lit = hovering || pressed
+        let lit = enabled && (hovering || pressed)
         label
             .labelStyle(.iconOnly)
             .font(.system(size: 14))
@@ -976,6 +981,7 @@ private struct TitlebarIcon<Content: View>: View {
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(lit ? SidebarStyle.titlebarHover : .clear))
             .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.35)
             .onHover { hovering = $0 }
     }
 }
@@ -3729,7 +3735,10 @@ struct DetailView: View {
                 // create keeps it mounted under the placeholder for the same reason:
                 // remounting rebuilt every pooled pane, and their focus-on-appear
                 // raced the new session's.
-                SessionContainer(meta: meta)
+                SessionContainer(meta: meta, chromeShown: pending == nil && chainCard == nil
+                                 && !(model.isOracleSession(id) && !oracle.showTerminal)
+                                 && !model.showingGitHub && !model.showingBeads && !model.showingBrief
+                                 && model.designs.shown == nil && !model.showingDiffReview)
                     .opacity(pending == nil ? 1 : 0)
                     .allowsHitTesting(pending == nil)
             } else if pending == nil {
@@ -3812,6 +3821,9 @@ struct SessionContainer: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     let meta: SessionMeta
+    /// False while another view (GitHub, Beads, a design, a pending create…) covers the
+    /// session: its titlebar controls and subtitle step aside with it.
+    var chromeShown = true
     /// The handoff line the usage badge is tinted against (juancode-u5q).
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
     /// Whether the floating Worktree panel is shown, while the right rail does not host
@@ -3834,25 +3846,12 @@ struct SessionContainer: View {
     }
 
     /// What this pane is running (provider, and the model the CLI reports right now, which
-    /// a `/model` switch moves) over the session's actual cwd (the worktree path, for a
-    /// worktree session). It fills the row's middle and truncates the path from the
-    /// middle, so it can never run under the buttons beside it.
-    private var sessionHeader: some View {
+    /// a `/model` switch moves) and the session's actual cwd (the worktree path, for a
+    /// worktree session): the window subtitle under the session's title.
+    private var sessionSubtitle: String {
         let path = (meta.cwd as NSString).abbreviatingWithTildeInPath
         let model = (meta.usage?.model ?? meta.pinnedModel).map(SessionUsageFormat.modelLabel)
-        let title = [Self.providerName(meta.provider), model].compactMap { $0 }.joined(separator: " · ")
-        return VStack(spacing: 1) {
-            Text(title)
-                .font(.callout.weight(.semibold))
-                .help(meta.usage?.model.map { "Model: \($0)" } ?? "")
-            Text(path)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .truncationMode(.middle)
-        }
-        .lineLimit(1)
-        .frame(maxWidth: .infinity)
-        .layoutPriority(-1)
+        return [Self.providerName(meta.provider), model, path].compactMap { $0 }.joined(separator: " · ")
     }
 
     private static func providerName(_ id: ProviderId) -> String {
@@ -3862,57 +3861,74 @@ struct SessionContainer: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                // Title lives in the window titlebar (.navigationTitle); no need to
-                // repeat it here — this row is the session's tabs (once it has an
-                // editor) and its action buttons. The tabs sit in this row rather
-                // than above the pane so opening one never reflows the agent's grid.
-                if let pair {
-                    SessionPairStrip(pair: pair, active: meta.id,
-                                     title: { id in model.sessions.first(where: { $0.id == id })?.title ?? id },
-                                     onSelect: { model.activatePairedPane($0); model.focusTerminal() },
-                                     onFlip: { model.flipSessionSplit(meta.id) },
-                                     onSwap: { model.swapSessionSplit(meta.id) },
-                                     onClose: { model.closeSessionSplit(keeping: meta.id) })
-                } else if model.editorTabs.tabs(for: meta.id).count > 1 {
-                    SessionTabStrip(agent: meta.provider.rawValue.capitalized,
-                                    tabs: model.editorTabs.tabs(for: meta.id),
-                                    active: model.editorTabs.activeTab(for: meta.id),
-                                    onSelect: { model.showSessionTab($0, for: meta.id) },
-                                    onCloseEditor: { model.closeSessionEditor(meta.id) },
-                                    onCloseTerminal: { model.closeSessionTerminal($0, for: meta.id) },
-                                    onSplit: { model.splitSessionTab($0, for: meta.id, axis: $1) })
-                }
-                sessionHeader
-                HStack(spacing: 12) {
-                Text(SessionDateFormat.compact(msSinceEpoch: meta.createdAt))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .help("Session started")
-                if let label = meta.usage?.badgeLabel {
-                    Text(label)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(pressureTint(
-                            meta.usage?.contextPressure(handoffTokens: handoffTokens) ?? .ok))
-                        .help("Token usage" + (meta.usage?.costUsd != nil ? " · estimated cost" : "")
-                            + (SessionHandoff.hint(meta.usage, handoffTokens: handoffTokens)
-                                .map { "\n" + $0 } ?? ""))
-                }
-                changeReviewBanner
-                // When this session's branch has an open PR, offer a one-click jump
-                // into the in-app PR view (scoped + deep-linked to that PR).
-                if let pr = model.openPr(forSession: meta) {
-                    Button {
-                        model.openGitHubForSession(meta)
-                    } label: {
-                        Label("PR #\(pr.number)", systemImage: "arrow.triangle.pull")
+    /// Started time, tokens, cost and a context ring, one quiet group (session-header.fig).
+    @ViewBuilder
+    private var usageGroup: some View {
+        HStack(spacing: 6) {
+            Text(SessionDateFormat.compact(msSinceEpoch: meta.createdAt))
+                .help("Session started")
+            if let u = meta.usage, u.totalTokens > 0 {
+                Text("· \(SessionUsageFormat.tokens(u.totalTokens))")
+                if let cost = SessionUsageFormat.cost(u.costUsd) { Text("· \(cost)") }
+                if let pct = u.contextPercent {
+                    HStack(spacing: 4) {
+                        ContextRing(pct: pct, live: true)
+                        Text("\(pct)%")
+                            .foregroundStyle(pressureTint(u.contextPressure(handoffTokens: handoffTokens)))
                     }
-                    .help("Open PR #\(pr.number) \"\(pr.title)\" for this branch in juancode")
-                    .hintTarget { model.openGitHubForSession(meta) }
-                    .clickCursor()
+                    .padding(.leading, 2)
                 }
+            }
+        }
+        .font(.system(size: 11).monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .help("Token usage" + (meta.usage?.costUsd != nil ? " · estimated cost" : "")
+            + (SessionHandoff.hint(meta.usage, handoffTokens: handoffTokens).map { "\n" + $0 } ?? ""))
+    }
+
+    /// The session's tabs (once it has an editor) and its controls, in the window
+    /// titlebar rather than a row of their own. The tabs sit here rather than above the
+    /// pane so opening one never reflows the agent's grid.
+    private var sessionToolbar: some View {
+        HStack(spacing: 8) {
+            if let pair {
+                SessionPairStrip(pair: pair, active: meta.id,
+                                 title: { id in model.sessions.first(where: { $0.id == id })?.title ?? id },
+                                 onSelect: { model.activatePairedPane($0); model.focusTerminal() },
+                                 onFlip: { model.flipSessionSplit(meta.id) },
+                                 onSwap: { model.swapSessionSplit(meta.id) },
+                                 onClose: { model.closeSessionSplit(keeping: meta.id) })
+                    .frame(minWidth: 160, idealWidth: 360, maxWidth: 420)
+            } else if model.editorTabs.tabs(for: meta.id).count > 1 {
+                SessionTabStrip(agent: meta.provider.rawValue.capitalized,
+                                tabs: model.editorTabs.tabs(for: meta.id),
+                                active: model.editorTabs.activeTab(for: meta.id),
+                                onSelect: { model.showSessionTab($0, for: meta.id) },
+                                onCloseEditor: { model.closeSessionEditor(meta.id) },
+                                onCloseTerminal: { model.closeSessionTerminal($0, for: meta.id) },
+                                onSplit: { model.splitSessionTab($0, for: meta.id, axis: $1) })
+                    .frame(minWidth: 160, idealWidth: 360, maxWidth: 420)
+            }
+            usageGroup
+            changeReviewBanner
+            // When this session's branch has an open PR, offer a one-click jump
+            // into the in-app PR view (scoped + deep-linked to that PR).
+            if let pr = model.openPr(forSession: meta) {
+                Button {
+                    model.openGitHubForSession(meta)
+                } label: {
+                    Label("#\(pr.number)", systemImage: "arrow.triangle.pull")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .help("Open PR #\(pr.number) \"\(pr.title)\" for this branch in juancode")
+                .hintTarget { model.openGitHubForSession(meta) }
+                .clickCursor()
+            }
+            Divider().frame(height: 16)
+            // View toggles, then actions.
+            HStack(spacing: 2) {
                 if meta.kind != .editor {
                     Button {
                         model.openEditorSession(meta.id)
@@ -3947,8 +3963,10 @@ struct SessionContainer: View {
                     .hintTarget { withAnimation(.easeOut(duration: 0.18)) { panelShown.toggle() } }
                     .clickCursor()
                 }
-                // View toggles above, actions below.
-                Divider().frame(height: 16)
+            }
+            .buttonStyle(TitlebarIconStyle())
+            Divider().frame(height: 16)
+            HStack(spacing: 2) {
                 Menu {
                     Button("New Terminal Tab") { model.openSessionTerminal(meta.id) }
                     Button("New Terminal Side by Side") { model.openSessionTerminal(meta.id, split: .sideBySide) }
@@ -3956,6 +3974,8 @@ struct SessionContainer: View {
                 } label: {
                     Image(systemName: "plus.rectangle")
                 }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
                 .help("Add a terminal tab or split in this session")
                 .clickCursor()
                 Button {
@@ -3966,11 +3986,14 @@ struct SessionContainer: View {
                 .help("Repaint clean — restart the CLI and resume this conversation so the pane redraws from the transcript (fixes garbled renders; drops an in-flight reply)")
                 .hintTarget { model.deepRefreshSelectedTerminal() }
                 .clickCursor()
-                }
-                .fixedSize()
             }
-            .padding(8)
-            Divider()
+            .buttonStyle(TitlebarIconStyle())
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
             GeometryReader { geo in
             let frames = splitFrames(geo.size)
             let pairFrames = pairFrames(geo.size)
@@ -4130,6 +4153,15 @@ struct SessionContainer: View {
             }
         }
         .navigationTitle(meta.title)
+        .navigationSubtitle(chromeShown ? sessionSubtitle : "")
+        .toolbar {
+            // One stable item whose content changes, never items coming and going per
+            // render, so the titlebar's other popovers are not torn down mid-click.
+            ToolbarItem(placement: .primaryAction) {
+                if chromeShown { sessionToolbar }
+            }
+            .titlebarGlassHidden()
+        }
         .perfTrackBody()
         // Opening an exited session auto-revives it — no manual "Reactivate" click.
         // Fires once per id change (the container itself is no longer keyed);
