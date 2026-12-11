@@ -72,6 +72,9 @@ struct RightRailPanels: View {
     /// Destinations visited since the rail appeared. They stay mounted (hidden) so a
     /// switch back finds them as they were; unvisited ones cost nothing.
     @State private var mounted: Set<RightRailPanel> = []
+    /// The rail's width, for the head row in its titlebar slice: a toolbar item does
+    /// not stretch to fill it on its own.
+    @State private var headWidth: CGFloat = 0
 
     init() {
         // Older layouts (the stacked accordion, the Diff panel) are rewritten once,
@@ -128,6 +131,14 @@ struct RightRailPanels: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headWidth = $0 }
+        .toolbar {
+            // One stable item whose content changes, like the session's (see SessionContainer).
+            ToolbarItem {
+                if !panelCollapsed { headRow.frame(width: max(0, headWidth - 16)) }
+            }
+            .titlebarGlassHidden()
+        }
         .onChange(of: panelCollapsed) { _, collapsed in
             if collapsed, model.panelNavigation.target?.railPanel != nil { model.focusTerminal() }
         }
@@ -138,32 +149,37 @@ struct RightRailPanels: View {
         }
     }
 
+    /// Tabs (or the stacked show/hide chips) and the follow / collapse / stack buttons:
+    /// the rail's own slice of the titlebar now that the rail is the inspector.
+    private var headRow: some View {
+        let p = prefs
+        return HStack(spacing: 0) {
+            // Stacked, the show/hide chips take the label row's place: one row, not two.
+            if stacked { stackSelector }
+            else { panelSwitch(p); Spacer(minLength: 0) }
+            headButton("scope", on: follow,
+                       help: follow ? "Stop following the selected session" : "Follow the selected session") {
+                follow.toggle()
+            }
+            headButton("sidebar.right", on: panelCollapsed,
+                       help: panelCollapsed ? "Expand the panel (⌥⌘0)" : "Collapse the panel (⌥⌘0)") {
+                panelCollapsed.toggle()
+            }
+            Button { stacked.toggle() } label: {
+                Image(systemName: stacked ? "rectangle.split.1x2.fill" : "rectangle.split.1x2")
+                    .foregroundStyle(stacked ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .padding(8)
+            .help(stacked ? "Use tabs" : "Stack panels together")
+            .accessibilityLabel(stacked ? "Use tabs" : "Stack panels together")
+        }
+    }
+
     private var panel: some View {
         let p = prefs
         let visible = visiblePanels
         return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                // Stacked, the show/hide chips take the label row's place: one row, not two.
-                if stacked { stackSelector }
-                else { panelSwitch(p); Spacer(minLength: 0) }
-                headButton("scope", on: follow,
-                           help: follow ? "Stop following the selected session" : "Follow the selected session") {
-                    follow.toggle()
-                }
-                headButton("sidebar.right", on: panelCollapsed,
-                           help: panelCollapsed ? "Expand the panel (⌥⌘0)" : "Collapse the panel (⌥⌘0)") {
-                    panelCollapsed.toggle()
-                }
-                Button { stacked.toggle() } label: {
-                    Image(systemName: stacked ? "rectangle.split.1x2.fill" : "rectangle.split.1x2")
-                        .foregroundStyle(stacked ? Color.accentColor : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .padding(8)
-                .help(stacked ? "Use tabs" : "Stack panels together")
-                .accessibilityLabel(stacked ? "Use tabs" : "Stack panels together")
-            }
-            Divider()
             if follow {
                 followLine
                 Divider()

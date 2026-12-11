@@ -79,7 +79,7 @@ private struct WindowContent: View {
                                                fraction: 0.20, min: 280, max: 380)
         // Column visibility is bridged through AppModel so ⌃S can toggle the projects
         // sidebar; the native toolbar toggle writes back through the same binding.
-        // The split view sits in an HStack with the right rail on the right edge.
+        // The split view sits in an HStack with the docked questions on the right edge.
         return HStack(spacing: 0) {
         NavigationSplitView(columnVisibility: Binding(
             get: { model.projectsSidebarVisible ? .all : .detailOnly },
@@ -90,6 +90,21 @@ private struct WindowContent: View {
         } detail: {
             DetailView()
                 .titlebarBand(Color(nsColor: .appWindow))
+        }
+        // The right rail is the split view's inspector, not a view beside it: only then
+        // does the titlebar split at the rail's edge, so the session's toolbar items sit
+        // above the session and the rail's own items above the rail (juancode-54qd).
+        // The divider is native, like the sidebar's: the terminals hold their grid
+        // through its live resize and reflow once when it ends.
+        .inspector(isPresented: $oracleRailShown) {
+            RightRailPanels()
+                .titlebarBand(Color.appSurface)
+                .inspectorColumnWidth(min: railCollapsed ? 36 : 170,
+                                      ideal: railCollapsed ? 36 : oracleRailWidth,
+                                      max: railCollapsed ? 36 : 480)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if !railCollapsed, width >= 170 { oracleRailWidth = width }
+                }
         }
         // Publish the window content width; drives all auto panel defaults.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.windowWidth = $0 }
@@ -194,17 +209,6 @@ private struct WindowContent: View {
                 + "\(pending.confirm.updatedAt.formatted(date: .omitted, time: .shortened)). "
                 + "Reusing it deletes that session; its branch stays in git. "
                 + "Turn this question off in Settings → Worktrees.")
-        }
-        if oracleRailShown {
-            // Preview-only drag: the split view to the
-            // left hosts live terminals, and reflowing them at every intermediate width
-            // garbles the CLIs' TUIs — commit once on release for a single clean reflow.
-            if !railCollapsed {
-                DragResizeHandle(axis: .vertical, value: $oracleRailWidth,
-                                 min: 170, max: 480, invert: true, previewOnly: true)
-            }
-            RightRailPanels()
-            .frame(width: railCollapsed ? 36 : oracleRailWidth)
         }
         // Questions docked full height on the right, beside the asking session (juancode-gy6c).
         if model.questionsWindow.isDocked {
