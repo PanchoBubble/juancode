@@ -169,6 +169,11 @@ pub struct SessionMeta {
     /// long before a CLI has booted far enough to be typed into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_delivery: Option<PromptDelivery>,
+    /// The session this one took over from in a context handover (`create.successorOf`,
+    /// juancode-hd99.9): authoritative lineage, recorded when the successor is created,
+    /// never read back out of a note or a handoff record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_of: Option<String>,
 }
 
 /// Where a seeded create's initial prompt stands. `Submitted` is the CLI taking it, not
@@ -227,6 +232,7 @@ impl SessionMeta {
             pinned_model: None,
             parked_branch: None,
             prompt_delivery: None,
+            successor_of: None,
         }
     }
 

@@ -33,7 +33,8 @@ struct ChainGraphView: View {
     @State private var dragStart: CGSize?
     @State private var pinchStart: Double?
 
-    static let metrics = ChainGraphMetrics()
+    // Taller than the default: room for the context meter row (juancode-hd99.9).
+    static let metrics = ChainGraphMetrics(card: CGSize(width: 228, height: 116))
     private static let zoomRange: ClosedRange<Double> = 0.25...2
 
     var body: some View {
@@ -65,6 +66,7 @@ struct ChainGraphView: View {
             selectedEdge = nil
             focusedNode = nil
         }
+        .task { await model.refreshAutoHandoffPercent() }
     }
 
     // MARK: - Chrome
@@ -381,14 +383,20 @@ struct ChainGraphNodeCard: View {
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
+                    if let label = face.contextLabel {
+                        ChainContextMeter(label: label, percent: face.contextLabel == "Context unknown" ? nil : face.context,
+                                          tokens: face.contextTokens, color: face.contextColor,
+                                          threshold: model.autoHandoffPercent)
+                    }
                     HStack(spacing: 4) {
                         Text(face.footer).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
-                        if let pct = face.context {
+                        if face.contextLabel == nil, let pct = face.context {
                             Text("\(pct)%").monospacedDigit().foregroundStyle(face.contextColor)
                                 .help("Context window used")
                         }
-                        if let when = face.when { Text(when).lineLimit(1) }
+                        // The Answer link sits here when the session is asking.
+                        if face.question == nil, let when = face.when { Text(when).lineLimit(1) }
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -448,6 +456,10 @@ private struct ChainGraphCardFace {
     var when: String?
     var context: Int?
     var contextColor: Color = .secondary
+    /// "Context" on a live session, "Last context" on a sleeping one; nil hides the meter.
+    var contextLabel: String?
+    /// "164k / 200k" when both are measured.
+    var contextTokens: String?
     var help = ""
     var url: URL?
     var missing = false
@@ -534,6 +546,16 @@ private struct ChainGraphCardFace {
                     question = asked
                     status = "Blocked on you"
                     dot = .orange
+                }
+                if let meta, !oracle {
+                    let live = model.isLive(meta.id)
+                    // A sleeping session shows its last measurement; a live one with none says unknown.
+                    contextLabel = live ? "Context" : (meta.dormant ? "Last context" : nil)
+                    if live || meta.dormant, meta.usage?.contextPercent == nil { contextLabel = live ? "Context unknown" : nil }
+                    if let t = meta.usage?.contextTokens, let w = meta.usage?.contextWindow, w > 0 {
+                        contextTokens = "\(t / 1000)k / \(w / 1000)k"
+                    }
+                    if meta.dormant, !live { status = "Sleeping"; dot = .secondary }
                 }
                 if let usage = meta?.usage, let pct = usage.contextPercent {
                     context = pct
@@ -713,13 +735,14 @@ extension ChainGraphEdge {
         case .watchesPr, .tracksTicket: return .blue
         case .dispatchesChain: return .purple
         case .dispatched: return .purple
+        case .succeeded: return .teal
         }
     }
 
     var dashed: Bool {
         switch kind {
         case .handoff, .dispatched: return false
-        case .handoffIssue, .watchesPr, .tracksTicket, .dispatchesChain: return true
+        case .handoffIssue, .watchesPr, .tracksTicket, .dispatchesChain, .succeeded: return true
         }
     }
 
@@ -731,6 +754,7 @@ extension ChainGraphEdge {
         case .tracksTicket: return "ticket"
         case .dispatchesChain: return "point.3.connected.trianglepath.dotted"
         case .dispatched: return "arrow.turn.down.right"
+        case .succeeded: return "arrow.triangle.2.circlepath"
         }
     }
 }
@@ -896,6 +920,7 @@ private struct ChainGraphLegend: View {
             item(.orange, dashed: false, "Open handoff")
             item(.secondary, dashed: false, "Closed")
             item(.purple, dashed: false, "Dispatched")
+            item(.teal, dashed: true, "Context handover")
             item(.blue, dashed: true, "Tracking")
         }
         .font(.caption2)
@@ -967,6 +992,8 @@ private struct ChainRelationshipDetail: View {
                  ? "This session dispatched the nested chain's orchestrator."
                  : edge.kind == .dispatched
                  ? "The first session dispatched the second (its recorded parent)."
+                 : edge.kind == .succeeded(nil)
+                 ? "The second session took over from the first in a context handover. No handoff record was found for it, so its acknowledgement is unknown."
                  : "The tracked ticket names this session as the one working it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1047,5 +1074,41 @@ final class ChainGraphPanZoom {
             pan(event.scrollingDeltaX * line, event.scrollingDeltaY * line)
         }
         return true
+    }
+}
+
+/// "Context 76%" with a bar, and a white tick at the sidecar's auto-handoff line when it
+/// is on (juancode-hd99.9). High usage alone never says a handover happened.
+private struct ChainContextMeter: View {
+    let label: String
+    let percent: Int?
+    let tokens: String?
+    let color: Color
+    let threshold: Int?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(percent.map { "\(label) \($0)%" } ?? label)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(percent == nil ? Color.secondary : color == .secondary ? Color.primary : color)
+                .lineLimit(1)
+            if let percent {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.appHairline(0.15))
+                        Capsule().fill(color == .secondary ? Color.accentColor : color)
+                            .frame(width: geo.size.width * CGFloat(min(percent, 100)) / 100)
+                        if let threshold {
+                            Rectangle().fill(Color.primary).frame(width: 2, height: 8)
+                                .offset(x: geo.size.width * CGFloat(threshold) / 100 - 1)
+                        }
+                    }
+                }
+                .frame(height: 4)
+            }
+            if let tokens { Text(tokens).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .help(threshold.map { "Context window used. The sidecar hands a session over at \($0)%." }
+            ?? "Context window used")
     }
 }

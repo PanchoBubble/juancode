@@ -6171,6 +6171,20 @@ final class AppModel {
     /// The explicit non-handoff links between `chain`'s members, read off this app's
     /// own records: a tracked PR's watching session and a tracked Linear ticket's
     /// session. Nothing is inferred from titles or branches.
+    /// The sidecar's auto-handoff threshold in percent (`GET /api/auto-handoff`); nil when
+    /// it is off, or the sidecar is down or too old to say (juancode-hd99.9).
+    var autoHandoffPercent: Int?
+
+    func refreshAutoHandoffPercent() async {
+        guard let url = URL(string: "\(SessionHandoff.sidecarBase)/api/auto-handoff") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 2
+        let body = (try? await URLSession.shared.data(for: request))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0.0) as? [String: Any] }
+        let next = (body?["percent"] as? NSNumber)?.intValue
+        if next != autoHandoffPercent { autoHandoffPercent = next }
+    }
+
     func chainGraphLinks(_ chain: Chain) -> [ChainGraphLink] {
         // Nested dispatches: each session's recorded dispatcher (`parentSessionId`).
         let dispatched = chain.members.compactMap { member -> ChainGraphLink? in
@@ -6180,7 +6194,14 @@ final class AppModel {
             return ChainGraphLink(from: ChainMemberRef(kind: .session, ref: parent),
                                   to: member.memberRef, kind: .dispatched)
         }
-        return dispatched + chain.members.compactMap { member -> ChainGraphLink? in
+        // Context handovers: each successor's recorded predecessor (juancode-hd99.9).
+        let succeeded = chain.members.compactMap { member -> ChainGraphLink? in
+            guard member.kind == .session,
+                  let old = sessions.first(where: { $0.id == member.ref })?.successorOf else { return nil }
+            return ChainGraphLink(from: ChainMemberRef(kind: .session, ref: old),
+                                  to: member.memberRef, kind: .succeeded(nil))
+        }
+        return dispatched + succeeded + chain.members.compactMap { member -> ChainGraphLink? in
             let sessionId: String?
             let kind: ChainGraphEdgeKind
             switch member.kind {

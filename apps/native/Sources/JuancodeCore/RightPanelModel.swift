@@ -100,7 +100,9 @@ public func chainPanelRow(_ chain: Chain, live: RightPanelLive) -> ChainPanelRow
     var row = ChainPanelRow(chain: chain, questions: questions, failingPrs: failing.map(\.ref),
                             progress: ChainProgress(), plan: RoleStage(), build: RoleStage(),
                             test: RoleStage())
-    for m in progressMembers(chain) {
+    // A handed-over worker counts once, as its latest successor (juancode-hd99.9).
+    let replaced = Set(chain.members.compactMap { live.sessions[$0.ref]?.successorOf })
+    for m in progressMembers(chain) where !replaced.contains(m.ref) {
         let state = workState(m, live: live, asking: asking)
         switch state {
         case .done: row.progress.done += 1

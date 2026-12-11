@@ -31,6 +31,24 @@ import Testing
         #expect(graph.unconnected == [ref(session("impl")), .chain("stray"), .chain("unknown")])
     }
 
+    @Test func aContextHandoverDrawsOnceCarryingItsHandoffState() {
+        // juancode-hd99.9: the lineage comes from the recorded successorOf link; the
+        // handoff written for the same pair rides on it instead of drawing twice, and an
+        // unrelated handoff between other sessions stays an ordinary handoff.
+        let old = session("old"), new = session("new"), other = session("other")
+        let chain = Chain(slug: "board-access", members: [old, new, other])
+        let graph = ChainGraph.build(
+            chain: chain,
+            handoffs: [handoff("h1", .session("old"), .session("new"), state: .acknowledged),
+                       handoff("h2", .session("new"), .session("other"))],
+            links: [ChainGraphLink(from: old.memberRef, to: new.memberRef, kind: .succeeded(nil))])
+        let handover = graph.edges.filter { if case .succeeded = $0.kind { return true }; return false }
+        #expect(handover.count == 1)
+        #expect(handover.first?.handoff?.id == "h1")
+        #expect(handover.first?.label == "Context handover · Acknowledged")
+        #expect(graph.edges.compactMap { if case let .handoff(h) = $0.kind { return h.id }; return nil } == ["h2"])
+    }
+
     @Test func membershipAloneDrawsNoConnection() {
         // The board-access shape: sessions, a ticket and a PR with no handoff history.
         let chain = Chain(slug: "board-access", members: [

@@ -229,11 +229,12 @@ struct ChainOverviewPane: View {
                 .padding(.bottom, 6)
                 ForEach(list.prefix(8)) { h in
                     Divider()
+                    let handover = handoverText(h)
                     HStack(spacing: 12) {
-                        Text("\(ownerName(h.source))  →  \(ownerName(h.target))")
+                        Text(handover == nil ? "\(ownerName(h.source))  →  \(ownerName(h.target))" : ownerName(h.target))
                             .font(.callout.weight(.medium)).lineLimit(1)
                             .frame(width: 260, alignment: .leading)
-                        Text(h.summary.split(separator: "\n").first.map(String.init) ?? "")
+                        Text(handover ?? h.summary.split(separator: "\n").first.map(String.init) ?? "")
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         Spacer(minLength: 8)
                         Text(h.state.title).font(.callout.weight(.medium))
@@ -247,6 +248,17 @@ struct ChainOverviewPane: View {
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.appHairline(0.04)))
         }
+    }
+
+    /// "Context handover · 82% → 12%" when the target's recorded predecessor is the
+    /// source (juancode-hd99.9); nil for an ordinary handoff.
+    private func handoverText(_ h: ChainHandoff) -> String? {
+        guard let s = h.source.sessionId, let t = h.target.sessionId,
+              let successor = model.sessions.first(where: { $0.id == t }), successor.successorOf == s else { return nil }
+        let before = model.sessions.first { $0.id == s }?.usage?.contextPercent
+        let now = successor.usage?.contextPercent
+        let pcts = [before, now].map { $0.map { "\($0)%" } ?? "unknown" }
+        return "Context handover · \(pcts[0]) → \(pcts[1])"
     }
 
     private func ownerName(_ owner: ChainHandoffOwner) -> String {

@@ -29,6 +29,19 @@ import Testing
                  repo: "o/r", reason: reason, attention: attention)
     }
 
+    @Test func aHandedOverWorkerCountsOnceAsItsSuccessor() {
+        var successor = session("new")
+        successor.successorOf = "old"
+        let chain = Chain(slug: "c", members: [member("old", role: "implementer"),
+                                               member("new", role: "implementer")])
+        let live = RightPanelLive(sessions: ["old": session("old", status: .exited), "new": successor],
+                                  activity: ["new": .busy])
+        let row = chainPanelRow(chain, live: live)
+        #expect(row.progress.total == 1)
+        #expect(row.progress.working == 1)
+        #expect(row.build.total == 1)
+    }
+
     @Test func chainsOrderNeedsYouThenRunningThenInactive() {
         let book = ChainBook([
             Chain(slug: "quiet", members: [member("a", role: "implementer")]),

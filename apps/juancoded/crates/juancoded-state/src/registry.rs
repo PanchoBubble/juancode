@@ -1868,7 +1868,12 @@ impl SessionRegistry {
         let prev = old.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let tree = prev.worktree_path.clone();
         let moved = self.edit_meta(id, &live, |meta| {
+            // The lineage itself (juancode-hd99.9), set once: a retry never re-points it.
             let mut changed = false;
+            if meta.successor_of.is_none() {
+                meta.successor_of = Some(predecessor.to_string());
+                changed = true;
+            }
             if let Some(parent) = prev.parent_session_id.as_deref().filter(|p| *p != meta.id) {
                 if meta.parent_session_id.is_none() {
                     meta.parent_session_id = Some(parent.to_string());

@@ -179,6 +179,13 @@ export class AutoHandoff {
 }
 
 let running: AutoHandoff | undefined;
+let runningPercent: number | null = null;
+
+/** The context % this sidecar rotates sessions at, or null when auto-handoff is off
+ *  (juancode-hd99.9: the chain graph marks it on context meters only when it applies). */
+export function autoHandoffPercent(): number | null {
+  return runningPercent;
+}
 
 /** Every Assistant chat's compaction, by session id; empty when auto-compaction is off. */
 export function compactionStates(): Record<string, Compaction> {
@@ -198,6 +205,7 @@ export function startAutoHandoff(): void {
     queue: (id, text) => queueMessages(id, [text]),
   });
   running = controller;
+  runningPercent = Math.round(fraction * 100);
   onSessionUsage((sample) => {
     void controller.sample(sample);
   });

@@ -153,6 +153,9 @@ public struct SessionMeta: Codable, Sendable, Equatable {
     /// How the create's initial prompt fared, for a session created with one. Set by
     /// the daemon; this app only relays it.
     public var promptDelivery: PromptDelivery?
+    /// The session this one took over from in a context handover (juancode-hd99.9),
+    /// recorded by the daemon at create; nil for every other session.
+    public var successorOf: String?
 
     /// The directory an agent is actually working in: its juancode-owned worktree
     /// when isolated, otherwise its cwd. An "open editor" action roots the editor
@@ -179,7 +182,8 @@ public struct SessionMeta: Codable, Sendable, Equatable {
         dispatchId: String? = nil,
         preset: String? = nil,
         pinnedModel: String? = nil,
-        promptDelivery: PromptDelivery? = nil
+        promptDelivery: PromptDelivery? = nil,
+        successorOf: String? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -201,6 +205,7 @@ public struct SessionMeta: Codable, Sendable, Equatable {
         self.preset = preset
         self.pinnedModel = pinnedModel
         self.promptDelivery = promptDelivery
+        self.successorOf = successorOf
     }
 
     // Custom decode so payloads predating `archived` (older db rows / wire
@@ -227,6 +232,7 @@ public struct SessionMeta: Codable, Sendable, Equatable {
         preset = try c.decodeIfPresent(String.self, forKey: .preset)
         pinnedModel = try c.decodeIfPresent(String.self, forKey: .pinnedModel)
         promptDelivery = try c.decodeIfPresent(PromptDelivery.self, forKey: .promptDelivery)
+        successorOf = try c.decodeIfPresent(String.self, forKey: .successorOf)
     }
 }
 

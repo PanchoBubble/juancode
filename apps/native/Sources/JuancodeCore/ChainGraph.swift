@@ -50,6 +50,10 @@ public enum ChainGraphEdgeKind: Equatable, Sendable {
     case dispatchesChain
     /// A session dispatched another (the child's `parentSessionId`): parent → child.
     case dispatched
+    /// A context handover: the successor's recorded `successorOf` (juancode-hd99.9),
+    /// predecessor → successor, carrying the handoff record written for that same pair
+    /// when there is one (its state is the handover's acknowledgement).
+    case succeeded(ChainHandoff?)
 
     public var title: String {
         switch self {
@@ -59,6 +63,7 @@ public enum ChainGraphEdgeKind: Equatable, Sendable {
         case .tracksTicket: return "Tracks ticket"
         case .dispatchesChain: return "Dispatched chain"
         case .dispatched: return "Dispatched"
+        case .succeeded: return "Context handover"
         }
     }
 }
@@ -107,6 +112,7 @@ public struct ChainGraphEdge: Equatable, Sendable, Identifiable {
         case .tracksTicket: return "tracks"
         case .dispatchesChain: return "dispatched"
         case .dispatched: return "dispatched"
+        case let .succeeded(h): return "Context handover" + (h.map { " · \($0.state.title)" } ?? "")
         }
     }
 
@@ -114,14 +120,18 @@ public struct ChainGraphEdge: Equatable, Sendable, Identifiable {
     public var handoff: ChainHandoff? {
         switch kind {
         case let .handoff(h), let .handoffIssue(h): return h
+        case let .succeeded(h): return h
         case .watchesPr, .tracksTicket, .dispatchesChain, .dispatched: return nil
         }
     }
 
     /// An open handoff is the one somebody still has to act on.
     public var isOpen: Bool {
-        if case let .handoff(h) = kind { return h.isOpen }
-        return false
+        switch kind {
+        case let .handoff(h): return h.isOpen
+        case let .succeeded(h): return h?.isOpen ?? false
+        default: return false
+        }
     }
 }
 
@@ -169,9 +179,20 @@ public struct ChainGraph: Equatable, Sendable {
         var edges: [ChainGraphEdge] = []
         let mine = handoffs.filter { $0.chainSlug == chain.slug }
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        // A context handover draws once, as its lineage edge: the handoff record written
+        // for the same predecessor → successor pair rides on it (latest wins).
+        let lineage = Set(links.compactMap { l -> String? in
+            if case .succeeded = l.kind { return "\(l.from.ref)->\(l.to.ref)" }
+            return nil
+        })
+        var handoverRecord: [String: ChainHandoff] = [:]
         // To the human, only questions draw: "Result of session …" notifications would
         // bundle into an unreadable fan from every orchestrator to "You".
         for h in mine where h.target != .human || h.isQuestion {
+            if let s = h.source.sessionId, let t = h.target.sessionId, lineage.contains("\(s)->\(t)") {
+                handoverRecord["\(s)->\(t)"] = h
+                continue
+            }
             let from = node(h.source), to = node(h.target)
             edges.append(ChainGraphEdge(id: "handoff:\(h.id)", from: from, to: to, kind: .handoff(h)))
             if let issue = h.beadsIssue {
@@ -186,7 +207,9 @@ public struct ChainGraph: Equatable, Sendable {
         for link in links where chain.contains(link.from) && chain.contains(link.to) && link.from != link.to {
             let id = "link:\(link.kind.title):\(link.from.key)->\(link.to.key)"
             guard seenLinks.insert(id).inserted else { continue }
-            edges.append(ChainGraphEdge(id: id, from: .member(link.from), to: .member(link.to), kind: link.kind))
+            var kind = link.kind
+            if case .succeeded = kind { kind = .succeeded(handoverRecord["\(link.from.ref)->\(link.to.ref)"]) }
+            edges.append(ChainGraphEdge(id: id, from: .member(link.from), to: .member(link.to), kind: kind))
         }
 
         for sub in subchains {

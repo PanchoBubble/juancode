@@ -219,6 +219,7 @@ fn translate(row: &SwiftRow) -> SessionMeta {
         pinned_model: None,
         parked_branch: None,
         prompt_delivery: None,
+        successor_of: None,
     }
 }
 

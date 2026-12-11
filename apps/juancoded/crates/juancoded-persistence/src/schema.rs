@@ -381,6 +381,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE chains ADD COLUMN pinned_at INTEGER;
     ALTER TABLE chains ADD COLUMN brief TEXT;
     "#,
+    // 24: the session a context-handover successor took over from (juancode-hd99.9).
+    // NULL for every other session and every row that predates the column.
+    r#"
+    ALTER TABLE sessions ADD COLUMN successor_of TEXT;
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

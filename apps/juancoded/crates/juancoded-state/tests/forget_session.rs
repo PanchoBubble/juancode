@@ -403,6 +403,7 @@ async fn deleting_a_rolled_over_session_keeps_its_successors_worktree() {
     let meta = harness.sessions.meta(&new).expect("successor meta");
     assert_eq!(meta.worktree_path.as_deref(), Some(tree.as_str()));
     assert_eq!(meta.parent_session_id.as_deref(), Some(dispatcher.as_str()));
+    assert_eq!(meta.successor_of.as_deref(), Some(old.id.as_str()));
     assert_eq!(
         harness.sessions.meta(&old.id).and_then(|m| m.worktree_path),
         None
