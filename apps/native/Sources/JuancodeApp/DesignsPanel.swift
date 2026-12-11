@@ -557,6 +557,10 @@ struct DesignFrameViewer: View {
     /// Relative to the fitted frame; `pan` moves its top-left corner (juancode-nhxm).
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
+    /// Compare (juancode-y9po.2): a read-only reference state on the left, the active
+    /// frame on the right, sharing zoom and pan.
+    @State private var comparing = false
+    @State private var referenceId: String?
 
     private enum ConfirmDelete { case doc, screen }
 
@@ -584,45 +588,49 @@ struct DesignFrameViewer: View {
     @State private var sentSessionId: String?
     private var sentSession: SessionMeta? { sentSessionId.flatMap { id in model.sessions.first { $0.id == id } } }
     private var fittedView: Bool { zoom == 1 && pan == .zero }
+    /// The picked reference, else the first other state (the other one of a pair); nil out
+    /// of compare or when no other state is left, which shows the single view.
+    private var reference: DesignFrame? {
+        guard comparing else { return nil }
+        let others = shown.screen.states.filter { $0.id != shown.frame.id }
+        return others.first { $0.id == referenceId } ?? others.first
+    }
+    private static let labelHeight: CGFloat = 30
 
     var body: some View {
         let f = shown.frame
         let version = store.version(shown.path) ?? 0
         HStack(spacing: 0) {
             GeometryReader { geo in
-                let fit = fitted(in: geo.size)
-                let origin = CGPoint(x: (geo.size.width - fit.width) / 2, y: (geo.size.height - fit.height) / 2)
-                // Zoomed in, a sharper render (up to 8192 px on the long side) replaces the fitted one.
-                // shortcut: one detail level, not tiles; tile renders if frames ever outgrow 8192 px.
-                let longest = max(f.width, f.height, 1)
-                DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: f.id,
-                                                       scale: zoom > 1.5 ? min(4, 8192 / longest) : min(2, 4096 / longest),
-                                                       version: version))
-                    .overlay { GeometryReader { inner in canvas(inner.size) } }
-                    .frame(width: fit.width, height: fit.height)
-                    .scaleEffect(zoom, anchor: .topLeading)
-                    .offset(x: origin.x + pan.width, y: origin.y + pan.height)
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                    // Unscaled and placed by layout, so each popover's arrow lands on its pin
-                    // and follows it through zoom and pan.
-                    .overlay(alignment: .topLeading) {
-                        markers(k: fit.width / max(f.width, 1) * zoom,
-                                at: CGPoint(x: origin.x + pan.width, y: origin.y + pan.height))
+                if let ref = reference {
+                    // Both fitted at one scale, so a spacing change reads at its true size.
+                    let pane = CGSize(width: max((geo.size.width - 1) / 2, 1), height: max(geo.size.height - Self.labelHeight, 1))
+                    let k = min(fitScale(ref, in: pane), fitScale(f, in: pane))
+                    HStack(spacing: 0) {
+                        paneColumn(ref, label: "Reference", pane: pane, k: k, active: false)
+                        Divider()
+                        paneColumn(f, label: "Comment here", pane: pane, k: k, active: true)
                     }
-                    .overlay {
-                        DesignZoomEvents(
-                            pan: { d in pan.width += d.width; pan.height += d.height },
-                            zoom: { factor, p in zoomAbout(p, by: factor, origin: origin) })
-                    }
-                    .clipped()
-                    .overlay(alignment: .bottomTrailing) {
-                        if !fittedView {
-                            zoomPill { factor in
-                                zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor, origin: origin)
-                            }
-                            .padding(12)
+                    .overlay(alignment: .bottom) {
+                        zoomPill(linked: true) { factor in
+                            zoomAbout(CGPoint(x: pane.width / 2, y: pane.height / 2), by: factor,
+                                      origin: origin(f, in: pane, k: k))
                         }
+                        .padding(12)
                     }
+                } else {
+                    let k = fitScale(f, in: geo.size)
+                    framePane(f, size: geo.size, k: k, active: true, version: version)
+                        .overlay(alignment: .bottomTrailing) {
+                            if !fittedView {
+                                zoomPill(linked: false) { factor in
+                                    zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor,
+                                              origin: origin(f, in: geo.size, k: k))
+                                }
+                                .padding(12)
+                            }
+                        }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.opacity(0.25))
@@ -647,6 +655,9 @@ struct DesignFrameViewer: View {
         // or resolve re-renders it with the rail hidden too.
         .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
         // Same-size states keep the view, so they compare at the same spot.
+        // Compare belongs to one screen; entering or leaving it refits.
+        .onChange(of: "\(shown.path)|\(shown.screen.id)") { comparing = false; referenceId = nil }
+        .onChange(of: comparing) { zoom = 1; pan = .zero }
         .onChange(of: f.id) { old, _ in
             if shown.screen.states.first(where: { $0.id == old }).map({ $0.width != f.width || $0.height != f.height }) ?? true {
                 zoom = 1; pan = .zero
@@ -661,8 +672,57 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// Zoom out, the level, zoom in, fit (⌘0); shown only while the frame is not fitted.
-    private func zoomPill(_ step: @escaping (CGFloat) -> Void) -> some View {
+    /// A state under its label in compare: "Now / Reference" or "Proposed / Comment here".
+    private func paneColumn(_ frame: DesignFrame, label: String, pane: CGSize, k: CGFloat, active: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(shown.screen.stateName(frame)).fontWeight(.semibold)
+                Text("/").foregroundStyle(.tertiary)
+                Text(label)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(active ? Color.accentColor : .secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 24).frame(height: Self.labelHeight, alignment: .bottom)
+            .accessibilityElement(children: .combine)
+            framePane(frame, size: pane, k: k, active: active, version: store.version(shown.path) ?? 0)
+                .frame(width: pane.width, height: pane.height)
+        }
+    }
+
+    /// One frame at `k` view points per design point, centered in `size`, under the shared
+    /// zoom and pan. Only the active one takes comments and shows their markers.
+    private func framePane(_ frame: DesignFrame, size: CGSize, k: CGFloat, active: Bool, version: Double) -> some View {
+        let fit = CGSize(width: max(frame.width * k, 1), height: max(frame.height * k, 1))
+        let o = origin(frame, in: size, k: k)
+        // Zoomed in, a sharper render (up to 8192 px on the long side) replaces the fitted one.
+        // shortcut: one detail level, not tiles; tile renders if frames ever outgrow 8192 px.
+        let longest = max(frame.width, frame.height, 1)
+        return DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: frame.id,
+                                                      scale: zoom > 1.5 ? min(4, 8192 / longest) : min(2, 4096 / longest),
+                                                      version: version))
+            .overlay { if active { GeometryReader { inner in canvas(inner.size) } } }
+            .frame(width: fit.width, height: fit.height)
+            .scaleEffect(zoom, anchor: .topLeading)
+            .offset(x: o.x + pan.width, y: o.y + pan.height)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            // Unscaled and placed by layout, so each popover's arrow lands on its pin
+            // and follows it through zoom and pan.
+            .overlay(alignment: .topLeading) {
+                if active { markers(k: k * zoom, at: CGPoint(x: o.x + pan.width, y: o.y + pan.height)) }
+            }
+            .overlay {
+                DesignZoomEvents(
+                    pan: { d in pan.width += d.width; pan.height += d.height },
+                    zoom: { factor, p in zoomAbout(p, by: factor, origin: o) })
+            }
+            .clipped()
+    }
+
+    /// Zoom out, the level, zoom in, fit (⌘0). Single view shows it only while the frame is
+    /// not fitted; compare always, marked Linked.
+    private func zoomPill(linked: Bool, _ step: @escaping (CGFloat) -> Void) -> some View {
         HStack(spacing: 8) {
             Button { step(1 / 1.25) } label: { Image(systemName: "minus") }
                 .help("Zoom out").accessibilityLabel("Zoom out")
@@ -672,6 +732,9 @@ struct DesignFrameViewer: View {
                 .help("Zoom in").accessibilityLabel("Zoom in")
             Button { zoom = 1; pan = .zero } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                 .help("Fit (⌘0). Pinch or ⌘-scroll to zoom, scroll to pan.").accessibilityLabel("Fit")
+            if linked {
+                Text("Linked").help("Both states zoom and pan together")
+            }
         }
         .buttonStyle(.borderless).font(.system(size: 10)).foregroundStyle(.secondary)
         .padding(.horizontal, 8).frame(height: 22)
@@ -726,7 +789,13 @@ struct DesignFrameViewer: View {
             }
             Divider().padding(.top, 4)
             if states.count > 1 {
-                sectionHeader("STATES") { Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)") }
+                sectionHeader("STATES") {
+                    Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)")
+                    Button(comparing ? "End compare" : "Compare") { comparing.toggle() }
+                        .controlSize(.small).clickCursor()
+                        .help(comparing ? "Back to the single view of this state"
+                                        : "Show another state beside this one, zoomed together")
+                }
                 ForEach(states) { s in
                     Button { store.shown?.frame = s } label: {
                         HStack(spacing: 6) {
@@ -734,12 +803,20 @@ struct DesignFrameViewer: View {
                                 .font(.system(size: 9)).foregroundStyle(s == f ? Color.accentColor : .secondary)
                             Text(shown.screen.stateName(s)).font(.system(size: 11)).lineLimit(1)
                             Spacer(minLength: 0)
+                            if s == reference {
+                                Text("Reference").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            }
                         }
                         .padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
                         .background(s == f ? Color.appSelection : .clear)
                     }
                     .buttonStyle(.plain).clickCursor()
                     .accessibilityAddTraits(s == f ? .isSelected : [])
+                    .contextMenu {
+                        if s != f {
+                            Button("Compare with This State") { referenceId = s.id; comparing = true }
+                        }
+                    }
                 }
                 Divider().padding(.top, 4)
             }
@@ -835,11 +912,14 @@ struct DesignFrameViewer: View {
 
     // MARK: Canvas
 
-    /// The frame fitted, aspect kept, inside `size` less a 24 pt margin.
-    private func fitted(in size: CGSize) -> CGSize {
-        let f = shown.frame
-        let k = min((size.width - 48) / max(f.width, 1), (size.height - 48) / max(f.height, 1))
-        return CGSize(width: max(f.width * k, 1), height: max(f.height * k, 1))
+    /// View points per design point that fit `frame`, aspect kept, inside `size` less a 24 pt margin.
+    private func fitScale(_ frame: DesignFrame, in size: CGSize) -> CGFloat {
+        max(min((size.width - 48) / max(frame.width, 1), (size.height - 48) / max(frame.height, 1)), 0.001)
+    }
+
+    /// Where `frame` at scale `k` sits, centered in `size`, before zoom and pan.
+    private func origin(_ frame: DesignFrame, in size: CGSize, k: CGFloat) -> CGPoint {
+        CGPoint(x: (size.width - frame.width * k) / 2, y: (size.height - frame.height * k) / 2)
     }
 
     /// Zooms about `p` (container points), keeping the design point under it in place.
