@@ -39,6 +39,8 @@ final class DesignsStore {
     /// Project folders the user opened; they start collapsed. Lives here, not in the
     /// view, so it survives the rail switching tabs for as long as the app runs.
     var expandedProjects: Set<String> = []
+    /// Docs the user opened inside a folder; they start collapsed too.
+    var expandedDocs: Set<String> = []
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
     var shown: ShownDesignFrame? { didSet { if let path = shown?.path { markSeen(path) } } }
     /// Each doc's `mtimeMs` when the owner last looked at it; newer means an agent changed it
@@ -189,7 +191,6 @@ struct DesignsRailPanel: View {
     @State private var dropTargeted = false
     @State private var dropError: String?
     @State private var query = ""
-    @State private var folded: Set<String> = []
     @State private var confirming: PendingDelete?
 
     /// A delete waiting for its confirmation.
@@ -261,7 +262,7 @@ struct DesignsRailPanel: View {
 
     /// A project's folder: its name over its docs.
     @ViewBuilder private func projectSection(_ project: String, _ store: DesignsStore) -> some View {
-        let docs = store.docs[project] ?? []
+        let docs = (store.docs[project] ?? []).sorted { ($0.mtimeMs, $1.name) > ($1.mtimeMs, $0.name) }
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         let open = searching || store.expandedProjects.contains(project)
         Button {
@@ -338,9 +339,9 @@ struct DesignsRailPanel: View {
         let count = pages.reduce(0) { $0 + $1.1.count }
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         if !searching || count > 0 {
-            let open = searching || !folded.contains(doc.path)
+            let open = searching || store.expandedDocs.contains(doc.path) || store.shown?.path == doc.path
             Button {
-                if folded.contains(doc.path) { folded.remove(doc.path) } else { folded.insert(doc.path) }
+                if open { store.expandedDocs.remove(doc.path) } else { store.expandedDocs.insert(doc.path) }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: open ? "chevron.down" : "chevron.right")
