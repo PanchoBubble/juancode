@@ -9,7 +9,7 @@ import {
   parseSessionStates,
   type DispatchSessionState,
 } from "./dispatch-status.ts";
-import { listSessions } from "./oracle.ts";
+import { sessionsSnapshot } from "./oracle.ts";
 import { fetchTranscript } from "./session-reads.ts";
 import type { SessionSubscription } from "./session-notifications.ts";
 
@@ -99,7 +99,7 @@ export function startStallWatchdog(
     subscriptions,
     raise,
     // Only running sessions can stall; the full list was most of the relay's load.
-    sessions: async () => parseSessionStates(await listSessions("live")),
+    sessions: async () => parseSessionStates(await sessionsSnapshot("live")),
     progress: async (id) => (await fetchTranscript(id, 1)).records.at(-1)?.seq ?? -1,
     now: Date.now,
   });

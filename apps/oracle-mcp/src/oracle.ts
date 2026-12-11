@@ -152,7 +152,7 @@ interface SessionRow {
 }
 
 async function sessionsByRoot(): Promise<SessionRow[]> {
-  const rows = await listSessions();
+  const rows = await sessionsSnapshot();
   const list = (Array.isArray(rows) ? rows : []).map(asRecord);
   const roots = new Map<string, Promise<string>>();
   return Promise.all(
@@ -342,7 +342,34 @@ export async function listSessions(scope: SessionScope = "all"): Promise<unknown
     );
   }
   if (!res.ok) throw new Error(`GET /api/sessions returned ${res.status}`);
-  return res.json();
+  const rows: unknown = await res.json();
+  snapshots.set(scope, { at: Date.now(), rows: Promise.resolve(rows) });
+  return rows;
+}
+
+/** How long a `sessionsSnapshot` read is reused. */
+export const SESSIONS_SNAPSHOT_TTL_MS = 1500;
+const snapshots = new Map<SessionScope, { at: number; rows: Promise<unknown> }>();
+
+/** `listSessions` shared by every reader: concurrent callers join one in-flight
+ *  request, and a result is reused for `SESSIONS_SNAPSHOT_TTL_MS`. For pollers and
+ *  lookups that tolerate a row ~1.5 s stale; a caller that must see a session it just
+ *  created uses `listSessions`. A failed fetch is not kept, so unreachable stays an
+ *  error rather than an empty list. */
+export function sessionsSnapshot(scope: SessionScope = "all"): Promise<unknown> {
+  const hit = snapshots.get(scope);
+  if (hit && Date.now() - hit.at < SESSIONS_SNAPSHOT_TTL_MS) return hit.rows;
+  const entry = { at: Date.now(), rows: listSessions(scope) };
+  snapshots.set(scope, entry);
+  entry.rows.catch(() => {
+    if (snapshots.get(scope) === entry) snapshots.delete(scope);
+  });
+  return entry.rows;
+}
+
+/** Drop every cached session list, after a change made through this sidecar. */
+export function invalidateSessionsSnapshot(): void {
+  snapshots.clear();
 }
 
 /** Permanently delete a session via the native app's embedded server: it kills the
@@ -360,6 +387,7 @@ export async function deleteSession(id: string): Promise<void> {
   }
   if (res.status === 404) throw new Error(`Session ${id} not found`);
   if (!res.ok) throw new Error(`DELETE /api/sessions/${id} returned ${res.status}`);
+  invalidateSessionsSnapshot();
 }
 
 /** The native server's WebSocket URL, derived from the same base as the HTTP API. */

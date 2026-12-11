@@ -21,7 +21,7 @@
 
 import { resolve } from "node:path";
 import { sessionActivity } from "./native-events.ts";
-import { listSessions, oracleDir } from "./oracle.ts";
+import { oracleDir, sessionsSnapshot } from "./oracle.ts";
 import {
   parseSessionList,
   resolveSessionRef,
@@ -44,7 +44,7 @@ export async function resolveDispatchOrigin(
   deps: OriginDeps = {},
 ): Promise<string | null> {
   const raw = given?.trim() ?? "";
-  const fetch = deps.sessions ?? (async () => parseSessionList(await listSessions()));
+  const fetch = deps.sessions ?? (async () => parseSessionList(await sessionsSnapshot()));
   const sessions = await fetch().catch((): SessionSummary[] | null => null);
   if (raw) {
     if (!sessions) return raw;

@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendAsk, deleteSession, oracleDir, originSystemPrompt } from "./oracle.ts";
+import {
+  appendAsk,
+  deleteSession,
+  invalidateSessionsSnapshot,
+  oracleDir,
+  originSystemPrompt,
+  sessionsSnapshot,
+} from "./oracle.ts";
 
 // The ask mailbox line shape is a contract with the Swift `OracleAsk` decoder in
 // apps/native — if these keys or types drift, the native app silently skips the
@@ -95,5 +102,59 @@ describe("deleteSession", () => {
       throw new Error("ECONNREFUSED");
     }) as unknown as typeof fetch;
     await expect(deleteSession("x")).rejects.toThrow(/is the native app running/i);
+  });
+});
+
+describe("sessionsSnapshot", () => {
+  const prev = process.env.JUANCODE_API;
+  const realFetch = globalThis.fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    process.env.JUANCODE_API = "http://native.test";
+    invalidateSessionsSnapshot();
+    fetchMock = vi.fn(async (_url: string | URL, _init?: RequestInit) =>
+      Response.json([{ id: "a" }]),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    if (prev === undefined) delete process.env.JUANCODE_API;
+    else process.env.JUANCODE_API = prev;
+    globalThis.fetch = realFetch;
+    vi.useRealTimers();
+  });
+
+  it("serves concurrent and back-to-back readers from one relay fetch", async () => {
+    const rows = await Promise.all([sessionsSnapshot(), sessionsSnapshot(), sessionsSnapshot()]);
+    await sessionsSnapshot();
+    expect(rows).toEqual([[{ id: "a" }], [{ id: "a" }], [{ id: "a" }]]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    // A different scope is a different request.
+    await sessionsSnapshot("live");
+    expect(fetchMock.mock.calls[1]![0]).toBe("http://native.test/api/sessions?live=1");
+  });
+
+  it("fetches again once the TTL has passed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await sessionsSnapshot();
+    vi.advanceTimersByTime(2000);
+    await sessionsSnapshot();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep a failed fetch, so unreachable is not read as empty", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+    await expect(sessionsSnapshot()).rejects.toThrow(/is the native app running/i);
+    await expect(sessionsSnapshot()).resolves.toEqual([{ id: "a" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("is dropped when this sidecar deletes a session", async () => {
+    await sessionsSnapshot();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await deleteSession("a");
+    await sessionsSnapshot();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

@@ -39,7 +39,7 @@ import {
   type HandoffResult,
   type SessionActivityEvent,
 } from "./native-events.ts";
-import { listSessions, queueMessages } from "./oracle.ts";
+import { queueMessages, sessionsSnapshot } from "./oracle.ts";
 import { sessionNotifications } from "./session-notifications.ts";
 import { fetchMessages, fetchTranscript, type SessionMessage } from "./session-reads.ts";
 import { resolveSessionRef, parseSessionList } from "./telegram-format.ts";
@@ -514,7 +514,7 @@ export function defaultHandoffDeps(): HandoffDeps {
   const chainDeps = defaultChainDeps();
   return {
     source: async (ref) => {
-      const raw = await listSessions();
+      const raw = await sessionsSnapshot();
       const rows = parseHandoffSources(raw);
       const id = resolveSessionRef(parseSessionList(raw), ref.trim());
       return rows.find((r) => r.id === id) ?? null;

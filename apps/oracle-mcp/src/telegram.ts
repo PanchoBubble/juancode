@@ -68,7 +68,13 @@ import {
 import { resolveObserverChatIds } from "./observer-trigger.ts";
 import { approvalRefs, type ApprovalRef, type ApprovalRefs } from "./assistant-approval-refs.ts";
 import { gateEvents, trustGate, type Approval, type GateEvent } from "./assistant-gate.ts";
-import { deliverReply, listSessions, queueMessages, sendKeys, type ChatReply } from "./oracle.ts";
+import {
+  deliverReply,
+  queueMessages,
+  sendKeys,
+  sessionsSnapshot,
+  type ChatReply,
+} from "./oracle.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
 import {
   attention,
@@ -473,7 +479,7 @@ function defaultDeps(token: string): TelegramDeps {
     typing: (chatId) => sendChatAction(token, chatId, "typing"),
     react: (chatId, messageId, emoji) => setMessageReaction(token, chatId, messageId, emoji),
     answerCallback: (callbackId, text) => answerCallbackQuery(token, callbackId, text),
-    sessions: async () => parseSessionList(await listSessions()),
+    sessions: async () => parseSessionList(await sessionsSnapshot()),
     observers: {
       list: listObserved,
       add: observeSession,
@@ -1959,7 +1965,7 @@ export async function notifyOracleText(
   config: TelegramConfig | null = readTelegramConfig(),
   send: (chatId: number, text: string) => Promise<number | null> = (chatId, t) =>
     sendMessage(config!.token, chatId, t),
-  fetchSessions: () => Promise<unknown> = listSessions,
+  fetchSessions: () => Promise<unknown> = sessionsSnapshot,
   resolveChats: () => Promise<number[]> = resolveObserverChatIds,
   record: (ref: OutboundRef) => Promise<void> = recordOutbound,
   /** A question id routes replies to its handoff; null sends an informational update. */

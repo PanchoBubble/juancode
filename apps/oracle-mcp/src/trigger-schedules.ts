@@ -23,7 +23,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { cronMatches, parseCron } from "./cron.ts";
 import { parseSessionStates, type DispatchSessionState } from "./dispatch-status.ts";
-import { listSessions, oracleDir } from "./oracle.ts";
+import { oracleDir, sessionsSnapshot } from "./oracle.ts";
 import {
   fireTrigger,
   readTriggerConfig,
@@ -193,7 +193,8 @@ export async function runScheduleTick(deps: ScheduleTickDeps = {}): Promise<Tick
     sessionsFetched = true;
     try {
       // `stillRunning` only looks at sessions that have not exited.
-      const fetcher = deps.sessions ?? (async () => parseSessionStates(await listSessions("live")));
+      const fetcher =
+        deps.sessions ?? (async () => parseSessionStates(await sessionsSnapshot("live")));
       sessions = await fetcher();
     } catch {
       sessions = null;

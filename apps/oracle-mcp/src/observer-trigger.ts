@@ -13,7 +13,7 @@
 // oracle-telegram-observers.json store as /observe, so subscriptions created here
 // notify + route replies through the shipped path in telegram.ts unchanged.
 
-import { listSessions } from "./oracle.ts";
+import { sessionsSnapshot } from "./oracle.ts";
 import { parseSessionList, projectName } from "./telegram-format.ts";
 import { listTelegramChatIds } from "./telegram-store.ts";
 import { observeSession, observerChats, unobserveSession } from "./telegram-observe.ts";
@@ -98,7 +98,7 @@ async function lookup(sessionId: string, fetchSessions: SessionsFetcher): Promis
  */
 export async function observeSessionForOracle(
   sessionId: string,
-  fetchSessions: SessionsFetcher = listSessions,
+  fetchSessions: SessionsFetcher = sessionsSnapshot,
 ): Promise<ObserveOutcome> {
   const { reachable, found, title, project } = await lookup(sessionId, fetchSessions);
   if (reachable && !found) {
@@ -116,7 +116,7 @@ export async function observeSessionForOracle(
  */
 export async function unobserveSessionForOracle(
   sessionId: string,
-  fetchSessions: SessionsFetcher = listSessions,
+  fetchSessions: SessionsFetcher = sessionsSnapshot,
 ): Promise<ObserveOutcome> {
   const chats = await observerChats(sessionId);
   let removed = 0;

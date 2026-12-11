@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { listSessions, oracleDir } from "./oracle.ts";
+import { oracleDir, sessionsSnapshot } from "./oracle.ts";
 import { fetchMessages, type SessionMessage } from "./session-reads.ts";
 import { deliverSessionNotification } from "./notification-delivery.ts";
 import { extractResultBlock } from "./result-block.ts";
@@ -613,7 +613,7 @@ export function sessionNotifications(): SessionNotifications {
   const instance = new SessionNotifications(join(oracleDir(), "session-notifications.sqlite"), {
     output: async (id) => latestAssistantResponse((await fetchMessages(id, 12)).messages),
     deliver: deliverSessionNotification,
-    sessions: async () => sessionLiveness(await listSessions()),
+    sessions: async () => sessionLiveness(await sessionsSnapshot()),
     protect: protectFromReaper,
     // Every record: one result can sit behind any number of later turns.
     received: async (id) =>

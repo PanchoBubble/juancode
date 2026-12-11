@@ -3,7 +3,7 @@ import { z } from "zod";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { setSessionParent } from "./native-events.ts";
 import { listSessions } from "./oracle.ts";
-import { parseSessionList, resolveSessionRef } from "./telegram-format.ts";
+import { parseSessionList, resolveSessionRef, type SessionSummary } from "./telegram-format.ts";
 import {
   NOTIFICATION_STATES,
   NOTIFICATION_MODES,
@@ -37,12 +37,15 @@ export const notificationFilterSchema = {
 export async function notificationSubscriber(
   ref?: string,
   requireRunning = false,
+  // One fresh read shared by origin resolution and the checks: a session can
+  // subscribe right after it was created.
+  list: Promise<SessionSummary[]> = listSessions().then(parseSessionList),
 ): Promise<string> {
-  const id = await resolveDispatchOrigin(ref);
+  const id = await resolveDispatchOrigin(ref, { sessions: () => list });
   if (!id)
     throw new Error("Supply your session id; the caller could not be identified unambiguously");
-  const sessions = parseSessionList(await listSessions());
-  if (!sessions.some((s) => s.id === id && (!requireRunning || s.status === "running"))) {
+  const known = await list;
+  if (!known.some((s) => s.id === id && (!requireRunning || s.status === "running"))) {
     throw new Error(
       requireRunning
         ? "Subscriber must be a known running juancode session"
@@ -59,8 +62,9 @@ export async function subscribeToSessionNotifications(
     targetId: string;
   },
 ) {
-  const subscriber = await notificationSubscriber(input.subscriber, true);
-  const sessions = input.targetType === "session" ? parseSessionList(await listSessions()) : [];
+  const all = listSessions().then(parseSessionList);
+  const subscriber = await notificationSubscriber(input.subscriber, true, all);
+  const sessions = input.targetType === "session" ? await all : [];
   const targetId =
     input.targetType === "session" ? resolveSessionRef(sessions, input.targetId) : input.targetId;
   if (input.targetType === "session" && !sessions.some((s) => s.id === targetId))

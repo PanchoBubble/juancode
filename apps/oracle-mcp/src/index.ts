@@ -37,6 +37,7 @@ import {
   projectIssue,
   projectOverview,
   listSessions,
+  sessionsSnapshot,
   oracleChat,
   oracleChatStream,
   resetChat,
@@ -937,7 +938,7 @@ app.get("/api/projects/issue", async (req: Request, res: Response) => {
 app.get("/api/sessions", async (_req: Request, res: Response) => {
   try {
     // The phone console's list: the app's default load, not every row.
-    res.json(await listSessions("recent"));
+    res.json(await sessionsSnapshot("recent"));
   } catch (e) {
     sendErr(res, e);
   }

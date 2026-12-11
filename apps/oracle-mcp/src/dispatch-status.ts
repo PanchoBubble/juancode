@@ -14,7 +14,7 @@
 
 import { getDispatch, listDispatches, type DispatchRecord } from "./dispatch-registry.ts";
 import { readDispatchResults, type DispatchResultRecord } from "./dispatch-results.ts";
-import { listSessions } from "./oracle.ts";
+import { sessionsSnapshot } from "./oracle.ts";
 
 /** The slice of a native SessionMeta the status answer carries. */
 export interface DispatchSessionState {
@@ -129,7 +129,7 @@ function matchSession(
 /** The merged status for one dispatch id. */
 export async function getDispatchStatus(
   dispatchId: string,
-  fetchSessions: SessionsFetcher = listSessions,
+  fetchSessions: SessionsFetcher = sessionsSnapshot,
 ): Promise<DispatchStatus> {
   const [request, results, sessions] = await Promise.all([
     getDispatch(dispatchId),
@@ -145,7 +145,7 @@ export async function getDispatchStatus(
  *  session's current state. One sessions fetch for the whole list. */
 export async function listDispatchStatuses(
   limit = 50,
-  fetchSessions: SessionsFetcher = listSessions,
+  fetchSessions: SessionsFetcher = sessionsSnapshot,
 ): Promise<DispatchStatus[]> {
   const [requests, results, sessions] = await Promise.all([
     listDispatches(limit),
