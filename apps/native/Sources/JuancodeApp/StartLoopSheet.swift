@@ -170,7 +170,7 @@ struct StartLoopSheet: View {
         .task(id: cwd) {
             let project = cwd.trimmingCharacters(in: .whitespaces)
             guard !project.isEmpty else { return }
-            try? await Task.sleep(for: .milliseconds(300)) // typing in Project
+            await Nap.ms(300) // typing in Project
             let all = await getBeads(project).issues
             guard !Task.isCancelled else { return }
             epics = all.filter { $0.issueType == "epic" && !$0.isClosed }
