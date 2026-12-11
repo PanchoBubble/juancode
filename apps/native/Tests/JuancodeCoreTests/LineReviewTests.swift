@@ -137,6 +137,24 @@ final class LineReviewTests: XCTestCase {
         XCTAssertEqual(formatReview(comments, baseLabel: "working tree vs HEAD"), expected)
     }
 
+    /// An Ask carries one question with its file, range, revision and hunk (juancode-y9po.3).
+    func testReviewQuestionCarriesOnlyItsLinesAndHunk() throws {
+        let rows = reviewRows(for: file("src/a.ts", sample))
+        let c = try XCTUnwrap(makeReviewComment(path: "src/a.ts", rows: rows, from: 2, to: 3, text: "why?"))
+        let hunk = reviewHunkHeader(rows, at: 2)
+        XCTAssertEqual(hunk, "@@ -1,4 +1,4 @@")
+        XCTAssertEqual(formatReviewQuestion(c, hunk: hunk, revision: "working tree vs HEAD"), """
+        A question about my diff (working tree vs HEAD). Answer it; don't change code unless I ask:
+
+        `\(c.location)`
+        ```diff
+        @@ -1,4 +1,4 @@
+        \(c.excerpt.joined(separator: "\n"))
+        ```
+        why?
+        """)
+    }
+
     func testBaseLabels() {
         XCTAssertEqual(ReviewBase.head.label(), "working tree vs HEAD")
         XCTAssertEqual(ReviewBase.staged.label(), "staged vs HEAD")

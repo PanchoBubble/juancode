@@ -158,6 +158,10 @@ struct DiffReviewPanel: View {
     @State private var riskKey: String?
     @State private var hoveredTreeRow: String?
     @State private var showKeys = false
+    /// An Ask on its way: the button is off until the core answers, so it never sends twice.
+    @State private var asking = false
+    /// The last Ask the core accepted: whom it went to, with Open session.
+    @State private var askReceipt: SessionMeta?
 
     private let rowHeight: CGFloat = 18
     private let dragSpace = "diff-review-lines"
@@ -290,6 +294,7 @@ struct DiffReviewPanel: View {
             Divider()
             content
                 .overlay(alignment: .top) { if isFinderOpen { finder } }
+                .overlay(alignment: .bottom) { if let r = askReceipt { receipt(r) } }
             Divider()
             statusBar
         }
@@ -1642,6 +1647,12 @@ struct DiffReviewPanel: View {
                 Button("Cancel") { cancelDraft() }.controlSize(.small).clickCursor()
                 Text("⏎ save · ⌘⏎ save & send · ⇧⏎ newline · esc cancel")
                     .font(.system(size: 10)).foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.tail)
+                // Ask is for a fresh agent question only: not a GitHub draft, not an edit.
+                if !d.toGitHub, d.editId == nil {
+                    Spacer(minLength: 8)
+                    askControl
+                }
             }
         }
         .padding(8)
@@ -1650,6 +1661,83 @@ struct DiffReviewPanel: View {
         .padding(.leading, showingMarkdown ? 28 : ReviewRowView.codeInset)
         .padding(.trailing, 16)
         .padding(.vertical, 4)
+    }
+
+    /// "Ask <agent> now": the draft alone goes to the named session, the review stays.
+    @ViewBuilder private var askControl: some View {
+        let empty = (draft?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let to = model.diffReviewAskRecipient(sessionId) {
+            Button { ask() } label: {
+                HStack(spacing: 4) {
+                    if asking { ProgressView().controlSize(.mini) }
+                    Text("Ask \(to.title) now").lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: 200)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.small).fixedSize()
+            .disabled(empty || asking)
+            .help("Send only this question, with its lines, to \(to.title). Staged notes stay staged.")
+            .clickCursor()
+        } else if prTarget != nil {
+            Menu("Ask…") {
+                if model.diffReviewAgentSessions.isEmpty {
+                    Text("Start an agent session to ask it")
+                }
+                ForEach(model.diffReviewAgentSessions, id: \.id) { s in
+                    Button("\(s.title) · \(s.provider.rawValue)") {
+                        review.chooseAgent(s.id, for: sessionId)
+                        ask()
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
+            .disabled(empty || asking)
+            .help("Choose the agent session to ask; it also receives the review")
+        }
+    }
+
+    private func ask() {
+        guard let d = draft, !asking, !d.toGitHub, d.editId == nil else { return }
+        let text = d.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let rf = rendered, let path = selectedPath,
+              let c = makeReviewComment(path: path, rows: rf.rows, from: d.from, to: d.to, text: text)
+        else { return }
+        asking = true
+        Task {
+            let to = await model.askDiffReviewAgent(sessionId, comment: c,
+                                                    hunk: reviewHunkHeader(rf.rows, at: min(d.from, d.to)))
+            asking = false
+            // A failure keeps the draft; the status bar says why.
+            guard let to else { return }
+            if draft?.serial == d.serial { draft = nil; anchor = nil; cursor = .row(d.to) }
+            askReceipt = to
+            keyToken &+= 1
+        }
+    }
+
+    private func receipt(_ to: SessionMeta) -> some View {
+        let n = allComments.count
+        return HStack(spacing: 8) {
+            Image(systemName: "checkmark").foregroundStyle(.green)
+            Text("Sent to \(to.title)").lineLimit(1).truncationMode(.middle)
+            if n > 0 {
+                Text("· \(n) review note\(n == 1 ? "" : "s") still pending").foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button("Open session") {
+                askReceipt = nil
+                model.closeDiffReview()
+                model.revealSession(to.id)
+            }
+            .buttonStyle(.borderless).clickCursor()
+            Button { askReceipt = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless).clickCursor().help("Dismiss")
+        }
+        .font(.system(size: 11))
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.green.opacity(0.15)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.appPanelElevated))
+        .padding(10)
     }
 
     private func draftLabel(_ d: Draft) -> String {

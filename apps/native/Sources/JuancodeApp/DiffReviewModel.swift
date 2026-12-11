@@ -428,6 +428,37 @@ extension AppModel {
     /// a refusal keeps them and says why.
     /// `onlyGitHub`: nil sends everything; true only the GitHub comments, false only
     /// the agent's (the review drawer's Submit chevron).
+    /// Who an Ask goes to: a session review's own session, or the PR review's chosen
+    /// or tracking agent. Nil means the reviewer must choose one; an Ask never starts a
+    /// session.
+    func diffReviewAskRecipient(_ id: String) -> SessionMeta? {
+        var to = id
+        if diffReview.prTarget(id) != nil {
+            guard case .session(let s) = prReviewDelivery(id) else { return nil }
+            to = s
+        }
+        return diffReviewAgentSessions.first { $0.id == to }
+    }
+
+    /// Ask one question about selected lines (juancode-y9po.3): only this text is
+    /// queued on the recipient; staged notes stay staged and nothing goes to GitHub.
+    /// Returns the recipient once the core confirmed the write, nil on failure.
+    func askDiffReviewAgent(_ id: String, comment: ReviewComment, hunk: String?) async -> SessionMeta? {
+        let review = diffReview
+        guard let to = diffReviewAskRecipient(id) else {
+            review.say("Choose an agent session to ask. Your question is kept.", isError: true, in: id)
+            return nil
+        }
+        var revision = review.snapshot(id)?.label ?? review.base(id).label()
+        if let pr = review.prTarget(id)?.pr { revision = "PR #\(pr.number) \(pr.url), \(revision)" }
+        let text = formatReviewQuestion(comment, hunk: hunk, revision: revision)
+        guard await queuePrompt(sessionId: to.id, text: text) else {
+            review.say("Question not sent to \(to.title). It is kept in the editor.", isError: true, in: id)
+            return nil
+        }
+        return to
+    }
+
     func sendDiffReview(_ id: String, onlyGitHub: Bool? = nil) {
         let review = diffReview
         let staged = review.comments(id).filter { c in onlyGitHub.map { c.isForGitHub == $0 } ?? true }

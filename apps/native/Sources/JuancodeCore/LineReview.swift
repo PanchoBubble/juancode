@@ -234,6 +234,24 @@ public func formatReview(_ comments: [ReviewComment], baseLabel: String) -> Stri
     ].joined(separator: "\n")
 }
 
+/// One question about selected lines, sent on its own (juancode-y9po.3): the file and
+/// range, the revision, the hunk header and the selected lines, then the question.
+/// Unlike `formatReview` it asks for an answer, not for changes.
+public func formatReviewQuestion(_ c: ReviewComment, hunk: String?, revision: String) -> String {
+    let head = ["A question about my diff (\(revision)). Answer it; don't change code unless I ask:",
+                "", "`\(c.location)`", "```diff"]
+    return (head + (hunk.map { [$0] } ?? []) + c.excerpt + ["```", c.text]).joined(separator: "\n")
+}
+
+/// The `@@` header of the hunk row `row` sits in.
+public func reviewHunkHeader(_ rows: [ReviewRow], at row: Int) -> String? {
+    guard !rows.isEmpty else { return nil }
+    for r in rows[...min(max(row, 0), rows.count - 1)].reversed() {
+        if case .hunk(let h) = r { return h }
+    }
+    return nil
+}
+
 // MARK: - File tree
 
 /// One visible row of the review's file tree.
