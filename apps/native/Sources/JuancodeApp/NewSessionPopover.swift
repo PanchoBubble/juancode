@@ -65,6 +65,30 @@ struct NewSessionChoice: Codable, Equatable {
     }
 }
 
+/// What the quick form hands the full form on "More options…" (juancode-npx3.3): every
+/// choice made so far, so expanding never resets the provider, prompt or checkout.
+struct NewSessionDraft: Equatable {
+    var provider: ProviderId
+    /// Where the session runs: the project root for a new worktree, else the checkout.
+    var cwd: String
+    var model: String?
+    var prompt = ""
+    var attachments: [URL] = []
+    var worktree: Bool
+    var skipPermissions = true
+
+    /// The opening prompt: the text, then the attachment paths (Claude Code and Codex
+    /// read an image from a path in the prompt). Nil when both are empty.
+    static func initialInput(prompt: String, attachments: [URL]) -> String? {
+        var text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !attachments.isEmpty {
+            let paths = attachments.map { shellQuote($0.path) }.joined(separator: " ")
+            text = text.isEmpty ? paths : text + "\n\n" + paths
+        }
+        return text.isEmpty ? nil : text
+    }
+}
+
 /// A new session opened from a chain: Chain is preset (and not remembered for the
 /// project) and the session joins the chain under `parent`.
 struct NewSessionInChain: Identifiable, Equatable {
@@ -109,10 +133,16 @@ struct NewSessionPopover: View {
     let project: String
     let projectName: String
     let inChain: NewSessionInChain?
+    /// Where the session runs without a worktree; nil is the project's main checkout.
+    /// ⌘⇧N passes the selected session's checkout, which may be a worktree.
+    let checkout: String?
+    /// Set in the New Session sheet: "More options…" swaps in the full form with these choices.
+    let moreOptions: ((NewSessionDraft) -> Void)?
     let dismiss: () -> Void
 
     @State private var choice: NewSessionChoice
     @State private var worktree = false
+    @State private var skipPermissions = true
     @State private var prompt = ""
     @State private var attachments: [URL] = []
     @State private var pickingFiles = false
@@ -133,10 +163,13 @@ struct NewSessionPopover: View {
     private let providers = ProviderId.allCases
 
     init(project: String, projectName: String, inChain: NewSessionInChain? = nil,
+         checkout: String? = nil, moreOptions: ((NewSessionDraft) -> Void)? = nil,
          dismiss: @escaping () -> Void) {
         self.project = project
         self.projectName = projectName
         self.inChain = inChain
+        self.checkout = checkout
+        self.moreOptions = moreOptions
         self.dismiss = dismiss
         var initial = NewSessionChoice.load(project: project)
         rememberedChain = initial.chain
@@ -153,6 +186,21 @@ struct NewSessionPopover: View {
     private var isGit: Bool { model.folderGitState(project)?.git != false }
     private var models: [String] { AgentModelPicker.models(for: choice.provider) }
     private var selectedModel: String? { choice.models[choice.provider.rawValue] }
+    private var effectiveWorktree: Bool { isGit && worktree }
+    private var cwd: String { effectiveWorktree ? project : checkout ?? project }
+
+    private var draft: NewSessionDraft {
+        NewSessionDraft(provider: choice.provider, cwd: cwd, model: selectedModel, prompt: prompt,
+                        attachments: attachments, worktree: effectiveWorktree, skipPermissions: skipPermissions)
+    }
+
+    /// The effective checkout, said before Start: "Codex in a new luma-core worktree".
+    private var whereLabel: String {
+        let agent = Providers.spec(for: choice.provider).label
+        if effectiveWorktree { return "\(agent) in a new \(projectName) worktree" }
+        if cwd == project { return "\(agent) in the \(projectName) checkout" }
+        return "\(agent) in \((cwd as NSString).lastPathComponent)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -179,6 +227,13 @@ struct NewSessionPopover: View {
                             .help("On: the session gets a new worktree. Off: it runs in the main checkout.")
                     }
                 }
+                row("Permissions") {
+                    Menu(skipPermissions ? "Accept all" : "Ask") {
+                        Button("Accept all") { skipPermissions = true }
+                        Button("Ask") { skipPermissions = false }
+                    }
+                    .help("Accept all skips the CLI's permission prompts; Ask keeps them.")
+                }
                 if model.supportsChains { row("Chain") { chainField } }
             }
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
@@ -198,10 +253,22 @@ struct NewSessionPopover: View {
                         .frame(maxHeight: 120)
                 }
             }
+            if let moreOptions {
+                Button("More options…") { moreOptions(draft) }
+                    .buttonStyle(.link)
+                    .keyboardShortcut("o", modifiers: .command)
+                    .help("Folder, fan-out and resumable conversations, keeping these choices (⌘O)")
+                    .clickCursor()
+            }
             HStack {
-                Text("⌘1–\(providers.count) provider · remembers per project")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(whereLabel)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help("⌘1–\(providers.count) picks the provider; choices are remembered per project")
                 Spacer()
+                if moreOptions != nil {
+                    Button("Cancel", action: dismiss).clickCursor()
+                }
                 Button("Start ⏎", action: start)
                     .keyboardShortcut(.defaultAction)
                     .disabled(started)
@@ -428,14 +495,9 @@ struct NewSessionPopover: View {
     private func start() {
         guard !started else { return }
         started = true
-        let choice = choice, worktree = isGit && worktree, project = project, newChainName = newChainName
-        let inChain = inChain
-        var text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Claude Code and Codex read an image from a path in the prompt.
-        if !attachments.isEmpty {
-            let paths = attachments.map { shellQuote($0.path) }.joined(separator: " ")
-            text = text.isEmpty ? paths : text + "\n\n" + paths
-        }
+        let choice = choice, worktree = effectiveWorktree, project = project, newChainName = newChainName
+        let inChain = inChain, cwd = cwd, skipPermissions = skipPermissions
+        var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments) ?? ""
         if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
         var remembered = choice
         if inChain != nil { remembered.chain = rememberedChain }
@@ -452,7 +514,7 @@ struct NewSessionPopover: View {
                 }
             }
             guard let session = await model.create(
-                provider: choice.provider, cwd: project, skipPermissions: true,
+                provider: choice.provider, cwd: cwd, skipPermissions: skipPermissions,
                 isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
                 model: choice.models[choice.provider.rawValue],
                 // The daemon records the parent and puts the session in the parent's chain.

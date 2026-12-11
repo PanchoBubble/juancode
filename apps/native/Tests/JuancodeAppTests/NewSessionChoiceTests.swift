@@ -30,4 +30,13 @@ import Testing
         #expect(block.hasSuffix("</chain>"))
         #expect(!chainPromptBlock(name: "n", parent: nil, brief: " ").contains("brief:"))
     }
+
+    /// The full form ("More options…") sends the quick form's attachments with the prompt.
+    @Test func openingPromptCarriesAttachmentPaths() {
+        let shot = URL(fileURLWithPath: "/tmp/a b.png")
+        #expect(NewSessionDraft.initialInput(prompt: "  ", attachments: []) == nil)
+        #expect(NewSessionDraft.initialInput(prompt: " fix it ", attachments: []) == "fix it")
+        #expect(NewSessionDraft.initialInput(prompt: "", attachments: [shot]) == shellQuote(shot.path))
+        #expect(NewSessionDraft.initialInput(prompt: "fix it", attachments: [shot]) == "fix it\n\n" + shellQuote(shot.path))
+    }
 }

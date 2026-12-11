@@ -4915,14 +4915,21 @@ struct NewSessionView: View {
     @State private var agentCount = 1
     @State private var creating = false
     @State private var showingDirPicker = false
+    @State private var agentModel: String?
+    @State private var attachments: [URL] = []
 
     init() {}
 
-    /// Open the full form pre-filled — the provider chooser's "More options…" hands
-    /// over the agent and folder it had picked.
-    init(provider: ProviderId, cwd: String) {
-        _provider = State(initialValue: provider)
-        _cwd = State(initialValue: cwd)
+    /// Open the full form pre-filled with the quick form's choices ("More options…").
+    init(draft: NewSessionDraft) {
+        _provider = State(initialValue: draft.provider)
+        _cwd = State(initialValue: draft.cwd)
+        _agentModel = State(initialValue: draft.model)
+        _prompt = State(initialValue: draft.prompt)
+        _attachments = State(initialValue: draft.attachments)
+        _isolateWorktree = State(initialValue: draft.worktree)
+        _worktreeEdited = State(initialValue: true)
+        _skipPermissions = State(initialValue: draft.skipPermissions)
     }
 
     var body: some View {
@@ -4935,6 +4942,7 @@ struct NewSessionView: View {
                     .frame(height: 64)
                     .padding(4)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.3)))
+                if !attachments.isEmpty { AttachmentChips(urls: $attachments) }
                 Text("Submitted once the CLI is ready. Leave blank to start idle.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -4943,6 +4951,9 @@ struct NewSessionView: View {
                     ForEach(ProviderId.allCases, id: \.self) { p in
                         Text(Providers.spec(for: p).label).tag(p)
                     }
+                }
+                if !AgentModelPicker.models(for: provider).isEmpty {
+                    AgentModelPicker(provider: provider, selection: $agentModel).id(provider)
                 }
                 HStack {
                     TextField("Working directory", text: $cwd)
@@ -4968,6 +4979,7 @@ struct NewSessionView: View {
                 }
             }
             .onChange(of: isolateWorktree) { _, on in if !on { agentCount = 1 } }
+            .onChange(of: provider) { _, _ in agentModel = nil }
             continueExisting
             HStack {
                 Spacer()
@@ -5069,9 +5081,9 @@ struct NewSessionView: View {
     }
 
     private func start() {
+        guard !creating else { return }
         creating = true
-        let seed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let initialInput = seed.isEmpty ? nil : seed
+        let initialInput = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments)
         Task {
             let started: Bool
             let isolate = isolateWorktree && folderIsGit
@@ -5083,7 +5095,7 @@ struct NewSessionView: View {
             } else {
                 let session = await model.create(
                     provider: provider, cwd: cwd, skipPermissions: skipPermissions,
-                    isolateWorktree: isolate, initialInput: initialInput, select: true)
+                    isolateWorktree: isolate, initialInput: initialInput, select: true, model: agentModel)
                 started = session != nil
             }
             creating = false

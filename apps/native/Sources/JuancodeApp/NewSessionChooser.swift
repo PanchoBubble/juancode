@@ -2,33 +2,32 @@ import JuancodeCore
 import JuancodeDesktop
 import SwiftUI
 
-/// What the toolbar "+" presents (and ⌘⇧N when no popover can open). With a session selected it is the
-/// compact provider chooser — pick an agent with ↑/↓, ⏎ starts it in that session's
-/// project — and "More options…" swaps in the full `NewSessionView`, pre-filled.
-/// With nothing selected there is no project to clone, so the full form opens directly.
+/// What the toolbar "+" presents (and ⌘⇧N when no popover can open). With a session
+/// selected it is `NewSessionPopover` for that session's project and checkout, and
+/// "More options…" swaps in the full `NewSessionView` with every choice made so far
+/// (juancode-npx3.3). With nothing selected there is no project, so the full form opens directly.
 struct NewSessionSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     /// Fixed when the sheet opens: the selection moving underneath it (a spawn
     /// finishing elsewhere) must not retarget or reset what the user is choosing.
     @State private var seed: NewSessionTarget?
+    @State private var project: String?
     @State private var resolved = false
-    @State private var fullForm = false
+    @State private var draft: NewSessionDraft?
 
     var body: some View {
         Group {
             if !resolved {
                 Color.clear.frame(width: 1, height: 1)
-            } else if let seed, !fullForm {
-                ProviderChooserView(
-                    caption: ProviderChooserView.folderCaption(seed),
-                    initial: seed.provider,
-                    moreOptions: { fullForm = true },
-                    onStart: { p in
-                        model.createInFolder(provider: p, cwd: seed.cwd, isolateWorktree: seed.isolateWorktree)
-                    }
-                )
-            } else if let seed {
-                NewSessionView(provider: seed.provider, cwd: seed.cwd)
+            } else if let draft {
+                NewSessionView(draft: draft)
+            } else if let seed, let project {
+                NewSessionPopover(project: project, projectName: (project as NSString).lastPathComponent,
+                                  checkout: seed.isolateWorktree ? nil : seed.cwd,
+                                  moreOptions: { draft = $0 }, dismiss: { dismiss() })
+                    .frame(width: 360)
+                    .padding(4)
             } else {
                 NewSessionView()
             }
@@ -36,6 +35,9 @@ struct NewSessionSheet: View {
         .onAppear {
             guard !resolved else { return }
             seed = model.newSessionTarget()
+            project = model.selection
+                .flatMap { sel in (model.sessions + model.externalSessions).first { $0.id == sel } }
+                .map { model.repoRoot(forSession: $0) }
             resolved = true
         }
     }
