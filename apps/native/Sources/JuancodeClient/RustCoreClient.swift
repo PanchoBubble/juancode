@@ -80,6 +80,9 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// can wait for the sidebar's rows the way it already waits for the handshake.
     /// Nil once the wait is over: a later snapshot (a reconnect) has nobody to wake.
     private var backfillWaiter: DispatchSemaphore?
+    private var backfillListeners: [Int: @Sendable () -> Void] = [:]
+    /// A `sessions` snapshot has been written to the mirror on this client.
+    private var backfilled = false
 
     /// Serialises lifecycle requests: `create`, `reactivate` and
     /// `setSkipPermissions` all answer with an uncorrelated `created` + `attached`
@@ -204,7 +207,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                                mirrorPath: String = Config.mirrorDatabasePath,
                                timeout: TimeInterval = 3.0) throws -> RustCoreClient {
         let url = try WireConnection.websocketURL(base: baseURL)
-        let store = try GRDBStore(path: mirrorPath)
+        let store = try LaunchClock.step("mirror open+migrate") { try GRDBStore(path: mirrorPath) }
         return try RustCoreClient(url: url, baseURL: baseURL, mirror: store, timeout: timeout)
     }
 
@@ -216,7 +219,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         // Rows the previous launch left marked running: their ptys may still be
         // alive in the daemon (it outlives this app), so they are marked dormant
         // here and re-adopted below if the daemon still has them.
-        let orphans = Set(mirror.markOrphansDormant())
+        let orphans = Set(LaunchClock.step("mirror orphans") { mirror.markOrphansDormant() })
         self.crashOrphanIds = orphans
         self.midTurnOrphanIds = mirror.takeMidTurnIds().intersection(orphans)
 
@@ -230,24 +233,30 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         let conn = self.connection
         self.ephemeral = RemoteEphemeralPtys(send: { conn.send($0) })
         box.value = self
-        let landed = try connection.connectAndWaitForHandshake(
-            timeout: timeout, expectedVersion: WireProtocol.version)
+        let landed = try LaunchClock.step("handshake") {
+            try connection.connectAndWaitForHandshake(
+                timeout: timeout, expectedVersion: WireProtocol.version)
+        }
         lock.withLock { handshake = landed }
 
-        // Ask for the whole list before anything reads the mirror. Bounded, and a
-        // timeout is not fatal: the snapshot lands whenever it lands and the sidebar
-        // catches up, which is strictly better than the old behaviour of never
-        // asking. Waiting at all is what makes a launch show the daemon's history
-        // rather than an empty sidebar that fills in as sessions are touched.
+        // Ask for the whole list; `onBackfill` listeners refresh from it when it lands.
+        // Boot waits for it (bounded, a timeout is not fatal) only when the mirror is
+        // empty, i.e. a first launch: otherwise the window paints from the rows the last
+        // launch persisted, which beats an empty sidebar that fills in, and the snapshot
+        // corrects them a moment later (juancode-zzwl.8).
         if landed.capabilities.contains(Self.sessionListCapability) {
-            let waiter = DispatchSemaphore(value: 0)
+            let waiter: DispatchSemaphore? = mirror.isEmpty() ? DispatchSemaphore(value: 0) : nil
             lock.withLock { backfillWaiter = waiter }
             connection.send(["type": "listSessions"])
-            if waiter.wait(timeout: .now() + Self.backfillTimeout) == .timedOut {
-                NSLog("juancode: rust core did not answer listSessions within "
-                      + "\(Int(Self.backfillTimeout * 1000))ms; the sidebar will fill in late")
+            if let waiter {
+                LaunchClock.step("listSessions wait (empty mirror)") {
+                    if waiter.wait(timeout: .now() + Self.backfillTimeout) == .timedOut {
+                        NSLog("juancode: rust core did not answer listSessions within "
+                              + "\(Int(Self.backfillTimeout * 1000))ms; the sidebar will fill in late")
+                    }
+                }
+                lock.withLock { backfillWaiter = nil }
             }
-            lock.withLock { backfillWaiter = nil }
         }
 
         // Answer a remote pause without a desktop, the way the in-process server did for
@@ -1936,32 +1945,37 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// serialised before it existed, and dropping it would be this client losing its
     /// own live session to a race it started.
     private func backfill(_ metas: [SessionMeta]) {
-        let known = Set(metas.map(\.id))
-        var inserted = 0
-        var updated = 0
-        for meta in metas {
-            guard let existing = mirror.get(meta.id) else {
-                mirror.insert(meta)
-                inserted += 1
-                continue
-            }
-            // The steady state after the first backfill: every row already right, so
-            // a reconnect costs reads and no writes. Each write here is its own
-            // transaction, and a few hundred needless ones is a visible boot pause.
-            guard existing != meta else { continue }
-            mirror.updateMeta(meta)
-            updated += 1
-        }
         let live = lock.withLock { Set(handles.keys) }
-        var dropped = 0
-        for row in mirror.list() where !known.contains(row.id) && !live.contains(row.id) {
-            if mirror.delete(row.id) { dropped += 1 }
+        let (inserted, updated, dropped) = LaunchClock.step("backfill reconcile") {
+            mirror.reconcile(metas, keep: live)
         }
         NSLog("juancode: backfilled the rust mirror from the core — "
               + "\(metas.count) sessions listed, \(inserted) new, \(updated) refreshed, "
               + "\(dropped) dropped")
         // Whoever is waiting on boot is waiting for exactly this.
-        lock.withLock { backfillWaiter }?.signal()
+        let (waiter, listeners) = lock.withLock { () -> (DispatchSemaphore?, [@Sendable () -> Void]) in
+            backfilled = true
+            return (backfillWaiter, Array(backfillListeners.values))
+        }
+        waiter?.signal()
+        for l in listeners { l() }
+    }
+
+    /// Call `body` after every `sessions` snapshot has been written to the mirror, and
+    /// once right away if one already was (boot no longer waits for the first).
+    @discardableResult
+    public func onBackfill(_ listener: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+        let (token, already) = lock.withLock { () -> (Int, Bool) in
+            let token = nextListenerToken
+            nextListenerToken += 1
+            backfillListeners[token] = listener
+            return (token, backfilled)
+        }
+        if already { listener() }
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.backfillListeners[token] = nil }
+        }
     }
 
     /// Drop everything this client holds for a session the core has forgotten.

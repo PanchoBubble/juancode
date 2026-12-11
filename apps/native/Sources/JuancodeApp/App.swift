@@ -302,8 +302,10 @@ struct JuancodeApp: App {
         // There is no fallback left to take, so a daemon that does not answer stops
         // the launch here with the reason and a retry, rather than opening a window
         // with no ptys, no session rows and no history in it.
-        let booted = Self.connectOrExplain()
-        let appModel = AppModel(core: booted.client, coreSelection: booted.selection)
+        let booted = LaunchClock.step("core connect") { Self.connectOrExplain() }
+        let appModel = LaunchClock.step("AppModel init") {
+            AppModel(core: booted.client, coreSelection: booted.selection)
+        }
         _model = State(wrappedValue: appModel)
         _oracle = State(wrappedValue: OracleModel(app: appModel))
         AppEnv.core = booted.client

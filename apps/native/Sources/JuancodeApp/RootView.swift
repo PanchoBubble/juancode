@@ -19,6 +19,7 @@ import JuancodeServices
 struct RootView: View {
     var body: some View {
         WindowContent()
+            .onAppear { LaunchClock.markFirstPaint() }
             .toolbar {
                 ToolbarItemGroup(placement: .navigation) {
                     SessionBackButton()

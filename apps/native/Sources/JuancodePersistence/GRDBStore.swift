@@ -339,7 +339,10 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     // MARK: - SessionStore (write-path)
 
     public func insert(_ meta: SessionMeta) {
-        try? dbQueue.write { db in
+        try? dbQueue.write { db in try Self.insert(meta, db) }
+    }
+
+    private static func insert(_ meta: SessionMeta, _ db: Database) throws {
             try db.execute(sql: """
                 INSERT INTO sessions (id, provider, cwd, title, status, exit_code, cli_session_id,
                                       scrollback, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, parent_session_id, prompt_delivery, created_at, updated_at)
@@ -350,7 +353,6 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
                     meta.worktreePath, Self.encodeUsage(meta.usage), meta.archived ? 1 : 0,
                     meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.createdAt, meta.updatedAt,
                 ])
-        }
     }
 
     public func update(_ meta: SessionMeta, scrollback: [UInt8]) {
@@ -372,7 +374,10 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// Persist a metadata edit without rewriting the (up to 256KiB) scrollback column
     /// (juancode-5qw.1).
     public func updateMeta(_ meta: SessionMeta) {
-        try? dbQueue.write { db in
+        try? dbQueue.write { db in try Self.updateMeta(meta, db) }
+    }
+
+    private static func updateMeta(_ meta: SessionMeta, _ db: Database) throws {
             try db.execute(sql: """
                 UPDATE sessions
                 SET title = ?, status = ?, exit_code = ?, cli_session_id = ?,
@@ -383,7 +388,6 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
                     meta.skipPermissions ? 1 : 0, meta.worktreePath, Self.encodeUsage(meta.usage),
                     meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.updatedAt, meta.id,
                 ])
-        }
     }
 
     /// Crash-safety flush of a running session's scrollback — the column plus
@@ -642,13 +646,56 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func delete(_ id: String) -> Bool {
-        (try? dbQueue.write { db -> Bool in
-            try db.execute(sql: "DELETE FROM diff_comments WHERE session_id = ?", arguments: [id])
-            try db.execute(sql: "DELETE FROM diff_reviews WHERE session_id = ?", arguments: [id])
-            try db.execute(sql: "DELETE FROM message_queue WHERE session_id = ?", arguments: [id])
-            try db.execute(sql: "DELETE FROM sessions WHERE id = ?", arguments: [id])
-            return db.changesCount > 0
-        }) ?? false
+        (try? dbQueue.write { db in try Self.delete(id, db) }) ?? false
+    }
+
+    private static func delete(_ id: String, _ db: Database) throws -> Bool {
+        try db.execute(sql: "DELETE FROM diff_comments WHERE session_id = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM diff_reviews WHERE session_id = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM message_queue WHERE session_id = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM sessions WHERE id = ?", arguments: [id])
+        return db.changesCount > 0
+    }
+
+    /// Make the table match `metas` (a core's whole list) in ONE write transaction:
+    /// insert the new rows, rewrite the changed ones, delete rows the list lacks
+    /// unless their id is in `keep`. Unchanged rows cost a read and no write. Per-row
+    /// transactions here were a visible boot pause at a few thousand rows
+    /// (juancode-zzwl.8).
+    @discardableResult
+    public func reconcile(_ metas: [SessionMeta], keep: Set<String>)
+        -> (inserted: Int, updated: Int, dropped: Int) {
+        (try? dbQueue.write { db -> (Int, Int, Int) in
+            var existing: [String: SessionMeta] = [:]
+            for row in try Row.fetchAll(db, sql: Self.listSQL) {
+                let meta = rowToMeta(row)
+                existing[meta.id] = meta
+            }
+            var inserted = 0, updated = 0, dropped = 0
+            var seen = Set<String>()
+            // A repeated id would fail its second INSERT and roll the whole batch back.
+            for meta in metas where seen.insert(meta.id).inserted {
+                guard let old = existing.removeValue(forKey: meta.id) else {
+                    try Self.insert(meta, db)
+                    inserted += 1
+                    continue
+                }
+                guard old != meta else { continue }
+                try Self.updateMeta(meta, db)
+                updated += 1
+            }
+            for id in existing.keys where !keep.contains(id) {
+                if try Self.delete(id, db) { dropped += 1 }
+            }
+            return (inserted, updated, dropped)
+        }) ?? (0, 0, 0)
+    }
+
+    /// Whether the table holds any session at all.
+    public func isEmpty() -> Bool {
+        (try? dbQueue.read { db in
+            try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM sessions)")!
+        }) ?? true
     }
 
     /// Retention cap (juancode-477): keep at most `perProject` sessions per project,

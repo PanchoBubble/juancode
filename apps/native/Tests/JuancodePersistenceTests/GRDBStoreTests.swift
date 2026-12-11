@@ -34,6 +34,44 @@ final class GRDBStoreTests: XCTestCase {
         )
     }
 
+    /// The boot backfill (juancode-zzwl.8): the core's whole list becomes the mirror
+    /// in one transaction, keeping rows a live handle holds and nothing else.
+    func testReconcileMatchesTheCoreListAndKeepsLiveRows() {
+        let same = meta("same"), stale = meta("stale", title: "old"), gone = meta("gone"),
+            live = meta("live")
+        for m in [same, stale, gone, live] { store.insert(m) }
+        var fresh = stale
+        fresh.title = "new"
+        let added = meta("added")
+
+        let first = store.reconcile([same, fresh, added, added], keep: ["live"])
+        XCTAssertEqual(first.inserted, 1)
+        XCTAssertEqual(first.updated, 1)
+        XCTAssertEqual(first.dropped, 1)
+        XCTAssertEqual(Set(store.list().map(\.id)), ["same", "stale", "added", "live"])
+        XCTAssertEqual(store.get("stale")?.title, "new")
+
+        let again = store.reconcile([same, fresh, added], keep: ["live"])
+        XCTAssertEqual(again.inserted + again.updated + again.dropped, 0, "a steady state writes nothing")
+    }
+
+    /// Not a regression gate, a measurement: the per-row backfill this replaced against
+    /// `reconcile`, on a store the size of the owner's (~3,000 rows).
+    func testReconcileTimingAgainstPerRowWrites() {
+        let rows = (0..<3_000).map { meta("r\($0)", createdAt: $0) }
+        var changed = rows
+        for i in changed.indices { changed[i].title = "changed \(i)" }
+        for m in rows { store.insert(m) }
+
+        let perRow = ContinuousClock().measure {
+            for m in changed where store.get(m.id) != m { store.updateMeta(m) }
+            _ = store.list()
+        }
+        let batched = ContinuousClock().measure { store.reconcile(rows, keep: []) }
+        let steady = ContinuousClock().measure { store.reconcile(rows, keep: []) }
+        print("reconcile timing, 3000 changed rows: per-row \(perRow), one transaction \(batched); unchanged \(steady)")
+    }
+
     func testInsertAndGet() {
         let m = meta()
         store.insert(m)

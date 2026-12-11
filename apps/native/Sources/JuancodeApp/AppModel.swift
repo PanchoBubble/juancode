@@ -697,7 +697,7 @@ final class AppModel {
         self.coreSelection = coreSelection
         // Snapshot the disk-restore candidates before anything revives: persisted
         // sessions not already live in the (post-restart, usually empty) registry.
-        let persistedAtLaunch = core.sessions()
+        let persistedAtLaunch = LaunchClock.step("AppModel full list") { core.sessions() }
         let liveAtLaunch = Set(core.liveSessions().map(\.id))
         self.launchRestoredIds = Set(persistedAtLaunch.map(\.id)).subtracting(liveAtLaunch)
         self.launchRecency = Dictionary(persistedAtLaunch.map { ($0.id, $0.updatedAt) },
@@ -725,7 +725,7 @@ final class AppModel {
         github.didNavigate = { [weak self] in self?.endNavigationChange() }
         beadsBoard.willNavigate = { [weak self] in self?.beginNavigationChange() }
         beadsBoard.didNavigate = { [weak self] in self?.endNavigationChange() }
-        refresh()
+        LaunchClock.step("AppModel first refresh") { refresh() }
         restoreLaunchSelection() // land back on the pane you were in (juancode restore)
         reviveLaunchPlan()       // ...and bring every other open session back with it
         // Route a clicked agent notification back to its session (juancode-bao):
@@ -1108,13 +1108,9 @@ final class AppModel {
         guard !cwds.isEmpty, !worktreeScanInFlight else { return }
         worktreeScanInFlight = true
         Task {
-            var additions: [String: String] = [:]
-            for cwd in cwds {
-                let trees = (try? await core.worktrees(cwd: cwd)) ?? []
-                guard let main = trees.first(where: { $0.main }) else { continue }
-                for t in trees { additions[t.path] = main.path }
-            }
-            for (k, v) in additions { worktreeRepoRoots[k] = v }
+            let listed = await Self.listWorktrees(core, folders: cwds, knownRoots: worktreeRootByFolder)
+            worktreeRootByFolder.merge(listed.roots) { _, new in new }
+            for (main, trees) in listed.byRepo { for t in trees { worktreeRepoRoots[t.path] = main } }
             scannedWorktreeCwds.formUnion(cwds)
             worktreeScanInFlight = false
             archiveOverflowAtLaunch()
@@ -1220,6 +1216,11 @@ final class AppModel {
     /// told once, rather than staring at panes that quietly stopped moving.
     func watchCoreConnection() {
         guard let rust = core as? RustCoreClient else { return }
+        // Boot paints from the persisted mirror and no longer waits for the daemon's
+        // list (juancode-zzwl.8); each snapshot that lands refreshes the sidebar.
+        rust.onBackfill { [weak self] in
+            Task { @MainActor in self?.scheduleRefresh() }
+        }
         rust.onConnectionChange { [weak self] up, reason in
             Task { @MainActor in
                 guard let self else { return }
@@ -6545,12 +6546,11 @@ final class AppModel {
         Task {
             // `git worktree list` from any worktree returns the whole repo's set with
             // the main one first, so the main worktree's path is a stable per-repo key.
-            var seenRepos = Set<String>()
+            let listed = await Self.listWorktrees(core, folders: cwds, knownRoots: worktreeRootByFolder)
+            worktreeRootByFolder.merge(listed.roots) { _, new in new }
             var groups: [WorktreeGroup] = []
-            for cwd in cwds {
-                let trees = (try? await core.worktrees(cwd: cwd)) ?? []
+            for trees in listed.byRepo.values {
                 guard let main = trees.first(where: { $0.main }) else { continue }
-                guard seenRepos.insert(main.path).inserted else { continue }
                 let children = trees.filter { !$0.main }
                     .sorted { $0.path.localizedCompare($1.path) == .orderedAscending }
                 groups.append(WorktreeGroup(main: main, children: children))
@@ -6856,10 +6856,11 @@ final class AppModel {
     /// Roots probed at least once, so a newly watched folder gets its cold read and
     /// repeat reconciles don't re-probe an unchanged tree.
     @ObservationIgnored private var workAtRiskProbed: Set<String> = []
-    /// cwd → repo main-worktree path, remembered across sweeps. Paths don't move, so
-    /// after the first sweep the enumeration costs one `git worktree list` per repo
+    /// cwd → repo main-worktree path, remembered across scans and shared by the
+    /// worktree map, the worktree panel and the work-at-risk sweep. Paths don't move,
+    /// so once a folder is placed a scan costs one `git worktree list` per repo
     /// instead of one per distinct session folder (116 of them, here).
-    @ObservationIgnored private var workAtRiskRepoRootCache: [String: String] = [:]
+    @ObservationIgnored private var worktreeRootByFolder: [String: String] = [:]
     /// Sessions already nudged for the current at-risk episode of their folder;
     /// cleared when the folder comes clean or the session goes busy again, so a
     /// new episode re-alerts (mirrors `dismissedHealth`'s recover-then-fail rule).
@@ -7051,6 +7052,48 @@ final class AppModel {
     /// `nonisolated static` so the wide sweep can call it from inside its detached
     /// task without hopping back onto the main actor per folder — the probe itself is
     /// the core's work now, and the classification is pure.
+    /// `git worktree list` for `folders`, at most four at once: one listing per repo
+    /// `knownRoots` (folder → main worktree path) already places, one per folder it
+    /// does not. `git worktree list` from any worktree returns the whole repo's set
+    /// with the main one first, so the main path keys the result. `roots` maps every
+    /// folder listed and every tree seen to its main path, for the caller to cache.
+    /// Wall time is about the slowest repo, not the sum (juancode-zzwl.8).
+    nonisolated static func listWorktrees(
+        _ core: any CoreClient, folders: Set<String>, knownRoots: [String: String]
+    ) async -> (byRepo: [String: [Worktree]], roots: [String: String]) {
+        await listWorktrees(folders: folders, knownRoots: knownRoots) {
+            (try? await core.worktrees(cwd: $0)) ?? []
+        }
+    }
+
+    nonisolated static func listWorktrees(
+        folders: Set<String>, knownRoots: [String: String],
+        list: @escaping @Sendable (String) async -> [Worktree]
+    ) async -> (byRepo: [String: [Worktree]], roots: [String: String]) {
+        // A known folder is listed from its main worktree, which outlives the linked
+        // worktrees old sessions still point at.
+        let targets = Set(folders.map { knownRoots[$0] ?? $0 }).sorted()
+        var byRepo: [String: [Worktree]] = [:]
+        var roots: [String: String] = [:]
+        await withTaskGroup(of: (String, [Worktree]).self) { group in
+            var next = 0
+            func enqueue() {
+                guard next < targets.count else { return }
+                let folder = targets[next]; next += 1
+                group.addTask { (folder, await list(folder)) }
+            }
+            for _ in 0..<4 { enqueue() }
+            while let (folder, trees) = await group.next() {
+                enqueue()
+                guard let main = trees.first(where: { $0.main }) else { continue }
+                if byRepo[main.path] == nil { byRepo[main.path] = trees }
+                roots[folder] = main.path
+                for t in trees { roots[t.path] = main.path }
+            }
+        }
+        return (byRepo, roots)
+    }
+
     nonisolated static func classifyAtRisk(_ core: any CoreClient,
                                            _ root: WorkAtRiskScan.RootRef) async -> WorkAtRisk? {
         guard let probed = (try? await core.probeAtRisk(path: root.path)) ?? nil else {
@@ -7066,7 +7109,7 @@ final class AppModel {
     private func runWorkAtRiskProbe(_ root: String) async {
         workAtRiskProbed.insert(root)
         let sessionIds = workAtRiskSessionIdsByRoot[root] ?? []
-        let repoRoot = workAtRiskRepoRootCache[root] ?? worktreeRepoRoots[root] ?? ""
+        let repoRoot = worktreeRootByFolder[root] ?? worktreeRepoRoots[root] ?? ""
         let ref = WorkAtRiskScan.RootRef(path: root, repoRoot: repoRoot, sessionIds: sessionIds)
         let risk = await Self.classifyAtRisk(core, ref)
         // `publishWorkAtRisk` drops an unchanged result. A probe fires on every
@@ -7098,7 +7141,7 @@ final class AppModel {
     /// probed on their own change, and re-probing here would both waste forks and let a
     /// slow sweep overwrite a fresher event-driven read.
     ///
-    /// Enumeration is per *repo*, not per session folder: `workAtRiskRepoRootCache`
+    /// Enumeration is per *repo*, not per session folder: `worktreeRootByFolder`
     /// remembers cwd → main worktree across sweeps, so the second sweep onward costs
     /// one `git worktree list` per repo instead of 116 (juancode-78c4).
     func scanWorkAtRiskOnce() async {
@@ -7109,7 +7152,7 @@ final class AppModel {
         let sessionRefs = sessions
             .filter { $0.cwd != OraclePaths.controlDir }
             .map { WorkAtRiskScan.SessionRef(id: $0.id, cwd: $0.cwd, worktreePath: $0.worktreePath) }
-        let cachedRepoRoots = workAtRiskRepoRootCache
+        let cachedRepoRoots = worktreeRootByFolder
         let watched = Set(workAtRiskWatchTokens.keys)
 
         let core = self.core
@@ -7119,19 +7162,9 @@ final class AppModel {
             // returns the whole set with the main one first (stable per-repo key). Folders
             // whose repo we already resolved on an earlier sweep don't need the fork —
             // the listing for their repo covers them.
-            var worktreesByRepo: [String: [Worktree]] = [:]
-            var learned: [String: String] = [:]
             let folders = Set(sessionRefs.map(\.cwd) + sessionRefs.compactMap(\.worktreePath))
-            for cwd in folders.sorted() {
-                if let known = cachedRepoRoots[cwd], worktreesByRepo[known] != nil { continue }
-                let trees = (try? await core.worktrees(cwd: cwd)) ?? []
-                guard let main = trees.first(where: { $0.main }) else { continue }
-                if worktreesByRepo[main.path] == nil { worktreesByRepo[main.path] = trees }
-                learned[cwd] = main.path
-                // Every tree in this listing shares the repo — remember them all so a
-                // sibling worktree never needs its own fork.
-                for t in trees { learned[t.path] = main.path }
-            }
+            let (worktreesByRepo, learned) = await AppModel.listWorktrees(
+                core, folders: folders, knownRoots: cachedRepoRoots)
             let roots = WorkAtRiskScan.collectRoots(sessions: sessionRefs,
                                                     worktreesByRepo: worktreesByRepo)
                 .filter { !watched.contains($0.path) }
@@ -7154,7 +7187,7 @@ final class AppModel {
             return (out, learned)
         }.value
 
-        workAtRiskRepoRootCache.merge(discoveredRepoRoots) { _, new in new }
+        worktreeRootByFolder.merge(discoveredRepoRoots) { _, new in new }
         replaceUnwatchedWorkAtRisk(results, watched: watched)
         evaluateWorkAtRiskNudges()
     }

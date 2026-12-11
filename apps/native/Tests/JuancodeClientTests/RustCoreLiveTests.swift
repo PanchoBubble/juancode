@@ -1,5 +1,6 @@
 import XCTest
 import JuancodeCore
+import JuancodePersistence
 @testable import JuancodeClient
 
 /// `RustCoreClient` against a REAL `juancoded`, because a mock cannot tell us
@@ -270,8 +271,8 @@ final class RustCoreLiveTests: XCTestCase {
             baseURL: core.baseURL, mirrorPath: secondMirror, timeout: 5)
         defer { fresh.shutdown() }
 
-        // No waiting: `connect` does not return until the snapshot has been applied,
-        // which is what makes the sidebar right on the first read rather than late.
+        // No waiting: on an EMPTY mirror `connect` does not return until the snapshot
+        // has been applied, so a first launch's sidebar is right on the first read.
         XCTAssertTrue(fresh.sessions().contains { $0.id == session.id },
                       "a client that never saw the create still knows the session: "
                       + "\(fresh.sessions().count) rows")
@@ -281,6 +282,41 @@ final class RustCoreLiveTests: XCTestCase {
         XCTAssertTrue(fresh.liveSessions().isEmpty,
                       "the backfill makes no handles: \(fresh.liveSessions().count)")
         print("backfilled mirror: \(fresh.sessions().count) sessions")
+    }
+
+    /// juancode-zzwl.8: a mirror that already has rows boots without waiting for the
+    /// daemon's list, and `onBackfill` says when the list has landed in it.
+    func testAPopulatedMirrorBootsAtOnceAndBackfillsAfter() throws {
+        let session = try core.create(provider: .claude, cwd: NSTemporaryDirectory(),
+                                      cols: 80, rows: 24,
+                                      opts: SpawnOptions(skipPermissions: true, model: nil),
+                                      worktree: nil, dispatchId: nil,
+                                      initialInput: nil, onSeedFailure: nil)
+        defer { session.kill() }
+
+        let mirrorPath = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("juancode-rust-warm-\(UUID().uuidString).db")
+        defer {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: mirrorPath + suffix)
+            }
+        }
+        // A row the daemon has never heard of: the backfill must drop it.
+        let stale = SessionMeta(id: "stale-\(UUID().uuidString)", provider: .claude,
+                                cwd: "/tmp", title: "stale", status: .exited, exitCode: 0,
+                                createdAt: 1, updatedAt: 1, cliSessionId: nil,
+                                skipPermissions: false, worktreePath: nil, usage: nil)
+        try GRDBStore(path: mirrorPath).insert(stale)
+
+        let warm = try RustCoreClient.connect(baseURL: core.baseURL, mirrorPath: mirrorPath, timeout: 5)
+        defer { warm.shutdown() }
+        let landed = expectation(description: "backfill")
+        landed.assertForOverFulfill = false
+        warm.onBackfill { landed.fulfill() }
+        wait(for: [landed], timeout: 5)
+
+        XCTAssertTrue(warm.sessions().contains { $0.id == session.id })
+        XCTAssertNil(warm.session(stale.id), "a row the core does not have is dropped")
     }
 
     /// juancode-lxe3: a delete that reaches the daemon, so the session does not come
