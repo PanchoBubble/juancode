@@ -50,6 +50,8 @@ final class DesignsStore {
     /// Comment id → the session it was sent to, so "Send all" skips what is already out.
     /// In memory only: a relaunch can send a comment again.
     var sentTo: [String: String] = [:]
+    /// Doc path → the session the owner picked to get its comments (juancode-khpn.1).
+    var recipients: [String: String] = [:]
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
     /// The rail and the viewer each run `poll` (juancode-rr1a); this keeps it one refresh per period.
     @ObservationIgnored private var lastRefresh = Date.distantPast
@@ -563,10 +565,18 @@ struct DesignFrameViewer: View {
     private var docSession: SessionMeta? {
         store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
     }
-    /// Where Send goes: the design's session while it runs, else the selected one.
+    /// Where Send goes: the session the owner picked, else the design's own while it runs.
+    /// Never the sidebar selection: that is whatever was open before, so comments on one
+    /// doc reached the agent of another (juancode-khpn.1).
     private var target: (any LiveSession)? {
-        [docSession?.id, model.selection].compactMap { $0 }
+        [store.recipients[shown.path], docSession?.id].compactMap { $0 }
             .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
+    }
+    /// Who the To menu offers: the design's session, then the project's other running ones.
+    private var candidates: [SessionMeta] {
+        let running = { (id: String) in model.liveSession(id)?.isRunning == true }
+        let own = docSession.map { [$0] }?.filter { running($0.id) } ?? []
+        return own + model.liveSessions(inProject: shown.project).filter { s in running(s.id) && !own.contains { $0.id == s.id } }
     }
     private var open: [DesignComment] { comments.filter { !$0.resolved } }
     private var unsent: [DesignComment] { open.filter { store.sentTo[$0.id] == nil } }
@@ -786,18 +796,41 @@ struct DesignFrameViewer: View {
                 }
                 .font(.system(size: 11)).frame(maxWidth: .infinity).frame(height: 28)
             } else {
+                recipientMenu
                 Button { send(unsent) } label: {
                     Label(unsent.isEmpty ? "No open comments to send"
-                                         : "Send \(unsent.count) to \(target?.meta.title ?? "agent")",
+                                         : target.map { "Send \(unsent.count) to \($0.meta.title)" } ?? "Send \(unsent.count)",
                           systemImage: "paperplane.fill")
                         .lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: .infinity).frame(height: 22)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.regular)
-                .disabled(unsent.isEmpty)
-                .help("Send the open comments not sent yet to the design's session, or the selected one")
+                .disabled(unsent.isEmpty || target == nil)
+                .help("Send the open comments not sent yet to the session named above")
             }
         }
+    }
+
+    /// The visible choice of who gets the comments; the design's own session comes first.
+    private var recipientMenu: some View {
+        HStack(spacing: 4) {
+            Text("To").foregroundStyle(.secondary)
+            Menu {
+                ForEach(candidates, id: \.id) { s in
+                    Button(s.id == docSession?.id ? "\(s.title) (edited this design)" : s.title) {
+                        store.recipients[shown.path] = s.id
+                    }
+                }
+                if candidates.isEmpty { Text("No running session in this project") }
+            } label: {
+                Text(target?.meta.title ?? "Choose a session").lineLimit(1).truncationMode(.tail)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize(horizontal: false, vertical: true)
+            .help("The session the comments go to")
+            .accessibilityLabel("Send comments to")
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 11))
     }
 
     // MARK: Canvas
@@ -939,7 +972,7 @@ struct DesignFrameViewer: View {
                 Spacer()
                 Button(store.sentTo[c.id] == nil ? "Send to agent" : "Send again") { send([c]) }
                     .buttonStyle(.link).font(.system(size: 10.5)).clickCursor()
-                    .help("Send this comment to the design's session, or the selected one")
+                    .help("Send this comment to the session named under Comments")
             }
             entry(c.author, c.text)
             ForEach(c.replies) { entry($0.author, $0.text) }
@@ -1058,14 +1091,13 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// Hands the comments to the design's session while it runs, else to the selected
-    /// one; the agent edits the doc, replies and resolves, and the next poll re-renders
+    /// Hands the comments to the chosen session (`target`); the agent edits the doc, replies and resolves, and the next poll re-renders
     /// the frame and its threads.
     private func send(_ cs: [DesignComment]) {
         guard !cs.isEmpty else { return }
         sentSessionId = nil
         guard let session = target else {
-            status = "Select a running session to send comments to."
+            status = "Choose the session to send comments to."
             return
         }
         let text = DesignCommentPrompt.text(path: shown.path, frame: shown.frame, comments: cs)

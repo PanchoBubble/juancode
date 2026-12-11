@@ -101,7 +101,7 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
           .string()
           .optional()
           .describe(
-            "Your own session id ($CLAUDE_CODE_SESSION_ID in a Claude Code shell, or a juancode session id): the juancode Designs viewer links the doc to your session.",
+            "Your own session id ($CLAUDE_CODE_SESSION_ID in a Claude Code shell, or a juancode session id). Pass it on every edit: the juancode Designs viewer links the doc to your session, and the owner's comments on it are sent to you.",
           ),
       },
     },
@@ -114,7 +114,10 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
           void ownerThreadNews(path, name, args ?? {})
             .then((news) => news && notify(news))
             .catch(() => {}); // the agent's call succeeded; a lost ping must not fail it
-        if (fromSessionId?.trim()) {
+        // Only an edit links the doc: an agent reading another doc for reference must not
+        // become the one its comments go to.
+        const edits = (await designTools()).find((t) => t.name === name)?.mutates;
+        if (edits && fromSessionId?.trim()) {
           const id = await resolveDispatchOrigin(fromSessionId);
           if (id) docSessions.set(resolve(path), id);
         }
