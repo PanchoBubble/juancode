@@ -765,6 +765,54 @@ describe("owner-local assistant composition", () => {
     await s.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("gives the scheduled brief's 60 s budget to the plan alone, not a slow source poll (juancode-66ma)", async () => {
+    vi.useFakeTimers();
+    const store = storeAt();
+    const normal = generator(store);
+    const fixture = createFixtureSourceAdapter({ version: 1, coverage, records: [source] });
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const s = setup(store, {
+      sources: () => [
+        { ...fixture, readPage: async (request) => (await wait(30_000), fixture.readPage(request)) },
+      ],
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
+      // The live planner took 33 s on the owner's data.
+      generate: async (input, schema, options) => {
+        const task = (input as { task: string }).task;
+        if (!task.startsWith("Extract") && !task.startsWith("Return JSON")) await wait(33_000);
+        return normal(input, schema, options);
+      },
+    });
+    await enable(s);
+    await s.mutate({
+      version: 1,
+      key: "enable-slack",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await s.mutate({
+      version: 1,
+      key: "daily",
+      type: "schedule",
+      disclosure: "analysis-v1",
+      schedule: {
+        version: 1,
+        id: "daily",
+        assistantId: "owner",
+        kind: "brief",
+        expression: "0 8 * * *",
+        timezone: "UTC",
+        enabled: true,
+      },
+    });
+    s.start();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(s.snapshot().brief?.itemIds).toHaveLength(1);
+  });
   it("denied cached jobs cannot starve authorized chat extraction and resume only after consent", async () => {
     const s = setup(storeAt(), {
       sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [source] })],

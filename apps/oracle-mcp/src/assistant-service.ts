@@ -254,8 +254,8 @@ export class AssistantService {
         request.signal.addEventListener("abort", cancel, { once: true });
         if (request.signal.aborted) cancel();
         const work = (async () => {
-          await this.poll(request.signal, true);
-          await this.extractMemory();
+          // Only the plan runs here: tick() has just polled and extracted, and the scheduler's
+          // 60 s budget cannot also fit a forced poll plus extraction calls (juancode-66ma).
           const result = await this.plan.generate(request);
           // Folded into this brief; a failed brief keeps them for the next one.
           this.store.putServiceState(TRIAGE_FYI, []);
