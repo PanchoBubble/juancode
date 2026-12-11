@@ -40,6 +40,12 @@ case "${1:-}" in
 esac
 
 if [ -z "$APP_BIN" ]; then
+# Swift 6.4.2 aborts the app at runtime ("freed pointer was not the last allocation") on any
+# Task.sleep(for:). NoTaskSleepForTests catches it too, but only under `swift test`.
+if sleeps=$(grep -rnE --include='*.swift' '\.sleep\((for|until):' "$NATIVE/Sources" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'); then
+  printf 'dev-app.sh: Task.sleep(for:) crashes the app under Swift 6.4.2; use Nap.ms / Nap.duration:\n%s\n' "$sleeps" >&2
+  exit 1
+fi
 if [ "$CONFIG" = "release" ]; then
   # Release WITH whole-module optimization. The faster per-file variant
   # (JUANCODE_WMO=0: -no-whole-module-optimization -enable-batch-mode, 1.2s vs 212s

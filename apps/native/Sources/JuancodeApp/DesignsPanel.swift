@@ -1181,7 +1181,7 @@ struct DesignFrameImage: View {
             // A burst of agent edits moves the URL per call: wait out the burst, so only the
             // newest render is fetched (a newer URL cancels this task).
             if image != nil {
-                try? await Task.sleep(for: .milliseconds(150))
+                await Nap.ms(150)
                 if Task.isCancelled { return }
             }
             guard let (data, response) = try? await URLSession.shared.data(from: url),

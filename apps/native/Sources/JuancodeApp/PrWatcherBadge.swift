@@ -90,7 +90,7 @@ struct PrWatcherBadge: View {
     private func hoverChanged() {
         let inside = overBadge || overPopover
         Task {
-            try? await Task.sleep(for: .milliseconds(inside ? 250 : 400))
+            await Nap.ms(inside ? 250 : 400)
             guard (overBadge || overPopover) == inside else { return }
             if inside, overBadge { open = true }
             if !inside, !focused { open = false }
