@@ -1,7 +1,10 @@
-# Live design editing: watch an agent draw (spike, 2026-12-11)
+# Live design editing: a design chat with the agent, edits landing live (spike, 2026-12-11)
 
-Goal: the owner sees an agent's edits to `designs/*.fig` land on the frame as they happen,
-sees which agent is editing what, and talks to that agent in one thread beside the design.
+Goal: inside the design view, the owner chats with the session working on that design.
+Messages carry pins on exact spots, several pinned notes go to the agent as one turn, and
+the agent's reply and its edits come back into the same chat while the edits land on the
+canvas live. This doc designs the chat's data flow (the centrepiece) and the push-per-edit
+live view under it.
 
 ## Today (verified in code)
 
@@ -17,7 +20,115 @@ sees which agent is editing what, and talks to that agent in one thread beside t
   (`DesignCommentPrompt`). The agent replies/resolves with `reply_to_comment` /
   `resolve_comment`; the owner is pinged when their thread gets an answer.
 
-## Measured (throwaway script on a copy of `designs/chains.fig`, 11 frames)
+## Centrepiece: a design chat with the working session
+
+**Target (owner, 2026-12-11).** The design view has a chat with the session working on
+that doc. Any message can carry pins or regions on exact spots of the design. Pin markers
+stay on the canvas and link to their message: clicking either one highlights the other.
+The owner composes several pinned notes plus free text as drafts and sends them **all at
+once, as one turn**, to the working session. The session's reply and its edits come back
+into the same chat, each edit linked to the pin it addressed. Pins show whether they are
+draft, open or addressed. The live view below (push per edit) is the foundation: edits
+land on the canvas as they happen, and the chat lists them as they arrive.
+
+### What already exists and is reused
+
+- **Pin = one core comment + one region entry.** `addFrameComment` (`design.ts`) adds a
+  core comment on the frame at the region's top-left, and writes
+  `{frameId, x, y, width, height, nodeIds}` to `<doc>.fig.regions.json` keyed by the
+  comment id. That stays the durable, committed form of a pin, so OpenPencil still sees
+  the threads and `design_comments` still gives agents the region and layer ids.
+- **Batched send.** "Send N to <agent>" already sends every unsent comment in one
+  message (`DesignCommentPrompt`, `JuancodeCore/DesignDocs.swift:161`) through
+  `session.submit` (delivered/rejected outcome). The new turn format extends this prompt.
+- **Replies and resolution.** These use `reply_to_comment` / `resolve_comment` on core
+  comments, plus `ownerThreadNews`, which pings the owner when their thread is answered.
+
+### New records
+
+The **chat log** has one per doc and lives in the sidecar's state dir:
+`~/.juancode/design-chat/<sha1 of abs path>.jsonl`. It is not in git. It holds session ids
+and turn chatter, which do not belong in a committed side store (the same reasoning as
+juancode-khpn.4). It has three entry kinds:
+
+```text
+owner  {id, turn, at, text, to: sessionId, state: draft|sending|delivered|failed,
+        pins: [{key, frameId, region, nodeIds, text, commentId?}]}
+agent  {id, turn, at, sessionId, text, pins: [{commentId, status: addressed|question, note?}]}
+edit   {id, turn?, at, sessionId, frames, nodes, tool, summary, pins: [commentId]}
+```
+
+**Pin state** is derived from these records, not stored twice:
+
+- `draft`: in an owner entry with `state: draft`; no core comment yet.
+- `open`: the core comment exists and is unresolved.
+- `addressed`: the agent marked it addressed, or the comment is resolved.
+- `question`: the agent replied without resolving.
+- Reopening a resolved comment (the existing update route) makes the pin `open` again, and
+  the next turn carries it.
+
+### Data flow
+
+1. **Compose.** Each pin the owner drops goes into the current draft entry: a key, the
+   frame, the region and the layers under it. Layers are computed by `layersIn` through a
+   cheap `POST /api/designs/chat/draft`, so the draft survives a relaunch and shows on any
+   client. Free text goes in the same entry. Drafts never touch the `.fig`, so agents
+   cannot see half-written direction (today they can) and composing causes no saves.
+2. **Send** (`POST /api/designs/chat/send {path, to, draftId}`). In one `serial` op on
+   the doc, the sidecar:
+   - creates a core comment plus a region entry per pin, saved once;
+   - fills each pin's `commentId`;
+   - assigns turn `T`;
+   - sets the entry to `sending`;
+   - returns the turn prompt.
+3. **Deliver.** The app submits the prompt to the linked session's pty with the existing
+   `session.submit` and reports the outcome (`POST /api/designs/chat/delivery {turn, ok,
+reason}`).
+   - A failure leaves the comments in place and shows "Not delivered · Retry". Retry
+     re-submits the same prompt, so no pins are duplicated.
+   - The recipient is the doc's linked session, chosen with the visible To: picker from
+     juancode-khpn.1 (comments go to the wrong agent). There is never a silent fallback.
+4. **Turn prompt.** It carries:
+   - the turn id and the doc path;
+   - each pin as `[P1] comment <id>, frame <name> (<id>), region …, layers …: <text>`;
+   - the free text.
+
+   It asks the agent to:
+   - pass `fromSessionId` and `pins: ["<commentId>"]` on every `design_call` that
+     addresses a pin;
+   - finish with one `design_chat_reply {path, turn, text, pins: [{id, status, note?}]}`.
+
+5. **Edits stream back.** `design_call` gains an optional `pins` argument. The per-edit
+   event (below) carries it, and the sidecar appends or coalesces an `edit` entry linked to
+   those pins: consecutive edits by one session within a turn become one entry listing the
+   frames and layers. If the agent omits `pins`, the edit is linked to any pin whose
+   `nodeIds` it touched and marked "likely".
+6. **Reply.** `design_chat_reply` appends the `agent` entry. For each addressed pin it
+   runs `reply_to_comment` (the note) and `resolve_comment` on the core comment in one
+   save, so OpenPencil and `design_comments` stay true. It sends one owner ping per turn,
+   replacing `ownerThreadNews`' ping per thread for chat turns, and publishes a `chat`
+   event.
+7. **Agent ignores the tool.** If the turn was delivered, the session goes idle, and no
+   `design_chat_reply` arrived, the chat shows "<agent> answered in its session · Open
+   session". This is a shortcut: we don't scrape the transcript.
+8. **Owner follows up.** The next draft can quote a pin (reopening it) or add new ones, and
+   it becomes turn `T+1`.
+
+### In the UI (native, beside the frame)
+
+- Messages are listed oldest first. Owner turns show numbered pin chips, the agent's
+  reply shows per-pin status, and edit entries show a frame thumbnail link and the pins
+  they address.
+- Clicking a pin chip selects that pin on the canvas, and clicking a canvas pin scrolls
+  to and highlights its message.
+- Pin markers are styled draft (dashed), open (accent) and addressed (check, dimmed).
+- The composer holds the drafts plus free text, and one Send names the recipient.
+- The header shows the linked session with its live status and an "Open session" link.
+  The session view gets a chip back to the doc.
+
+## Foundation: the live view (push per edit)
+
+### Measured (throwaway script on a copy of `designs/chains.fig`, 11 frames)
 
 | Step                                      | Time                      |
 | ----------------------------------------- | ------------------------- |
@@ -107,41 +218,12 @@ appear per node and could animate. Not worth it until (a) feels too coarse.
 an agent issues dozens of calls a second, debounce saves per file (keep the event
 immediate, write within ~500 ms) without changing what agents see.
 
-## The owner's experience on top of (a)
-
-1. **A design is visibly linked to the agent working on it.** The link exists
-   (`docSessions`, set from `design_call fromSessionId`) but is wrong or missing too often:
-   fixed by juancode-khpn.1 (comments go to the wrong agent; link only on mutating calls),
-   juancode-khpn.4 (link survives a sidecar restart) and juancode-khpn.5 (agent caption on
-   the doc row). New on top: the event stream carries the session id, so the row and the
-   canvas show "editing now" live, and clicking it opens **watch mode**: the viewer follows
-   the frame the agent last touched and shows the session's status line (busy / idle /
-   needs you, from the session list the app already has). The owner can pin a frame to
-   stop following.
-2. **Comments as a chat thread beside the design.** Drafting several region notes and
-   sending them as one message already works ("Send N"); juancode-khpn.6 makes the sent
-   mark durable. New: one chronological thread per doc that interleaves the owner's notes
-   (drafts marked as drafts until Send), the agent's replies, and "changed <frame>: <tool>
-   on <layers>" entries from the event stream, so the conversation and the edits read
-   together. The send prompt asks the agent to reply on each thread with what it changed.
-   Drafts are already in the `.fig` before Send, so an agent reading `design_comments`
-   could see them; the thread work marks unsent ones as drafts in that output.
-3. **Jump between the thread and the session.** Design → session exists ("Open Session"
-   in the row menu, "Sent to" link in the footer); the thread header gets it too. New:
-   session → design, a chip on a session that is editing a doc ("Editing chains.fig ·
-   Overview") that opens the Designs viewer in watch mode.
-
-Smallest version that feels like "watch it happen": the event stream, the app consuming
-it with the live "editing now" badge, and watch mode following the agent's frame. The
-thread and the session chip come after.
-
 ## Coexistence of owner comments and agent edits
 
-Both go through the same per-file `serial` queue, so they never interleave on the graph;
-an owner comment added mid-edit lands between two agent calls and both are saved. The
-event stream also carries comment changes (owner's or agent's), so the thread updates
-without a poll. A comment's layer ids (`nodeIds`) can go stale if the agent deletes those
-layers; the region stays, which is enough to read.
+Pins, replies and agent edits all go through the doc's `serial` queue, so they never
+interleave on the graph. A pin's `nodeIds` can go stale if the agent deletes those layers.
+The region stays, which is enough to read. Two agents on one doc are serialized, and the
+chat names each edit's session.
 
 ## Not doing now
 
@@ -152,12 +234,24 @@ layers; the region stays, which is enough to read.
 
 ## Tickets
 
-Epic juancode-r9e3 (Live design editing), in order:
+Epic juancode-r9e3 (Live design editing). The live view comes first, then the chat:
 
-- juancode-r9e3.1: sidecar pushes a design-change event per edit (SSE `/api/designs/events`).
-- juancode-r9e3.2: Designs panel consumes it, with live frame updates, an "agent is editing" badge and a layer outline.
-- juancode-r9e3.3: watch mode that follows the agent's frame and shows its status. Needs juancode-khpn.1 (comments go to the wrong agent).
-- juancode-r9e3.4: one chat thread per doc with notes, replies and change entries. Needs juancode-khpn.6 (durable sent mark).
-- juancode-r9e3.5: jump between a design thread and the agent's session, both ways.
+- juancode-r9e3.1: the sidecar pushes a design-change event per edit (SSE `/api/designs/events`).
+- juancode-r9e3.2: the Designs panel updates frames live, with an "agent is editing" badge and a layer outline.
+- juancode-r9e3.4: the sidecar design chat store, draft pins and the batched Send API.
+- juancode-r9e3.6: agent side: the turn prompt, `design_chat_reply` and pin-linked `design_call` edits.
+- juancode-r9e3.7: the native design chat panel, with pins linked to messages and pin states.
+- juancode-r9e3.3: watch mode, which follows the agent's frame and shows its status.
+- juancode-r9e3.5: jumping between the design chat and the agent's session, both ways.
 
-Already covered in juancode-khpn: juancode-khpn.1 (correct doc-to-agent link), juancode-khpn.4 (link survives a restart), juancode-khpn.5 (agent caption on the doc row), juancode-khpn.6 (durable sent mark).
+Smallest version that gives the full loop: .1, .2, .4, .6, .7. Watch mode (.3) and the
+jumps (.5) polish it.
+
+These are already in juancode-khpn (Designs panel workflow) and are prerequisites:
+
+- juancode-khpn.1: the visible To: picker and the correct doc-to-agent link.
+- juancode-khpn.4: the link survives a restart.
+- juancode-khpn.5: the agent caption on the doc row.
+- juancode-khpn.6: the durable sent mark. The chat's owner entries record sends durably,
+  so this one is superseded once juancode-r9e3.4 lands. It is still worth doing alone only
+  if the chat is far off.
