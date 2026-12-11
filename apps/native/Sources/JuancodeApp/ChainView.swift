@@ -84,6 +84,7 @@ struct ChainTabStrip: View {
 enum ChainOverviewMode: String {
     case overview
     case graph
+    case linked
     case web
     case list
 
@@ -161,6 +162,7 @@ struct ChainOverviewView: View {
                 Picker("View", selection: $mode) {
                     Text("Overview").tag(ChainOverviewMode.overview)
                     Text("Connections").tag(ChainOverviewMode.graph)
+                    Text("Linked work").tag(ChainOverviewMode.linked)
                     Label("Web", systemImage: "circle.hexagongrid").tag(ChainOverviewMode.web)
                     Label("List", systemImage: "list.bullet").tag(ChainOverviewMode.list)
                 }
@@ -231,6 +233,8 @@ struct ChainOverviewView: View {
 
             if mode == .overview {
                 ChainOverviewPane(chain: chain, data: data) { mode = .graph }
+            } else if mode == .linked {
+                ChainLinkedWorkView(chain: chain, data: data, query: query)
             } else if mode == .graph && !(chain.members.isEmpty && model.chains.children(of: chain.slug).isEmpty) {
                 ChainGraphView(chain: chain, query: query)
             } else if mode == .web && !chain.members.isEmpty {
