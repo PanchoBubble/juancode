@@ -185,6 +185,22 @@ export class AssistantStore {
           )
           .run();
       });
+      // Telegram notices used to be copied into Today as telegram:* cards (juancode-a4u7.1); drop them once.
+      this.transaction(() => {
+        if (
+          this.db
+            .prepare("SELECT 1 FROM assistant_service_state WHERE key='telegram-cards-purged'")
+            .get()
+        )
+          return;
+        const ids = "SELECT id FROM items WHERE id LIKE 'telegram:%'";
+        this.db.exec(`
+          DELETE FROM briefs WHERE id IN (SELECT brief_id FROM brief_items WHERE item_id IN (${ids}));
+          DELETE FROM confirmations WHERE item_id IN (${ids});
+          DELETE FROM items WHERE id LIKE 'telegram:%';
+          INSERT INTO assistant_service_state(key,body) VALUES ('telegram-cards-purged','true');
+        `);
+      });
       this.transaction(() => {
         for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
           this.adoptCheckpointQuestions(this.getCheckpoint(String(row.id))!);

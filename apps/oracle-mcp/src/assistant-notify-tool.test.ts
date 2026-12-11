@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AssistantStore } from "./assistant-store.ts";
-import { OwnerNotifier, todayCardWriter } from "./assistant-notify-tool.ts";
+import { OwnerNotifier } from "./assistant-notify-tool.ts";
 import { AssistantNotifications } from "./assistant-notifications.ts";
 import { AssistantScheduler } from "./assistant-scheduler.ts";
 import { ownerQuietNow } from "./assistant-notifications.ts";
@@ -84,56 +84,19 @@ it("one card and one ping per matter; the router holds a quiet-hours ping until 
   store.close();
 });
 
-it("every notification sent to Telegram lands once in Today's inbox; held ones only when sent", async () => {
+it("pushes the Today card to the Mac over /gate-events as notify_owner writes it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "assistant-notify-"));
   dirs.push(dir);
   const store = new AssistantStore(join(dir, "assistant.sqlite"));
   store.ensureAssistant("owner");
-  let away = false;
-  const presence = { isAway: async () => away, onAway: () => () => {} };
-  const router = new NotifyRouter(presence, () => DEFAULT_ROUTING);
-  router.onSent = todayCardWriter(store, "owner");
-  const sent: string[] = [];
-  const approval = {
-    key: "approval:a1",
-    class: "blocking" as const,
-    send: async () => void sent.push("approval"),
-    summary: { title: "Approval needed", body: "git push" },
-  };
-
-  // At the desk a blocking item is held: no Telegram, so no card yet.
-  expect(await router.route(approval)).toBe("held");
-  expect(store.items("owner")).toHaveLength(0);
-
-  away = true;
-  expect(await router.route(approval)).toBe("sent");
-  expect(await router.route(approval)).toBe("sent");
-  expect(sent).toEqual(["approval", "approval"]);
-  const cards = store.items("owner");
-  expect(cards).toHaveLength(1);
-  expect(cards[0]).toMatchObject({ state: "proposed", title: "Approval needed", body: "git push" });
-  expect(cards[0]!.triagedAt).toBeUndefined();
-
-  // A notify_owner ping already has its own card.
-  await router.route({
-    key: "owner:matter:x",
-    class: "urgent",
-    send: async () => {},
-    summary: approval.summary,
-  });
-  expect(store.items("owner")).toHaveLength(1);
-});
-
-it("pushes the Today card to the Mac over /gate-events as the Telegram send lands", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "assistant-notify-"));
-  dirs.push(dir);
-  const store = new AssistantStore(join(dir, "assistant.sqlite"));
-  store.ensureAssistant("owner");
-  const router = new NotifyRouter(
-    { isAway: async () => true, onAway: () => () => {} },
-    () => DEFAULT_ROUTING,
+  const notifier = new OwnerNotifier(
+    store,
+    "owner",
+    async () => {},
+    Date.now,
+    undefined,
+    async () => "sent",
   );
-  router.onSent = todayCardWriter(store, "owner");
   const gate = new TrustGate(":memory:", () => readTrustRules("/nonexistent"), 5_000);
   const app = express();
   const routes = express.Router();
@@ -147,18 +110,10 @@ it("pushes the Today card to the Mac over /gate-events as the Telegram send land
     const res = await fetch(`http://127.0.0.1:${port}/gate-events`, { signal: ac.signal });
     const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
     expect((await reader.read()).value).toContain(": open");
-    let sentAt = 0;
-    await router.route({
-      key: "session:s1",
-      class: "blocking",
-      send: async () => void (sentAt = performance.now()),
-      summary: { title: "needs your input", body: "s1 — repo" },
-    });
+    await notifier.notify({ matterKey: "pr:1", title: "PR 1", body: "CI failed" });
     const chunk = (await reader.read()).value!;
-    const ms = performance.now() - sentAt;
     const id = store.items("owner")[0]!.id;
     expect(chunk).toBe(`event: today\ndata: ${JSON.stringify({ id })}\n\n`);
-    expect(ms).toBeLessThan(1_000);
   } finally {
     ac.abort();
     server.closeAllConnections();

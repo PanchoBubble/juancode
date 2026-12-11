@@ -203,6 +203,26 @@ describe("assistant SQLite contract", () => {
     expect(reopened.items("assistant").find((i) => i.id === "fresh")?.triagedAt).toBeUndefined();
   });
 
+  it("purges the old telegram:* Today cards once at startup, leaving other items", () => {
+    const file = path();
+    const initial = make(file);
+    initial.putItem({ ...item, id: "telegram:abc", sourceRefs: [] });
+    initial.putItem({ ...item, id: "matter:keep", sourceRefs: [] });
+    close(initial);
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM assistant_service_state WHERE key='telegram-cards-purged'");
+    db.close();
+    const store = make(file);
+    expect(store.items("assistant").map((i) => i.id)).toEqual(["matter:keep"]);
+    store.putItem({ ...item, id: "telegram:new", sourceRefs: [] });
+    close(store);
+    expect(
+      make(file)
+        .items("assistant")
+        .map((i) => i.id),
+    ).toContain("telegram:new");
+  });
+
   it("keeps the owner's tasks through blanket invalidation unless they cite erased evidence", () => {
     const store = make();
     seed(store);
