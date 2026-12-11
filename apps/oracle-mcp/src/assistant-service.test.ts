@@ -191,6 +191,9 @@ describe("owner-local assistant composition", () => {
     expect(plan.brief?.itemIds).toHaveLength(1);
     expect(plan.items[0]?.whyNow).toContain(text);
     expect(plan.brief?.coverage.find((c) => c.sourceKind === "gmail")?.status).toBe("unavailable");
+    // The refresh posts its written brief into the chat, once.
+    expect(plan.messages.map((m) => m.role)).toEqual(["user", "assistant", "assistant"]);
+    expect(plan.messages[2]!.text).toContain("**Suggested tasks**");
     await s.stop();
     store.close();
     stores.splice(stores.indexOf(store), 1);
@@ -198,8 +201,8 @@ describe("owner-local assistant composition", () => {
     expect(reopened.snapshot().coverage.find((c) => c.sourceKind === "slack")?.status).toBe(
       "fixture",
     );
-    expect(reopened.snapshot().messages).toHaveLength(2);
-    expect((await reopened.mutate(chat())).messages).toHaveLength(2);
+    expect(reopened.snapshot().messages).toHaveLength(3);
+    expect((await reopened.mutate(chat())).messages).toHaveLength(3);
     expect(reopened.snapshot().brief?.id).toBe(plan.brief?.id);
     expect(reopened.snapshot().memories[0]?.value).toBe(text);
   });
@@ -370,8 +373,11 @@ describe("owner-local assistant composition", () => {
     await s.mutate(refresh("after-forget"));
     expect(s.snapshot().items.filter((i) => i.state === "proposed")).toEqual([]);
     expect(s.snapshot().sources).toEqual([]);
-    expect(s.store.contextMessages(s.conversationId)).toEqual([]);
-    expect(s.snapshot().messages).toHaveLength(2);
+    // Only the brief written after the forget is still context.
+    expect(s.store.contextMessages(s.conversationId).map((m) => m.id)).toEqual([
+      expect.stringMatching(/^brief:refresh-/),
+    ]);
+    expect(s.snapshot().messages.filter((m) => !m.id.startsWith("brief:"))).toHaveLength(2);
   });
 
   it("clearing a card removes it from the snapshot and a producer rewriting its id cannot bring it back", async () => {

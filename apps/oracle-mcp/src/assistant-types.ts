@@ -137,6 +137,15 @@ export const itemSchema = z
     invalidatedState: z.enum(["proposed", "accepted", "snoozed"]).optional(),
     /** Set when the owner turns an inbox card into one of their tasks ('→ Task'); unset = untriaged. */
     triagedAt: instant.optional(),
+    /** A brief suggestion: the open beads ticket it is, or a proposed new one (juancode-a4u7.9). */
+    ticket: z
+      .discriminatedUnion("kind", [
+        z.object({ kind: z.literal("match"), id }).strict(),
+        z
+          .object({ kind: z.literal("new"), title: z.string(), project: z.string().optional() })
+          .strict(),
+      ])
+      .optional(),
   })
   .strict();
 export const timezoneSchema = z.string().refine((zone) => {
@@ -157,6 +166,8 @@ export const briefSchema = z
     generatedAt: instant,
     coverage: z.array(coverageSchema),
     itemIds: z.array(id),
+    /** The written brief (markdown), posted once as an assistant message in the brief chat. */
+    text: z.string().optional(),
   })
   .strict();
 export const messageSchema = z

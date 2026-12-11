@@ -951,3 +951,153 @@ it("suggests from calendar and Slack evidence alone, and still drops a suggestio
   ]);
   expect(result.brief.itemIds).toHaveLength(1);
 });
+
+describe("written brief (juancode-a4u7.9)", () => {
+  it("the scheduler posts one brief message per day, with the three sections, through repeat ticks", async () => {
+    const f = fixture();
+    f.store.createConversation("owner", "brief-chat");
+    let now = time;
+    const generate = createFakeAssistantGenerator({
+      ...f.output,
+      meetings: ["15:00 Lantern review with Dana: launch risks; see the Slack thread."],
+      waiting: ["Dana asks in Slack for the risk list before the review."],
+    });
+    const plan = new AssistantPlan(f.store, { ...f.options, generate, now: () => now });
+    const scheduler = new AssistantScheduler(
+      f.store,
+      "owner",
+      plan.generate,
+      () => new Date(now),
+      undefined,
+      "brief-chat",
+    );
+    scheduler.configure({
+      version: 1,
+      id: "morning",
+      assistantId: "owner",
+      kind: "brief",
+      timezone: "UTC",
+      expression: "0 8 * * *",
+      enabled: true,
+    });
+    await scheduler.tick();
+    await scheduler.tick();
+    const [message, ...rest] = f.store.messages("brief-chat");
+    expect(rest).toEqual([]);
+    expect(message).toMatchObject({ role: "assistant", createdAt: time });
+    const sections = message!.text.split("\n\n");
+    expect(sections.map((s) => s.split("\n")[0])).toEqual([
+      "**Meetings today**",
+      "**What changed and who is waiting on you**",
+      "**Suggested tasks**",
+    ]);
+    expect(sections[0]).toContain("- 15:00 Lantern review with Dana");
+    expect(sections[1]).toContain("- Dana asks in Slack");
+    expect(sections[2]).toMatch(/^1\. \*\*.+\*\* · new\. Your risk-first preference/m);
+    now = "2026-12-03T08:00:00.000Z";
+    await scheduler.tick();
+    await scheduler.tick();
+    expect(f.store.messages("brief-chat")).toHaveLength(2);
+  });
+
+  it("marks a suggestion for an open beads ticket as a match, never as new", async () => {
+    const store = new AssistantStore(":memory:");
+    stores.push(store);
+    store.ensureAssistant("owner");
+    const record = (sourceKind: "beads" | "slack", key: string, text: string): SourceRecord => ({
+      version: 1,
+      sourceKind,
+      accountId: "local",
+      externalId: sourceKind === "beads" ? `/work/lantern#${key}` : key,
+      revision: "r1",
+      threadId: key,
+      authorId: "someone",
+      occurredAt: time,
+      fetchedAt: time,
+      uri: `https://example.com/${key}`,
+      text,
+      ownerAuthored: false,
+    });
+    const sources = [
+      record("beads", "lan-1", "lan-1 [P1, open, ready] Fix the export crash\nProject: lantern"),
+      record("beads", "lan-2", "lan-2 [P2, open] Write the launch notes\nProject: lantern"),
+      record("slack", "s-1", "The export crashes again on large files."),
+      record("slack", "s-2", "Can someone draft the launch notes?"),
+      record("slack", "s-3", "We should add a dark mode."),
+    ];
+    for (const s of sources) store.putSource(s);
+    const scopes = [...new Set(sources.map((s) => s.sourceKind))].map((sourceKind) => ({
+      sourceKind,
+      accountId: "local",
+      scope: sourceKind,
+    }));
+    for (const scope of scopes)
+      store.putCoverage({
+        version: 1,
+        ...scope,
+        status: "ok",
+        lastSuccessAt: time,
+        coveredFrom: time,
+        coveredTo: time,
+        reason: null,
+      });
+    const cite = ({ sourceKind, accountId, externalId, revision }: SourceRecord) => ({
+      sourceKind,
+      accountId,
+      externalId,
+      revision,
+    });
+    const base = { nextSteps: ["Look"], uncertainty: "None.", memoryIds: [] };
+    const plan = new AssistantPlan(store, {
+      assistantId: "owner",
+      threadScopes: Object.fromEntries(sources.map((s) => [threadKey(s), s.threadId])),
+      coverageScopes: scopes,
+      now: () => time,
+      generate: createFakeAssistantGenerator({
+        version: 1,
+        suggestions: [
+          // Called new, but it cites the open ticket.
+          {
+            ...base,
+            workRef: "s-1",
+            title: "Fix the export crash on large files",
+            whyNow: "Slack reports it again.",
+            evidenceIds: [cite(sources[2]!), cite(sources[0]!)],
+            match: null,
+            project: "lantern",
+          },
+          // Called new, cites only Slack, but names an open ticket's title.
+          {
+            ...base,
+            workRef: "s-2",
+            title: "Write the launch notes",
+            whyNow: "Someone asks for them.",
+            evidenceIds: [cite(sources[3]!)],
+            // The live model sends null for a field it has nothing for.
+            match: null,
+            project: null,
+          },
+          // A match id the model was never shown stays new.
+          {
+            ...base,
+            workRef: "s-3",
+            title: "Add a dark mode",
+            whyNow: "Asked for in Slack.",
+            evidenceIds: [cite(sources[4]!)],
+            match: "lan-99",
+            project: "lantern",
+          },
+        ],
+      }),
+    });
+    const result = await plan.refresh(request());
+    expect(result.items!.map((i) => i.ticket)).toEqual([
+      { kind: "match", id: "lan-1" },
+      { kind: "match", id: "lan-2" },
+      { kind: "new", title: "Add a dark mode", project: "lantern" },
+    ]);
+    expect(result.brief.text).toContain("· matches lan-1.");
+    expect(result.brief.text).toContain("· matches lan-2.");
+    expect(result.brief.text).toContain("**Add a dark mode** · new (lantern).");
+  });
+});

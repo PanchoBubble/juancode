@@ -244,6 +244,7 @@ export class AssistantService {
       generate,
       now: this.now,
       fyi: () => this.triageFyi(),
+      conversationId: this.conversationId,
     });
     this.scheduler = new AssistantScheduler(
       store,
@@ -267,6 +268,7 @@ export class AssistantService {
       },
       () => new Date(this.now()),
       options.checks,
+      this.conversationId,
     );
     this.notifications = new AssistantNotifications(store, this.scheduler, this.assistantId, () =>
       Date.parse(this.now()),

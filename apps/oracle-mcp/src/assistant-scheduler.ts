@@ -145,6 +145,21 @@ export function inQuietHours(
     : time >= hours.start || time < hours.end;
 }
 
+/** The written brief as one assistant message in the brief chat, keyed by the brief's id so a
+ * retry or a second tick posts nothing new (juancode-a4u7.9). */
+export function postBriefMessage(store: AssistantStore, brief: Brief, conversationId: string) {
+  const id = "brief:" + brief.id;
+  if (!brief.text || store.messages(conversationId).some((m) => m.id === id)) return;
+  store.appendMessage({
+    version: 1,
+    id,
+    conversationId,
+    role: "assistant",
+    text: brief.text,
+    createdAt: brief.generatedAt,
+  });
+}
+
 export interface ScheduledBriefRequest {
   /** Stable Brief.id and idempotency key. Reconcile an existing result using this ID on retry. */
   occurrenceId: string;
@@ -194,6 +209,8 @@ export class AssistantScheduler {
     private generate: GenerateScheduledBrief,
     private clock: () => Date = () => new Date(),
     private checks?: CheckRunner,
+    /** The brief chat a scheduled brief is posted into. */
+    private briefConversationId?: string,
   ) {}
 
   configure(
@@ -397,6 +414,8 @@ export class AssistantScheduler {
             this.store.putItem(item);
           }
           this.store.putBrief(result.brief);
+          if (this.briefConversationId)
+            postBriefMessage(this.store, result.brief, this.briefConversationId);
         }
         // A check reports through notify_owner itself; a quiet run leaves nothing behind.
         if (schedule.kind !== "check")

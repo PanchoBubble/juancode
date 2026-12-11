@@ -326,13 +326,6 @@ import JuancodeCore
             try AssistantCallImport.openEvidence(url, bookmark: bookmark)
         } catch { self.error = error.localizedDescription }
     }
-    /// The Brief chat's to-do: today's ranked tasks not already with an agent.
-    var briefToDo: [AssistantItem] {
-        // Tasks outside the brief's ranking (feed rows, triaged notify cards) follow it.
-        let ranked = orderedItems
-        let rest = activeItems.filter { item in item.triagedAt != nil && !ranked.contains { $0.id == item.id } }
-        return (ranked + rest).filter { !$0.inInbox && !["accepted", "dispatched", "failed"].contains($0.state) }
-    }
     /// My tasks: everything triaged and still open, with an agent or not (Needs you holds agent tasks).
     var tasks: [AssistantItem] {
         let columns = TodayColumn.columns(items: snapshot?.items ?? [], ranked: snapshot?.brief?.itemIds ?? [])
@@ -340,7 +333,7 @@ import JuancodeCore
     }
     /// The soonest due item still ahead, for "next: …" and "Prep me for …".
     var nextDue: (item: AssistantItem, at: Date)? {
-        briefToDo.compactMap { item in Self.date(item.dueAt).map { (item, $0) } }
+        tasks.compactMap { item in Self.date(item.dueAt).map { (item, $0) } }
             .filter { $0.1 > .now }.min { $0.1 < $1.1 }
     }
     /// The Brief starts fresh each morning: only this conversation's messages since the brief landed.
@@ -349,12 +342,6 @@ import JuancodeCore
         return Self.briefMessages(snapshot.messages, conversationId: snapshot.conversationId,
                                   since: Self.date(snapshot.brief?.generatedAt))
     }
-    /// The brief, only if it landed today; yesterday's is "no brief yet today".
-    var todaysBrief: AssistantBrief? {
-        guard let brief = snapshot?.brief, let at = Self.date(brief.generatedAt),
-              at >= Calendar.current.startOfDay(for: .now) else { return nil }
-        return brief
-    }
     static func briefMessages(_ messages: [AssistantMessage], conversationId: String, since: Date?,
                               now: Date = .now, calendar: Calendar = .current) -> [AssistantMessage] {
         // Never before today, so a stale brief's `since` can't show yesterday's chat.
@@ -362,12 +349,6 @@ import JuancodeCore
         let start = max(since ?? startOfDay, startOfDay)
         return messages.filter { m in
             m.conversationId == conversationId && (date(m.createdAt).map { $0 >= start } ?? false)
-        }
-    }
-    func snoozeAll(for interval: TimeInterval = 3600) async {
-        let until = FixtureAssistantClient.instant(Date().addingTimeInterval(interval))
-        for item in briefToDo where item.state != "snoozed" {
-            await itemAction(item, .snooze(itemId: item.id, until: until), state: "snoozed")
         }
     }
     /// A chip: sends its words as if typed, keeping whatever is in the composer.

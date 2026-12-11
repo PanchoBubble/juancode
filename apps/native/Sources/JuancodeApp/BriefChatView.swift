@@ -1,10 +1,10 @@
 import SwiftUI
+import MarkdownUI
 import JuancodeCore
 
-/// The pinned Today chat in the main pane (juancode-i2hv.11, design frame 2; juancode-la7e):
-/// today's brief with its items inline, then today's messages interleaved with the live
-/// notification feed (everything the notify router routes toward Telegram), chips and a
-/// composer. It is the other face of the Today overlay; "Board ⌘↩" flips to the board.
+/// The pinned Assistant chat in the main pane (juancode-i2hv.11, juancode-la7e): today's
+/// messages, the written brief first among them (juancode-a4u7.9), interleaved with the live
+/// notification feed (everything the notify router routes toward Telegram), chips and a composer.
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
     @Environment(AppModel.self) private var model
@@ -22,7 +22,9 @@ struct BriefChatView: View {
                         if let error = assistant.error {
                             Text(error).font(.system(size: 12)).foregroundStyle(.red)
                         }
-                        briefBlock
+                        if assistant.snapshot != nil && !assistant.briefMessages.contains(where: \.isBrief) {
+                            Text("No brief yet today.").font(.system(size: 13)).foregroundStyle(.secondary)
+                        }
                         ForEach(timeline) { row in
                             switch row {
                             case let .message(m): message(for: m)
@@ -89,12 +91,8 @@ struct BriefChatView: View {
     }
 
     private var summary: String {
-        let count = assistant.briefToDo.count
-        var parts = [count == 0 ? "Nothing to do" : "\(count) to do"]
-        if let next = assistant.nextDue {
-            parts.append("next: \(TodayText.card(next.item).title) \(next.at.formatted(date: .omitted, time: .shortened))")
-        }
-        return parts.joined(separator: " · ")
+        guard let next = assistant.nextDue else { return "" }
+        return "next: \(TodayText.card(next.item).title) \(next.at.formatted(date: .omitted, time: .shortened))"
     }
 
     // MARK: Brief, messages and the feed
@@ -171,49 +169,6 @@ struct BriefChatView: View {
         .clickCursor()
     }
 
-    @ViewBuilder private var briefBlock: some View {
-        if let brief = assistant.todaysBrief {
-            VStack(alignment: .leading, spacing: 8) {
-                stamp("Brief", AssistantModel.date(brief.generatedAt))
-                let items = assistant.briefToDo
-                Text(items.isEmpty ? "Nothing needs you today." : "Morning. \(items.count == 1 ? "One thing" : "\(items.count) things") for today, in this order:")
-                    .font(.system(size: 13))
-                if !items.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { Divider() }
-                            itemRow(index + 1, item)
-                        }
-                    }
-                    .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
-        } else if assistant.snapshot != nil {
-            Text("No brief yet today.").font(.system(size: 13)).foregroundStyle(.secondary)
-        }
-    }
-
-    private func itemRow(_ number: Int, _ item: AssistantItem) -> some View {
-        HStack(spacing: 10) {
-            Text("\(number)").font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.orange)
-            Text(TodayText.card(item).title).font(.system(size: 13)).lineLimit(2)
-            if item.state == "snoozed" { Text("Snoozed").font(.system(size: 11)).foregroundStyle(.secondary) }
-            Spacer(minLength: 8)
-            if item.kind == "dispatch" {
-                Button("Review") { Task { await assistant.perform(.reviewDispatch(itemId: item.id)) } }
-                    .buttonStyle(.borderedProminent)
-            } else if ["proposed", "snoozed"].contains(item.state) {
-                Button("Do it") { Task { await assistant.doIt(item) } }
-                    .help("Hand this to the Assistant chat")
-            }
-            Button("Done") { Task { await assistant.done(item) } }
-        }
-        .controlSize(.small)
-        .disabled(assistant.pendingItems.contains(item.id))
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .clickCursor()
-    }
-
     @ViewBuilder private func message(for m: AssistantMessage) -> some View {
         if m.role == "user" {
             HStack {
@@ -224,8 +179,8 @@ struct BriefChatView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                stamp("Today", AssistantModel.date(m.createdAt))
-                Text(m.text).font(.system(size: 13)).textSelection(.enabled)
+                stamp(m.isBrief ? "Brief" : "Today", AssistantModel.date(m.createdAt))
+                Markdown(m.text).markdownTheme(.assistantChat).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -241,7 +196,6 @@ struct BriefChatView: View {
     private var chips: some View {
         HStack(spacing: 6) {
             chip("What's next?") { await assistant.say("What's next?") }
-            if !assistant.briefToDo.isEmpty { chip("Snooze all 1 h") { await assistant.snoozeAll() } }
             if let next = assistant.nextDue {
                 let title = TodayText.card(next.item).title
                 chip("Prep me for \(next.at.formatted(date: .omitted, time: .shortened))") {
@@ -272,4 +226,9 @@ struct BriefChatView: View {
             .overlay(RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
     }
+}
+
+private extension AssistantMessage {
+    /// The scheduler's written brief (assistant-scheduler.ts postBriefMessage).
+    var isBrief: Bool { role == "assistant" && id.hasPrefix("brief:") }
 }
