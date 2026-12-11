@@ -39,9 +39,9 @@ struct ChainsRailPanel: View {
                         note("This core doesn't keep chains.")
                     } else if noneRunning(panel) {
                         EmptyPanelState(icon: "link", title: "No chains running",
-                                        text: "Ask an assistant chat to dispatch work, or start a loop on an epic.") {
-                            Button("Start loop…", systemImage: "arrow.triangle.2.circlepath") { model.startLoop() }
-                                .help("Start an orchestrator on a goal; it gets its own chain")
+                                        text: "Ask an assistant chat to dispatch work, or start a chain from a goal or an epic.") {
+                            Button("Start chain…", systemImage: "plus") { model.startLoop() }
+                                .help("Start an orchestrator on a new goal or an existing epic; it gets its own chain")
                             Button("New chat", systemImage: "bubble.left") { oracle.newAssistantChat() }
                         }
                     }
@@ -64,9 +64,9 @@ struct ChainsRailPanel: View {
             }
             if model.supportsChains && !noneRunning(panel) {
                 HStack {
-                    Button("Start loop…", systemImage: "arrow.triangle.2.circlepath") { model.startLoop() }
+                    Button("Start chain…", systemImage: "plus") { model.startLoop() }
                         .buttonStyle(.bordered).controlSize(.small).font(.system(size: 11))
-                        .help("Start an orchestrator on a goal; it gets its own chain")
+                        .help("Start an orchestrator on a new goal or an existing epic; it gets its own chain")
                         .clickCursor()
                     Spacer(minLength: 0)
                 }

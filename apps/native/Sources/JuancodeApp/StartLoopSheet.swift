@@ -2,8 +2,8 @@ import SwiftUI
 import JuancodeCore
 import JuancodeDesktop
 
-/// Start a loop (juancode-8oa5.13): one orchestrator session running the run-loop
-/// skill on a bd epic or a free-text goal.
+/// Start a chain (juancode-8oa5.13, juancode-hd99.1): one orchestrator session running the
+/// run-loop skill on an existing bd epic or a new free-text goal.
 ///
 /// It goes through the sidecar's `/api/dispatch`, the path every other dispatch
 /// takes: that appends the orchestrator role template, and the daemon gives a
@@ -35,6 +35,13 @@ struct StartLoopSheet: View {
     @Environment(\.dismiss) private var dismiss
     let seed: StartLoopSeed
 
+    /// juancode-hd99.1: one Start chain sheet, from a new goal or an existing epic.
+    private enum Source: Hashable { case goal, epic }
+    @State private var source: Source = .goal
+    @State private var epicId: String?
+    @State private var epics: [BeadsIssue] = []
+    /// The chosen epic's ready children; nil while unknown.
+    @State private var readyCount: Int?
     @State private var goal = ""
     @State private var cwd = ""
     @State private var templateId = ""
@@ -46,25 +53,60 @@ struct StartLoopSheet: View {
     @State private var error: String?
 
     private var trimmedGoal: String { goal.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The epic the dispatch carries: only in Existing epic mode.
+    private var epic: String? { source == .epic ? epicId : nil }
+    private var epicTitle: String? {
+        guard let epic else { return nil }
+        return epics.first { $0.id == epic }?.title ?? (epic == seed.epic ? seed.epicTitle : nil)
+    }
     private var canStart: Bool {
         !starting && !cwd.trimmingCharacters(in: .whitespaces).isEmpty
-            && (seed.epic != nil || !trimmedGoal.isEmpty)
+            && (source == .epic ? epic != nil : !trimmedGoal.isEmpty)
+    }
+    private var projectName: String { (cwd as NSString).lastPathComponent }
+    /// What the orchestrator will do, in one line.
+    private var plan: String {
+        if source == .goal {
+            return "The orchestrator plans an epic for this goal in \(projectName), dispatches implementers, and asks you in the chain when blocked."
+        }
+        guard epic != nil else { return "Pick an epic in \(projectName)." }
+        let ready = readyCount.map { "\($0) ready ticket\($0 == 1 ? "" : "s")" } ?? "the epic's ready tickets"
+        return "The orchestrator starts with \(ready) in \(projectName) and asks you in the chain when blocked."
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Start Loop").font(.title2).bold()
-                if let epic = seed.epic {
-                    Text("\(epic)  \(seed.epicTitle ?? "")")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Start chain").font(.title2).bold()
+                Picker("Start from", selection: $source) {
+                    Text("New goal").tag(Source.goal)
+                    Text("Existing epic").tag(Source.epic)
                 }
-                Text("An orchestrator plans, dispatches implementers, and asks you in the chain when it needs you.")
-                    .font(.system(size: 11)).foregroundStyle(.tertiary)
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .disabled(starting)
+                if source == .epic {
+                    HStack(spacing: 8) {
+                        if let epic {
+                            Text(epic).font(.system(size: 13, weight: .semibold))
+                            Text(epicTitle ?? "").font(.system(size: 13)).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Menu(epic == nil ? "Choose epic…" : "Change epic…") {
+                            if epics.isEmpty { Text("No open epics in \(projectName)") }
+                            ForEach(epics, id: \.id) { e in
+                                Button("\(e.id)  \(e.title)") { epicId = e.id }
+                            }
+                        }
+                        .fixedSize()
+                        .disabled(starting)
+                    }
+                }
+                Text(plan)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Form {
-                TextField(seed.epic == nil ? "Goal" : "Notes for the orchestrator (optional)",
+                TextField(source == .goal ? "Goal" : "Notes for the orchestrator (optional)",
                           text: $goal, axis: .vertical)
                     .lineLimit(3...6)
                 if !model.sessionTemplates.isEmpty {
@@ -94,7 +136,7 @@ struct StartLoopSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(starting).clickCursor()
-                Button(starting ? "Starting…" : (error == nil ? "Start" : "Retry")) { start() }
+                Button(starting ? "Starting…" : error != nil ? "Retry" : epic.map { "Start chain on \($0)" } ?? "Start chain") { start() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
                     .disabled(!canStart)
@@ -103,7 +145,27 @@ struct StartLoopSheet: View {
         }
         .padding(20)
         .frame(width: 520)
-        .onAppear { cwd = seed.cwd }
+        .onAppear {
+            cwd = seed.cwd
+            epicId = seed.epic
+            if seed.epic != nil { source = .epic }
+        }
+        // Open epics of the project, re-read when it changes; keeps a seeded epic listed.
+        .task(id: cwd) {
+            let project = cwd.trimmingCharacters(in: .whitespaces)
+            guard !project.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(300)) // typing in Project
+            let all = await getBeads(project).issues
+            guard !Task.isCancelled else { return }
+            epics = all.filter { $0.issueType == "epic" && !$0.isClosed }
+        }
+        .task(id: "\(cwd)\u{0}\(epic ?? "")") {
+            readyCount = nil
+            guard let epic else { return }
+            let kids = await getEpicTickets(cwd.trimmingCharacters(in: .whitespaces), epic: epic)
+            guard !Task.isCancelled, !kids.isEmpty else { return }
+            readyCount = kids.filter { $0.ready && !$0.isClosed }.count
+        }
         .onChange(of: provider) { _, _ in selectedModel = nil }
         .onChange(of: templateId) { _, id in
             guard let t = model.sessionTemplates.first(where: { $0.id == id }) else { return }
@@ -113,9 +175,9 @@ struct StartLoopSheet: View {
     }
 
     private var prompt: String {
-        var lines = [seed.epic.map { "Use the run-loop skill to drive bd epic \($0) to closed tickets." }
+        var lines = [epic.map { "Use the run-loop skill to drive bd epic \($0) to closed tickets." }
             ?? "Use the run-loop skill to take this goal from plan to closed tickets."]
-        if !trimmedGoal.isEmpty { lines.append(seed.epic == nil ? "Goal: \(trimmedGoal)" : trimmedGoal) }
+        if !trimmedGoal.isEmpty { lines.append(epic == nil ? "Goal: \(trimmedGoal)" : trimmedGoal) }
         lines.append("Round cap: \(roundCap).")
         if let tokens = Int(budget.filter(\.isNumber)), tokens > 0 {
             lines.append("Token budget: \(tokens) tokens.")
@@ -131,7 +193,7 @@ struct StartLoopSheet: View {
             "project": cwd.trimmingCharacters(in: .whitespaces), "prompt": prompt,
             "provider": provider.rawValue, "role": "orchestrator", "idempotencyKey": seed.id,
         ]
-        if let epic = seed.epic { body["ticket"] = epic }
+        if let epic { body["ticket"] = epic }
         if let selectedModel { body["model"] = selectedModel }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

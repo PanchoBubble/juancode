@@ -429,7 +429,7 @@ struct JuancodeApp: App {
                     performShortcut(.sessionTemplates, model: model, oracle: oracle)
                 }
                 .appShortcut(.sessionTemplates, shortcuts)
-                Button("Start Loop…") { model.startLoop() }
+                Button("Start Chain…") { model.startLoop() }
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Close Session (keep history)") {

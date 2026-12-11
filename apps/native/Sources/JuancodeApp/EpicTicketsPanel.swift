@@ -147,6 +147,16 @@ struct EpicTicketsPanel: View {
                 Spacer(minLength: 0)
                 Text("\(done)/\(children.count)").font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary)
+                // juancode-hd99.1: the chain sheet opens on this epic.
+                if let epic, let cwd, !epic.isClosed {
+                    Button { model.startLoop(epic: epic, cwd: cwd) } label: {
+                        Image(systemName: "link.badge.plus").font(.system(size: 10))
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Start a chain on \(epicId)")
+                    .accessibilityLabel("Start chain on \(epicId)")
+                    .clickCursor()
+                }
             }
             .help(epicId)
             ProgressView(value: Double(done), total: Double(max(children.count, 1)))
