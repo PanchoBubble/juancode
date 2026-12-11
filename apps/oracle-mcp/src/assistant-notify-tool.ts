@@ -54,6 +54,7 @@ export class OwnerNotifier {
 
   async notify(input: NotifyInput): Promise<string> {
     const itemId = `matter:${digest(input.matterKey).slice(0, 32)}`;
+    if (this.store.isCleared(itemId)) return `Card ${itemId} was cleared by the owner; ignored`;
     const text = [input.title, input.body, input.link].filter(Boolean).join("\n");
     const hash = digest(input.body);
     const old = this.store.getItem(itemId);

@@ -935,12 +935,12 @@ export class AssistantService {
     const schedule = this.store
       .schedules(this.assistantId)
       .find((s) => s.itemId === item.id && s.kind === "reminder");
-    if (schedule && ["snooze", "dismiss", "done"].includes(action.action))
-      this.scheduler.reminderAction(
-        schedule.id,
-        action.action === "dismiss" ? "cancel" : (action.action as "snooze" | "done"),
-        action.until,
-      );
+    if (action.action === "dismiss") {
+      // Clearing deletes the card for good: producers rewrite the same ids, so putItem skips it.
+      if (schedule) this.scheduler.reminderAction(schedule.id, "cancel");
+      this.store.clearItem(item.id);
+    } else if (schedule && ["snooze", "done"].includes(action.action))
+      this.scheduler.reminderAction(schedule.id, action.action as "snooze" | "done", action.until);
     else if (action.action !== "open" && action.action !== "review")
       this.store.putItem({
         ...item,
@@ -949,9 +949,7 @@ export class AssistantService {
             ? "snoozed"
             : action.action === "done"
               ? "completed"
-              : action.action === "start"
-                ? "accepted" // handed to the Assistant chat ('Do it'): in progress
-                : "dismissed",
+              : "accepted", // 'start': handed to the Assistant chat ('Do it'), in progress
         dueAt: action.until ?? item.dueAt,
         acceptedAt: action.action === "start" ? this.now() : undefined,
       });

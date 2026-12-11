@@ -91,6 +91,7 @@ export class AssistantStore {
           CREATE TABLE IF NOT EXISTS items (
             id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL REFERENCES assistants(id), body TEXT NOT NULL
           );
+          CREATE TABLE IF NOT EXISTS cleared_items (id TEXT PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS item_evidence (
             item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
             source_id TEXT NOT NULL REFERENCES sources(id), PRIMARY KEY(item_id, source_id)
@@ -200,6 +201,27 @@ export class AssistantStore {
           DELETE FROM items WHERE id LIKE 'telegram:%';
           INSERT INTO assistant_service_state(key,body) VALUES ('telegram-cards-purged','true');
         `);
+      });
+      // Owner-dismissed cards used to linger as state='dismissed'; they are cleared for good now
+      // (juancode-a4u7.5). System invalidations carry invalidatedState and stay restorable.
+      this.transaction(() => {
+        if (
+          this.db
+            .prepare("SELECT 1 FROM assistant_service_state WHERE key='dismissed-items-cleared'")
+            .get()
+        )
+          return;
+        for (const row of this.db
+          .prepare(
+            "SELECT id FROM items WHERE json_extract(body,'$.state')='dismissed' AND json_extract(body,'$.invalidatedState') IS NULL",
+          )
+          .all())
+          this.clearItem(String(row.id));
+        this.db
+          .prepare(
+            "INSERT INTO assistant_service_state(key,body) VALUES ('dismissed-items-cleared','true')",
+          )
+          .run();
       });
       this.transaction(() => {
         for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
@@ -787,8 +809,26 @@ export class AssistantStore {
       this.invalidateDerived(old.assistantId);
     });
   }
+  /** The owner cleared this card: delete it and remember the id so producers cannot recreate it. */
+  clearItem(id: string): void {
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "DELETE FROM briefs WHERE id IN (SELECT brief_id FROM brief_items WHERE item_id=?)",
+        )
+        .run(id);
+      this.db.prepare("DELETE FROM brief_items WHERE item_id=?").run(id);
+      this.db.prepare("DELETE FROM confirmations WHERE item_id=?").run(id);
+      this.db.prepare("DELETE FROM items WHERE id=?").run(id); // item_evidence cascades
+      this.db.prepare("INSERT INTO cleared_items(id) VALUES (?) ON CONFLICT DO NOTHING").run(id);
+    });
+  }
+  isCleared(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM cleared_items WHERE id=?").get(id);
+  }
   putItem(input: AssistantItem): void {
     const item = itemSchema.parse(input);
+    if (this.isCleared(item.id)) return;
     // Explicit item writes (including owner dismissal) supersede system invalidation.
     delete item.invalidatedState;
     this.transaction(() => {

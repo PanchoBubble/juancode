@@ -121,3 +121,23 @@ it("pushes the Today card to the Mac over /gate-events as notify_owner writes it
     gate.close();
   }
 });
+
+it("a card the owner cleared is not recreated or pinged again, even with a changed body", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "assistant-notify-"));
+  dirs.push(dir);
+  const store = new AssistantStore(join(dir, "assistant.sqlite"));
+  store.ensureAssistant("owner");
+  const sent: string[] = [];
+  const notifier = new OwnerNotifier(
+    store,
+    "owner",
+    async (t) => sent.push(t),
+    () => Date.now(),
+  );
+  await notifier.notify({ matterKey: "pr:2", title: "PR 2", body: "CI failed" });
+  const [card] = store.items("owner");
+  store.clearItem(card!.id);
+  await notifier.notify({ matterKey: "pr:2", title: "PR 2", body: "CI failed again" });
+  expect(store.items("owner")).toEqual([]);
+  expect(sent).toHaveLength(1);
+});

@@ -280,6 +280,41 @@ describe("assistant SQLite contract", () => {
     expect(restored.invalidatedState).toBeUndefined();
   });
 
+  it("clearing an item deletes it for good: later writes of the same id are ignored", () => {
+    const store = make();
+    seed(store);
+    store.putItem(item);
+    store.clearItem(item.id);
+    expect(store.getItem(item.id)).toBeUndefined();
+    expect(store.items("assistant")).toHaveLength(0);
+    store.putItem({ ...item, state: "proposed", whyNow: "A changed body" });
+    expect(store.getItem(item.id)).toBeUndefined();
+    expect(store.isCleared(item.id)).toBe(true);
+  });
+
+  it("turns existing dismissed rows into cleared ones, once, and keeps system invalidations", () => {
+    const file = path();
+    const initial = make(file);
+    seed(initial);
+    initial.putItem({ ...item, id: "owner-dismissed" });
+    initial.putItem({ ...item, id: "invalidated" });
+    close(initial);
+    const db = new DatabaseSync(file);
+    const set = (id: string, extra: object) =>
+      db
+        .prepare("UPDATE items SET body=json_patch(body,?) WHERE id=?")
+        .run(JSON.stringify({ state: "dismissed", ...extra }), id);
+    set("owner-dismissed", {});
+    set("invalidated", { invalidatedState: "proposed" });
+    db.exec("DELETE FROM assistant_service_state WHERE key='dismissed-items-cleared'");
+    db.close();
+    const store = make(file);
+    expect(store.getItem("owner-dismissed")).toBeUndefined();
+    expect(store.isCleared("owner-dismissed")).toBe(true);
+    expect(store.getItem("invalidated")).toMatchObject({ state: "dismissed" });
+    expect(store.isCleared("invalidated")).toBe(false);
+  });
+
   it("rejects a future schema without clearing data", () => {
     const file = path();
     const store = make(file);

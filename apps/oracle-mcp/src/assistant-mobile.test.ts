@@ -286,8 +286,13 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
           })
         ).status,
       ).toBe(200);
+      if (terminal === "dismiss") {
+        // Clearing deletes the card; there is nothing left to revive.
+        expect(h.store.getItem(terminal)).toBeUndefined();
+        continue;
+      }
       const after = await readItem(h, g, terminal);
-      expect(after.state).toBe(terminal === "done" ? "completed" : "dismissed");
+      expect(after.state).toBe("completed");
       expect(
         (
           await h.request(`${g.base}/items/${terminal}/actions`, g.headers, {

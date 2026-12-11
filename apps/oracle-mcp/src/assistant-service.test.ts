@@ -368,6 +368,27 @@ describe("owner-local assistant composition", () => {
     expect(s.snapshot().messages).toHaveLength(2);
   });
 
+  it("clearing a card removes it from the snapshot and a producer rewriting its id cannot bring it back", async () => {
+    const s = setup();
+    await enable(s);
+    const item = {
+      version: 1 as const,
+      assistantId: "owner",
+      id: "plan:abc",
+      kind: "suggestion" as const,
+      state: "proposed" as const,
+      sourceRefs: [],
+      whyNow: "Reply to Ana",
+      dueAt: null,
+    };
+    s.store.putItem(item);
+    await s.mutate({ version: 1, key: "clear", type: "item", itemId: item.id, action: "dismiss" });
+    expect(s.snapshot().items.map((i) => i.id)).not.toContain(item.id);
+    expect(s.store.getItem(item.id)).toBeUndefined();
+    s.store.putItem({ ...item, whyNow: "Reply to Ana, now urgent" });
+    expect(s.snapshot().items.map((i) => i.id)).not.toContain(item.id);
+  });
+
   it("serializes bounded fixture adapter polls, stores same-store cursors and does not analyze denied sources", async () => {
     const read = vi.fn(
       createFixtureSourceAdapter({ version: 1, coverage, records: [source] }).readPage,

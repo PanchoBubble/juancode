@@ -225,7 +225,10 @@ export function registerMobileAssistantRoutes(
         ...envelope(),
         key: action.key,
         requestState: "done",
-        item: projectItem(itemFor(item.id)),
+        // A cleared card is gone; answer with a terminal stub so clients still see their action land.
+        item: store.getItem(item.id)
+          ? projectItem(itemFor(item.id))
+          : { ...projectItem(item), state: "dismissed", actions: ["open", "review"] },
       };
       store.putServiceState(receiptKey, { digest, result });
       return result;

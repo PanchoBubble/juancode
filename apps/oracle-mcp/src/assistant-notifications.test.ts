@@ -128,7 +128,7 @@ it.each(["dismiss", "done"])(
     await restored.service.mutate(
       mutation(receipt.id, "snooze", "stale", "2026-12-02T14:00:00.000Z"),
     );
-    await restored.service.mutate({
+    const stale = restored.service.mutate({
       version: 1,
       key: "stale-inbox",
       type: "item",
@@ -136,8 +136,11 @@ it.each(["dismiss", "done"])(
       action: "snooze",
       until: "2026-12-02T14:00:00.000Z",
     });
+    // A cleared card is gone, so a stale action on it is refused; a done one is ignored.
+    if (action === "done") await stale;
+    else await expect(stale).rejects.toThrow("Invalid item action");
     expect(restored.store.getItem(receipt.itemId!)?.state).toBe(
-      action === "done" ? "completed" : "dismissed",
+      action === "done" ? "completed" : undefined,
     );
     await restored.service.scheduler.tick();
     expect(restored.service.snapshot().notifications).toEqual([]);
