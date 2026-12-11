@@ -315,6 +315,26 @@ describe("assistant SQLite contract", () => {
     expect(store.isCleared("invalidated")).toBe(false);
   });
 
+  it("opens a v1 database that predates cleared_items and clears its dismissed item", () => {
+    const file = path();
+    const initial = make(file);
+    seed(initial);
+    initial.putItem({ ...item, id: "owner-dismissed" });
+    close(initial);
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE items SET body=json_patch(body,?) WHERE id=?").run(
+      JSON.stringify({ state: "dismissed" }),
+      "owner-dismissed",
+    );
+    db.exec(
+      "DROP TABLE cleared_items; DELETE FROM assistant_service_state WHERE key='dismissed-items-cleared'",
+    );
+    db.close();
+    const store = make(file);
+    expect(store.getItem("owner-dismissed")).toBeUndefined();
+    expect(store.isCleared("owner-dismissed")).toBe(true);
+  });
+
   it("rejects a future schema without clearing data", () => {
     const file = path();
     const store = make(file);

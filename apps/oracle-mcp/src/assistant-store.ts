@@ -132,6 +132,8 @@ export class AssistantStore {
           PRAGMA user_version=1;
         `);
         });
+      // Outside the version-0 block: v1 databases made before this table existed need it too.
+      this.db.exec("CREATE TABLE IF NOT EXISTS cleared_items (id TEXT PRIMARY KEY);");
       this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_questions (
         id TEXT PRIMARY KEY REFERENCES conversations(id), body TEXT NOT NULL
       );`);
