@@ -833,6 +833,48 @@ export interface ChainResult {
 }
 
 /** The book as the endpoint last sent it, oldest first, or null before it has said. */
+// ── Tracked PRs (read-only mirror for the assistant brief) ──────────────────
+/** The fields of the core's `trackedPrs` entries the brief needs. */
+export interface TrackedPrInfo {
+  number: number;
+  title: string;
+  url: string;
+  cwd: string;
+  /** "watching" | "fixing" | "needs_decision" */
+  state: string;
+  /** "passing" | "failing" | "pending" | "none" */
+  checks: string;
+}
+let trackedPrList: TrackedPrInfo[] | null = null;
+let trackedPrsSubscribed = false;
+
+/** The daemon's tracked-PR watch list, subscribing on first call; null until it has sent one. */
+export function trackedPrs(): TrackedPrInfo[] | null {
+  if (!trackedPrsSubscribed && nativeCapabilities.includes("trackedPrs")) {
+    trackedPrsSubscribed = true;
+    sendToNative({ type: "subscribeTrackedPrs" });
+  }
+  return trackedPrList;
+}
+
+export function parseTrackedPrs(msg: Record<string, unknown>): TrackedPrInfo[] | null {
+  if (msg.type !== "trackedPrs" || !Array.isArray(msg.tracked)) return null;
+  return msg.tracked.flatMap((t: Record<string, unknown>) =>
+    typeof t?.number === "number" && typeof t.url === "string" && typeof t.title === "string"
+      ? [
+          {
+            number: t.number,
+            title: t.title,
+            url: t.url,
+            cwd: typeof t.cwd === "string" ? t.cwd : "",
+            state: typeof t.state === "string" ? t.state : "watching",
+            checks: typeof t.checks === "string" ? t.checks : "none",
+          },
+        ]
+      : [],
+  );
+}
+
 let chainBook: Chain[] | null = null;
 /** Whether `subscribeChains` has gone out on THIS socket. */
 let chainsSubscribed = false;
@@ -1313,6 +1355,8 @@ function connect(): void {
     // coming — unconfirmed is not done.
     chainBook = null;
     chainsSubscribed = false;
+    trackedPrList = null;
+    trackedPrsSubscribed = false;
     handoffBook = null;
     for (const settle of chainWrites.values()) {
       settle({ ok: false, op: "", error: "chain-connection-lost" });
@@ -1379,6 +1423,10 @@ function handleMessage(raw: string): void {
         console.warn("oracle-mcp handoffs listener failed:", e instanceof Error ? e.message : e);
       }
     }
+    return;
+  }
+  if (msg.type === "trackedPrs") {
+    trackedPrList = parseTrackedPrs(msg);
     return;
   }
   if (msg.type === "chains" || msg.type === "chain" || msg.type === "chainRemoved") {

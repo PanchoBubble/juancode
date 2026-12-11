@@ -70,6 +70,7 @@ import { registerGithubWebhook } from "./github-webhook.ts";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { loadConnectedSources } from "./assistant-connected-sources.ts";
+import { loadWorkSources } from "./assistant-github-source.ts";
 import { registerAssistantRoutes } from "./assistant-routes.ts";
 import {
   mobileAssistantCredentialBoundary,
@@ -803,7 +804,7 @@ registerGithubWebhook(app);
 const pairingToken = loadOrCreateToken();
 const assistantStore = new AssistantStore();
 const assistantService = new AssistantService(assistantStore, {
-  sources: loadConnectedSources,
+  sources: (store) => [...loadConnectedSources(store), ...loadWorkSources(store)],
   // assistantService is read at call time, after it exists.
   checks: {
     ...dispatchCheckRunner,

@@ -15,6 +15,8 @@ import {
 import { sourceKey, type SourceRecord, type Memory } from "./assistant-types.ts";
 
 const time = "2026-12-02T08:00:00.000Z";
+// Kinds these fixtures configure no source for.
+const unconfigured = ["calendar", "github", "beads"];
 const stores: AssistantStore[] = [];
 afterEach(() => {
   vi.restoreAllMocks();
@@ -293,7 +295,9 @@ it.each(["action"])("rejects invalid %s output and preserves last brief as stale
   const retained = f.store.getBrief(previous.brief.id)!;
   expect(retained.itemIds).toEqual(previous.brief.itemIds);
   expect(
-    retained.coverage.filter((c) => c.sourceKind !== "calendar").every((c) => c.status === "stale"),
+    retained.coverage
+      .filter((c) => !unconfigured.includes(c.sourceKind))
+      .every((c) => c.status === "stale"),
   ).toBe(true);
   expect(retained.coverage).toContainEqual(
     expect.objectContaining({ sourceKind: "calendar", status: "unavailable" }),
@@ -433,7 +437,7 @@ it("consumes the repository's existing four-source bounded fixtures without clai
   expect(new Set(result.items![0]!.sourceRefs.map((r) => r.sourceKind)).size).toBe(4);
   expect(
     result.brief.coverage
-      .filter((c) => c.sourceKind !== "calendar")
+      .filter((c) => !unconfigured.includes(c.sourceKind))
       .every((c) => c.status === "fixture"),
   ).toBe(true);
   expect(result.brief.coverage).toContainEqual(

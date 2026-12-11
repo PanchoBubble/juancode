@@ -149,6 +149,9 @@ export class AssistantMemory {
       const output =
         source.deleted ||
         !source.text ||
+        // PR and ticket status lines carry no durable preferences; skip the model call.
+        source.sourceKind === "github" ||
+        source.sourceKind === "beads" ||
         looksSensitive(source.text) ||
         instruction.test(source.text)
           ? { version: 1 as const, claims: [] }

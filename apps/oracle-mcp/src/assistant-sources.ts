@@ -19,6 +19,7 @@ const sourceUri = z
       const url = new URL(value);
       return (
         (url.protocol === "https:" ||
+          url.protocol === "juancode:" ||
           (url.protocol === "file:" && !url.host && url.pathname.startsWith("/"))) &&
         !url.username &&
         !url.password &&
@@ -27,7 +28,7 @@ const sourceUri = z
     } catch {
       return false;
     }
-  }, "Source links must be credential-free HTTPS or local file URLs");
+  }, "Source links must be credential-free HTTPS, juancode or local file URLs");
 
 // Source text is untrusted evidence; adapters have no execution or send capability.
 export const SourceRecordSchema = z
@@ -53,6 +54,9 @@ export const SourceRecordSchema = z
     }
     if (/^file:/i.test(record.uri) && record.sourceKind !== "call") {
       context.addIssue({ code: "custom", message: "Only call imports may reference local files" });
+    }
+    if (/^juancode:/i.test(record.uri) && record.sourceKind !== "beads") {
+      context.addIssue({ code: "custom", message: "Only beads tickets may use juancode links" });
     }
     if (record.deleted && record.text !== "") {
       context.addIssue({ code: "custom", message: "Deleted records must have empty text" });

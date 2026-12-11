@@ -160,7 +160,13 @@ describe("owner-local assistant composition", () => {
         .snapshot()
         .coverage.map((c) => c.status)
         .sort(),
-    ).toEqual(["disabled", "disabled", "unavailable", "unavailable", "unavailable"].sort());
+    ).toEqual(
+      [
+        "disabled",
+        "disabled",
+        ...Array(5).fill("unavailable"), // gmail, slack, call, github, beads
+      ].sort(),
+    );
     await expect(s.mutate(chat())).rejects.toThrow();
     expect(store.messages(s.conversationId)).toHaveLength(0);
     await enable(s);
@@ -773,7 +779,10 @@ describe("owner-local assistant composition", () => {
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const s = setup(store, {
       sources: () => [
-        { ...fixture, readPage: async (request) => (await wait(30_000), fixture.readPage(request)) },
+        {
+          ...fixture,
+          readPage: async (request) => (await wait(30_000), fixture.readPage(request)),
+        },
       ],
       identities: { '["slack","synthetic","owner"]': "owner:owner" },
       threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
