@@ -82,6 +82,17 @@ async fn main() -> Result<()> {
         "juancoded starting"
     );
 
+    // Trees a previous daemon renamed into a trash dir but died before deleting.
+    let trash: std::collections::HashSet<_> = sessions
+        .sessions()
+        .into_iter()
+        .filter_map(|m| m.worktree_path)
+        .filter_map(|p| std::path::Path::new(&p).parent().map(|d| d.to_path_buf()))
+        .collect();
+    for dir in trash {
+        juancoded_core::worktree::sweep_trash(&dir);
+    }
+
     let handles = CoreHandles::from_loader(&loader, sessions);
     // Kept for the shutdown path: it is the only thing there that can persist what a
     // live session has printed since the last throttled write.

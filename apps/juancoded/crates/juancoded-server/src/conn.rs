@@ -102,19 +102,24 @@ struct Fanout {
     /// The budgets a seeded create's delivery runs under. A field so a test can shrink
     /// the CLI's boot window; the real loop always uses the default.
     seed_timing: SeedTiming,
-    /// Creates running off this connection's task (git worktree + spawn can take
-    /// seconds in a big repo, juancode-kelq.3), keyed by the id reserved for them, with
-    /// the bus events that session emitted before its `created` could go out. Held so
-    /// the client still sees `created`, `attached`, then the session's own events.
-    creating: HashMap<String, Vec<SessionEvent>>,
-    /// Where an off-task create reports back to the loop.
-    creates: tokio::sync::mpsc::UnboundedSender<CreateDone>,
+    /// Lifecycle ops running off this connection's task: create, adopt, reactivate,
+    /// restart, a permission flip and delete. Each is git worktree work and/or a pty
+    /// spawn that can take seconds (juancode-kelq.3, juancode-zzwl.1), so inline it
+    /// froze every other session on this socket. Keyed by session id (a create's
+    /// reserved one), with the bus events that session emitted meanwhile: held so the
+    /// client still sees the op's reply, then the session's own events. One op per
+    /// session at a time; a second is refused while the first runs.
+    in_flight: HashMap<String, Vec<SessionEvent>>,
+    /// Where an off-task lifecycle op reports back to the loop.
+    lifecycle: tokio::sync::mpsc::UnboundedSender<LifecycleDone>,
 }
 
-/// An off-task create, finished: the reserved id and what came of it.
-struct CreateDone {
+/// An off-task lifecycle op, finished: the key it held in `in_flight`, the frames it
+/// owes the client, and the session it attached this client to, if any.
+struct LifecycleDone {
     id: String,
-    result: Result<SessionMeta, String>,
+    reply: Vec<ServerMessage>,
+    attached: Option<String>,
 }
 
 /// Read current state, never a queued stale snapshot. Repeated ticks do not spam.
@@ -281,7 +286,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
     let mut chains_bus_live = true;
 
     let (oob_tx, mut oob_rx) = tokio::sync::mpsc::unbounded_channel::<ServerMessage>();
-    let (creates_tx, mut creates_rx) = tokio::sync::mpsc::unbounded_channel::<CreateDone>();
+    let (lifecycle_tx, mut lifecycle_rx) = tokio::sync::mpsc::unbounded_channel::<LifecycleDone>();
     let mut fanout = Fanout {
         attached: HashSet::new(),
         queue_watchers: HashSet::new(),
@@ -297,8 +302,8 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         carries: HashMap::new(),
         oob: oob_tx,
         seed_timing: SeedTiming::default(),
-        creating: HashMap::new(),
-        creates: creates_tx,
+        in_flight: HashMap::new(),
+        lifecycle: lifecycle_tx,
     };
     // Tab-scoped, so it lives here rather than in the tree: the editor and shell
     // panes this client opened die with the socket that opened them.
@@ -419,8 +424,8 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
                     _ => {}
                 }
             }
-            Some(done) = creates_rx.recv() => {
-                finish_create(done, &mut fanout, &mut events, &mut outbound);
+            Some(done) = lifecycle_rx.recv() => {
+                finish_lifecycle(done, &mut fanout, &mut events, &mut outbound);
             }
             frame = oob_rx.recv() => {
                 // The sender lives with this connection, so `None` cannot happen
@@ -473,7 +478,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         for msg in outbound {
             if tx.send(Message::Text(msg.to_json().into())).await.is_err() {
                 ephemeral.close_all();
-                creates_rx.close();
+                lifecycle_rx.close();
                 release(&sessions, reaper.as_ref(), client);
                 return;
             }
@@ -484,7 +489,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
     // is holding. The create channel closes first: a create still running then sees
     // nobody to report to and drops the claim itself (see `start_create`).
     ephemeral.close_all();
-    creates_rx.close();
+    lifecycle_rx.close();
     release(&sessions, reaper.as_ref(), client);
 }
 
@@ -493,11 +498,11 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
 /// broadcasts are not, because a sidebar row and a grid owner are facts about a
 /// session a client may never have attached to.
 fn push_event(event: SessionEvent, fanout: &mut Fanout, outbound: &mut Vec<ServerMessage>) {
-    // A session this connection is still creating: held until its `created` is out.
-    // The grid grant is not held, because it went ahead of `created` when create ran
-    // inline too.
-    if !fanout.creating.is_empty() && !matches!(event, SessionEvent::GridChange { .. }) {
-        if let Some(held) = fanout.creating.get_mut(event_session(&event)) {
+    // A session with a lifecycle op still running here: held until the op's reply is
+    // out. The grid grant is not held, because it went ahead of the reply when these
+    // ops ran inline too.
+    if !fanout.in_flight.is_empty() && !matches!(event, SessionEvent::GridChange { .. }) {
+        if let Some(held) = fanout.in_flight.get_mut(event_session(&event)) {
             held.push(event);
             return;
         }
@@ -731,36 +736,20 @@ fn event_session(event: &SessionEvent) -> &str {
     }
 }
 
-/// The connection's half of an off-task create, in the order the inline create used:
-/// grid grants ahead, then `created` and `attached`, then everything the session
-/// emitted meanwhile, then whatever else is on the bus.
-fn finish_create(
-    done: CreateDone,
+/// The connection's half of an off-task lifecycle op, in the order the inline op
+/// used: grid grants ahead, then its reply (`created`, `attached`, an error), then
+/// everything the session emitted meanwhile, then whatever else is on the bus.
+fn finish_lifecycle(
+    done: LifecycleDone,
     fanout: &mut Fanout,
     events: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
     outbound: &mut Vec<ServerMessage>,
 ) {
-    let held = fanout.creating.remove(&done.id).unwrap_or_default();
-    let mut reply = Vec::new();
-    match done.result {
-        Ok(meta) => {
-            fanout.attached.insert(meta.id.clone());
-            reply.push(ServerMessage::Created {
-                session: meta.clone(),
-            });
-            // Nothing to replay yet, and saying so is the client's baseline for
-            // everything that arrives after.
-            reply.push(ServerMessage::Attached {
-                session_id: meta.id.clone(),
-                scrollback: String::new(),
-                session: meta,
-            });
-        }
-        Err(message) => reply.push(ServerMessage::Error {
-            session_id: None,
-            message,
-        }),
+    let held = fanout.in_flight.remove(&done.id).unwrap_or_default();
+    if let Some(id) = done.attached {
+        fanout.attached.insert(id);
     }
+    let reply = done.reply;
     let mut ahead = Vec::new();
     let mut behind = Vec::new();
     for event in held {
@@ -895,10 +884,8 @@ fn push_attached(
     sessions: &Arc<dyn SessionsApi>,
     session_id: &str,
     attached_payload: Attached,
-    attached: &mut HashSet<String>,
     outbound: &mut Vec<ServerMessage>,
 ) {
-    attached.insert(session_id.to_string());
     let replay_exit = attached_payload.replay_exit;
     outbound.push(ServerMessage::Attached {
         session_id: session_id.to_string(),
@@ -919,6 +906,28 @@ fn push_attached(
     }
 }
 
+/// `attached` for a respawn that worked, an error frame for one that did not.
+fn attached_or_error(
+    sessions: &Arc<dyn SessionsApi>,
+    session_id: String,
+    result: Result<Attached, StateError>,
+    reply: &mut Vec<ServerMessage>,
+) -> Option<String> {
+    match result {
+        Ok(payload) => {
+            push_attached(sessions, &session_id, payload, reply);
+            Some(session_id)
+        }
+        Err(e) => {
+            reply.push(ServerMessage::Error {
+                session_id: Some(session_id),
+                message: e.to_string(),
+            });
+            None
+        }
+    }
+}
+
 /// What a create needs past the request itself: who dispatched it and what it carries.
 struct CreateJob {
     from_session_id: Option<String>,
@@ -928,7 +937,7 @@ struct CreateJob {
     initial_input: Option<String>,
 }
 
-/// Run a create off the connection's task and report back on `fanout.creates`.
+/// Run a create off the connection's task and report back on `fanout.lifecycle`.
 ///
 /// Off-task because a pooled worktree in a big repo is seconds of git (7-13 s in a
 /// 36k-file checkout, juancode-kelq.3), and inline that froze every other session's
@@ -943,21 +952,80 @@ fn start_create(
     fanout: &mut Fanout,
 ) {
     let id = uuid::Uuid::new_v4().to_string();
-    fanout.creating.insert(id.clone(), Vec::new());
-    let sessions = Arc::clone(sessions);
     let chains = chains.cloned();
     let oob = fanout.oob.clone();
     let timing = fanout.seed_timing;
-    let done = fanout.creates.clone();
+    let reserved = id.clone();
+    start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+        match sessions.create_as(reserved, req) {
+            Ok(meta) => {
+                let meta = settle_create(sessions, chains.as_deref(), meta, job, oob, timing);
+                let id = meta.id.clone();
+                reply.push(ServerMessage::Created {
+                    session: meta.clone(),
+                });
+                // Nothing to replay yet, and saying so is the client's baseline for
+                // everything that arrives after.
+                reply.push(ServerMessage::Attached {
+                    session_id: id.clone(),
+                    scrollback: String::new(),
+                    session: meta,
+                });
+                Some(id)
+            }
+            Err(e) => {
+                reply.push(ServerMessage::Error {
+                    session_id: None,
+                    message: e.to_string(),
+                });
+                None
+            }
+        }
+    });
+}
+
+/// Whether `id` already has a lifecycle op running on this connection, refusing the
+/// frame if so: a delete and a reactivate of one session must not interleave.
+fn refuse_if_busy(fanout: &Fanout, id: &str, outbound: &mut Vec<ServerMessage>) -> bool {
+    let busy = fanout.in_flight.contains_key(id);
+    if busy {
+        outbound.push(ServerMessage::Error {
+            session_id: Some(id.to_string()),
+            message: "Another operation on this session is still running.".into(),
+        });
+    }
+    busy
+}
+
+/// Run one lifecycle op off the connection's task and report back on
+/// `fanout.lifecycle`. `op` pushes the frames it owes and names the session it
+/// attached this client to.
+fn start_lifecycle<F>(
+    key: String,
+    sessions: &Arc<dyn SessionsApi>,
+    client: ClientId,
+    fanout: &mut Fanout,
+    op: F,
+) where
+    F: FnOnce(&Arc<dyn SessionsApi>, &mut Vec<ServerMessage>) -> Option<String> + Send + 'static,
+{
+    fanout.in_flight.insert(key.clone(), Vec::new());
+    let sessions = Arc::clone(sessions);
+    let done = fanout.lifecycle.clone();
     tokio::task::spawn_blocking(move || {
-        let result = sessions
-            .create_as(id.clone(), req)
-            .map(|meta| settle_create(&sessions, chains.as_deref(), meta, job, oob, timing))
-            .map_err(|e| e.to_string());
-        let created = result.as_ref().ok().map(|m| m.id.clone());
+        let mut reply = Vec::new();
+        let attached = op(&sessions, &mut reply);
+        let claimed = attached.is_some();
         // The connection is gone (its receiver closed before it released this
         // client): drop the grid claim it can no longer drop for us.
-        if done.send(CreateDone { id, result }).is_err() && created.is_some() {
+        let gone = done
+            .send(LifecycleDone {
+                id: key,
+                reply,
+                attached,
+            })
+            .is_err();
+        if gone && claimed {
             sessions.release_client(client);
         }
     });
@@ -1339,25 +1407,40 @@ fn handle_client_message(
                 rows,
                 owner: client,
             };
-            match sessions.adopt_external(req) {
-                // Already ours: silence is the answer, not a duplicate session.
-                Ok(None) => {}
-                Ok(Some(meta)) => {
-                    let id = meta.id.clone();
-                    outbound.push(ServerMessage::Created { session: meta });
-                    match sessions.attach(&id, client, cols, rows) {
-                        Ok(payload) => push_attached(sessions, &id, payload, attached, outbound),
-                        Err(e) => outbound.push(ServerMessage::Error {
-                            session_id: Some(id),
+            // The new session's id is the registry's to pick, so the op is keyed by
+            // one of its own and holds no events; the client has no row for the
+            // session to misplace them on until `created`.
+            let key = format!("adopt:{}", uuid::Uuid::new_v4());
+            start_lifecycle(key, sessions, client, fanout, move |sessions, reply| {
+                match sessions.adopt_external(req) {
+                    // Already ours: silence is the answer, not a duplicate session.
+                    Ok(None) => None,
+                    Ok(Some(meta)) => {
+                        let id = meta.id.clone();
+                        reply.push(ServerMessage::Created { session: meta });
+                        match sessions.attach(&id, client, cols, rows) {
+                            Ok(payload) => {
+                                push_attached(sessions, &id, payload, reply);
+                                Some(id)
+                            }
+                            Err(e) => {
+                                reply.push(ServerMessage::Error {
+                                    session_id: Some(id),
+                                    message: e.to_string(),
+                                });
+                                None
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        reply.push(ServerMessage::Error {
+                            session_id: None,
                             message: e.to_string(),
-                        }),
+                        });
+                        None
                     }
                 }
-                Err(e) => outbound.push(ServerMessage::Error {
-                    session_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            });
         }
 
         ClientMessage::Attach {
@@ -1365,31 +1448,50 @@ fn handle_client_message(
             cols,
             rows,
         } => match sessions.attach(&session_id, client, cols, rows) {
-            Ok(payload) => push_attached(sessions, &session_id, payload, attached, outbound),
+            Ok(payload) => {
+                attached.insert(session_id.clone());
+                push_attached(sessions, &session_id, payload, outbound)
+            }
             Err(e) => outbound.push(ServerMessage::Error {
                 session_id: Some(session_id),
                 message: e.to_string(),
             }),
         },
 
+        // Off-task: a parked session checks its branch out into a slot first, which is
+        // the same git a create runs.
         ClientMessage::Reactivate {
             session_id,
             cols,
             rows,
-        } => match sessions.reactivate(&session_id, client, cols, rows) {
-            // Already live: the client is welcome to it, and there is nothing to say.
-            Ok(None) => {
-                attached.insert(session_id);
+        } => {
+            if refuse_if_busy(fanout, &session_id, outbound) {
+                return;
             }
-            Ok(Some(payload)) => push_attached(sessions, &session_id, payload, attached, outbound),
-            Err(StateError::Unresumable(reason)) => {
-                outbound.push(ServerMessage::Unresumable { session_id, reason })
-            }
-            Err(e) => outbound.push(ServerMessage::Error {
-                session_id: Some(session_id),
-                message: e.to_string(),
-            }),
-        },
+            let id = session_id.clone();
+            start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                match sessions.reactivate(&session_id, client, cols, rows) {
+                    // Already live: the client is welcome to it, and there is nothing
+                    // to say.
+                    Ok(None) => Some(session_id),
+                    Ok(Some(payload)) => {
+                        push_attached(sessions, &session_id, payload, reply);
+                        Some(session_id)
+                    }
+                    Err(StateError::Unresumable(reason)) => {
+                        reply.push(ServerMessage::Unresumable { session_id, reason });
+                        None
+                    }
+                    Err(e) => {
+                        reply.push(ServerMessage::Error {
+                            session_id: Some(session_id),
+                            message: e.to_string(),
+                        });
+                        None
+                    }
+                }
+            });
+        }
 
         // No `unresumable` leg and no scrollback to replay: a fresh conversation needs
         // neither a resumable id nor the history it is leaving behind. The `attached`
@@ -1399,13 +1501,20 @@ fn handle_client_message(
             session_id,
             cols,
             rows,
-        } => match sessions.restart_fresh(&session_id, client, cols, rows) {
-            Ok(payload) => push_attached(sessions, &session_id, payload, attached, outbound),
-            Err(e) => outbound.push(ServerMessage::Error {
-                session_id: Some(session_id),
-                message: e.to_string(),
-            }),
-        },
+        } => {
+            if refuse_if_busy(fanout, &session_id, outbound) {
+                return;
+            }
+            let id = session_id.clone();
+            start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                attached_or_error(
+                    sessions,
+                    session_id.clone(),
+                    sessions.restart_fresh(&session_id, client, cols, rows),
+                    reply,
+                )
+            });
+        }
 
         ClientMessage::SetSkipPermissions {
             session_id,
@@ -1415,13 +1524,20 @@ fn handle_client_message(
         } => {
             let (cols, rows) =
                 grid_or_default(Some(cols).filter(|c| *c > 0), Some(rows).filter(|r| *r > 0));
-            match sessions.set_skip_permissions(&session_id, skip_permissions, client, cols, rows) {
-                Ok(payload) => push_attached(sessions, &session_id, payload, attached, outbound),
-                Err(e) => outbound.push(ServerMessage::Error {
-                    session_id: Some(session_id),
-                    message: e.to_string(),
-                }),
+            if refuse_if_busy(fanout, &session_id, outbound) {
+                return;
             }
+            let id = session_id.clone();
+            start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                let respawned = sessions.set_skip_permissions(
+                    &session_id,
+                    skip_permissions,
+                    client,
+                    cols,
+                    rows,
+                );
+                attached_or_error(sessions, session_id, respawned, reply)
+            });
         }
 
         ClientMessage::Input {
@@ -1934,15 +2050,23 @@ fn handle_client_message(
         }
 
         ClientMessage::DeleteSession { session_id } => {
+            if refuse_if_busy(fanout, &session_id, outbound) {
+                return;
+            }
             // The frame is broadcast by the registry rather than pushed here: a
             // delete has to reach every connection, and a client that hears about its
-            // own delete twice is a client that dropped the row twice.
-            if let Err(e) = sessions.delete(&session_id) {
-                outbound.push(ServerMessage::Error {
-                    session_id: Some(session_id),
-                    message: e.to_string(),
-                });
-            }
+            // own delete twice is a client that dropped the row twice. Off-task,
+            // because releasing the worktree is git (seconds in a big repo).
+            let id = session_id.clone();
+            start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                if let Err(e) = sessions.delete(&session_id) {
+                    reply.push(ServerMessage::Error {
+                        session_id: Some(session_id),
+                        message: e.to_string(),
+                    });
+                }
+                None
+            });
         }
 
         ClientMessage::SubscribeScreen { session_id } => {
@@ -2625,10 +2749,10 @@ mod tests {
             // and a send on it is the no-op a departed client already gets.
             oob: tokio::sync::mpsc::unbounded_channel().0,
             seed_timing: SeedTiming::default(),
-            creating: HashMap::new(),
+            in_flight: HashMap::new(),
             // `Wire::step` swaps in a sender it reads; without one a create's
             // completion goes nowhere, like a departed client's.
-            creates: tokio::sync::mpsc::unbounded_channel().0,
+            lifecycle: tokio::sync::mpsc::unbounded_channel().0,
         }
     }
 
@@ -3182,8 +3306,8 @@ mod tests {
         /// The chain changes, which the loop forwards on its own arm after the reply.
         chains: tokio::sync::broadcast::Receiver<ChainChange>,
         /// Off-task creates report here; `step` waits for them like the loop's arm.
-        creates_tx: tokio::sync::mpsc::UnboundedSender<CreateDone>,
-        creates: tokio::sync::mpsc::UnboundedReceiver<CreateDone>,
+        lifecycle_tx: tokio::sync::mpsc::UnboundedSender<LifecycleDone>,
+        lifecycle: tokio::sync::mpsc::UnboundedReceiver<LifecycleDone>,
         _listener: juancoded_cordis::Effect,
     }
 
@@ -3197,7 +3321,7 @@ mod tests {
                 sink.lock().unwrap().push(s.clone());
             });
             let (oob_tx, oob) = tokio::sync::mpsc::unbounded_channel();
-            let (creates_tx, creates) = tokio::sync::mpsc::unbounded_channel();
+            let (lifecycle_tx, lifecycle) = tokio::sync::mpsc::unbounded_channel();
             let tracked = handles
                 .tracked_prs
                 .as_ref()
@@ -3222,8 +3346,8 @@ mod tests {
                 tracked,
                 pause,
                 chains,
-                creates_tx,
-                creates,
+                lifecycle_tx,
+                lifecycle,
                 _listener: listener,
             }
         }
@@ -3323,7 +3447,7 @@ mod tests {
         /// watches exactly as the loop gates them.
         fn step(&mut self, msg: ClientMessage, fanout: &mut Fanout) -> Vec<ServerMessage> {
             self.published.lock().unwrap().clear();
-            fanout.creates = self.creates_tx.clone();
+            fanout.lifecycle = self.lifecycle_tx.clone();
             let mut reply = Vec::new();
             let mut screens = HashMap::new();
             handle_client_message(
@@ -3354,9 +3478,9 @@ mod tests {
             ahead.extend(behind);
             // A create runs on the blocking pool; blocking this thread on it is fine.
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while !fanout.creating.is_empty() {
-                match self.creates.try_recv() {
-                    Ok(done) => finish_create(done, fanout, &mut self.events, &mut ahead),
+            while !fanout.in_flight.is_empty() {
+                match self.lifecycle.try_recv() {
+                    Ok(done) => finish_lifecycle(done, fanout, &mut self.events, &mut ahead),
                     Err(_) => {
                         assert!(
                             std::time::Instant::now() < deadline,
@@ -5256,6 +5380,127 @@ mod tests {
             ],
             "the report lands, then the close it caused"
         );
+    }
+
+    /// juancode-zzwl.1: deleting a worktree session releases its tree, which is git
+    /// (p50 4 s, up to 35 s measured). It must not stall the socket it arrived on:
+    /// another session's input and output keep flowing while it runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_delete_does_not_stall_another_sessions_input_and_output() {
+        use tokio_tungstenite::tungstenite::Message as Ws;
+
+        // Every checkout in this repo takes two seconds, including the
+        // `git switch --detach` that parks a deleted session's slot.
+        let root = std::env::temp_dir().join(format!("juancoded-zzwl1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 2\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let handles = crate::testing::handles();
+        let sessions = handles.sessions.clone();
+        let request = |cwd: String, isolate: bool| CreateRequest {
+            provider: ProviderId::Claude,
+            cwd,
+            cols: 80,
+            rows: 24,
+            skip_permissions: false,
+            model: None,
+            preset: None,
+            isolate_worktree: isolate,
+            worktree_name: isolate.then(|| "zzwl1".to_string()),
+            checkout_branch: None,
+            dispatch_id: None,
+            owner: 99,
+        };
+        let echo = sessions.create(request("/tmp".into(), false)).unwrap().id;
+        let doomed = sessions
+            .create(request(repo.to_string_lossy().into(), true))
+            .unwrap();
+        assert!(doomed.worktree_path.is_some(), "the session has no tree");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, crate::serve::router(handles))
+                .await
+                .unwrap();
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let send = |v: serde_json::Value| Ws::Text(v.to_string().into());
+        ws.send(send(serde_json::json!({
+            "type": "attach", "sessionId": echo, "cols": 80, "rows": 24,
+        })))
+        .await
+        .unwrap();
+        ws.send(send(serde_json::json!({
+            "type": "deleteSession", "sessionId": doomed.id,
+        })))
+        .await
+        .unwrap();
+        let started = std::time::Instant::now();
+        ws.send(send(serde_json::json!({
+            "type": "input", "sessionId": echo, "data": "zzwl1-ping\n",
+        })))
+        .await
+        .unwrap();
+
+        let mut echoed_at = None;
+        let deadline = started + Duration::from_secs(20);
+        let deleted_at = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let frame = tokio::time::timeout(left, ws.next())
+                .await
+                .expect("the delete never finished")
+                .unwrap()
+                .unwrap();
+            let Ws::Text(text) = frame else { continue };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let kind = v["type"].as_str().unwrap_or_default();
+            let sid = v["sessionId"].as_str().unwrap_or_default();
+            if kind == "output" && sid == echo && v["data"].as_str().unwrap().contains("zzwl1-ping")
+            {
+                echoed_at.get_or_insert(started.elapsed());
+            }
+            match kind {
+                "sessionDeleted" if sid == doomed.id => break started.elapsed(),
+                "error" => panic!("delete failed: {v}"),
+                _ => {}
+            }
+        };
+        let echoed_at = echoed_at.expect("the other session's echo never arrived");
+        assert!(
+            deleted_at >= Duration::from_secs(2),
+            "the hook did not slow the delete: {deleted_at:?}"
+        );
+        assert!(
+            echoed_at < Duration::from_secs(1),
+            "input/output stalled behind the delete: echo at {echoed_at:?}, delete done at {deleted_at:?}"
+        );
+
+        server.abort();
+        for s in sessions.sessions() {
+            let _ = sessions.kill(&s.id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// juancode-kelq.3: a create is seconds of git in a big repo (7-13 s measured in a

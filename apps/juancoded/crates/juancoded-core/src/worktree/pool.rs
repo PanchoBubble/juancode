@@ -32,8 +32,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
-    base_ref, git, link_node_modules, remove, repo_root, safe_name, siblings_dir, CreateStages,
-    CreatedWorktree, WorktreeError,
+    admin_dir, base_ref, git, link_node_modules, remove, repo_root, safe_name, siblings_dir,
+    CreateStages, CreatedWorktree, WorktreeError,
 };
 
 /// Idle trees kept per repo when nothing is configured.
@@ -199,8 +199,15 @@ fn recently_handed_out(slot: &Path) -> bool {
         .is_some_and(|at| at.elapsed() < HANDOUT_GRACE)
 }
 
+/// No staged, unstaged or untracked change. The untracked cache lets the next status
+/// skip re-reading every unchanged directory, which is most of its cost in a big tree
+/// (a 36k-file checkout); it is stored in the tree's index, so it persists per slot.
 fn is_clean(tree: &Path) -> bool {
-    git(&tree.to_string_lossy(), &["status", "--porcelain"]).is_some_and(|s| s.trim().is_empty())
+    git(
+        &tree.to_string_lossy(),
+        &["-c", "core.untrackedCache=true", "status", "--porcelain"],
+    )
+    .is_some_and(|s| s.trim().is_empty())
 }
 
 /// The slot a full repo gives up: least recently updated owner first, an ownerless
@@ -249,14 +256,6 @@ fn slot_number(path: &Path) -> Option<u32> {
         .strip_prefix(SLOT_PREFIX)?
         .parse()
         .ok()
-}
-
-/// The tree's git admin dir, read from its `.git` file so no git has to run.
-fn admin_dir(tree: &Path) -> Option<PathBuf> {
-    let pointer = std::fs::read_to_string(tree.join(".git")).ok()?;
-    let dir = pointer.trim().strip_prefix("gitdir:")?.trim();
-    let dir = PathBuf::from(dir);
-    dir.is_dir().then_some(dir)
 }
 
 fn parked_at(tree: &Path) -> Option<u64> {
@@ -506,7 +505,7 @@ pub fn release(worktree_path: &str, max_idle: usize) -> Result<Released, Worktre
 
 fn park(tree: &Path) -> bool {
     let path = tree.to_string_lossy();
-    let clean = git(&path, &["status", "--porcelain"]).is_some_and(|s| s.trim().is_empty());
+    let clean = is_clean(tree);
     // Detached, so the old branch is free to be checked out anywhere else.
     clean && run_git(&path, &["switch", "--detach", "--quiet"]).is_ok() && {
         let _guard = POOL_LOCK.lock().unwrap_or_else(|e| e.into_inner());

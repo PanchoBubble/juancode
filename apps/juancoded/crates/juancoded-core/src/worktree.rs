@@ -281,6 +281,9 @@ pub fn remove(worktree_path: &str) -> Result<(), WorktreeError> {
         }
         return Ok(());
     }
+    if trash(dir) {
+        return Ok(());
+    }
     // Falling back to the tree itself is what the Swift core does. `worktree remove`
     // run from inside the target refuses, which is an honest error rather than a
     // silent no-op, so the fallback cannot turn a leak into a reported success.
@@ -300,6 +303,118 @@ pub fn remove(worktree_path: &str) -> Result<(), WorktreeError> {
         return Err(WorktreeError(format!("Failed to remove worktree: {why}")));
     }
     Ok(())
+}
+
+/// Where removed trees wait for the trash thread, inside each `<repo>-worktrees`.
+const TRASH_DIR: &str = ".juancode-trash";
+
+/// Trash dirs waiting for the trash thread, and whether it is running.
+static TRASH: Mutex<(Vec<PathBuf>, bool)> = Mutex::new((Vec::new(), false));
+
+/// Remove a linked tree without walking it in the caller: rename it into the trash
+/// dir beside it (same volume, so O(1)), drop its git admin entry, and leave its files
+/// to the trash thread. `git worktree remove` deleted every file in the foreground,
+/// p50 4 s and up to 35 s per session delete (juancode-zzwl.1).
+///
+/// `false` leaves the tree untouched for `git worktree remove` to handle: anything
+/// not under a `-worktrees` dir, a main checkout (its `.git` is a directory), a
+/// locked tree, or one whose admin entry does not point back at it.
+fn trash(tree: &Path) -> bool {
+    let (Some(parent), Some(name)) = (tree.parent(), tree.file_name()) else {
+        return false;
+    };
+    if !parent
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with("-worktrees"))
+    {
+        return false;
+    }
+    let Some(admin) = admin_dir(tree) else {
+        return false;
+    };
+    let points_back = std::fs::read_to_string(admin.join("gitdir"))
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p.trim()).ok())
+        .is_some_and(|p| std::fs::canonicalize(tree.join(".git")).is_ok_and(|q| q == p));
+    let in_worktrees = admin
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == "worktrees");
+    if !points_back || !in_worktrees || admin.join("locked").exists() {
+        return false;
+    }
+    let bin = parent.join(TRASH_DIR);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let target = bin.join(format!("{}-{nanos}", name.to_string_lossy()));
+    // Twice: the trash thread removes an emptied bin, and may do so between the two.
+    let moved = (0..2).any(|_| {
+        let _ = std::fs::create_dir_all(&bin);
+        std::fs::rename(tree, &target).is_ok()
+    });
+    if !moved {
+        return false;
+    }
+    // What `git worktree remove` deletes besides the tree. If this fails, git prunes
+    // the entry itself once it sees the tree is gone.
+    let _ = std::fs::remove_dir_all(&admin);
+    empty_trash(bin);
+    true
+}
+
+/// Delete everything in `bin` on the one trash thread, starting it if it is idle. One
+/// thread, so a burst of deletes is a queue rather than a disk storm.
+fn empty_trash(bin: PathBuf) {
+    let mut queue = TRASH.lock().unwrap_or_else(|e| e.into_inner());
+    if !queue.0.contains(&bin) {
+        queue.0.push(bin);
+    }
+    if queue.1 {
+        return;
+    }
+    queue.1 = true;
+    drop(queue);
+    let spawned = std::thread::Builder::new()
+        .name("worktree-trash".into())
+        .spawn(|| loop {
+            let bin = {
+                let mut queue = TRASH.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(bin) = queue.0.pop() else {
+                    queue.1 = false;
+                    return;
+                };
+                bin
+            };
+            for entry in std::fs::read_dir(&bin).into_iter().flatten().flatten() {
+                // Not following symlinks: a tree's node_modules links into the repo.
+                if std::fs::remove_dir_all(entry.path()).is_err() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+            let _ = std::fs::remove_dir(&bin);
+        });
+    if spawned.is_err() {
+        TRASH.lock().unwrap_or_else(|e| e.into_inner()).1 = false;
+    }
+}
+
+/// Finish deletes a daemon that died mid-delete left in `worktrees_dir`'s trash.
+/// Called at boot for every `-worktrees` dir a session row points into.
+pub fn sweep_trash(worktrees_dir: &Path) {
+    let bin = worktrees_dir.join(TRASH_DIR);
+    if bin.is_dir() {
+        empty_trash(bin);
+    }
+}
+
+/// The tree's git admin dir, read from its `.git` file so no git has to run.
+fn admin_dir(tree: &Path) -> Option<PathBuf> {
+    let pointer = std::fs::read_to_string(tree.join(".git")).ok()?;
+    let dir = pointer.trim().strip_prefix("gitdir:")?.trim();
+    let dir = PathBuf::from(dir);
+    dir.is_dir().then_some(dir)
 }
 
 /// The repo a `<parent>/<repo>-worktrees/<name>` path belongs to: `<parent>/<repo>`.
@@ -1229,6 +1344,41 @@ mod tests {
             .is_some_and(|out| !out.trim().is_empty()),
             "the branch must survive"
         );
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    /// juancode-zzwl.1: removal renames the tree into the trash and deletes it in the
+    /// background. git must forget it at once (a later `worktree add` at the same path
+    /// works), the trash must empty itself, and a leftover from a daemon that died
+    /// mid-delete is swept.
+    #[test]
+    fn a_removed_tree_goes_through_the_trash_and_git_forgets_it() {
+        let (parent, root) = repo("trash");
+        let repo_path = root.to_str().unwrap();
+        let made = create(repo_path, "trash001").expect("a worktree");
+        let bin = Path::new(&made.path).parent().unwrap().join(TRASH_DIR);
+        std::fs::create_dir_all(Path::new(&made.path).join("target/deep")).unwrap();
+        std::fs::write(Path::new(&made.path).join("target/deep/cache"), "x").unwrap();
+
+        remove(&made.path).expect("removable");
+        assert!(!Path::new(&made.path).exists());
+        let listed = git(repo_path, &["worktree", "list", "--porcelain"]).unwrap();
+        assert!(!listed.contains("trash001"), "git still lists it: {listed}");
+        // The same path is free for a new tree right away.
+        run(
+            &root,
+            &["worktree", "add", "--quiet", &made.path, "-b", "again"],
+        );
+        assert!(Path::new(&made.path).join("committed.txt").is_file());
+
+        let leftover = bin.join("crashed-1");
+        std::fs::create_dir_all(leftover.join("sub")).unwrap();
+        sweep_trash(bin.parent().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while bin.exists() {
+            assert!(Instant::now() < deadline, "the trash never emptied");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::remove_dir_all(&parent).ok();
     }
 
