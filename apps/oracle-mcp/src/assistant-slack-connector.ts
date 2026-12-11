@@ -188,6 +188,16 @@ type Cursor = z.infer<typeof cursorSchema>;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const day = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 
+// The connector's search cursor is base64 "CURRENT_PAGE:<n>" (checked live 2026-12-11), so
+// later pages can be asked for before the earlier ones return. Each page's own next cursor still
+// has to match, so a format change only costs the parallelism, never a page.
+const FAN_OUT = 4;
+const pageCursor = (n: number) => Buffer.from(`CURRENT_PAGE:${n}`).toString("base64");
+function pageNumber(cursor: string): number | undefined {
+  const n = Number(/^CURRENT_PAGE:(\d{1,6})$/.exec(Buffer.from(cursor, "base64").toString())?.[1]);
+  return n > 0 && pageCursor(n) === cursor ? n : undefined;
+}
+
 export interface SlackSearchSource {
   readonly sourceKind: "slack";
   readonly accountId: string;
@@ -207,7 +217,7 @@ export interface SlackSearchSource {
  * Every Slack message the owner can see in their channels, DMs and group DMs (bots such as the
  * Linear app included) since the previous workday, through the connector's search: no channel
  * list. Shallow by design: threads and links are not opened here. Each page is one search call
- * sorted oldest first; once caught up the cursor resumes after the newest message read.
+ * sorted oldest first (up to four read at once); once caught up the cursor resumes after the newest message read.
  */
 export function createSlackSearchSource(
   config: { workspaceId: string; ownerUserId: string; domain: string },
@@ -281,72 +291,110 @@ export function createSlackSearchSource(
             "unauthorized",
             "Slack connector identity does not match the approved owner",
           );
-        const raw = JSON.parse(
-          await run(
-            "slack_search_public_and_private",
-            {
-              // The date filter is day-granular and exclusive; `after` holds the exact bound.
-              filters: `after:${day(cursor.a - 2 * 86_400)}`,
-              after: String(cursor.a),
-              sort: "timestamp",
-              sort_dir: "asc",
-              content_types: "messages",
-              include_bots: true,
-              include_context: false,
-              only_my_channels: true,
-              limit: Math.min(request.limit ?? 20, 20),
-              ...(cursor.p ? { cursor: cursor.p } : {}),
-            },
-            signal,
-          ),
-        ) as { results?: unknown; pagination_info?: unknown };
-        if (typeof raw.results !== "string")
-          return page([], request.cursor ?? null, "unavailable", "Slack search unavailable");
-        const records = parseSearchHits(raw.results)
-          .filter((hit) => Number(hit.ts) >= cursor.a)
-          .map((hit) => {
-            const authorId = `${config.workspaceId}:${hit.user}`;
-            const threadId = `${hit.channel}:${hit.threadTs ?? hit.ts}`;
-            // Shallow evidence: a long bot post is clipped; the permalink leads to the rest.
-            const text = hit.text.slice(0, 8000);
-            return SourceRecordSchema.parse({
-              version: 1,
-              sourceKind: "slack",
-              accountId: config.workspaceId,
-              externalId: `${hit.channel}:${hit.ts}`,
-              revision: `${prefix}:${digest([text, authorId, threadId, hit.ts])}`,
-              threadId,
-              authorId,
-              occurredAt: new Date(Number(hit.ts) * 1000).toISOString(),
-              fetchedAt,
-              uri: `https://${config.domain}.slack.com/archives/${hit.channel}/p${hit.ts.replace(".", "")}`,
-              text,
-              ownerAuthored: hit.user === config.ownerUserId,
-            });
-          });
-        const newest = records.reduce((w, r) => {
-          const ts = r.externalId.split(":")[1]!;
-          return !w || ts > w ? ts : w;
-        }, cursor.w);
-        const next = /cursor\s*`([^`]{1,128})`/.exec(String(raw.pagination_info ?? ""))?.[1];
-        if (next && next === cursor.p)
-          return page([], request.cursor ?? null, "partial", "Slack search repeated its cursor");
-        // Caught up: the next scan starts at the newest second read (inclusive; upserts dedupe).
-        const after: Cursor = next
-          ? { ...cursor, p: next, ...(newest ? { w: newest } : {}) }
-          : {
-              v: 2,
-              s: prefix,
-              a: newest ? Math.max(cursor.a, Math.floor(Number(newest))) : cursor.a,
-              ...(newest ? { w: newest } : {}),
+        // Pages are read in parallel when the connector's cursor is a plain page number.
+        const limit = request.limit ?? 20;
+        const number = cursor.p ? pageNumber(cursor.p) : 1;
+        const cursors = number
+          ? Array.from({ length: Math.min(FAN_OUT, Math.ceil(limit / 20)) }, (_, i) =>
+              i === 0 ? cursor.p : pageCursor(number + i),
+            )
+          : [cursor.p];
+        const settled = await Promise.allSettled(
+          cursors.map(async (at) => {
+            const raw = JSON.parse(
+              await run(
+                "slack_search_public_and_private",
+                {
+                  // The date filter is day-granular and exclusive; `after` holds the exact bound.
+                  filters: `after:${day(cursor.a - 2 * 86_400)}`,
+                  after: String(cursor.a),
+                  sort: "timestamp",
+                  sort_dir: "asc",
+                  content_types: "messages",
+                  include_bots: true,
+                  include_context: false,
+                  only_my_channels: true,
+                  limit: Math.min(limit, 20),
+                  ...(at ? { cursor: at } : {}),
+                },
+                signal,
+              ),
+            ) as { results?: unknown; pagination_info?: unknown };
+            if (typeof raw.results !== "string") return undefined;
+            return {
+              hits: parseSearchHits(raw.results),
+              next: /cursor\s*`([^`]{1,128})`/.exec(String(raw.pagination_info ?? ""))?.[1],
             };
-        const output = page(
-          records,
-          JSON.stringify(after),
-          "partial",
-          `Read Slack search since ${new Date(start * 1000).toISOString()} (channels, DMs, group DMs, bots); ${next ? "more pages pending" : "caught up"}; threads and links not opened`,
+          }),
         );
-        if (Buffer.byteLength(JSON.stringify(output)) > (request.maxBytes ?? 262_144))
+        if (settled[0]!.status === "rejected") throw settled[0]!.reason;
+        if (!settled[0]!.value)
+          return page([], request.cursor ?? null, "unavailable", "Slack search unavailable");
+        if (settled[0]!.value.next && settled[0]!.value.next === cursor.p)
+          return page([], request.cursor ?? null, "partial", "Slack search repeated its cursor");
+        // Keep only the chain the connector itself vouches for: each page's next cursor must be
+        // the one the following page was read with; anything after a break is read again later.
+        const pages: Array<{ hits: SearchHit[]; next?: string }> = [];
+        for (const [i, result] of settled.entries()) {
+          if (result.status === "rejected" || !result.value) break;
+          if (i > 0 && pages[i - 1]!.next !== cursors[i]) break;
+          pages.push(result.value);
+          if (!result.value.next) break;
+        }
+        const build = (used: typeof pages) => {
+          const records = used
+            .flatMap((p) => p.hits)
+            .filter((hit) => Number(hit.ts) >= cursor.a)
+            .map((hit) => {
+              const authorId = `${config.workspaceId}:${hit.user}`;
+              const threadId = `${hit.channel}:${hit.threadTs ?? hit.ts}`;
+              // Shallow evidence: a long bot post is clipped; the permalink leads to the rest.
+              const text = hit.text.slice(0, 8000);
+              return SourceRecordSchema.parse({
+                version: 1,
+                sourceKind: "slack",
+                accountId: config.workspaceId,
+                externalId: `${hit.channel}:${hit.ts}`,
+                revision: `${prefix}:${digest([text, authorId, threadId, hit.ts])}`,
+                threadId,
+                authorId,
+                occurredAt: new Date(Number(hit.ts) * 1000).toISOString(),
+                fetchedAt,
+                uri: `https://${config.domain}.slack.com/archives/${hit.channel}/p${hit.ts.replace(".", "")}`,
+                text,
+                ownerAuthored: hit.user === config.ownerUserId,
+              });
+            });
+          const newest = records.reduce((w, r) => {
+            const ts = r.externalId.split(":")[1]!;
+            return !w || ts > w ? ts : w;
+          }, cursor.w);
+          const next = used.at(-1)!.next;
+          // Caught up: the next scan starts at the newest second read (inclusive; upserts dedupe).
+          const after: Cursor = next
+            ? { ...cursor, p: next, ...(newest ? { w: newest } : {}) }
+            : {
+                v: 2,
+                s: prefix,
+                a: newest ? Math.max(cursor.a, Math.floor(Number(newest))) : cursor.a,
+                ...(newest ? { w: newest } : {}),
+              };
+          return page(
+            records,
+            JSON.stringify(after),
+            "partial",
+            `Read Slack search since ${new Date(start * 1000).toISOString()} (channels, DMs, group DMs, bots); ${next ? "more pages pending" : "caught up"}; threads and links not opened`,
+          );
+        };
+        // Over the byte budget, later pages are dropped first; they are read again next pass.
+        const fits = (p: ReturnType<typeof build>) =>
+          Buffer.byteLength(JSON.stringify(p)) <= (request.maxBytes ?? 262_144);
+        let output = build(pages);
+        while (!fits(output) && pages.length > 1) {
+          pages.pop();
+          output = build(pages);
+        }
+        if (!fits(output))
           return page([], request.cursor ?? null, "partial", "Slack page byte budget reached");
         return output;
       } catch (error) {

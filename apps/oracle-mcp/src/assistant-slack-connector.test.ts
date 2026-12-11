@@ -61,7 +61,7 @@ describe("createSlackSearchSource", () => {
       ),
       results(""),
     ]);
-    const first = await source.readPage({ limit: 100 });
+    const first = await source.readPage();
     expect(calls.map((c) => c[0])).toEqual([
       "slack_read_user_profile",
       "slack_search_public_and_private",
@@ -93,6 +93,54 @@ describe("createSlackSearchSource", () => {
     // Caught up: the next scan starts at the newest message's second.
     expect(JSON.parse(second.nextCursor!)).toMatchObject({ a: 1796900002 });
     expect(JSON.parse(second.nextCursor!)).not.toHaveProperty("p");
+  });
+
+  it("reads up to four pages at once and keeps only the chain each page's cursor vouches for", async () => {
+    const page = (n: number) => Buffer.from(`CURRENT_PAGE:${n}`).toString("base64");
+    const msg = (ts: string) => hit(1, "DM (ID: D0DM)", "Ann <a@x> (ID: U0ANN)", ts, "> hi");
+    const searched: Array<string | undefined> = [];
+    const pages = new Map<string | undefined, () => string>([
+      [undefined, () => results(msg("1796900000.000100"), page(2))],
+      [page(2), () => results(msg("1796900001.000100"), page(3))],
+      [
+        page(3),
+        () => {
+          throw new Error("connector call did not complete");
+        },
+      ],
+      [page(4), () => results(msg("1796900003.000100"), page(5))],
+      [page(5), () => results(msg("1796900005.000100"), "elsewhere")],
+      [page(6), () => results(msg("1796900006.000100"), page(7))],
+    ]);
+    const run: ConnectorRun = async (tool, input) => {
+      if (tool === "slack_read_user_profile") return "User ID: U0OWN\n";
+      searched.push(input.cursor as string | undefined);
+      return pages.get(input.cursor as string | undefined)!();
+    };
+    const source = createSlackSearchSource(
+      { workspaceId: "T1", ownerUserId: "U0OWN", domain: "acme" },
+      { run, now: () => now },
+    );
+    const first = await source.readPage({ limit: 100 });
+    expect(searched).toEqual([undefined, page(2), page(3), page(4)]);
+    // Page 3 failed, so page 4 is not imported yet: it is read again from page 3.
+    expect(first.records.map((r) => r.externalId)).toEqual([
+      "D0DM:1796900000.000100",
+      "D0DM:1796900001.000100",
+    ]);
+    expect(JSON.parse(first.nextCursor!)).toMatchObject({ p: page(3) });
+
+    pages.set(page(3), () => results(msg("1796900002.000100"), page(4)));
+    searched.length = 0;
+    const second = await source.readPage({ cursor: first.nextCursor!, limit: 100 });
+    expect(searched).toEqual([page(3), page(4), page(5), page(6)]);
+    // Page 5 points somewhere other than page 6, so page 6 is dropped and its cursor is kept.
+    expect(second.records.map((r) => r.externalId.split(":")[1])).toEqual([
+      "1796900002.000100",
+      "1796900003.000100",
+      "1796900005.000100",
+    ]);
+    expect(JSON.parse(second.nextCursor!)).toMatchObject({ p: "elsewhere" });
   });
 
   it("does not search when the connector account is not the approved owner", async () => {
