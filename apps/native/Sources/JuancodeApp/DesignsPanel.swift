@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import JuancodeCore
+import JuancodeClient
 
 // The right rail's Designs tab (juancode-st5u.3): every project's design docs
 // (`<project>/designs/**/*.fig`), one folder per project, and their frames, read from
@@ -137,6 +138,12 @@ final class DesignsStore {
         lastRefresh = .distantPast
     }
 
+    /// Moves the doc to the Trash, closing it if it is on screen.
+    func trashDoc(_ path: String) throws {
+        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+        if shown?.path == path { shown = nil }
+    }
+
     // MARK: Area comments (juancode-st5u.4)
 
     func comments(path: String, frame: String) async throws -> [DesignComment] {
@@ -195,6 +202,8 @@ struct DesignsRailPanel: View {
     @State private var dropTargeted = false
     @State private var dropError: String?
     @State private var query = ""
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
     @AppStorage("designs.sort") private var sort: DesignSort = .changed
     @State private var confirming: PendingDelete?
 
@@ -225,8 +234,21 @@ struct DesignsRailPanel: View {
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
-                        TextField("Search designs", text: $query)
-                            .textFieldStyle(.roundedBorder).controlSize(.small)
+                        if searching {
+                            TextField("Search designs", text: $query)
+                                .textFieldStyle(.roundedBorder).controlSize(.small)
+                                .focused($searchFocused)
+                                .onExitCommand { query = ""; searching = false }
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        Button {
+                            searching.toggle()
+                            if searching { searchFocused = true } else { query = "" }
+                        } label: { Image(systemName: searching ? "xmark.circle.fill" : "magnifyingglass") }
+                        .buttonStyle(.borderless).clickCursor()
+                        .help(searching ? "Clear search" : "Search designs")
+                        .accessibilityLabel(searching ? "Clear search" : "Search designs")
                         Menu {
                             Picker("Sort by", selection: $sort) {
                                 ForEach(DesignSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -239,9 +261,10 @@ struct DesignsRailPanel: View {
                         .help("Sort designs: \(sort.rawValue)")
                         .accessibilityLabel("Sort designs, \(sort.rawValue)")
                     }
-                    .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).frame(height: 30)
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(projectOrder(store), id: \.self) { project in projectSection(project, store) }
                         }
                         .padding(6)
@@ -306,16 +329,16 @@ struct DesignsRailPanel: View {
             HStack(spacing: 6) {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
-                Image(systemName: "folder").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Image(systemName: "folder").font(.system(size: 10)).foregroundStyle(.secondary)
                 Text(URL(fileURLWithPath: project).lastPathComponent)
-                    .font(.system(size: 11.5, weight: .bold)).lineLimit(1).truncationMode(.middle)
-                Text("\(docs.count)").font(.system(size: 10.5)).foregroundStyle(.tertiary)
-                Spacer(minLength: 0)
+                    .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text("\(docs.count)").font(.system(size: 9.5)).foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 6).frame(height: 26).contentShape(Rectangle())
+            .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
         }
         .buttonStyle(.plain).clickCursor().help(project)
-        .contextMenu {
+        .rowMenu {
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project).appendingPathComponent("designs")])
             }
@@ -381,21 +404,22 @@ struct DesignsRailPanel: View {
                 HStack(spacing: 6) {
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
-                    Text(doc.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "doc").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(doc.name).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
                     if store.unseen(doc) {
                         Circle().fill(Color.accentColor).frame(width: 6, height: 6)
                             .help("Changed since you last opened it")
                             .accessibilityLabel("Changed since you last opened it")
                     }
-                    if store.pages[doc.path] != nil { Text("\(count)").font(.system(size: 10.5)).foregroundStyle(.tertiary) }
+                    if store.pages[doc.path] != nil { Text("\(count)").font(.system(size: 9.5)).foregroundStyle(.tertiary) }
                     Spacer(minLength: 4)
                     Text(Date(timeIntervalSince1970: doc.mtimeMs / 1000), format: .relative(presentation: .named))
-                        .font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
+                        .font(.system(size: 9.5)).foregroundStyle(.tertiary).lineLimit(1)
                 }
-                .padding(.horizontal, 6).frame(height: 26).contentShape(Rectangle())
+                .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
             }
             .buttonStyle(.plain).clickCursor().help(doc.path)
-            .contextMenu {
+            .rowMenu {
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: doc.path)]) }
                 if let sid = doc.sessionId, model.sessions.contains(where: { $0.id == sid }) {
                     Button("Open Session") { model.selectSidebarSession(sid) }
@@ -411,7 +435,8 @@ struct DesignsRailPanel: View {
                 } else {
                     ForEach(pages, id: \.0.id) { page, screens in
                         if pages.count > 1, !screens.isEmpty {
-                            Text(page.name).font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 6)
+                            Text(page.name).font(.system(size: 10)).foregroundStyle(.secondary)
+                                .padding(.leading, 22).frame(height: 18)
                         }
                         ForEach(screens) { sc in screenRow(project, doc, sc, store) }
                     }
@@ -423,52 +448,26 @@ struct DesignsRailPanel: View {
     private func screenRow(_ project: String, _ doc: DesignDoc, _ sc: DesignScreen, _ store: DesignsStore) -> some View {
         let shown = store.shown?.path == doc.path ? store.shown : nil
         let selected = shown.map { sc.states.contains($0.frame) } ?? false
-        let first = sc.states[0]
-        return VStack(alignment: .leading, spacing: 8) {
-            Button { open(project, doc, selected ? shown!.frame : first, sc) } label: {
-                HStack(spacing: 10) {
-                    thumb(doc, first, store, selected: selected, stacked: sc.states.count > 1)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(sc.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        Text((sc.states.count > 1 ? "\(sc.states.count) states · " : "") + "\(Int(first.width)) × \(Int(first.height))")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
+        return Button { open(project, doc, selected ? shown!.frame : sc.states[0], sc) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: sc.states.count > 1 ? "square.stack" : "square")
+                    .font(.system(size: 10)).foregroundStyle(selected ? .primary : .secondary)
+                Text(sc.name).font(.system(size: 11)).lineLimit(1)
+                Spacer(minLength: 4)
+                if sc.states.count > 1 {
+                    Text("\(sc.states.count)").font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                        .help("\(sc.states.count) states")
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).clickCursor().help("Open \(sc.name)")
-            if selected, sc.states.count > 1, let shown {
-                FlowChips(states: sc.states, current: shown.frame, label: sc.stateName) { open(project, doc, $0, sc) }
-            }
+            .padding(.leading, 38).padding(.trailing, 6).frame(height: 22)
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color.appSelection : .clear))
         }
-        .padding(6)
-        .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Color.appSelection : .clear))
-        .contextMenu {
+        .buttonStyle(.plain).clickCursor().help("Open \(sc.name)")
+        .rowMenu {
             Button(sc.states.count > 1 ? "Delete \u{201C}\(sc.name)\u{201D} and its states…" : "Delete \u{201C}\(sc.name)\u{201D}…",
                    role: .destructive) { confirming = .screen(doc, sc) }
         }
-    }
-
-    private func thumb(_ doc: DesignDoc, _ f: DesignFrame, _ store: DesignsStore, selected: Bool, stacked: Bool) -> some View {
-        let card = RoundedRectangle(cornerRadius: 3)
-        return ZStack(alignment: .bottomLeading) {
-            if stacked {
-                card.fill(Color.primary.opacity(0.06)).overlay(card.stroke(.quaternary))
-                    .frame(width: 54, height: 34).offset(x: 6, y: -6)
-                card.fill(Color.primary.opacity(0.08)).overlay(card.stroke(.quaternary))
-                    .frame(width: 54, height: 34).offset(x: 3, y: -3)
-            }
-            DesignFrameImage(url: DesignRoutes.png(store.base, path: doc.path, frame: f.id,
-                                                   scale: DesignRoutes.scale(fitting: 120, width: f.width),
-                                                   version: doc.mtimeMs))
-                .aspectRatio(f.width / max(f.height, 1), contentMode: .fit)
-                .frame(width: 54, height: 34)
-                .background(Color.black, in: card)
-                .clipShape(card)
-                .overlay(card.stroke(selected ? Color.accentColor : Color.primary.opacity(0.15)))
-        }
-        .frame(width: 60, height: 40, alignment: .bottomLeading)
     }
 
     private func open(_ project: String, _ doc: DesignDoc, _ frame: DesignFrame, _ screen: DesignScreen) {
@@ -485,8 +484,7 @@ struct DesignsRailPanel: View {
         switch pending {
         case .doc(let doc):
             do {
-                try FileManager.default.trashItem(at: URL(fileURLWithPath: doc.path), resultingItemURL: nil)
-                if model.designs.shown?.path == doc.path { model.designs.shown = nil }
+                try model.designs.trashDoc(doc.path)
                 dropError = nil
             } catch {
                 dropError = "Could not move to Trash: \(error.localizedDescription)"
@@ -504,39 +502,39 @@ struct DesignsRailPanel: View {
     }
 }
 
-/// A screen's states as chips; the shown one filled.
-private struct FlowChips: View {
-    let states: [DesignFrame]
-    let current: DesignFrame
-    let label: (DesignFrame) -> String
-    let pick: (DesignFrame) -> Void
+/// A rail row's actions: its context menu, and the same menu behind an ellipsis on hover.
+private struct RowMenu<Items: View>: ViewModifier {
+    @ViewBuilder let items: () -> Items
+    @State private var hovering = false
 
-    var body: some View {
-        // shortcut: fixed rows of 3, not a flow layout; write a Layout if state names run long.
-        let rows = stride(from: 0, to: states.count, by: 3).map { Array(states[$0..<min($0 + 3, states.count)]) }
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(rows.indices, id: \.self) { r in
-                HStack(spacing: 4) {
-                    ForEach(rows[r]) { f in
-                        Button { pick(f) } label: {
-                            Text(label(f)).font(.system(size: 10.5, weight: f == current ? .medium : .regular)).lineLimit(1)
-                                .padding(.horizontal, 8).frame(height: 22)
-                                .foregroundStyle(f == current ? Color.white : Color.primary.opacity(0.8))
-                                .background(Capsule().fill(f == current ? Color.accentColor : Color.primary.opacity(0.1)))
-                        }
-                        .buttonStyle(.plain).clickCursor()
-                    }
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { items() }
+            .overlay(alignment: .trailing) {
+                if hovering {
+                    Menu { items() } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .padding(.horizontal, 4).frame(height: 18)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.appSurface))
+                        .padding(.trailing, 4)
+                        .accessibilityLabel("Actions")
                 }
             }
-        }
+            .onHover { hovering = $0 }
+    }
+}
+
+private extension View {
+    func rowMenu<Items: View>(@ViewBuilder _ items: @escaping () -> Items) -> some View {
+        modifier(RowMenu(items: items))
     }
 }
 
 /// A frame large in the main area, re-rendered when its doc changes, with its comment
 /// threads over it (juancode-st5u.4): click for a pin or drag a box to comment; a marker
-/// opens its thread; the open threads list beside the frame and go to the selected
-/// session. The image is exactly the frame's aspect ratio, so frame coordinates map
-/// onto it linearly.
+/// opens its thread. One inspector on the right (juancode-gokx) holds everything about
+/// the frame: what it is, its states, its comments and the send to the session. The image
+/// is exactly the frame's aspect ratio, so frame coordinates map onto it linearly.
 struct DesignFrameViewer: View {
     @Environment(AppModel.self) private var model
     let shown: ShownDesignFrame
@@ -546,101 +544,86 @@ struct DesignFrameViewer: View {
     @State private var draftText = ""
     @State private var openThread: String?
     @State private var replyText = ""
+    /// The Open / All filter: All lists resolved threads too, and draws their markers.
     @State private var showResolved = false
-    @State private var resolvedListOpen = false
     @State private var status: String?
     @State private var reloads = 0
+    @State private var confirming: ConfirmDelete?
     /// Relative to the fitted frame; `pan` moves its top-left corner (juancode-nhxm).
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
+
+    private enum ConfirmDelete { case doc, screen }
 
     private var store: DesignsStore { model.designs }
     /// The session that last ran a design tool on the doc, while it is still in the sidebar.
     private var docSession: SessionMeta? {
         store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
     }
+    /// Where Send goes: the design's session while it runs, else the selected one.
+    private var target: (any LiveSession)? {
+        [docSession?.id, model.selection].compactMap { $0 }
+            .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
+    }
     private var open: [DesignComment] { comments.filter { !$0.resolved } }
-    private var resolved: [DesignComment] { comments.filter(\.resolved) }
     private var unsent: [DesignComment] { open.filter { store.sentTo[$0.id] == nil } }
     /// The session the newest send went to, while it is still in the sidebar.
     @State private var sentSessionId: String?
     private var sentSession: SessionMeta? { sentSessionId.flatMap { id in model.sessions.first { $0.id == id } } }
+    private var fittedView: Bool { zoom == 1 && pan == .zero }
 
     var body: some View {
         let f = shown.frame
         let version = store.version(shown.path) ?? 0
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text(URL(fileURLWithPath: shown.project).lastPathComponent).foregroundStyle(.tertiary).lineLimit(1)
-                Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
-                Text(shown.docName).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(.tertiary)
-                if shown.screen.states.count > 1 {
-                    Text(shown.screen.name).fontWeight(.semibold).lineLimit(1)
-                    Picker("State", selection: Binding(get: { f }, set: { store.shown?.frame = $0 })) {
-                        ForEach(shown.screen.states) { Text(shown.screen.stateName($0)).tag($0) }
+        HStack(spacing: 0) {
+            GeometryReader { geo in
+                let fit = fitted(in: geo.size)
+                let origin = CGPoint(x: (geo.size.width - fit.width) / 2, y: (geo.size.height - fit.height) / 2)
+                // Zoomed in, a sharper render (up to 8192 px on the long side) replaces the fitted one.
+                // shortcut: one detail level, not tiles; tile renders if frames ever outgrow 8192 px.
+                let longest = max(f.width, f.height, 1)
+                DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: f.id,
+                                                       scale: zoom > 1.5 ? min(4, 8192 / longest) : min(2, 4096 / longest),
+                                                       version: version))
+                    .overlay { GeometryReader { inner in canvas(inner.size) } }
+                    .frame(width: fit.width, height: fit.height)
+                    .scaleEffect(zoom, anchor: .topLeading)
+                    .offset(x: origin.x + pan.width, y: origin.y + pan.height)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    .overlay {
+                        DesignZoomEvents(
+                            pan: { d in pan.width += d.width; pan.height += d.height },
+                            zoom: { factor, p in zoomAbout(p, by: factor, origin: origin) })
                     }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .help("Switch state (← →)")
-                } else {
-                    Text(f.name).fontWeight(.semibold).lineLimit(1)
-                }
-                Text("\(Int(f.width)) × \(Int(f.height))").foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if let session = docSession {
-                    // Selecting it leaves the viewer (any navigation does), landing on the session.
-                    Button { model.selectSidebarSession(session.id) } label: {
-                        Label(session.title, systemImage: "terminal").lineLimit(1).truncationMode(.tail)
-                    }
-                    .buttonStyle(.link).frame(maxWidth: 200).clickCursor()
-                    .help("Open the session that last worked on this design")
-                }
-                Button(zoom == 1 && pan == .zero ? "Fit" : "\(Int((zoom * 100).rounded()))%") { zoom = 1; pan = .zero }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).monospacedDigit()
-                    .keyboardShortcut("0", modifiers: .command)
-                    .help("Pinch or ⌘-scroll to zoom, scroll to pan. Click to fit (⌘0).")
-                Toggle("Resolved", isOn: $showResolved).toggleStyle(.checkbox)
-                    .help("Show resolved comments")
-                Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
-                Button { store.shown = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Close (Esc)").clickCursor()
-                    .accessibilityLabel("Close design frame")
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            Divider()
-            HStack(spacing: 0) {
-                GeometryReader { geo in
-                    let fit = fitted(in: geo.size)
-                    let origin = CGPoint(x: (geo.size.width - fit.width) / 2, y: (geo.size.height - fit.height) / 2)
-                    // Zoomed in, a sharper render (up to 8192 px on the long side) replaces the fitted one.
-                    // shortcut: one detail level, not tiles; tile renders if frames ever outgrow 8192 px.
-                    let longest = max(f.width, f.height, 1)
-                    DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: f.id,
-                                                           scale: zoom > 1.5 ? min(4, 8192 / longest) : min(2, 4096 / longest),
-                                                           version: version))
-                        .overlay { GeometryReader { inner in canvas(inner.size) } }
-                        .frame(width: fit.width, height: fit.height)
-                        .scaleEffect(zoom, anchor: .topLeading)
-                        .offset(x: origin.x + pan.width, y: origin.y + pan.height)
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                        .overlay {
-                            DesignZoomEvents(
-                                pan: { d in pan.width += d.width; pan.height += d.height },
-                                zoom: { factor, p in zoomAbout(p, by: factor, origin: origin) })
+                    .clipped()
+                    .overlay(alignment: .bottomTrailing) {
+                        if !fittedView {
+                            zoomPill { factor in
+                                zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor, origin: origin)
+                            }
+                            .padding(12)
                         }
-                        .clipped()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                todoList.frame(width: 240)
+                    }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.opacity(0.25))
+            // ⌘0 fits even while the pill is hidden.
+            .background {
+                Button("Fit") { zoom = 1; pan = .zero }
+                    .keyboardShortcut("0", modifiers: .command)
+                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            }
+            Divider()
+            inspector.frame(width: 260)
         }
         .background(Color.appSurface)
+        .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            presenting: confirming) { what in
+            Button(what == .doc ? "Move to Trash" : "Delete", role: .destructive) { delete(what) }
+        } message: { what in
+            Text(what == .doc ? "The file goes to the Trash; restore it from there."
+                              : "It is removed from the .fig file on disk.")
+        }
         // juancode-rr1a: the viewer keeps the doc list polled itself, so an agent's edit
         // or resolve re-renders it with the rail hidden too.
         .task(id: model.designProjects) { await store.poll(projects: model.designProjects) }
@@ -655,6 +638,155 @@ struct DesignFrameViewer: View {
                 comments = try await store.comments(path: shown.path, frame: f.id)
             } catch {
                 if !Task.isCancelled { status = "Comments unavailable: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    /// Zoom out, the level, zoom in, fit (⌘0); shown only while the frame is not fitted.
+    private func zoomPill(_ step: @escaping (CGFloat) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button { step(1 / 1.25) } label: { Image(systemName: "minus") }
+                .help("Zoom out").accessibilityLabel("Zoom out")
+            Text("\(Int((zoom * 100).rounded()))%").font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Button { step(1.25) } label: { Image(systemName: "plus") }
+                .help("Zoom in").accessibilityLabel("Zoom in")
+            Button { zoom = 1; pan = .zero } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                .help("Fit (⌘0). Pinch or ⌘-scroll to zoom, scroll to pan.").accessibilityLabel("Fit")
+        }
+        .buttonStyle(.borderless).font(.system(size: 10)).foregroundStyle(.secondary)
+        .padding(.horizontal, 8).frame(height: 22)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().stroke(.quaternary))
+        .clickCursor()
+    }
+
+    // MARK: Inspector
+
+    private var inspector: some View {
+        let f = shown.frame
+        let states = shown.screen.states
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(states.count > 1 ? shown.screen.name : f.name)
+                        .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text("\(shown.docName) · \(Int(f.width)) × \(Int(f.height))")
+                        .font(.system(size: 9.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                        .help("\(URL(fileURLWithPath: shown.project).lastPathComponent) › \(shown.path)")
+                }
+                Spacer(minLength: 0)
+                Menu {
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shown.path)]) }
+                    Divider()
+                    Button("Move \(shown.docName) to Trash…", role: .destructive) { confirming = .doc }
+                    Button(states.count > 1 ? "Delete \u{201C}\(shown.screen.name)\u{201D} and its states…"
+                                            : "Delete \u{201C}\(shown.screen.name)\u{201D}…", role: .destructive) { confirming = .screen }
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("More actions").accessibilityLabel("More actions")
+                Button { store.shown = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close (Esc)").clickCursor()
+                    .accessibilityLabel("Close design frame")
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10).frame(height: 40)
+            if let session = docSession {
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text("Edited by").foregroundStyle(.secondary)
+                    // Selecting it leaves the viewer (any navigation does), landing on the session.
+                    Button(session.title) { model.selectSidebarSession(session.id) }
+                        .buttonStyle(.link).lineLimit(1).truncationMode(.tail).clickCursor()
+                        .help("Open the session that last worked on this design")
+                }
+                .font(.system(size: 10.5))
+                .padding(.horizontal, 10).frame(height: 22)
+            }
+            Divider().padding(.top, 4)
+            if states.count > 1 {
+                sectionHeader("STATES") { Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)") }
+                ForEach(states) { s in
+                    Button { store.shown?.frame = s } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: s == f ? "circle.inset.filled" : "circle")
+                                .font(.system(size: 9)).foregroundStyle(s == f ? Color.accentColor : .secondary)
+                            Text(shown.screen.stateName(s)).font(.system(size: 11)).lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
+                        .background(s == f ? Color.appSelection : .clear)
+                    }
+                    .buttonStyle(.plain).clickCursor()
+                    .accessibilityAddTraits(s == f ? .isSelected : [])
+                }
+                Divider().padding(.top, 4)
+            }
+            sectionHeader("COMMENTS") {
+                Picker("Comments", selection: $showResolved) {
+                    Text("Open \(open.count)").tag(false)
+                    Text("All \(comments.count)").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if (showResolved ? comments : open).isEmpty {
+                        Text("Click the frame for a pin, or drag a box, to comment.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary).padding(10)
+                    }
+                    ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
+                        if showResolved || !c.resolved { listRow(c, number: i + 1) }
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
+            Divider()
+            sendFooter.padding(10)
+        }
+        .background(Color.appSurface)
+    }
+
+    private func sectionHeader<Trailing: View>(_ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 10, weight: .semibold)).kerning(0.6).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .padding(.horizontal, 10).frame(height: 30)
+    }
+
+    /// The one primary: send the unsent open comments, naming where they go. Once all
+    /// are out it reads "Sent" with the session's link, in place of the old status line.
+    @ViewBuilder private var sendFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let status, !status.hasPrefix("Sent ") {
+                Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if unsent.isEmpty, let s = sentSession {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark").foregroundStyle(.green)
+                    Text("Sent to").foregroundStyle(.secondary)
+                    // Selecting it leaves the viewer, landing on the session.
+                    Button(s.title) { model.selectSidebarSession(s.id) }
+                        .buttonStyle(.link).lineLimit(1).truncationMode(.tail).clickCursor()
+                        .help("Open the session the comments went to")
+                }
+                .font(.system(size: 11)).frame(maxWidth: .infinity).frame(height: 28)
+            } else {
+                Button { send(unsent) } label: {
+                    Label(unsent.isEmpty ? "No open comments to send"
+                                         : "Send \(unsent.count) to \(target?.meta.title ?? "agent")",
+                          systemImage: "paperplane.fill")
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity).frame(height: 22)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.regular)
+                .disabled(unsent.isEmpty)
+                .help("Send the open comments not sent yet to the design's session, or the selected one")
             }
         }
     }
@@ -783,6 +915,9 @@ struct DesignFrameViewer: View {
                 Text("#\(number)").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
                 if c.resolved { Text("Resolved").font(.system(size: 10.5)).foregroundStyle(.green) }
                 Spacer()
+                Button(store.sentTo[c.id] == nil ? "Send to agent" : "Send again") { send([c]) }
+                    .buttonStyle(.link).font(.system(size: 10.5)).clickCursor()
+                    .help("Send this comment to the design's session, or the selected one")
             }
             entry(c.author, c.text)
             ForEach(c.replies) { entry($0.author, $0.text) }
@@ -791,15 +926,22 @@ struct DesignFrameViewer: View {
                     .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                     .lineLimit(2).textSelection(.enabled)
             }
-            TextField("Reply", text: $replyText, axis: .vertical)
-                .lineLimit(1...5).textFieldStyle(.roundedBorder)
-                .onSubmit { update(c.id, reply: replyText) }
-            HStack {
-                Button(c.resolved ? "Reopen" : "Resolve") { update(c.id, resolved: !c.resolved) }
-                Spacer()
-                Button(store.sentTo[c.id] == nil ? "Send to agent" : "Send again") { send([c]) }
-                    .help("Send this comment to the design's session, or the selected one")
+            HStack(spacing: 6) {
+                TextField("Reply", text: $replyText, axis: .vertical)
+                    .lineLimit(1...5).textFieldStyle(.plain)
+                    .onSubmit { update(c.id, reply: replyText) }
+                Button { update(c.id, resolved: !c.resolved) } label: {
+                    Image(systemName: c.resolved ? "arrow.uturn.backward" : "checkmark")
+                }
+                .help(c.resolved ? "Reopen" : "Resolve").accessibilityLabel(c.resolved ? "Reopen" : "Resolve")
+                Button { update(c.id, reply: replyText) } label: { Image(systemName: "paperplane") }
+                    .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Send reply (Return)").accessibilityLabel("Send reply")
             }
+            .buttonStyle(.borderless).font(.system(size: 11))
+            .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
         }
         .padding(12).frame(width: 320)
     }
@@ -832,75 +974,36 @@ struct DesignFrameViewer: View {
                 }
             }
             .opacity(c.resolved ? 0.6 : 1)
-            .padding(6)
+            .padding(.horizontal, 10).padding(.vertical, 4)
             .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 5)
-                .fill(openThread == c.id ? Color.appSelection : .clear))
+            .background(openThread == c.id ? Color.appSelection : .clear)
         }
         .buttonStyle(.plain)
     }
 
-    /// The frame's to-do list: its open threads, oldest first, resolved ones folded below.
-    private var todoList: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Open comments").font(.system(size: 11, weight: .semibold))
-                Text("\(open.count)").font(.system(size: 11)).foregroundStyle(.secondary)
-                Spacer()
-                Button(unsent.isEmpty && !open.isEmpty ? "All sent" : "Send all") { send(unsent) }
-                    .controlSize(.small)
-                    .disabled(unsent.isEmpty)
-                    .help("Send the open comments not sent yet to the design's session, or the selected one")
-            }
-            .padding(10)
-            Divider()
-            if open.isEmpty {
-                Text("Click the frame for a pin, or drag a box, to comment.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).padding(10)
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                        if !c.resolved { listRow(c, number: i + 1) }
-                    }
-                    if !resolved.isEmpty {
-                        Button { resolvedListOpen.toggle() } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: resolvedListOpen ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 10)
-                                Text("Resolved (\(resolved.count))").font(.system(size: 11, weight: .semibold))
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 6).padding(.vertical, 6).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).padding(.top, 6)
-                        if resolvedListOpen {
-                            ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                                if c.resolved { listRow(c, number: i + 1) }
-                            }
-                        }
-                    }
-                }
-                .padding(4)
-            }
-            if let status {
-                Divider()
-                HStack(spacing: 4) {
-                    Text(status).foregroundStyle(.secondary)
-                    if let s = sentSession, status.hasPrefix("Sent ") {
-                        // Selecting it leaves the viewer, landing on the session.
-                        Button(s.title) { model.selectSidebarSession(s.id) }
-                            .buttonStyle(.link).lineLimit(1).truncationMode(.tail).clickCursor()
-                            .help("Open the session the comments went to")
-                    }
-                }
-                .font(.system(size: 10.5))
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-            }
+    // MARK: Actions
+
+    private var confirmTitle: String {
+        let sc = shown.screen
+        switch confirming {
+        case .doc: return "Move \(shown.docName) to the Trash?"
+        case .screen: return sc.states.count > 1 ? "Delete \u{201C}\(sc.name)\u{201D} and its \(sc.states.count) states?" : "Delete \u{201C}\(sc.name)\u{201D}?"
+        case nil: return ""
         }
     }
 
-    // MARK: Actions
+    private func delete(_ what: ConfirmDelete) {
+        confirming = nil
+        let (path, ids) = (shown.path, shown.screen.deleteIds)
+        switch what {
+        case .doc:
+            do { try store.trashDoc(path) } catch { status = "Could not move to Trash: \(error.localizedDescription)" }
+        case .screen:
+            Task {
+                do { try await store.deleteFrames(path: path, ids: ids) } catch { status = "Could not delete: \(error.localizedDescription)" }
+            }
+        }
+    }
 
     private func post(_ r: DesignRegion) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -939,9 +1042,7 @@ struct DesignFrameViewer: View {
     private func send(_ cs: [DesignComment]) {
         guard !cs.isEmpty else { return }
         sentSessionId = nil
-        let running = [docSession?.id, model.selection].compactMap { $0 }
-            .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
-        guard let session = running else {
+        guard let session = target else {
             status = "Select a running session to send comments to."
             return
         }
