@@ -345,7 +345,7 @@ struct ChainGraphNodeCard: View {
         case let .outsideSession(id):
             guard model.sessions.contains(where: { $0.id == id }) else { return }
             model.selection = id
-        case let .chain(slug): model.openChain(slug: slug)
+        case let .chain(slug): model.openChain(slug: slug, mode: .graph)
         }
     }
 
@@ -411,8 +411,22 @@ struct ChainGraphNodeCard: View {
         .onHover { hovering = $0 && face.opens }
         .help(face.help)
         .clickCursor()
+        .overlay(alignment: .bottomTrailing) {
+            if let q = face.question {
+                Button("Answer in Needs you ›") {
+                    model.questionsWindow.show(.chain(q.chainSlug), select: q.id, model: model)
+                }
+                .buttonStyle(.borderless).font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                .padding(.trailing, 10).padding(.bottom, 6)
+                .help(q.questionText)
+                .clickCursor()
+            }
+        }
         .contextMenu {
             if face.opens { Button("Open", action: { Self.open(node, model: model) }) }
+            if let q = face.question {
+                Button("Answer in Needs you") { model.questionsWindow.show(.chain(q.chainSlug), select: q.id, model: model) }
+            }
             if let url = face.url { Button("Open in Browser") { NSWorkspace.shared.open(url) } }
         }
         .accessibilityElement(children: .ignore)
@@ -438,6 +452,8 @@ private struct ChainGraphCardFace {
     var url: URL?
     var missing = false
     var opens = true
+    /// The session's open chain_ask question, answered in Needs you (juancode-hd99.3).
+    var question: ChainHandoff?
 
     var accessibility: String {
         [kicker, title, status, footer].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
@@ -510,6 +526,13 @@ private struct ChainGraphCardFace {
                 }
                 if stalled {
                     status = ChainHandoffStanding.stalled.title
+                    dot = .orange
+                }
+                if let asked = model.chainHandoffs.handoffs.first(where: {
+                    $0.isQuestion && $0.isOpen && $0.source.sessionId == ref.ref
+                }) {
+                    question = asked
+                    status = "Blocked on you"
                     dot = .orange
                 }
                 if let usage = meta?.usage, let pct = usage.contextPercent {

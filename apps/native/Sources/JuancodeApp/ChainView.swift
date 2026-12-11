@@ -79,8 +79,10 @@ struct ChainTabStrip: View {
     }
 }
 
-/// How the overview draws a chain: connected cards (the default) or the grouped list.
+/// How the overview draws a chain: the Overview summary (the default), Connections (the
+/// graph of connected cards), the web, or the grouped list.
 enum ChainOverviewMode: String {
+    case overview
     case graph
     case web
     case list
@@ -96,7 +98,8 @@ struct ChainOverviewView: View {
     @Environment(AppModel.self) private var model
     let chain: Chain
     @State private var query = ""
-    @AppStorage(ChainOverviewMode.storageKey) private var mode: ChainOverviewMode = .graph
+    @AppStorage(ChainOverviewMode.storageKey) private var mode: ChainOverviewMode = .overview
+    @State private var data = ChainOverviewData()
     @AppStorage("chainGraph.vertical") private var vertical = false
     @AppStorage("chainView.showNotes") private var showNotes = true
 
@@ -156,14 +159,15 @@ struct ChainOverviewView: View {
                 }
                 Spacer(minLength: 4)
                 Picker("View", selection: $mode) {
-                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").tag(ChainOverviewMode.graph)
+                    Text("Overview").tag(ChainOverviewMode.overview)
+                    Text("Connections").tag(ChainOverviewMode.graph)
                     Label("Web", systemImage: "circle.hexagongrid").tag(ChainOverviewMode.web)
                     Label("List", systemImage: "list.bullet").tag(ChainOverviewMode.list)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .help("Show the chain as connected cards, a web of agents, or a grouped list")
+                .help("Overview: headline, progress and handoffs. Connections: how sessions connect. Web or List: every member")
                 .accessibilityLabel("Chain view mode")
                 if mode == .graph {
                     Picker("Direction", selection: $vertical) {
@@ -196,6 +200,16 @@ struct ChainOverviewView: View {
                 .menuIndicator(.hidden)
                 .help("Chain actions")
             }
+            if mode == .graph {
+                // The headline and progress stay above the graph even with Notes folded (juancode-hd99.3).
+                HStack(alignment: .top, spacing: 24) {
+                    ChainHeadline(chain: chain, summary: data.summary)
+                    ChainEpicProgress(chain: chain, counts: data.ticketCounts).frame(maxWidth: 280)
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.appHairline(0.05)))
+            }
+            if mode != .overview {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search members", text: $query)
@@ -210,11 +224,14 @@ struct ChainOverviewView: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.08)))
+            }
 
             // The graph draws nested chains as nodes (juancode-i38u); the list keeps the strip.
             if mode == .list { ChainSubchainNodes(children: model.chains.children(of: chain.slug)) }
 
-            if mode == .graph && !(chain.members.isEmpty && model.chains.children(of: chain.slug).isEmpty) {
+            if mode == .overview {
+                ChainOverviewPane(chain: chain, data: data) { mode = .graph }
+            } else if mode == .graph && !(chain.members.isEmpty && model.chains.children(of: chain.slug).isEmpty) {
                 ChainGraphView(chain: chain, query: query)
             } else if mode == .web && !chain.members.isEmpty {
                 ChainWebView(chain: chain, query: query)
@@ -256,6 +273,7 @@ struct ChainOverviewView: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.appSurface)
+        .task(id: "\(chain.id)\u{0}\(chain.epic ?? "")") { await data.poll(chain, model: model) }
     }
 }
 

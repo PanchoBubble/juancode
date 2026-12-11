@@ -119,7 +119,7 @@ struct ChainContextPanel: View {
             Menu {
                 Button("Rename…") { renameDraft = chain.name }
                 Button("Edit Brief…") { briefDraft = chain.brief ?? "" }
-                Button("Graph") { model.openChain(slug: chain.slug) }
+                Button("Connections") { model.openChain(slug: chain.slug, mode: .graph) }
                 Button("Show Details…") { model.showChainDetail(slug: chain.slug) }
             } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().clickCursor()
@@ -320,7 +320,7 @@ struct ChainContextPanel: View {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 10))
                     Text("\(place.more.count) more in the chain" + (working > 0 ? " · \(working) working" : ""))
                     Spacer(minLength: 0)
-                    link("Graph") { model.openChain(slug: chain.slug) }
+                    link("Connections") { model.openChain(slug: chain.slug, mode: .graph) }
                 }
                 .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 3)
             }

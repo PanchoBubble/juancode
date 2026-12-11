@@ -6338,7 +6338,8 @@ final class AppModel {
     /// Open `slug`'s chain overview, or a requested member tab. A no-op
     /// for a slug the book does not have. Opening another chain over an open one keeps
     /// the first one's way back, so exit always returns to where you started.
-    func openChain(slug: String, member: ChainMemberRef? = nil) {
+    /// `mode` is the overview state it lands on: Overview, unless the entry point says Connections.
+    func openChain(slug: String, member: ChainMemberRef? = nil, mode: ChainOverviewMode = .overview) {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard let chain = chains[slug] else { return }
@@ -6349,7 +6350,7 @@ final class AppModel {
         showingBeads = false
         showingBrief = false
         let returnTo = chainView?.returnTo ?? selection
-        UserDefaults.standard.set(ChainOverviewMode.graph.rawValue, forKey: ChainOverviewMode.storageKey)
+        UserDefaults.standard.set(mode.rawValue, forKey: ChainOverviewMode.storageKey)
         chainView = ChainViewState(slug: slug, returnTo: returnTo)
         if let tab = ChainTabs.opening(in: chain, requested: member) {
             selectChainMember(tab)

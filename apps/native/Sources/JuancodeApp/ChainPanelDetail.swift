@@ -58,8 +58,8 @@ struct ChainPanelDetail: View {
             .help("Back to all chains")
             .clickCursor()
             Spacer(minLength: 0)
-            Button("Graph", systemImage: "point.3.connected.trianglepath.dotted") {
-                model.openChain(slug: chain.slug)
+            Button("Connections", systemImage: "point.3.connected.trianglepath.dotted") {
+                model.openChain(slug: chain.slug, mode: .graph)
             }
             .buttonStyle(.bordered).controlSize(.small)
             .help("Open the chain overview in the main pane")
