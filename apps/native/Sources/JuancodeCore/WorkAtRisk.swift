@@ -176,4 +176,15 @@ public enum WorkAtRiskScan {
             return s.id
         }
     }
+
+    /// The sessions the nudge pass has to look at: those filed under an at-risk root in
+    /// `sessionIdsByRoot` (normalized root → session ids, cwd and worktree both). Only
+    /// an at-risk session can nudge or stay nudged, so this replaces a walk over every
+    /// session, exited history included (juancode-kelq.2). Order follows `atRiskRoots`.
+    public static func nudgeCandidates(
+        atRiskRoots: some Sequence<String>, sessionIdsByRoot: [String: [String]]
+    ) -> [String] {
+        var seen: Set<String> = []
+        return atRiskRoots.flatMap { sessionIdsByRoot[$0] ?? [] }.filter { seen.insert($0).inserted }
+    }
 }

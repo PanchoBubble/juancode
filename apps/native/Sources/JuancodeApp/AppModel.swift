@@ -906,6 +906,7 @@ final class AppModel {
         guard !sessions.contains(where: { $0.id == meta.id }) else { return }
         sessions.append(meta)
         metaCache[meta.id] = meta
+        Self.indexWorkAtRisk(meta, into: &workAtRiskSessionIdsByRoot) // the nudge pass reads sessions through it
         refreshGate.notePatch(meta)
     }
 
@@ -6860,17 +6861,19 @@ final class AppModel {
     /// pass when the list changes, in place of an O(n) filter inside every probe.
     private func rebuildWorkAtRiskSessionIndex() {
         var index: [String: [String]] = [:]
-        for s in sessions {
-            index[WorkAtRiskScan.normalize(s.cwd), default: []].append(s.id)
-            if let wt = s.worktreePath {
-                let root = WorkAtRiskScan.normalize(wt)
-                // A session whose worktree IS its cwd must not be listed twice.
-                if root != WorkAtRiskScan.normalize(s.cwd) {
-                    index[root, default: []].append(s.id)
-                }
+        for s in sessions { Self.indexWorkAtRisk(s, into: &index) }
+        workAtRiskSessionIdsByRoot = index
+    }
+
+    private static func indexWorkAtRisk(_ s: SessionMeta, into index: inout [String: [String]]) {
+        index[WorkAtRiskScan.normalize(s.cwd), default: []].append(s.id)
+        if let wt = s.worktreePath {
+            let root = WorkAtRiskScan.normalize(wt)
+            // A session whose worktree IS its cwd must not be listed twice.
+            if root != WorkAtRiskScan.normalize(s.cwd) {
+                index[root, default: []].append(s.id)
             }
         }
-        workAtRiskSessionIdsByRoot = index
     }
 
     /// Reconcile the watched-root set against the sessions we're actually driving:
@@ -7105,26 +7108,32 @@ final class AppModel {
     /// Re-run the nudge rule against the current cached at-risk map. Forks nothing —
     /// safe to call on every probe and on the 60s timer.
     private func evaluateWorkAtRiskNudges() {
-        let metasById = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Only a session in an at-risk folder can nudge or stay nudged, so read those
+        // through the root index instead of walking every session: ~2,950 rows took
+        // ~27 ms of main thread per pass (juancode-kelq.2). The index holds only
+        // current sessions, so a gone session drops out of `workAtRiskNudged` below.
+        var metasById: [String: SessionMeta] = [:]
+        for id in WorkAtRiskScan.nudgeCandidates(atRiskRoots: workAtRiskByPath.keys,
+                                                 sessionIdsByRoot: workAtRiskSessionIdsByRoot) {
+            guard let meta = metaCache[id], workAtRisk(forSession: meta) != nil else { continue }
+            metasById[id] = meta
+        }
 
         // Episode reset: forget a nudge once the session's folder is clean again,
-        // the session went back to work, or the session is gone. Keyed off the map
-        // above — the linear `sessions.first(where:)` this used to do made the whole
-        // pass quadratic, and at 626 sessions that alone was 57% of the main thread.
+        // the session went back to work, or the session is gone.
         workAtRiskNudged = workAtRiskNudged.filter { id in
-            guard let meta = metasById[id] else { return false }
-            return workAtRisk(forSession: meta) != nil && activity(id) != .busy
+            metasById[id] != nil && activity(id) != .busy
         }
 
         // Nudge pass. Read live last-output straight from the registry — the
         // published `sessions` snapshot's `updatedAt` can lag (see health loop).
         let liveMeta = Dictionary(core.liveSessions().map { ($0.id, $0.meta) },
                                   uniquingKeysWith: { a, _ in a })
-        let inputs: [WorkAtRiskScan.NudgeInput] = sessions
+        let inputs: [WorkAtRiskScan.NudgeInput] = metasById.values
             .filter { $0.cwd != OraclePaths.controlDir }
             .map { meta in
                 WorkAtRiskScan.NudgeInput(
-                    id: meta.id, atRisk: workAtRisk(forSession: meta) != nil,
+                    id: meta.id, atRisk: true,
                     status: meta.status, isLive: liveMeta[meta.id] != nil,
                     activity: activity(meta.id),
                     lastOutputMs: liveMeta[meta.id]?.updatedAt ?? meta.updatedAt)

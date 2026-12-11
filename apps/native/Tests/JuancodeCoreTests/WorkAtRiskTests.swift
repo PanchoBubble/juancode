@@ -167,6 +167,19 @@ final class WorkAtRiskTests: XCTestCase {
         XCTAssertEqual(WorkAtRiskScan.nudges([n], nowMs: 10_000, idleMs: 5_000, alreadyNudged: []), ["s1"])
     }
 
+    func testNudgeCandidatesCoverExitedAndLiveSessionsInAtRiskRootsOnly() {
+        // juancode-kelq.2: the pass reads candidates through the root index, so an
+        // exited session in a dirty folder must still reach the rule and fire.
+        let index = ["/dirty": ["exited", "live"], "/dirty-wt": ["live"], "/clean": ["other"]]
+        let ids = WorkAtRiskScan.nudgeCandidates(atRiskRoots: ["/dirty", "/dirty-wt", "/gone"],
+                                                 sessionIdsByRoot: index)
+        XCTAssertEqual(ids, ["exited", "live"])
+        let inputs = [nudge("exited", status: .exited, isLive: false, activity: nil, lastOutputMs: 9_999),
+                      nudge("live", lastOutputMs: 0)]
+        XCTAssertEqual(WorkAtRiskScan.nudges(inputs, nowMs: 10_000, idleMs: 5_000, alreadyNudged: []),
+                       ["exited", "live"])
+    }
+
     func testNudgeNotAtRiskSuppressed() {
         let n = nudge("s1", atRisk: false, status: .exited, isLive: false)
         XCTAssertEqual(WorkAtRiskScan.nudges([n], nowMs: 10_000, idleMs: 5_000, alreadyNudged: []), [])

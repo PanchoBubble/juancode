@@ -328,16 +328,6 @@ final class OracleModel {
         try? appendOracleDispatch(req)
     }
 
-    /// Distinct project work dirs currently in play (for the dispatch picker),
-    /// excluding the Oracle control dir itself.
-    var knownProjects: [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for s in app.sessions where s.cwd != controlDir {
-            if seen.insert(s.cwd).inserted { out.append(s.cwd) }
-        }
-        return out.sorted { $0.localizedCompare($1) == .orderedAscending }
-    }
 
     // MARK: - Tail + state loop
 
@@ -373,9 +363,13 @@ final class OracleModel {
 
     /// One pass: publish the live state snapshot and process any new dispatch + ask lines.
     private func tick() async {
-        writeState()
+        await writeState()
         await refreshCompaction()
-        let (dispatches, newOffset) = readOracleDispatches(since: dispatchOffset)
+        // The mailboxes are read whole each pass, so off main (juancode-kelq.2).
+        let since = dispatchOffset
+        let (dispatches, newOffset) = await Task.detached(priority: .utility) {
+            readOracleDispatches(since: since)
+        }.value
         if newOffset != dispatchOffset {
             dispatchOffset = newOffset
             writeOracleMailboxOffset(newOffset, at: OraclePaths.dispatchOffsetFile)
@@ -403,7 +397,10 @@ final class OracleModel {
                                   error: s == nil ? (app.errorMessage ?? "failed to start the session") : nil)
         }
         // Drain the ask mailbox (remote/MCP path) into the live Oracle session.
-        let (asks, newAskOffset) = readOracleAsks(since: askOffset)
+        let askSince = askOffset
+        let (asks, newAskOffset) = await Task.detached(priority: .utility) {
+            readOracleAsks(since: askSince)
+        }.value
         if newAskOffset != askOffset {
             askOffset = newAskOffset
             writeOracleMailboxOffset(newAskOffset, at: OraclePaths.askOffsetFile)
@@ -415,22 +412,36 @@ final class OracleModel {
     /// sessions: the Oracle reads this whole file into context at the start of every
     /// conversation, and the exited ones were most of its size. What became of a past
     /// dispatch is answered by `/api/dispatches`.
-    private func writeState() {
-        let snaps = app.sessions.filter { app.isLive($0.id) }.map { meta in
-            OracleSessionSnapshot(
-                id: meta.id, title: meta.title, cwd: meta.cwd,
-                provider: meta.provider.rawValue, status: meta.status.rawValue,
-                activity: app.activity(meta.id)?.rawValue, live: app.isLive(meta.id))
-        }
-        let projects = discoverOracleProjects(
-            workspaceRoot: Config.workspaceRoot,
-            sessionCwds: app.sessions.compactMap { $0.cwd == controlDir ? nil : $0.cwd })
-        let next = OracleState(updatedAt: nowMs(), workdirs: knownProjects, sessions: snaps, projects: projects)
-        // Skip the write when nothing meaningful changed (ignore the timestamp).
-        if let last = lastState, last.workdirs == next.workdirs, last.sessions == next.sessions,
-           last.projects == next.projects { return }
-        lastState = next
-        try? writeOracleState(next)
+    ///
+    /// Main only copies the inputs; filtering ~3,000 sessions, listing the workspace
+    /// root, encoding and the write run off main, which held 1.5 s ticks at ~18 ms of
+    /// main thread each (juancode-kelq.2).
+    private func writeState() async {
+        let sessions = app.sessions
+        let live = app.liveSessionIds()
+        let activities = app.activities
+        let controlDir = controlDir
+        let workspaceRoot = Config.workspaceRoot
+        let last = lastState
+        let written = await Task.detached(priority: .utility) { () -> OracleState? in
+            let snaps = sessions.filter { live.contains($0.id) }.map { meta in
+                OracleSessionSnapshot(
+                    id: meta.id, title: meta.title, cwd: meta.cwd,
+                    provider: meta.provider.rawValue, status: meta.status.rawValue,
+                    activity: activities[meta.id]?.rawValue, live: true)
+            }
+            let cwds = sessions.compactMap { $0.cwd == controlDir ? nil : $0.cwd }
+            // Distinct project work dirs in play, excluding the Oracle control dir itself.
+            let workdirs = Set(cwds).sorted { $0.localizedCompare($1) == .orderedAscending }
+            let projects = discoverOracleProjects(workspaceRoot: workspaceRoot, sessionCwds: cwds)
+            let next = OracleState(updatedAt: nowMs(), workdirs: workdirs, sessions: snaps, projects: projects)
+            // Skip the write when nothing meaningful changed (ignore the timestamp).
+            if let last, last.workdirs == next.workdirs, last.sessions == next.sessions,
+               last.projects == next.projects { return nil }
+            try? writeOracleState(next)
+            return next
+        }.value
+        if let written { lastState = written }
     }
 
     /// Tell the Oracle agent a dispatch was rejected (bad `project` path) so it can
