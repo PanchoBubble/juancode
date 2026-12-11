@@ -27,13 +27,19 @@ struct QuestionItem: Identifiable {
     var recommended: Int?
     var askedAt: Int
     var source: Source
+    /// What the asker said stays blocked (chain_ask's `Blocked:` line), shown apart.
+    var blocked: String?
 
     init(_ handoff: ChainHandoff) {
         id = handoff.id; sessionId = handoff.source.sessionId; chainSlug = handoff.chainSlug
         let options = handoff.questionOptions
         self.options = options
         // The option lines become buttons; keep only the ask itself as text.
-        let ask = handoff.questionText.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+        let lines = handoff.questionText.split(separator: "\n", omittingEmptySubsequences: false)
+        let blockedLine = lines.last { $0.hasPrefix("Blocked: ") }
+        blocked = blockedLine.map { String($0.dropFirst("Blocked: ".count)) }
+        let ask = lines.filter { line in
+            guard line != blockedLine else { return false }
             let line = line.trimmingCharacters(in: .whitespaces)
             return !options.indices.contains { line.hasPrefix("\($0 + 1). \(options[$0])") }
         }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -376,10 +382,24 @@ private struct ChainQuestionDetail: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                     .lineLimit(2)
-                let chain = question.chainSlug.flatMap { model.chains[$0]?.name }
+                let chain = question.chainSlug.flatMap { model.chains[$0] }
                 let asked = Date(timeIntervalSince1970: Double(question.askedAt) / 1000)
-                Text("\(chain.map { $0 + " · " } ?? "")asked \(asked, style: .relative) ago\(count > 1 ? " · \(count) questions" : "")")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 4) {
+                    // juancode-hd99.4: the chain is a way back to it, not plain text.
+                    if let chain {
+                        Button { model.openChain(slug: chain.slug) } label: {
+                            Text(chain.name + " ›").foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open the \(chain.name) chain; this question stays open here")
+                        .clickCursor()
+                        Text("·")
+                    }
+                    if let role = askerRole { Text(role.capitalized); Text("·") }
+                    Text("asked \(asked, style: .relative) ago\(count > 1 ? " · \(count) questions" : "")")
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if question.blocked != nil || handoffTicket != nil { blockedLine }
             }
             Spacer()
             if let asker {
@@ -392,6 +412,36 @@ private struct ChainQuestionDetail: View {
         .padding(.top, 12)
         .padding(.bottom, 10)
         .background(.background)
+    }
+
+    private var askerRole: String? {
+        guard let slug = question.chainSlug, let id = question.sessionId else { return nil }
+        return model.chains[slug]?.members.first { $0.kind == .session && $0.ref == id }?.role
+    }
+
+    private var handoffTicket: String? {
+        if case let .handoff(h) = question.source { return h.beadsIssue }
+        return nil
+    }
+
+    /// "Blocked · <what> / <ticket ›>", as recorded on the question.
+    private var blockedLine: some View {
+        HStack(spacing: 6) {
+            Text("Blocked").fontWeight(.semibold)
+            if let blocked = question.blocked { Text("· " + blocked).lineLimit(2) }
+            if let ticket = handoffTicket {
+                Text("/")
+                Button(ticket + " ›") { _ = model.openTerminalRef(ticket) }
+                    .buttonStyle(.plain).fontWeight(.semibold)
+                    .help("Open \(ticket)")
+                    .clickCursor()
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+        .padding(.top, 3)
     }
 
     private var cards: some View {
@@ -435,6 +485,7 @@ private struct ChainQuestionDetail: View {
                 Group {
                     if docked || combined.isEmpty {
                         if several { Text("\(answered) of \(question.asks.count) answered") }
+                        else if let name = asker?.title { Text("Reply goes to \(name) only.") }
                     } else {
                         Text("Sends as one reply: “\(combined.replacingOccurrences(of: "\n", with: " "))”")
                     }
@@ -449,7 +500,9 @@ private struct ChainQuestionDetail: View {
                 }
                 Button(action: send) {
                     HStack(spacing: 6) {
-                        Text(reply.sending ? "Sending…" : several ? "Send \(answered) \(answered == 1 ? "answer" : "answers")" : "Send reply")
+                        Text(reply.sending ? "Sending…" : several ? "Send \(answered) \(answered == 1 ? "answer" : "answers")"
+                             : asker.map { "Reply to \($0.title)" } ?? "Send reply")
+                            .lineLimit(1)
                         if insidePanel { Text("⌘↩").opacity(0.7) }
                     }
                 }
@@ -462,6 +515,11 @@ private struct ChainQuestionDetail: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let slug = question.chainSlug, let chain = model.chains[slug] {
+                ChainSteerActions(chain: chain).padding(.horizontal, 18).padding(.bottom, 10)
+            }
+        }
     }
 
     private func openSession(_ id: String) {
@@ -730,5 +788,110 @@ private struct ReportFold: View {
         }
         .background(Color.appPanel.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.25)))
+    }
+}
+
+/// juancode-hd99.5: steering a chain apart from answering its question. Message
+/// orchestrator types into the one live lead now; Save note only records a human note.
+/// Neither touches the question, its draft or the chain's summary.
+private struct ChainSteerActions: View {
+    @Environment(AppModel.self) private var model
+    let chain: Chain
+    @State private var composing: Kind?
+    @State private var draft = ["message": "", "note": ""]
+    @State private var sending = false
+    @State private var failure: String?
+    @State private var done: String?
+
+    enum Kind: String, Identifiable { case message, note; var id: String { rawValue } }
+
+    /// The one live orchestrator; nil when there is none or more than one.
+    private var lead: SessionMeta? {
+        let leads = chain.members.filter { $0.kind == .session && $0.role == "orchestrator" && model.isLive($0.ref) }
+        guard leads.count == 1 else { return nil }
+        return model.sessions.first { $0.id == leads[0].ref }
+    }
+
+    private var leadReason: String {
+        let count = chain.members.filter { $0.kind == .session && $0.role == "orchestrator" && model.isLive($0.ref) }.count
+        return count == 0 ? "No live orchestrator in \(chain.name)" : "\(count) live orchestrators in \(chain.name); open the one you mean"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Other actions").font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("Message orchestrator…") { open(.message) }
+                .disabled(lead == nil)
+                .help(lead.map { "Type a message into \($0.title) now" } ?? leadReason)
+                .popover(item: Binding(get: { composing == .message ? .message : nil }, set: { composing = $0 })) { composer($0) }
+            Button("Save note without sending…") { open(.note) }
+                .help("Add a note to \(chain.name)'s log; no session is woken")
+                .popover(item: Binding(get: { composing == .note ? .note : nil }, set: { composing = $0 })) { composer($0) }
+            if let done { Text(done).font(.caption).foregroundStyle(.secondary) }
+        }
+        .controlSize(.small)
+    }
+
+    private func open(_ kind: Kind) {
+        failure = nil
+        done = nil
+        composing = kind
+    }
+
+    private func composer(_ kind: Kind) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(kind == .message ? "To \(lead?.title ?? "the orchestrator") · \(chain.name)" : "Note in \(chain.name) · not sent to anyone")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            TextField(kind == .message ? "Message" : "Note", text: Binding(
+                get: { draft[kind.rawValue, default: ""] }, set: { draft[kind.rawValue] = $0 }), axis: .vertical)
+                .lineLimit(3...8)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 320)
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { composing = nil }.keyboardShortcut(.cancelAction)
+                Button(sending ? "Sending…" : kind == .message ? "Send to orchestrator" : "Save note") { submit(kind) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(sending || draft[kind.rawValue, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (kind == .message && lead == nil))
+            }
+        }
+        .padding(12)
+    }
+
+    private func submit(_ kind: Kind) {
+        let text = draft[kind.rawValue, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending else { return }
+        failure = nil
+        if kind == .note {
+            do {
+                _ = try ChainNotes.append(chainId: chain.id, text: text)
+                draft[kind.rawValue] = ""
+                composing = nil
+                done = "Note saved"
+            } catch {
+                failure = "The note was not saved: \(error.localizedDescription)"
+            }
+            return
+        }
+        guard let lead else { failure = leadReason; return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                _ = try await model.core.queueMessageConfirmed(lead.id, text: text)
+                draft[kind.rawValue] = ""
+                composing = nil
+                done = "Sent to \(lead.title)"
+            } catch {
+                failure = "Not delivered to \(lead.title): \(error.localizedDescription). Your message is kept."
+            }
+        }
     }
 }
