@@ -2485,6 +2485,18 @@ fn handle_client_message(
             outbound.push(chain_result("setPinned", Some(slug), request_id, outcome));
         }
 
+        ClientMessage::SetChainEpic {
+            session_id,
+            epic,
+            request_id,
+        } => {
+            let outcome = chains.map_or(Err("chain-unavailable"), |c| {
+                c.set_epic_for_session(&session_id, &epic)
+            });
+            let slug = outcome.as_ref().ok().cloned();
+            outbound.push(chain_result("setEpic", slug, request_id, outcome.map(|_| ())));
+        }
+
         ClientMessage::SetChainBrief {
             slug,
             brief,

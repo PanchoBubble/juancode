@@ -18,6 +18,9 @@ import {
   type ChainDeps,
 } from "./chains.ts";
 import { ok, tool, type ToolResult } from "./tool-result.ts";
+import { chainSetEpic } from "./chain-epic.ts";
+import { setChainEpic } from "./native-events.ts";
+import { issueTypeIn } from "./oracle.ts";
 import {
   ATTACHMENT_KINDS,
   CHAIN_NOTE_KINDS,
@@ -187,6 +190,29 @@ export function registerChainTools(
       },
     },
     answer((args) => chainNotesFor(deps(), args, args.limit, undefined, args.kind)),
+  );
+
+  server.registerTool(
+    "chain_set_epic",
+    {
+      title: "Link the epic you created to your chain",
+      description:
+        "For an orchestrator started from a goal: once you have created the beads epic for that goal, link it to your own chain so the app shows its tickets and progress. Only the chain's orchestrator can, the epic must exist in your project, retrying with the same epic is harmless, and a chain that already has a different epic is never changed.",
+      inputSchema: {
+        epic: z.string().trim().min(1).describe("The epic's beads id, e.g. 'juancode-hd99'"),
+        fromSessionId: z
+          .string()
+          .trim()
+          .min(1)
+          .describe("Your session id: juancode id, unique prefix, or CLI session id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID)"),
+      },
+    },
+    answer((args) =>
+      chainSetEpic(
+        { sessions: deps().sessions, issueType: issueTypeIn, setEpic: setChainEpic },
+        args,
+      ),
+    ),
   );
 
   server.registerTool(

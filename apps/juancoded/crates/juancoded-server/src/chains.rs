@@ -458,6 +458,46 @@ impl Chains {
         )
     }
 
+    /// Associate the epic an orchestrator created after a goal-based start with its own
+    /// chain (juancode-hd99.8). Only the chain's orchestrator may, and only its own
+    /// chain: `session_id` names the caller, never the chain. Retrying with the same
+    /// epic is a no-op; a different epic never overwrites one already set
+    /// (`chain-epic-conflict`). Returns the chain's slug.
+    pub fn set_epic_for_session(&self, session_id: &str, epic: &str) -> Result<String, ChainRefusal> {
+        let epic = epic.trim();
+        if epic.is_empty() || epic.chars().count() > 200 || epic.chars().any(char::is_whitespace) {
+            return Err("chain-epic-invalid");
+        }
+        let mut slug_out = String::new();
+        self.mutate(|store| {
+            let book = store.chains().map_err(store_failed)?;
+            let (chain, member) = book
+                .iter()
+                .find_map(|c| {
+                    c.members
+                        .iter()
+                        .find(|m| m.kind == ChainMemberKind::Session && m.ref_id == session_id)
+                        .map(|m| (c, m))
+                })
+                .ok_or("chain-not-found")?;
+            if member.role.as_deref() != Some("orchestrator") {
+                return Err("chain-epic-not-orchestrator");
+            }
+            slug_out = chain.slug.clone();
+            match chain.epic.as_deref() {
+                Some(current) if current == epic => return Ok(Vec::new()),
+                Some(_) => return Err("chain-epic-conflict"),
+                None => {}
+            }
+            match store.set_chain_epic(&chain.slug, Some(epic)) {
+                Ok(true) => Ok(vec![chain.slug.clone()]),
+                Ok(false) => Err("chain-not-found"),
+                Err(e) => Err(store_failed(e)),
+            }
+        })?;
+        Ok(slug_out)
+    }
+
     /// Rename a chain; its slug, the identity, stays. Same rule as a named create.
     pub fn rename(&self, slug: &str, name: &str) -> Result<(), ChainRefusal> {
         let name = name.trim();
@@ -1628,6 +1668,38 @@ mod tests {
         );
         assert_eq!(chains.list().len(), 2);
         for id in [oracle, first, second, loner, orphan] {
+            let _ = h.sessions.kill(&id);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_goal_orchestrator_links_the_epic_it_created_once() {
+        // juancode-hd99.8: only the orchestrator, only its own chain, retries are
+        // no-ops and a different epic never overwrites the first.
+        let (h, chains) = engine();
+        let orch = session(&h);
+        let worker = session(&h);
+        let seeded = session(&h);
+        chains.chain_dispatch(&orch, None, Some("orchestrator"), None);
+        chains.chain_dispatch(&worker, Some(&orch), Some("implementer"), None);
+        chains.chain_dispatch(&seeded, None, Some("orchestrator"), Some("juancode-gxoe"));
+        let slug = chains.chain_of(ChainMemberKind::Session, &orch).unwrap();
+        let epic_of = |slug: &str| chains.list().into_iter().find(|c| c.slug == slug).unwrap().epic;
+
+        assert_eq!(chains.set_epic_for_session(&worker, "juancode-new"), Err("chain-epic-not-orchestrator"));
+        assert_eq!(chains.set_epic_for_session(&orch, "bad id"), Err("chain-epic-invalid"));
+        assert_eq!(chains.set_epic_for_session("nobody", "juancode-new"), Err("chain-not-found"));
+        assert_eq!(epic_of(&slug), None);
+
+        assert_eq!(chains.set_epic_for_session(&orch, "juancode-new").as_deref(), Ok(slug.as_str()));
+        assert_eq!(chains.set_epic_for_session(&orch, " juancode-new ").as_deref(), Ok(slug.as_str()));
+        assert_eq!(chains.set_epic_for_session(&orch, "juancode-other"), Err("chain-epic-conflict"));
+        assert_eq!(epic_of(&slug).as_deref(), Some("juancode-new"));
+
+        let seeded_slug = chains.chain_of(ChainMemberKind::Session, &seeded).unwrap();
+        assert_eq!(chains.set_epic_for_session(&seeded, "juancode-new"), Err("chain-epic-conflict"));
+        assert_eq!(epic_of(&seeded_slug).as_deref(), Some("juancode-gxoe"));
+        for id in [orch, worker, seeded] {
             let _ = h.sessions.kill(&id);
         }
     }

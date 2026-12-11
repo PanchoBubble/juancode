@@ -268,6 +268,9 @@ pub const CAPABILITIES: &[&str] = &[
     // Chains as a workspace (juancode-lrb3.1): a chain carries `pinnedAt` and `brief`,
     // and `setChainPinned`, `setChainBrief` and `renameChain` are honoured.
     "chainWorkspace",
+    // `setChainEpic` (juancode-hd99.8): an orchestrator links the epic it created to
+    // its own chain after a goal-based start.
+    "chainEpicSet",
 ];
 
 /// One queued occurrence on the wire.
@@ -741,6 +744,15 @@ pub enum ClientMessage {
     SetChainBrief {
         slug: String,
         brief: Option<String>,
+        request_id: Option<String>,
+    },
+    /// The orchestrator `sessionId` associates `epic` with its own chain
+    /// (juancode-hd99.8): same epic again is a no-op, a different one is refused
+    /// (`chain-epic-conflict`), a non-orchestrator caller is refused
+    /// (`chain-epic-not-orchestrator`). Answered with a `chainResult` for that chain.
+    SetChainEpic {
+        session_id: String,
+        epic: String,
         request_id: Option<String>,
     },
     /// Rename chain `slug`; the slug stays. A blank or over-200-char name is refused
@@ -1476,6 +1488,11 @@ impl ClientMessage {
             "setChainBrief" => Ok(Self::SetChainBrief {
                 slug: raw.slug.ok_or("missing slug")?,
                 brief: raw.brief,
+                request_id: raw.request_id,
+            }),
+            "setChainEpic" => Ok(Self::SetChainEpic {
+                session_id: raw.session_id.ok_or("missing sessionId")?,
+                epic: raw.epic.ok_or("missing epic")?,
                 request_id: raw.request_id,
             }),
             "renameChain" => Ok(Self::RenameChain {
@@ -2727,6 +2744,7 @@ mod tests {
             r#"{"type":"setChainBrief","slug":"auth-rewrite","brief":"b"}"#,
             r#"{"type":"setChainBrief","slug":"auth-rewrite"}"#,
             r#"{"type":"renameChain","slug":"auth-rewrite","name":"Auth"}"#,
+            r#"{"type":"setChainEpic","sessionId":"s","epic":"juancode-hd99","requestId":"r"}"#,
             r#"{"type":"setChainMember","kind":"beads","ref":"juancode-dbo.1","slug":"auth-rewrite","title":"t","url":"u"}"#,
             r#"{"type":"setChainMember","kind":"session","ref":"s","slug":null}"#,
         ] {
@@ -2852,6 +2870,7 @@ mod tests {
                     "chainParent",
                     "chainEpic",
                     "chainWorkspace",
+                    "chainEpicSet",
                 ]
                 .contains(advertised),
                 "unimplemented capability advertised: {advertised}"

@@ -86,6 +86,7 @@ describe("chain MCP tools", () => {
       "chain_note",
       "chain_notes",
       "chain_remove",
+      "chain_set_epic",
       "chain_show",
     ]);
   });

@@ -894,6 +894,7 @@ const CHAIN_OPS: Record<string, string> = {
   reopenChain: "reopen",
   deleteChain: "delete",
   setChainMember: "setMember",
+  setChainEpic: "setEpic",
 };
 
 /** Whether the connected endpoint keeps chains. False before the handshake. */
@@ -958,6 +959,14 @@ export function setChainMember(member: {
   url?: string;
 }): Promise<ChainResult> {
   return chainWrite({ type: "setChainMember", ...member });
+}
+
+/** Link the epic orchestrator `sessionId` created to its own chain (juancode-hd99.8). */
+export function setChainEpic(sessionId: string, epic: string): Promise<ChainResult> {
+  if (!nativeCapabilities.includes("chainEpicSet")) {
+    return Promise.resolve({ ok: false, op: "setEpic", error: "chain-unavailable" });
+  }
+  return chainWrite({ type: "setChainEpic", sessionId, epic });
 }
 
 /** One write, correlated. Silence is a failure, never a success. */

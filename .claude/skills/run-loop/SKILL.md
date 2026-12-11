@@ -49,7 +49,9 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    requests land there.
 
 1. **Plan.** With free text, create the epic yourself
-   (`sh -c 'bd create "<goal>" -t epic -p 2 --json </dev/null'`). Dispatch a planner
+   (`sh -c 'bd create "<goal>" -t epic -p 2 --json </dev/null'`), then link it to your
+   chain with the `chain_set_epic` MCP tool (`epic`, `fromSessionId: $SELF`) so the app
+   shows its tickets and progress; a refusal says why, so note it and carry on. Dispatch a planner
    (`role:"planner"`, no `ticket`, `worktree:true`, model from the planner row) whose
    prompt is the goal, the epic id, and "create the tickets with `--parent <epic>`".
    End your turn. Its RESULT lists the ticket ids.

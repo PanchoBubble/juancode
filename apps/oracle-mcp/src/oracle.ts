@@ -99,6 +99,14 @@ async function bdJson(args: string[], cwd: string): Promise<unknown> {
   return parseBdJson(res.stdout);
 }
 
+/** An issue's type (`epic`, `task`, ...) in the project at `cwd`; null when bd does
+ *  not know the id there. */
+export async function issueTypeIn(cwd: string, id: string): Promise<string | null> {
+  const raw = await bdJson(["show", id], cwd).catch(() => null);
+  const row = asRecord(Array.isArray(raw) ? raw[0] : raw);
+  return typeof row.id === "string" && row.id === id ? String(row.issue_type ?? "task") : null;
+}
+
 async function readyIn(cwd: string): Promise<Set<string>> {
   // best-effort; a failure just leaves every flag false.
   const raw = await bdJson(["ready", "--limit", "1000"], cwd).catch(() => null);
