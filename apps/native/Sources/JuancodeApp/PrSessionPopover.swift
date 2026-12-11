@@ -12,10 +12,11 @@ import SwiftUI
 extension AppModel {
     /// One agent on `pr`. `askAgent` sends to the tracked PR's watching session: one line
     /// per toggle, then `instructions`. Otherwise a new session starts on its own
-    /// worktree, selected, seeded with the PR prompt and then `instructions`.
+    /// worktree, selected, seeded with the PR prompt and then `instructions`; with
+    /// `reuseExisting`, a running fix-comments session on the PR gets the toggles and text instead.
     func startPrSession(_ pr: PullRequest, repo: String, cwd: String, provider: ProviderId,
                         model: String?, fixComments: Bool, requestReview: Bool,
-                        instructions: String, askAgent: Bool) {
+                        instructions: String, askAgent: Bool, reuseExisting: Bool) {
         if askAgent, let t = trackedPr(cwd: cwd, number: pr.number), !isTrackPending(t), trackingSessionIsActive(t) {
             let message = PrAddressComments.agentMessage(
                 pr: pr, fixComments: fixComments, requestReview: requestReview,
@@ -30,14 +31,16 @@ extension AppModel {
             template: addressCommentsTemplate, pr: pr, repo: repo,
             fixComments: fixComments, requestReview: requestReview,
             reviewCommand: addressCommentsReviewCommand(forRepo: repo), stackSiblings: siblings), instructions)
-        // One agent already on it: go there, and hand it what was typed rather than drop it.
-        if fixComments, let existing = addressingSession(repo: repo, number: pr.number) {
+        // Continue in the agent already on it: go there, and hand it the toggles and what was typed.
+        if reuseExisting, let existing = addressingSession(repo: repo, number: pr.number) {
             unhideProject(existing.cwd)
             unhideProject(projectCwd(for: existing.cwd))
             revealSession(existing.id)
             focusTerminal()
-            let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { Task { _ = await queuePrompt(sessionId: existing.id, text: text) } }
+            let message = PrAddressComments.agentMessage(
+                pr: pr, fixComments: fixComments, requestReview: requestReview,
+                reviewCommand: addressCommentsReviewCommand(forRepo: repo), instructions: instructions)
+            if !message.isEmpty { Task { _ = await queuePrompt(sessionId: existing.id, text: message) } }
             return
         }
         let nonce = String(UUID().uuidString.prefix(8)).lowercased()
@@ -63,6 +66,7 @@ struct PrSessionPopover: View {
     @State private var choice: NewSessionChoice
     @State private var fixComments: Bool
     @State private var requestReview = false
+    @State private var reuseExisting = true
     @State private var instructions = ""
     @FocusState private var boxFocused: Bool
 
@@ -81,6 +85,9 @@ struct PrSessionPopover: View {
     /// A tracked PR whose watching session was closed gets a new session, not a dead letter.
     private var askAgent: Bool { !newSession && tracked.map(model.trackingSessionIsActive) == true }
     private var watcher: SessionMeta? { tracked.flatMap { t in model.sessions.first { $0.id == t.sessionId } } }
+    /// A running fix-comments session on this PR, which the popover can continue in.
+    private var existing: SessionMeta? { askAgent ? nil : model.addressingSession(repo: row.repo, number: pr.number) }
+    private var continuing: Bool { reuseExisting && existing != nil }
     private var models: [String] { AgentModelPicker.models(for: choice.provider) }
     private var reviewCommand: String { model.addressCommentsReviewCommand(forRepo: row.repo) }
     private var hasText: Bool { !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -93,8 +100,14 @@ struct PrSessionPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if askAgent { watcherCard } else { agentPicker }
+            if askAgent { watcherCard } else if !continuing { agentPicker }
             VStack(spacing: 0) {
+                if let existing {
+                    toggle("Continue in existing session", isOn: $reuseExisting, badge: nil,
+                           subtitle: reuseExisting ? "Sends the toggles and instructions to \(existing.title)."
+                               : "Starts a separate session on its own worktree.")
+                    Divider().opacity(0.5)
+                }
                 toggle("Fix review comments", isOn: $fixComments,
                        badge: pr.unresolvedComments > 0 ? "\(pr.unresolvedComments) unresolved" : nil,
                        subtitle: pr.unresolvedComments == 0 ? "No unresolved review threads right now."
@@ -116,20 +129,22 @@ struct PrSessionPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
-            } else if !askAgent {
+            } else if !askAgent && !continuing {
                 Label("With both off and no instructions it checks the PR out in a new worktree, sums up the diff, "
                       + "CI and review state, and waits for you.", systemImage: "info.circle")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Text(askAgent ? "Sent to the watching agent" : "New worktree · \(row.repo)")
+                Text(askAgent ? "Sent to the watching agent"
+                     : continuing ? "Sent to \(existing?.title ?? "the existing session")"
+                     : "New worktree · \(row.repo)")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction).clickCursor()
                     .fixedSize()
                 // ⌘↩ is already in the hint under the instructions box; in the label it truncated.
-                Button(askAgent ? "Send" : "Start session", action: start)
+                Button(askAgent || continuing ? "Send" : "Start session", action: start)
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
                     .fixedSize()
@@ -253,11 +268,11 @@ struct PrSessionPopover: View {
 
     private func start() {
         guard canStart, let cwd else { return }
-        if !askAgent { NewSessionChoice.save(choice, project: cwd) }
+        if !askAgent && !continuing { NewSessionChoice.save(choice, project: cwd) }
         model.startPrSession(pr, repo: row.repo, cwd: cwd, provider: choice.provider,
                              model: choice.models[choice.provider.rawValue],
                              fixComments: fixComments, requestReview: requestReview,
-                             instructions: instructions, askAgent: askAgent)
+                             instructions: instructions, askAgent: askAgent, reuseExisting: continuing)
         dismiss()
     }
 }
