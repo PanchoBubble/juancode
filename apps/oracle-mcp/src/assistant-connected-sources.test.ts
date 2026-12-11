@@ -224,3 +224,27 @@ it("loads the Slack connector as a search source, ignoring an older file's chann
   // No connector call at load: reads happen only on poll.
   expect(source!.scope).toMatch(/^slack:[a-f0-9]{64}$/);
 });
+
+it("reads Calendar for today even when the stored window has lapsed", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
+  const [source] = createConnectedSources(
+    {
+      version: 1,
+      calendar: { ...selection, from: "2026-11-26T09:51:59Z", to: "2026-12-10T09:51:59Z", grant },
+    },
+    store,
+    fetch,
+  );
+  const now = new Date();
+  const token = Response.json({
+    access_token: "test-only",
+    token_type: "Bearer",
+    expires_in: 3600,
+    scope: CALENDAR_READONLY_SCOPE,
+  });
+  fetch.mockResolvedValueOnce(token);
+  expect((await source!.readPage()).coverage.status).toBe("ok");
+  const url = new URL(String(fetch.mock.calls[1]![0]));
+  expect(Date.parse(url.searchParams.get("timeMin")!)).toBeLessThanOrEqual(now.getTime());
+  expect(Date.parse(url.searchParams.get("timeMax")!)).toBeGreaterThan(now.getTime());
+});

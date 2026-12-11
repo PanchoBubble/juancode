@@ -254,3 +254,13 @@ export async function loadAssistantFixtureAdapters(): Promise<ReadOnlySourceAdap
     }),
   );
 }
+
+/** Whole-UTC-day window around `now`, so it is stable all day (cursors and scope hashes survive). */
+export function rollingWindow(now: string, pastDays: number, futureDays: number) {
+  const day = 86_400_000;
+  const start = Math.floor(Date.parse(now) / day) * day;
+  return {
+    from: new Date(start - pastDays * day).toISOString(),
+    to: new Date(start + (futureDays + 1) * day).toISOString(),
+  };
+}

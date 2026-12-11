@@ -32,7 +32,8 @@ const gmail = z
     accountId: z.string().email(),
     labelIds: z.array(z.string()).min(1).max(20),
     excludedLabelIds: z.array(z.string()).max(20).optional(),
-    ...window,
+    from: z.string().datetime().optional(),
+    to: z.string().datetime().optional(),
     grant: googleGrant,
   })
   .strict();
@@ -126,7 +127,8 @@ export function createConnectedSources(
   const config = assistantConnectionsSchema.parse(raw);
   const sources: ReadOnlySourceAdapter[] = [];
   if (config.gmail) {
-    const { grant, ...selection } = config.gmail;
+    // Stored from/to are accepted for older files but never used: the window rolls at read time.
+    const { grant, from: _from, to: _to, ...selection } = config.gmail;
     const credential = googleCredential(grant, GMAIL_READONLY_SCOPE, transport);
     sources.push(
       createGmailSource(
@@ -185,7 +187,7 @@ export function createConnectedSources(
     sources.push(createSlackSearchSource({ workspaceId, ownerUserId, domain }));
   }
   if (config.calendar) {
-    const { grant, ...selection } = config.calendar;
+    const { grant, from: _from, to: _to, ...selection } = config.calendar;
     sources.push(
       createCalendarSource(selection, {
         store,

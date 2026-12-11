@@ -196,8 +196,8 @@ it("checks every label/time boundary before persistence and never requests full 
   for (const extra of [
     { labelIds: ["OTHER"] },
     { labelIds: ["INBOX", "TRASH"] },
-    { internalDate: String(Date.parse(config.from) - 1) },
-    { internalDate: String(Date.parse(config.to)) },
+    { internalDate: String(Date.parse(config.from!) - 1) },
+    { internalDate: String(Date.parse(config.to!)) },
   ]) {
     const h = harness();
     h.setHandler((url) =>
@@ -627,4 +627,17 @@ it.each([
   h.setTime(new Date(Date.parse(retryAt) - 1).toISOString());
   expect((await h.poll()).retryAt).toBe(retryAt);
   expect(h.transport).toHaveBeenCalledTimes(calls);
+});
+
+it("without a stored window reads the last week at read time", async () => {
+  const h = harness(storeAt(), { from: undefined, to: undefined });
+  h.setTime("2027-03-10T12:00:00.000Z");
+  h.setGrant({ ...credential, expiresAt: "2027-04-01T00:00:00Z" });
+  await h.poll();
+  const list = h.transport.mock.calls
+    .map(([url]) => new URL(String(url)))
+    .find((url) => url.pathname.endsWith("/messages"))!;
+  const q = list.searchParams.get("q")!;
+  expect(q).toContain(`after:${Date.parse("2027-03-03T00:00:00Z") / 1000 - 1}`);
+  expect(q).toContain(`before:${Date.parse("2027-03-12T00:00:00Z") / 1000}`);
 });

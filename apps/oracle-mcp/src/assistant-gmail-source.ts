@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  rollingWindow,
   SourcePageSchema,
   sourceRetryAt,
   SourceRecordSchema,
@@ -25,13 +26,17 @@ const configSchema = z
     accountId: z.string().email().max(254),
     labelIds: z.array(identifier).min(1).max(20),
     excludedLabelIds: z.array(identifier).max(20).default([]),
-    from: timestamp,
-    to: timestamp,
+    // Both or neither; without them every read uses the last week, whole UTC days.
+    from: timestamp.optional(),
+    to: timestamp.optional(),
     readAndAnalyze: z.literal(true),
     synthetic: z.boolean(),
   })
   .strict()
-  .refine((c) => Date.parse(c.from) < Date.parse(c.to), "Invalid Gmail time window");
+  .refine(
+    (c) => Boolean(c.from) === Boolean(c.to) && (!c.from || Date.parse(c.from) < Date.parse(c.to!)),
+    "Invalid Gmail time window",
+  );
 export type GmailSourceConfig = z.input<typeof configSchema>;
 
 /** Supplied by an approved credential owner; this module never discovers or refreshes credentials. */
@@ -130,8 +135,6 @@ export function createGmailSource(
   access: GmailSourceAccess,
 ): GmailSource {
   const config = configSchema.parse(input);
-  const fromMs = Date.parse(config.from);
-  const toMs = Date.parse(config.to);
   const now = access.now ?? (() => new Date().toISOString());
   const scope = `gmail:${createHash("sha256")
     .update(
@@ -139,8 +142,7 @@ export function createGmailSource(
         config.accountId.toLowerCase(),
         [...config.labelIds].sort(),
         [...config.excludedLabelIds].sort(),
-        config.from,
-        config.to,
+        ...(config.from ? [config.from, config.to] : []),
       ]),
     )
     .digest("hex")}`;
@@ -199,6 +201,12 @@ export function createGmailSource(
         ...(request.signal ? [request.signal] : []),
       ]);
       const fetchedAt = now();
+      const window =
+        config.from && config.to
+          ? { from: config.from, to: config.to }
+          : rollingWindow(fetchedAt, 7, 1);
+      const fromMs = Date.parse(window.from);
+      const toMs = Date.parse(window.to);
       const page = (
         records: SourceRecord[],
         cursor: string | null,

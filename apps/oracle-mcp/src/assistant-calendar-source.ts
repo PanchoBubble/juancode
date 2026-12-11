@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  rollingWindow,
   SourcePageSchema,
   sourceRetryAt,
   type Coverage,
@@ -19,11 +20,15 @@ export const calendarSelectionSchema = z
       .max(254)
       .regex(/^(?=.*[A-Za-z0-9])[A-Za-z0-9_@.+#-]+$/)
       .refine((id) => id !== "primary"),
-    from: z.string().datetime(),
-    to: z.string().datetime(),
+    // Legacy fixed window: ignored by the connected source; without it every read uses
+    // yesterday .. a week ahead at read time.
+    from: z.string().datetime().optional(),
+    to: z.string().datetime().optional(),
   })
   .strict()
-  .refine((selection) => Date.parse(selection.from) < Date.parse(selection.to));
+  .refine(
+    (s) => Boolean(s.from) === Boolean(s.to) && (!s.from || Date.parse(s.from) < Date.parse(s.to!)),
+  );
 
 const eventDate = z
   .object({
@@ -88,7 +93,7 @@ export function createCalendarSource(
 ): ReadOnlySourceAdapter {
   const selection = calendarSelectionSchema.parse(input);
   const sourceKind = "calendar" as const;
-  const { accountId, calendarId, from, to } = selection;
+  const { accountId, calendarId } = selection;
   const scope = "calendar:" + hash(selection);
   const prefix = scope.slice(0, 25) + ":";
   const now = access.now ?? (() => new Date().toISOString());
@@ -100,6 +105,10 @@ export function createCalendarSource(
     includesRecord: (record) => record.externalId.startsWith(prefix),
     async readPage(request = {}) {
       const fetchedAt = now();
+      const { from, to } =
+        selection.from && selection.to
+          ? { from: selection.from, to: selection.to }
+          : rollingWindow(fetchedAt, 1, 7);
       const signal = AbortSignal.any([
         AbortSignal.timeout(15_000),
         ...(request.signal ? [request.signal] : []),
