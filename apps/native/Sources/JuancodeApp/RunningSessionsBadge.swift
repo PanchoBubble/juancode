@@ -21,6 +21,13 @@ struct RunningSessionsBadge: View {
     /// The pause confirmation. It lives here rather than on the popover row so the
     /// dialog survives the popover closing underneath it.
     @State private var confirmingPause = false
+    /// The popover's narrowing (juancode-npx3.4): a state filter and a title/project search
+    /// over the same live set the badge counts. Pause all ignores both.
+    @State private var filter: Filter = .all
+    @State private var query = ""
+    @AppStorage("sidebar.needsYou.collapsed") private var needsYouCollapsed = false
+
+    enum Filter: String, CaseIterable { case all = "All", waiting = "Waiting", working = "Working", idle = "Idle" }
 
     /// Live agents, and how many are mid-turn. Both come off the model's
     /// projection: a toolbar body that filtered sessions itself would re-render on
@@ -99,17 +106,30 @@ struct RunningSessionsBadge: View {
                 pauseRow
                 Divider().padding(.vertical, 2)
                 header
-                if model.runningSessionMetas.isEmpty {
+                let live = model.runningSessionMetas
+                if live.isEmpty {
                     Text(paused ? "All asleep — resume brings them back." : "Nothing running.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .padding(.horizontal, 10).padding(.bottom, 8)
                 } else {
-                    ForEach(model.runningSessionMetas, id: \.id) { meta in
-                        row(meta)
+                    filters(live)
+                    let shown = live.filter { matches($0) }
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(shown, id: \.id) { meta in row(meta) }
+                        }
                     }
+                    .frame(maxHeight: 360)
+                    if shown.isEmpty {
+                        Text("No \(filter == .all ? "" : filter.rawValue.lowercased() + " ")sessions match.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    Divider().padding(.vertical, 2)
+                    needsYouLink
                 }
             }
-            .frame(width: 300)
+            .frame(width: 360)
             .padding(.bottom, 6)
         }
     }
@@ -162,6 +182,68 @@ struct RunningSessionsBadge: View {
                 + "(\(busy) working right now) and free their memory")
     }
 
+    /// Search plus All / Waiting / Working / Idle, each counted from `live`.
+    private func filters(_ live: [SessionMeta]) -> some View {
+        VStack(spacing: 6) {
+            TextField("Find title or project…", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12))
+                // ⏎ opens the first match.
+                .onSubmit { if let first = live.first(where: matches) { open(first.id) } }
+            Picker("Show", selection: $filter) {
+                ForEach(Filter.allCases, id: \.self) { f in
+                    Text("\(f.rawValue) \(live.filter { inFilter($0, f) }.count)").tag(f)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+        .padding(.horizontal, 10).padding(.bottom, 6)
+    }
+
+    private func inFilter(_ meta: SessionMeta, _ f: Filter) -> Bool {
+        switch (f, model.activity(meta.id)) {
+        case (.all, _), (.waiting, .waitingInput), (.working, .busy), (.idle, .idle), (.idle, nil): return true
+        default: return false
+        }
+    }
+
+    private func matches(_ meta: SessionMeta) -> Bool {
+        guard inFilter(meta, filter) else { return false }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || meta.title.localizedCaseInsensitiveContains(q)
+            || projectName(meta).localizedCaseInsensitiveContains(q)
+    }
+
+    private func projectName(_ meta: SessionMeta) -> String {
+        model.isOracleSession(meta.id) ? "Assistant" : (model.repoRoot(forSession: meta) as NSString).lastPathComponent
+    }
+
+    /// Waiting here is every agent at a prompt; Needs you is where questions are
+    /// answered. Opening it acknowledges nothing.
+    private var needsYouLink: some View {
+        HStack {
+            Text("Waiting includes terminal prompts.")
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+            Spacer()
+            Button("Review in Needs you ›") {
+                // shortcut: expands the panel at the top of the sidebar but does not scroll to it.
+                needsYouCollapsed = false
+                showing = false
+            }
+            .buttonStyle(.link).font(.system(size: 11))
+            .clickCursor()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 4)
+    }
+
+    private func open(_ id: String) {
+        // `revealSession`, not a bare selection: an Oracle row is never the
+        // sidebar selection, so setting it would look like a dead click.
+        model.revealSession(id)
+        showing = false
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Text("Running").font(.system(size: 12, weight: .semibold))
@@ -179,12 +261,7 @@ struct RunningSessionsBadge: View {
     private func row(_ meta: SessionMeta) -> some View {
         let activity = model.activity(meta.id)
         return HStack(spacing: 8) {
-            Button {
-                // `revealSession`, not a bare selection: an Oracle row is never the
-                // sidebar selection, so setting it would look like a dead click.
-                model.revealSession(meta.id)
-                showing = false
-            } label: {
+            Button { open(meta.id) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: glyph(activity))
                         .font(.system(size: 11))
@@ -204,7 +281,7 @@ struct RunningSessionsBadge: View {
                                     .foregroundStyle(Color.accentColor)
                             }
                         }
-                        Text("\((meta.cwd as NSString).lastPathComponent) · \(label(activity))")
+                        Text("\(projectName(meta)) · \(label(activity))")
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
