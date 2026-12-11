@@ -372,8 +372,8 @@ struct PrSessionTarget: Equatable {
 }
 
 /// One PR, one line: state · #number title · stack position · CI · threads · review ·
-/// the watching session's provider. Hovered, the facts give way to Review, Session (or
-/// "Ask agent" on a tracked PR); a click on the row opens it on GitHub (juancode-g41v).
+/// the watching agent's badge. Hovered, an untracked row floats Review and Session over
+/// its facts; a click on the row opens it on GitHub (juancode-g41v).
 private struct PrLine: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
@@ -390,7 +390,6 @@ private struct PrLine: View {
     private var pr: PullRequest { row.pr }
     private var cwd: String? { model.folder(forRepo: row.repo) }
     private var tracked: TrackedPr? { cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
-    private var watcher: SessionMeta? { tracked.flatMap { t in model.sessions.first { $0.id == t.sessionId } } }
     private var dispatchingChat: String? {
         tracked.flatMap { model.chain(forSession: $0.sessionId) }.flatMap(model.dispatchingChat(of:))
     }
@@ -405,14 +404,23 @@ private struct PrLine: View {
             // The title takes every point the trailing facts leave (no Spacer and its gaps).
             PrNumberTitle(pr: pr, weight: .regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if hovering || showingSession.wrappedValue {
-                actions
-            } else if !merged {
-                PrFacts(row: row, tracked: tracked, showsStatus: false)
+            // The facts never give way on hover, so the title and its neighbours hold still
+            // (juancode-y9po.1); a tracked PR's watcher badge opens its details instead.
+            if !merged {
+                PrFacts(row: row, tracked: tracked, showsStatus: false, showsWatcher: false)
+                if let t = tracked { PrWatcherBadge(tracked: t, pr: pr, act: act) }
                 if let age = prAgeLabel(stamp) { PrAge(age: age, updated: updated) }
             }
         }
         .padding(.horizontal, 10).frame(height: 26)
+        // Untracked rows keep Review / Session on hover, floated over the facts.
+        .overlay(alignment: .trailing) {
+            if tracked == nil, hovering || showingSession.wrappedValue {
+                actions.padding(2)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(.regularMaterial))
+                    .padding(.trailing, 8)
+            }
+        }
         // The tap lives on a background layer so a press on Review/Session never reaches the row.
         .background { Color.clear.contentShape(Rectangle()).onTapGesture { act(.github) } }
         // The tap is a background gesture, so tell VoiceOver the row is a button (juancode-wu2t).
@@ -434,11 +442,8 @@ private struct PrLine: View {
                 Image(systemName: "doc.text.magnifyingglass")
             } action: { act(.review) }
             if !merged {
-                actionButton(tracked != nil ? "Ask agent" : "Session",
-                             help: cwd == nil ? noCheckout
-                                 : tracked != nil ? "Ask the watching agent… (S)" : "Start a session on #\(pr.number)… (S)") {
-                    if let w = watcher { ProviderIcon(provider: w.provider, size: 10, tint: w.provider.brandColor) }
-                    else { Image(systemName: "play") }
+                actionButton("Session", help: cwd == nil ? noCheckout : "Start a session on #\(pr.number)… (S)") {
+                    Image(systemName: "play")
                 } action: { act(.session) }
                 .disabled(cwd == nil)
             }
@@ -505,6 +510,8 @@ struct PrFacts: View {
     let tracked: TrackedPr?
     /// Threads and CI; off where `PrStatusGlyph` already draws them.
     var showsStatus = true
+    /// The watching agent's provider icon; off where `PrWatcherBadge` takes its slot.
+    var showsWatcher = true
 
     private var pr: PullRequest { row.pr }
 
@@ -528,7 +535,7 @@ struct PrFacts: View {
             }
             if showsStatus { ci }
             review
-            if let provider, let t = tracked {
+            if showsWatcher, let provider, let t = tracked {
                 Button { model.revealInSidebar(t.sessionId) } label: {
                     ProviderIcon(provider: provider, size: 11, tint: provider.brandColor)
                 }
