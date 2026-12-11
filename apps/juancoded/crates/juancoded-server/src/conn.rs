@@ -27,7 +27,7 @@ use juancoded_cordis::services::queue::{Content, QueueApi, QueueError, QueueSnap
 use juancoded_cordis::services::transcripts::{TranscriptAppended, TranscriptBatch};
 use juancoded_core::chain::{ChainMemberKind, ChainState, Handoff};
 use juancoded_core::heavy::HeavyQueueSnapshot;
-use juancoded_core::model::{now_ms, PromptDelivery, PromptDeliveryState, ProviderId};
+use juancoded_core::model::{now_ms, PromptDelivery, PromptDeliveryState, ProviderId, SessionMeta};
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_state::registry::{AdoptRequest, Attached, CreateRequest, SessionEvent, StateError};
 use juancoded_state::{ClientId, SessionReaper, SessionsApi};
@@ -102,6 +102,19 @@ struct Fanout {
     /// The budgets a seeded create's delivery runs under. A field so a test can shrink
     /// the CLI's boot window; the real loop always uses the default.
     seed_timing: SeedTiming,
+    /// Creates running off this connection's task (git worktree + spawn can take
+    /// seconds in a big repo, juancode-kelq.3), keyed by the id reserved for them, with
+    /// the bus events that session emitted before its `created` could go out. Held so
+    /// the client still sees `created`, `attached`, then the session's own events.
+    creating: HashMap<String, Vec<SessionEvent>>,
+    /// Where an off-task create reports back to the loop.
+    creates: tokio::sync::mpsc::UnboundedSender<CreateDone>,
+}
+
+/// An off-task create, finished: the reserved id and what came of it.
+struct CreateDone {
+    id: String,
+    result: Result<SessionMeta, String>,
 }
 
 /// Read current state, never a queued stale snapshot. Repeated ticks do not spam.
@@ -268,6 +281,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
     let mut chains_bus_live = true;
 
     let (oob_tx, mut oob_rx) = tokio::sync::mpsc::unbounded_channel::<ServerMessage>();
+    let (creates_tx, mut creates_rx) = tokio::sync::mpsc::unbounded_channel::<CreateDone>();
     let mut fanout = Fanout {
         attached: HashSet::new(),
         queue_watchers: HashSet::new(),
@@ -283,6 +297,8 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         carries: HashMap::new(),
         oob: oob_tx,
         seed_timing: SeedTiming::default(),
+        creating: HashMap::new(),
+        creates: creates_tx,
     };
     // Tab-scoped, so it lives here rather than in the tree: the editor and shell
     // panes this client opened die with the socket that opened them.
@@ -403,6 +419,9 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
                     _ => {}
                 }
             }
+            Some(done) = creates_rx.recv() => {
+                finish_create(done, &mut fanout, &mut events, &mut outbound);
+            }
             frame = oob_rx.recv() => {
                 // The sender lives with this connection, so `None` cannot happen
                 // while this loop is alive.
@@ -454,6 +473,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         for msg in outbound {
             if tx.send(Message::Text(msg.to_json().into())).await.is_err() {
                 ephemeral.close_all();
+                creates_rx.close();
                 release(&sessions, reaper.as_ref(), client);
                 return;
             }
@@ -461,8 +481,10 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
     }
     // The socket is gone: end the panes it owned, and drop this client's grid claims
     // so the next viewer's resize is applied rather than denied by a connection nobody
-    // is holding.
+    // is holding. The create channel closes first: a create still running then sees
+    // nobody to report to and drops the claim itself (see `start_create`).
     ephemeral.close_all();
+    creates_rx.close();
     release(&sessions, reaper.as_ref(), client);
 }
 
@@ -471,6 +493,15 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
 /// broadcasts are not, because a sidebar row and a grid owner are facts about a
 /// session a client may never have attached to.
 fn push_event(event: SessionEvent, fanout: &mut Fanout, outbound: &mut Vec<ServerMessage>) {
+    // A session this connection is still creating: held until its `created` is out.
+    // The grid grant is not held, because it went ahead of `created` when create ran
+    // inline too.
+    if !fanout.creating.is_empty() && !matches!(event, SessionEvent::GridChange { .. }) {
+        if let Some(held) = fanout.creating.get_mut(event_session(&event)) {
+            held.push(event);
+            return;
+        }
+    }
     match event {
         SessionEvent::ProgramStatusChanged {
             session_id,
@@ -686,6 +717,61 @@ fn start_track(
 ///
 /// A closed bus is not handled here — the `recv` arm of the loop sees it on the next
 /// pass and ends the connection there, so there is one place that decides to stop.
+fn event_session(event: &SessionEvent) -> &str {
+    match event {
+        SessionEvent::ProgramStatusChanged { session_id, .. }
+        | SessionEvent::Output { session_id, .. }
+        | SessionEvent::Activity { session_id, .. }
+        | SessionEvent::Exit { session_id, .. }
+        | SessionEvent::Stuck { session_id, .. }
+        | SessionEvent::Meta { session_id, .. }
+        | SessionEvent::Deleted { session_id, .. }
+        | SessionEvent::QueueChanged { session_id }
+        | SessionEvent::GridChange { session_id, .. } => session_id,
+    }
+}
+
+/// The connection's half of an off-task create, in the order the inline create used:
+/// grid grants ahead, then `created` and `attached`, then everything the session
+/// emitted meanwhile, then whatever else is on the bus.
+fn finish_create(
+    done: CreateDone,
+    fanout: &mut Fanout,
+    events: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
+    outbound: &mut Vec<ServerMessage>,
+) {
+    let held = fanout.creating.remove(&done.id).unwrap_or_default();
+    let mut reply = Vec::new();
+    match done.result {
+        Ok(meta) => {
+            fanout.attached.insert(meta.id.clone());
+            reply.push(ServerMessage::Created {
+                session: meta.clone(),
+            });
+            // Nothing to replay yet, and saying so is the client's baseline for
+            // everything that arrives after.
+            reply.push(ServerMessage::Attached {
+                session_id: meta.id.clone(),
+                scrollback: String::new(),
+                session: meta,
+            });
+        }
+        Err(message) => reply.push(ServerMessage::Error {
+            session_id: None,
+            message,
+        }),
+    }
+    let mut ahead = Vec::new();
+    let mut behind = Vec::new();
+    for event in held {
+        push_event(event, fanout, &mut behind);
+    }
+    drain_bus(events, fanout, &mut ahead, &mut behind);
+    outbound.extend(ahead);
+    outbound.extend(reply);
+    outbound.extend(behind);
+}
+
 fn drain_bus(
     events: &mut tokio::sync::broadcast::Receiver<SessionEvent>,
     fanout: &mut Fanout,
@@ -831,6 +917,112 @@ fn push_attached(
             exit_code,
         });
     }
+}
+
+/// What a create needs past the request itself: who dispatched it and what it carries.
+struct CreateJob {
+    from_session_id: Option<String>,
+    successor_of: Option<String>,
+    role: Option<String>,
+    epic: Option<String>,
+    initial_input: Option<String>,
+}
+
+/// Run a create off the connection's task and report back on `fanout.creates`.
+///
+/// Off-task because a pooled worktree in a big repo is seconds of git (7-13 s in a
+/// 36k-file checkout, juancode-kelq.3), and inline that froze every other session's
+/// input, output and acks on this socket. The session-level follow-ups run with it,
+/// so a client that hangs up mid-create still gets its dispatcher, chain and seed.
+fn start_create(
+    req: CreateRequest,
+    job: CreateJob,
+    sessions: &Arc<dyn SessionsApi>,
+    chains: Option<&Arc<Chains>>,
+    client: ClientId,
+    fanout: &mut Fanout,
+) {
+    let id = uuid::Uuid::new_v4().to_string();
+    fanout.creating.insert(id.clone(), Vec::new());
+    let sessions = Arc::clone(sessions);
+    let chains = chains.cloned();
+    let oob = fanout.oob.clone();
+    let timing = fanout.seed_timing;
+    let done = fanout.creates.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = sessions
+            .create_as(id.clone(), req)
+            .map(|meta| settle_create(&sessions, chains.as_deref(), meta, job, oob, timing))
+            .map_err(|e| e.to_string());
+        let created = result.as_ref().ok().map(|m| m.id.clone());
+        // The connection is gone (its receiver closed before it released this
+        // client): drop the grid claim it can no longer drop for us.
+        if done.send(CreateDone { id, result }).is_err() && created.is_some() {
+            sessions.release_client(client);
+        }
+    });
+}
+
+/// The session-level half of a create: dispatcher, rollover, chain and seed. Before
+/// `created` goes out, so the chain frame the asker is sent already lists the session.
+fn settle_create(
+    sessions: &Arc<dyn SessionsApi>,
+    chains: Option<&Chains>,
+    meta: SessionMeta,
+    job: CreateJob,
+    oob: tokio::sync::mpsc::UnboundedSender<ServerMessage>,
+    timing: SeedTiming,
+) -> SessionMeta {
+    let CreateJob {
+        from_session_id,
+        successor_of,
+        role,
+        epic,
+        initial_input,
+    } = job;
+    let id = meta.id.clone();
+    // The dispatcher is the parent the notification outbox escalates to.
+    let meta = match from_session_id.as_deref() {
+        Some(from) if from != id && sessions.set_parent_session(&id, from) => {
+            sessions.meta(&id).unwrap_or(meta)
+        }
+        _ => meta,
+    };
+    // A rollover successor inherits the predecessor's dispatcher and worktree, and
+    // below its chain and role.
+    let meta = match successor_of.as_deref() {
+        Some(old) if sessions.take_over(&id, old) => sessions.meta(&id).unwrap_or(meta),
+        _ => meta,
+    };
+    if let Some(chains) = chains {
+        if let Some(old) = successor_of.as_deref() {
+            chains.succeed(&id, old);
+        } else if meta.dispatch_id.is_some() || from_session_id.is_some() {
+            chains.chain_dispatch(
+                &id,
+                from_session_id.as_deref(),
+                role.as_deref(),
+                epic.as_deref(),
+            );
+        }
+    }
+    // Pending on the row before `created` goes out, so no reader ever sees a seeded
+    // session with no delivery record at all.
+    let Some(text) = initial_input.filter(|t| !t.trim().is_empty()) else {
+        return meta;
+    };
+    sessions.set_prompt_delivery(
+        &id,
+        PromptDelivery {
+            state: PromptDeliveryState::Pending,
+            verified: None,
+            reason: None,
+            at: now_ms(),
+        },
+    );
+    let meta = sessions.meta(&id).unwrap_or(meta);
+    spawn_seed(Arc::clone(sessions), id, text, oob, timing);
+    meta
 }
 
 /// Run one seeded delivery in the background, record its outcome on the session's row,
@@ -1105,81 +1297,20 @@ fn handle_client_message(
                 dispatch_id,
                 owner: client,
             };
-            match sessions.create(req) {
-                Ok(meta) => {
-                    let id = meta.id.clone();
-                    // The dispatcher is the parent the notification outbox escalates to.
-                    let meta = match from_session_id.as_deref() {
-                        Some(from) if from != id && sessions.set_parent_session(&id, from) => {
-                            sessions.meta(&id).unwrap_or(meta)
-                        }
-                        _ => meta,
-                    };
-                    // A rollover successor inherits the predecessor's dispatcher and
-                    // worktree, and below its chain and role.
-                    let meta = match successor_of.as_deref() {
-                        Some(old) if sessions.take_over(&id, old) => {
-                            sessions.meta(&id).unwrap_or(meta)
-                        }
-                        _ => meta,
-                    };
-                    // Before `created` goes out, so the chain frame the asker is sent
-                    // behind it already lists the session it was just told about.
-                    if let Some(chains) = chains {
-                        if let Some(old) = successor_of.as_deref() {
-                            chains.succeed(&id, old);
-                        } else if meta.dispatch_id.is_some() || from_session_id.is_some() {
-                            chains.chain_dispatch(
-                                &id,
-                                from_session_id.as_deref(),
-                                role.as_deref(),
-                                epic.as_deref(),
-                            );
-                        }
-                    }
-                    attached.insert(id.clone());
-                    // Pending on the row before `created` goes out, so no reader ever
-                    // sees a seeded session with no delivery record at all.
-                    let seeded = initial_input.filter(|t| !t.trim().is_empty());
-                    let meta = if seeded.is_some() {
-                        sessions.set_prompt_delivery(
-                            &id,
-                            PromptDelivery {
-                                state: PromptDeliveryState::Pending,
-                                verified: None,
-                                reason: None,
-                                at: now_ms(),
-                            },
-                        );
-                        sessions.meta(&id).unwrap_or(meta)
-                    } else {
-                        meta
-                    };
-                    outbound.push(ServerMessage::Created {
-                        session: meta.clone(),
-                    });
-                    if let Some(text) = seeded {
-                        spawn_seed(
-                            sessions.clone(),
-                            id.clone(),
-                            text,
-                            fanout.oob.clone(),
-                            fanout.seed_timing,
-                        );
-                    }
-                    // Nothing to replay yet, and saying so is the client's baseline
-                    // for everything that arrives after.
-                    outbound.push(ServerMessage::Attached {
-                        session_id: id,
-                        scrollback: String::new(),
-                        session: meta,
-                    });
-                }
-                Err(e) => outbound.push(ServerMessage::Error {
-                    session_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            start_create(
+                req,
+                CreateJob {
+                    from_session_id,
+                    successor_of,
+                    role,
+                    epic,
+                    initial_input,
+                },
+                sessions,
+                chains,
+                client,
+                fanout,
+            );
         }
 
         ClientMessage::AdoptExternal {
@@ -2494,6 +2625,10 @@ mod tests {
             // and a send on it is the no-op a departed client already gets.
             oob: tokio::sync::mpsc::unbounded_channel().0,
             seed_timing: SeedTiming::default(),
+            creating: HashMap::new(),
+            // `Wire::step` swaps in a sender it reads; without one a create's
+            // completion goes nowhere, like a departed client's.
+            creates: tokio::sync::mpsc::unbounded_channel().0,
         }
     }
 
@@ -3046,6 +3181,9 @@ mod tests {
         pause: tokio::sync::broadcast::Receiver<Vec<String>>,
         /// The chain changes, which the loop forwards on its own arm after the reply.
         chains: tokio::sync::broadcast::Receiver<ChainChange>,
+        /// Off-task creates report here; `step` waits for them like the loop's arm.
+        creates_tx: tokio::sync::mpsc::UnboundedSender<CreateDone>,
+        creates: tokio::sync::mpsc::UnboundedReceiver<CreateDone>,
         _listener: juancoded_cordis::Effect,
     }
 
@@ -3059,6 +3197,7 @@ mod tests {
                 sink.lock().unwrap().push(s.clone());
             });
             let (oob_tx, oob) = tokio::sync::mpsc::unbounded_channel();
+            let (creates_tx, creates) = tokio::sync::mpsc::unbounded_channel();
             let tracked = handles
                 .tracked_prs
                 .as_ref()
@@ -3083,6 +3222,8 @@ mod tests {
                 tracked,
                 pause,
                 chains,
+                creates_tx,
+                creates,
                 _listener: listener,
             }
         }
@@ -3182,6 +3323,7 @@ mod tests {
         /// watches exactly as the loop gates them.
         fn step(&mut self, msg: ClientMessage, fanout: &mut Fanout) -> Vec<ServerMessage> {
             self.published.lock().unwrap().clear();
+            fanout.creates = self.creates_tx.clone();
             let mut reply = Vec::new();
             let mut screens = HashMap::new();
             handle_client_message(
@@ -3210,6 +3352,20 @@ mod tests {
             drain_bus(&mut self.events, fanout, &mut ahead, &mut behind);
             ahead.extend(reply);
             ahead.extend(behind);
+            // A create runs on the blocking pool; blocking this thread on it is fine.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !fanout.creating.is_empty() {
+                match self.creates.try_recv() {
+                    Ok(done) => finish_create(done, fanout, &mut self.events, &mut ahead),
+                    Err(_) => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "a create never finished"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
             ahead.extend(self.forwarded(fanout));
             // Behind the reply, as the loop's own arm delivers them: the mutation
             // published while the handler ran, and the arm runs on the next pass.
@@ -5100,5 +5256,136 @@ mod tests {
             ],
             "the report lands, then the close it caused"
         );
+    }
+
+    /// juancode-kelq.3: a create is seconds of git in a big repo (7-13 s measured in a
+    /// 36k-file checkout). It must not stall the socket it arrived on: another
+    /// session's input and output keep flowing, and the create's own frames still come
+    /// out `created` then `attached`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_create_does_not_stall_another_sessions_input_and_output() {
+        use tokio_tungstenite::tungstenite::Message as Ws;
+
+        // A repo whose checkouts take two seconds: the hook runs on every
+        // `git worktree add` and `git switch` a pooled create makes.
+        let root = std::env::temp_dir().join(format!("juancoded-kelq3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        let hook = repo.join(".git/hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 2\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let handles = crate::testing::handles();
+        let sessions = handles.sessions.clone();
+        let echo = sessions
+            .create(CreateRequest {
+                provider: ProviderId::Claude,
+                cwd: "/tmp".into(),
+                cols: 80,
+                rows: 24,
+                skip_permissions: false,
+                model: None,
+                preset: None,
+                isolate_worktree: false,
+                worktree_name: None,
+                checkout_branch: None,
+                dispatch_id: None,
+                owner: 99,
+            })
+            .unwrap()
+            .id;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, crate::serve::router(handles))
+                .await
+                .unwrap();
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let send = |v: serde_json::Value| Ws::Text(v.to_string().into());
+        ws.send(send(serde_json::json!({
+            "type": "attach", "sessionId": echo, "cols": 80, "rows": 24,
+        })))
+        .await
+        .unwrap();
+        ws.send(send(serde_json::json!({
+            "type": "create", "provider": "claude", "cwd": repo.to_string_lossy(),
+            "isolateWorktree": true, "worktreeName": "kelq3",
+        })))
+        .await
+        .unwrap();
+        let started = std::time::Instant::now();
+        ws.send(send(serde_json::json!({
+            "type": "input", "sessionId": echo, "data": "kelq3-ping\n",
+        })))
+        .await
+        .unwrap();
+
+        let mut echoed_at = None;
+        let mut order: Vec<String> = Vec::new();
+        let deadline = started + Duration::from_secs(20);
+        while order.iter().all(|t| t != "attached-new") {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let frame = tokio::time::timeout(left, ws.next())
+                .await
+                .expect("the create never finished")
+                .unwrap()
+                .unwrap();
+            let Ws::Text(text) = frame else { continue };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let kind = v["type"].as_str().unwrap_or_default();
+            let sid = v["sessionId"].as_str().unwrap_or_default();
+            if kind == "output" && sid == echo && v["data"].as_str().unwrap().contains("kelq3-ping")
+            {
+                echoed_at.get_or_insert(started.elapsed());
+            }
+            match kind {
+                "created" => order.push("created".into()),
+                "attached" if sid != echo => order.push("attached-new".into()),
+                "error" => panic!("create failed: {v}"),
+                _ => {}
+            }
+        }
+        let created_at = started.elapsed();
+        let echoed_at = echoed_at.expect("the other session's echo never arrived");
+        assert!(
+            created_at >= Duration::from_secs(2),
+            "the hook did not slow the create: {created_at:?}"
+        );
+        assert!(
+            echoed_at < Duration::from_secs(1),
+            "input/output stalled behind the create: echo at {echoed_at:?}, create done at {created_at:?}"
+        );
+        assert_eq!(order, ["created", "attached-new"]);
+
+        server.abort();
+        for s in sessions.sessions() {
+            let _ = sessions.kill(&s.id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

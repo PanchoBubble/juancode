@@ -89,6 +89,11 @@ pub trait SessionsApi: Send + Sync {
     fn retention(&self) -> usize;
 
     fn create(&self, req: CreateRequest) -> Result<SessionMeta, StateError>;
+    /// A create under an id the caller chose. Test doubles that ignore the id fall back
+    /// to [`Self::create`]; callers must use the returned meta's id.
+    fn create_as(&self, _id: String, req: CreateRequest) -> Result<SessionMeta, StateError> {
+        self.create(req)
+    }
     fn adopt_external(&self, req: AdoptRequest) -> Result<Option<SessionMeta>, StateError>;
     fn attach(
         &self,
@@ -345,6 +350,10 @@ impl SessionsApi for SessionRegistry {
 
     fn create(&self, req: CreateRequest) -> Result<SessionMeta, StateError> {
         SessionRegistry::create(self, req)
+    }
+
+    fn create_as(&self, id: String, req: CreateRequest) -> Result<SessionMeta, StateError> {
+        SessionRegistry::create_as(self, id, req)
     }
 
     fn adopt_external(&self, req: AdoptRequest) -> Result<Option<SessionMeta>, StateError> {

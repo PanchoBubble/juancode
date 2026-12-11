@@ -933,6 +933,12 @@ impl SessionRegistry {
     // MARK: - lifecycle
 
     pub fn create(&self, req: CreateRequest) -> Result<SessionMeta, StateError> {
+        self.create_as(uuid::Uuid::new_v4().to_string(), req)
+    }
+
+    /// [`Self::create`] under an id the caller picked, so it can tell this session's
+    /// events apart before the create returns (a connection running it off-task).
+    pub fn create_as(&self, id: String, req: CreateRequest) -> Result<SessionMeta, StateError> {
         // The dispatch claim comes first, before any check that could fail for its
         // own reasons: a dispatch delivered twice must start one session, and the
         // second delivery has to be told which outcome it is looking at.
@@ -962,7 +968,6 @@ impl SessionRegistry {
             None => None,
         };
 
-        let id = uuid::Uuid::new_v4().to_string();
         // Isolation, if it was asked for, before anything is inserted anywhere: a
         // refusal here costs nothing but the dispatch claim above, and the caller is
         // told why. The alternative the Swift core also rejects is spawning in the
