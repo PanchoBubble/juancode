@@ -22,6 +22,7 @@ struct BriefChatView: View {
                         if let error = assistant.error {
                             Text(error).font(.system(size: 12)).foregroundStyle(.red)
                         }
+                        BriefTaskList(assistant: assistant, draft: draftInAgentChat)
                         if assistant.snapshot != nil && !assistant.briefMessages.contains(where: \.isBrief) {
                             Text("No brief yet today.").font(.system(size: 13)).foregroundStyle(.secondary)
                         }
@@ -56,11 +57,14 @@ struct BriefChatView: View {
             let files = AssistantChatView.adding(urls, to: [])
             guard !files.isEmpty else { return false }
             oracle.handedFiles = AssistantChatView.adding(files, to: oracle.handedFiles)
-            model.showingBrief = false
-            if let id = oracle.oracleSessionId { oracle.openAssistantChat(id) } else { oracle.startAgent() }
+            openAgentChat()
             return true
         } isTargeted: { dropTargeted = $0 }
-        .overlay { if dropTargeted { AssistantChatView.dropOverlay } }
+        .overlay {
+            if dropTargeted {
+                AssistantChatView.dropOverlay("Drop to attach in agent chat (\(oracle.oracleProvider.rawValue.capitalized)) — nothing is sent")
+            }
+        }
         .task { if assistant.snapshot == nil { await assistant.load() } }
         .task {
             // Polled while open: the router is the record, so a missed poll only delays a row.
@@ -74,10 +78,22 @@ struct BriefChatView: View {
         .assistantItemSheet(assistant)
     }
 
+    private func openAgentChat() {
+        model.showingBrief = false
+        if let id = oracle.oracleSessionId { oracle.openAssistantChat(id) } else { oracle.startAgent() }
+    }
+
+    /// "Draft a prompt for this task in agent chat": the prompt lands in the agent chat's
+    /// composer after any unsent text, with no attachments, and waits for Send.
+    private func draftInAgentChat(_ item: AssistantItem) {
+        oracle.handedDraft = BriefTaskList.agentPrompt(item)
+        openAgentChat()
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "sun.max").foregroundStyle(.orange)
-            Text("Assistant").font(.system(size: 14, weight: .semibold))
+            Text("Daily brief").font(.system(size: 14, weight: .semibold))
             Spacer()
             Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             if !assistant.feed.isEmpty {
@@ -216,7 +232,7 @@ struct BriefChatView: View {
     }
 
     private var composer: some View {
-        TextField("Tell Today what to do…", text: $assistant.draft, axis: .vertical)
+        TextField("Ask about your day…", text: $assistant.draft, axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
             .focused($composerFocused)
             .onSubmit { Task { await assistant.send() } }

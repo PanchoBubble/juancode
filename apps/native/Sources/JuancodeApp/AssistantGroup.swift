@@ -218,7 +218,7 @@ struct AssistantGroup: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.orange)
                 // A pinned entry, not a chat: bold label, amber tint.
-                Text("Assistant").fontWeight(.bold)
+                Text("Daily brief").fontWeight(.bold)
                     .font(.system(size: 12))
                     .lineLimit(1)
                 Spacer(minLength: 4)

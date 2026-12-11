@@ -461,4 +461,27 @@ import JuancodeWire
         #expect(AssistantChatView.draft(" \n", adding: "File a ticket") == "File a ticket")
         #expect(AssistantChatView.draft("Keep this", adding: "File a ticket") == "Keep this\n\nFile a ticket")
     }
+
+    /// The sidecar's brief suggestions carry the ticket they match or propose (juancode-npx3.1).
+    @Test func briefItemsDecodeTheirTicket() throws {
+        let json = #"[{"version":1,"id":"a","assistantId":"x","kind":"suggestion","state":"proposed","sourceRefs":[],"whyNow":"w","dueAt":null,"ticket":{"kind":"match","id":"proj-a1"}},"#
+            + #"{"version":1,"id":"b","assistantId":"x","kind":"suggestion","state":"proposed","sourceRefs":[],"whyNow":"w","dueAt":null,"ticket":{"kind":"new","title":"T","project":"p"}},"#
+            + #"{"version":1,"id":"c","assistantId":"x","kind":"reminder","state":"proposed","sourceRefs":[],"whyNow":"w","dueAt":null}]"#
+        let items = try JSONDecoder().decode([AssistantItem].self, from: Data(json.utf8))
+        #expect(items.map(\.ticket) == [.init(kind: "match", id: "proj-a1"), .init(kind: "new", title: "T", project: "p"), nil])
+        #expect(BriefTaskList.agentPrompt(items[0]).contains("open ticket proj-a1"))
+    }
+
+    @Test func briefTasksGroupByTiming() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_800_000_000)  // 08:00 UTC
+        let meeting = now.addingTimeInterval(3 * 3600)
+        let groups = BriefTaskGroup.groups(
+            [("soon", now.addingTimeInterval(3600)), ("free", nil), ("tonight", now.addingTimeInterval(10 * 3600)),
+             ("friday", now.addingTimeInterval(3 * 86400))],
+            next: ("Release review", meeting), now: now, calendar: cal)
+        #expect(groups.map(\.title) == ["Before Release review", "Later today", "This week and later", "No set time"])
+        #expect(groups.map(\.items) == [["soon"], ["tonight"], ["friday"], ["free"]])
+    }
 }

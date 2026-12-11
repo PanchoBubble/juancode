@@ -49,6 +49,9 @@ final class OracleModel {
 
     /// Files dropped elsewhere (the Today pane) for the Assistant chat to attach; it takes them.
     var handedFiles: [URL] = []
+    /// A prompt drafted elsewhere (the Daily brief) for the Assistant chat's composer; it
+    /// is added after any unsent text there and never sent on its own.
+    var handedDraft: String?
 
     /// The assistant composer holds focus. It is a text field, but ⌃F still opens
     /// hint mode there, as it did when the assistant was a terminal.

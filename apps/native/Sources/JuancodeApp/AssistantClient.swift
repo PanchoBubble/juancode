@@ -56,6 +56,10 @@ struct AssistantItem: Codable, Identifiable {
     var link: String?
     /// Set once the owner turned it into a task; nil = still in the Today inbox.
     var triagedAt: String?
+    /// A brief suggestion: the open beads ticket it is (`match`, with `id`) or a proposed
+    /// new one (`new`, with `title` and maybe `project`) (juancode-a4u7.9).
+    var ticket: Ticket?
+    struct Ticket: Codable, Equatable { var kind: String; var id: String?; var title: String?; var project: String? }
     var headline: String { title ?? whyNow }
     /// Untriaged: a proposal waiting for '→ Task' or 'Ignore'. Agent tasks go to Needs you instead.
     var inInbox: Bool { triagedAt == nil && state == "proposed" && kind != "dispatch" }
