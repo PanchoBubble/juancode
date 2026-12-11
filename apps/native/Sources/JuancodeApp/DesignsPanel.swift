@@ -439,7 +439,7 @@ struct DesignsRailPanel: View {
         // The viewer draws over the session; the other main-area overlays step aside.
         model.showingGitHub = false
         model.showingBeads = false
-        model.showingToday = false
+        model.showingBrief = false
         model.showingDiffReview = false
         model.designs.shown = ShownDesignFrame(project: project, path: doc.path, docName: doc.name, frame: frame, screen: screen)
     }

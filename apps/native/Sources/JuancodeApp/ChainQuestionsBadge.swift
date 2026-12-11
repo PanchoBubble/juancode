@@ -468,7 +468,7 @@ private struct ChainQuestionDetail: View {
         let member = ChainMemberRef(kind: .session, ref: id)
         // Docked, the session opens beside the panel; popped out, the window steps aside.
         if insidePanel && !docked { model.questionsWindow.returnToSession() }
-        model.showingToday = false
+        model.showingBrief = false
         if let slug = question.chainSlug, model.chains[slug]?.contains(member) == true {
             if model.chainView?.slug == slug {
                 model.selectChainMember(member)

@@ -38,7 +38,6 @@ struct RootView: View {
                     ChainQuestionsBadge()
                     RunningSessionsBadge()
                     NotificationsBell()
-                    TodayToolbarButton()
                     ToolsMenu()
                     PanelNavigationDot()
                 }
@@ -546,7 +545,7 @@ private struct NotificationsBell: View {
                     openAssistantInbox()
                 } label: {
                     HStack {
-                        Label("Open Today", systemImage: "sun.max")
+                        Label("Open Assistant", systemImage: "sun.max")
                         Spacer(minLength: 4)
                         if questionCount > 0 {
                             Text(questionCount == 1 ? "1 question" : "\(questionCount) questions")
@@ -580,7 +579,7 @@ private struct NotificationsBell: View {
 
     private func openAssistantInbox() {
         showing = false
-        model.openToday()
+        model.openBrief()
     }
 
     private var rows: some View {
@@ -1718,7 +1717,7 @@ struct SidebarView: View {
             List(selection: Binding(
                 // Also nil while a multi-selection is up, so a ⇧-click on the row that is
                 // already selected still reaches the setter.
-                get: { model.showingGitHub || model.showingBeads || model.showingToday || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
+                get: { model.showingGitHub || model.showingBeads || model.showingBrief || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
                 set: { newValue in
                     guard let newValue else { return }
                     // ⇧-click selects the row for a bulk action instead of opening it.
@@ -3621,8 +3620,8 @@ struct DetailView: View {
                 BeadsView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if model.showingToday {
-                TodayView()
+            if model.showingBrief {
+                BriefChatView(assistant: oracle.assistant)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let shown = model.designs.shown {

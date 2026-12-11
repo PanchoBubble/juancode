@@ -54,7 +54,7 @@ struct BriefChatView: View {
             let files = AssistantChatView.adding(urls, to: [])
             guard !files.isEmpty else { return false }
             oracle.handedFiles = AssistantChatView.adding(files, to: oracle.handedFiles)
-            model.showingToday = false
+            model.showingBrief = false
             if let id = oracle.oracleSessionId { oracle.openAssistantChat(id) } else { oracle.startAgent() }
             return true
         } isTargeted: { dropTargeted = $0 }
@@ -68,23 +68,21 @@ struct BriefChatView: View {
             }
         }
         .onAppear { composerFocused = true }
-        .onExitCommand { model.showingToday = false }
+        .onExitCommand { model.showingBrief = false }
+        .assistantItemSheet(assistant)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "sun.max").foregroundStyle(.orange)
-            Text("Today").font(.system(size: 14, weight: .semibold))
+            Text("Assistant").font(.system(size: 14, weight: .semibold))
             Spacer()
             Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             if !assistant.feed.isEmpty {
                 Button("Clear all") { Task { await assistant.clearFeed() } }
                     .controlSize(.small).help("Clear every notification; none of them will go to Telegram").clickCursor()
             }
-            Button { assistant.showBoard = true } label: { Text("Board ⌘↩").font(.system(size: 11, weight: .medium)) }
-                .keyboardShortcut(.return, modifiers: .command)
-                .controlSize(.small).help("Show the Today board").clickCursor()
-            Button { model.showingToday = false } label: { Image(systemName: "xmark") }
+            Button { model.showingBrief = false } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless).help("Close").clickCursor()
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -152,14 +150,14 @@ struct BriefChatView: View {
                             .buttonStyle(.borderedProminent).help("See what it wants to run, then approve or deny")
                     }
                     if let id = entry.sessionId {
-                        Button("Open") { model.showingToday = false; model.revealSession(id) }
+                        Button("Open") { model.showingBrief = false; model.revealSession(id) }
                             .help("Go to the session")
                     }
                     Button("Task") {
                         let title = session.map { "\($0): \(entry.title)" } ?? entry.title
                         Task { await assistant.feedToTask(entry, title: title) }
                     }
-                    .help("Turn this into a Today card and clear it")
+                    .help("Turn this into a task and clear it")
                     Button("Clear") { Task { await assistant.clearFeed([entry.id]) } }
                         .help("Clear it here; it won't go to Telegram")
                 }

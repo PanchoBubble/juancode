@@ -25,8 +25,7 @@ struct NeedsYouPanel: View {
     private var entries: [Entry] {
         let assistant = oracle.assistant
         let items = TodayColumn.columns(items: assistant.snapshot?.items ?? [],
-                                        ranked: assistant.snapshot?.brief?.itemIds ?? [],
-                                        seenOpen: assistant.seenOpen)[.needsYou] ?? []
+                                        ranked: assistant.snapshot?.brief?.itemIds ?? [])[.needsYou] ?? []
         return assistant.approvals.map {
             Entry(id: "a:" + $0.id, title: "Approve \($0.tool)", why: $0.summary,
                   due: AssistantModel.date($0.createdAt)?.addingTimeInterval(AssistantModel.approvalWait),
@@ -144,7 +143,7 @@ struct NeedsYouPanel: View {
     }
 
     private var briefButton: some View {
-        Button("Brief ›") { model.openToday() }
+        Button("Brief ›") { model.openBrief() }
             .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
             .accessibilityLabel("Open the Brief")
     }
@@ -185,7 +184,7 @@ struct NeedsYouPanel: View {
     }
 
     private func open(_ sessionId: String) {
-        model.showingToday = false
+        model.showingBrief = false
         if model.isOracleSession(sessionId) { model.openAssistantChat?(sessionId) } else { model.revealSession(sessionId) }
     }
 }

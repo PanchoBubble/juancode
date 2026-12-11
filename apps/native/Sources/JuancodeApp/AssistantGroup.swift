@@ -60,7 +60,7 @@ struct AssistantPolling: View {
                 async let pushed: Void = oracle.assistant.followGateEvents(using: model.agentNotifier)
                 while !Task.isCancelled {
                     await oracle.assistant.reconcileNotifications(using: model.agentNotifier) {
-                        model.openToday()
+                        model.openBrief()
                         NSApp.activate(ignoringOtherApps: true)
                     }
                     await Nap.duration(.seconds(15))
@@ -206,35 +206,22 @@ struct AssistantGroup: View {
         }
     }
 
-    /// The pinned Today chat (juancode-i2hv.11, juancode-la7e): always first.
+    /// The pinned Assistant row (juancode-i2hv.11, juancode-la7e): always first; opens the brief chat.
     private var briefRow: some View {
         let assistant = oracle.assistant
-        let selected = model.showingToday && !assistant.showBoard
-        let needsYou = assistant.inbox.count
-        let date = AssistantModel.date(assistant.todaysBrief?.generatedAt) ?? .now
+        let selected = model.showingBrief
         return Button {
-            assistant.showBoard = false
-            model.showingToday = true
+            model.showingBrief = true
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "sun.max")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.orange)
-                // A pinned entry, not a chat: bold label, muted date, amber tint.
-                (Text("Today").fontWeight(.bold)
-                    + Text(" · \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))")
-                        .foregroundColor(.secondary))
+                // A pinned entry, not a chat: bold label, amber tint.
+                Text("Assistant").fontWeight(.bold)
                     .font(.system(size: 12))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if needsYou > 0 {
-                    Text("\(needsYou)")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.black)
-                        .frame(minWidth: 14, minHeight: 14)
-                        .background(Circle().fill(Color.orange))
-                        .help("\(needsYou) new in Today to make a task or ignore")
-                }
             }
             .padding(.horizontal, 8)
             .frame(height: 24)
@@ -249,7 +236,7 @@ struct AssistantGroup: View {
     }
 
     private func row(_ chat: SessionMeta, asks: Int, kids: [String]) -> some View {
-        let selected = model.selection == chat.id && !model.showingToday
+        let selected = model.selection == chat.id && !model.showingBrief
         let running = kids.filter { model.isLive($0) }.count
         // The chat's own chain, else the chain its dispatches joined.
         let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first

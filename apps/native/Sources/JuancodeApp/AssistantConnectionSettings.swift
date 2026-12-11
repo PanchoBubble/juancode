@@ -23,7 +23,7 @@ struct AssistantConnectionSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                AssistantViews(assistant: assistant, inSettings: true)
+                AssistantViews(assistant: assistant)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Accounts").font(.system(size: 13, weight: .semibold))
                     HStack {

@@ -520,9 +520,9 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             model.designs.stepState(keyCode == 124 ? 1 : -1)
             return true
         }
-        if model.showingToday, keyCode == 53,
+        if model.showingBrief, keyCode == 53,
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
-            model.showingToday = false
+            model.showingBrief = false
             return true
         }
         if model.showingGitHub, keyCode == 53,

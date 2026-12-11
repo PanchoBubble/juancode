@@ -3,16 +3,7 @@ import Observation
 import JuancodeCore
 
 @MainActor @Observable final class AssistantModel {
-    private(set) var snapshot: AssistantSnapshot? {
-        didSet {
-            for item in snapshot?.items ?? [] where !["completed", "failed", "dismissed"].contains(item.state) {
-                seenOpen.insert(item.id)
-            }
-        }
-    }
-    /// Items seen open since launch, so the Today board's Done column keeps the ones
-    /// finished today (by you, an agent or the phone) without a stored completion time.
-    @ObservationIgnored private(set) var seenOpen: Set<String> = []
+    private(set) var snapshot: AssistantSnapshot?
     private(set) var busy = false
     var error: String?
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
@@ -175,7 +166,7 @@ import JuancodeCore
 
     func done(_ item: AssistantItem) async { await itemAction(item, .done(itemId: item.id), state: "completed") }
 
-    /// Today card 'Do it': the card moves to Agent working at once; the mark is stored by the
+    /// 'Do it' on a task: the card moves to Agent working at once; the mark is stored by the
     /// sidecar (so it survives a relaunch), and only then is the card handed to the Assistant
     /// chat. A failed mark sends nothing and puts the card back; a card nobody picks up
     /// returns to To do on the sidecar's timeout.
@@ -190,9 +181,9 @@ import JuancodeCore
     static func doItPrompt(_ item: AssistantItem) -> String {
         let refs = item.sourceRefs.map { "\($0.sourceKind):\($0.externalId)" }.joined(separator: ", ")
         return [
-            "Do this Today card now (\(item.kind), item \(item.id)): \(item.whyNow)",
+            "Do this task now (\(item.kind), item \(item.id)): \(item.whyNow)",
             refs.isEmpty ? nil : "Sources: \(refs)",
-            "Project work goes out through dispatch. When it is finished, call today_item_done with itemId \"\(item.id)\".",
+            "Project work goes out through dispatch.",
         ].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -335,8 +326,6 @@ import JuancodeCore
             try AssistantCallImport.openEvidence(url, bookmark: bookmark)
         } catch { self.error = error.localizedDescription }
     }
-    /// The Today overlay shows the board (true) or the Brief chat (false); ⌘↩ flips it.
-    var showBoard = true
     /// The Brief chat's to-do: today's ranked tasks not already with an agent.
     var briefToDo: [AssistantItem] {
         // Tasks outside the brief's ranking (feed rows, triaged notify cards) follow it.
@@ -344,15 +333,11 @@ import JuancodeCore
         let rest = activeItems.filter { item in item.triagedAt != nil && !ranked.contains { $0.id == item.id } }
         return (ranked + rest).filter { !$0.inInbox && !["accepted", "dispatched", "failed"].contains($0.state) }
     }
-    /// Today's inbox: inbound proposals the owner has not yet made a task or ignored. The Today badge.
-    var inbox: [AssistantItem] { activeItems.filter(\.inInbox) }
     /// My tasks: everything triaged and still open, with an agent or not (Needs you holds agent tasks).
     var tasks: [AssistantItem] {
-        let columns = TodayColumn.columns(items: snapshot?.items ?? [], ranked: snapshot?.brief?.itemIds ?? [], seenOpen: seenOpen)
+        let columns = TodayColumn.columns(items: snapshot?.items ?? [], ranked: snapshot?.brief?.itemIds ?? [])
         return (columns[.todo] ?? []) + (columns[.working] ?? [])
     }
-    func triage(_ item: AssistantItem) async { await itemAction(item, .task(itemId: item.id), state: item.state) }
-    func ignore(_ item: AssistantItem) async { await itemAction(item, .dismiss(itemId: item.id), state: "dismissed") }
     /// The soonest due item still ahead, for "next: …" and "Prep me for …".
     var nextDue: (item: AssistantItem, at: Date)? {
         briefToDo.compactMap { item in Self.date(item.dueAt).map { (item, $0) } }

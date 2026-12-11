@@ -142,10 +142,9 @@ struct MyTasksPanel: View {
         if let id = oracle.oracleSessionId ?? oracle.orderedChats.first?.id { oracle.openAssistantChat(id) }
     }
 
-    /// Opens the task's sheet on the Today board.
+    /// Opens the task's sheet over the brief chat.
     private func open(_ item: AssistantItem) {
-        oracle.assistant.showBoard = true
-        model.openToday()
+        model.openBrief()
         Task { await oracle.assistant.perform(.open(itemId: item.id)) }
     }
 }

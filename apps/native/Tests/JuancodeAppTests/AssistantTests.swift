@@ -350,7 +350,7 @@ import JuancodeWire
         await model.doIt(item) // a stale click after it landed
         #expect(sent.count == 1)
         #expect(sent.first?.contains(item.whyNow) == true)
-        #expect(sent.first?.contains("today_item_done with itemId \"fixture-review\"") == true)
+        #expect(sent.first?.contains("fixture-review") == true)
         #expect(service.actions == [.start(itemId: "fixture-review")])
     }
 }
@@ -399,7 +399,7 @@ import JuancodeWire
         let item = card(model)
         let click = Task { await model.doIt(item) }
         await service.arrived()
-        #expect(TodayColumn.columns(items: model.snapshot!.items, ranked: [], seenOpen: [])[.working]?.map(\.id).contains(item.id) == true)
+        #expect(TodayColumn.columns(items: model.snapshot!.items, ranked: [])[.working]?.map(\.id).contains(item.id) == true)
         service.release(.failure(AssistantFailure.invalidAction))
         await click.value
         #expect(state(model, item.id) == "proposed")
@@ -435,7 +435,7 @@ import JuancodeWire
     }
 }
 
-@Suite struct TodayBoardTests {
+@Suite struct TodayColumnTests {
     private func item(_ id: String, _ state: String, kind: String = "reminder", triaged: Bool = true) -> AssistantItem {
         AssistantItem(id: id, assistantId: "a", kind: kind, state: state, sourceRefs: [], whyNow: id,
                       triagedAt: triaged ? "2026-12-09T09:00:00Z" : nil)
@@ -448,12 +448,11 @@ import JuancodeWire
             item("doneToday", "completed"), item("failedSeen", "failed"), item("doneLongAgo", "completed"),
             item("gone", "dismissed"), item("inbox", "proposed", triaged: false),
         ]
-        let c = TodayColumn.columns(items: items, ranked: ["ranked", "doneToday"], seenOpen: ["failedSeen"])
+        let c = TodayColumn.columns(items: items, ranked: ["ranked", "doneToday"])
         #expect(c[.todo]?.map(\.id) == ["ranked", "unranked", "snoozed"])
         #expect(c[.needsYou]?.map(\.id) == ["review"])
         #expect(c[.working]?.map(\.id) == ["started", "running"])
-        #expect(c[.done]?.map(\.id) == ["doneToday", "failedSeen"])
-        #expect(c.values.joined().count == 8) // dismissed, old completions and the inbox are off the board
+        #expect(c.values.joined().count == 6) // finished, dismissed and the inbox are in no column
         #expect(items.filter(\.inInbox).map(\.id) == ["inbox"])
     }
 }

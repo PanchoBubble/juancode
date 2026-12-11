@@ -165,7 +165,7 @@ final class AppModel {
             // landing path routes through this setter (juancode-2t6).
             showingGitHub = false
             showingBeads = false
-            showingToday = false
+            showingBrief = false
             // Any session navigation dismisses the review, including selecting the
             // session already underneath a PR review.
             showingDiffReview = false
@@ -377,7 +377,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingGitHub { showingBeads = false; showingDiffReview = false; showingToday = false }
+            if showingGitHub { showingBeads = false; showingDiffReview = false; showingBrief = false }
         }
     }
     /// The app-wide Beads view (BeadsView.swift): the same kind of overlay as the
@@ -386,16 +386,16 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingBeads { showingGitHub = false; showingDiffReview = false; showingToday = false }
+            if showingBeads { showingGitHub = false; showingDiffReview = false; showingBrief = false }
         }
     }
-    /// The Today board (TodayView.swift): the same kind of overlay as Beads, and
-    /// never with another one (juancode-kpnx).
-    var showingToday = false {
+    /// The Assistant brief chat (BriefChatView.swift): the same kind of overlay as Beads,
+    /// and never with another one (juancode-kpnx).
+    var showingBrief = false {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingToday { showingGitHub = false; showingBeads = false; showingDiffReview = false }
+            if showingBrief { showingGitHub = false; showingBeads = false; showingDiffReview = false }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -406,7 +406,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingDiffReview { showingGitHub = false; showingBeads = false; showingToday = false }
+            if showingDiffReview { showingGitHub = false; showingBeads = false; showingBrief = false }
             else { diffReviewPrId = nil }
         }
     }
@@ -1179,7 +1179,7 @@ final class AppModel {
         var chain: ChainViewState?
         var beadsProject: String?
         var beadsTicket: String?
-        var today = false
+        var brief = false
     }
 
     private var navigationDestination: NavigationDestination {
@@ -1192,8 +1192,10 @@ final class AppModel {
                               chain: chainView,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
                               beadsTicket: showingBeads ? beadsBoard.ticket : nil,
-                              today: showingToday)
+                              brief: showingBrief)
     }
+
+    func openBrief() { showingBrief = true }
 
     private var navHistory = NavigationHistory<NavigationDestination>()
     @ObservationIgnored private var navigatingHistory = false
@@ -1215,7 +1217,7 @@ final class AppModel {
         guard !navigatingHistory, let previous = navigationBeforeChange,
               previous != navigationDestination else { return }
         // The empty startup window is not a destination to revisit.
-        guard previous.session != nil || previous.github || previous.beads || previous.today
+        guard previous.session != nil || previous.github || previous.beads || previous.brief
                 || previous.review || previous.chain != nil else { return }
         navHistory.record(leaving: previous)
     }
@@ -1249,7 +1251,7 @@ final class AppModel {
         githubScope = target.githubScope
         showingGitHub = target.github
         showingBeads = target.beads
-        showingToday = target.today
+        showingBrief = target.brief
         beadsBoard.project = target.beadsProject
         beadsBoard.ticket = target.beadsTicket
         diffReviewPrId = target.reviewId
@@ -6241,7 +6243,7 @@ final class AppModel {
         // badge on a PR or beads row, it would otherwise open out of sight.
         showingGitHub = false
         showingBeads = false
-        showingToday = false
+        showingBrief = false
         let returnTo = chainView?.returnTo ?? selection
         UserDefaults.standard.set(ChainOverviewMode.graph.rawValue, forKey: ChainOverviewMode.storageKey)
         chainView = ChainViewState(slug: slug, returnTo: returnTo)

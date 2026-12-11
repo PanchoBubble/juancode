@@ -78,14 +78,14 @@ struct ApprovalSheet: View {
     private func open() {
         guard let id = approval.sessionId else { return }
         dismiss()
-        model.showingToday = false
+        model.showingBrief = false
         if model.isOracleSession(id) { model.openAssistantChat?(id) } else { model.revealSession(id) }
     }
 
     private func ask() {
         oracle.receiveAsk(Self.askPrompt(approval, args: args))
         dismiss()
-        model.showingToday = false
+        model.showingBrief = false
         if let id = oracle.oracleSessionId { model.openAssistantChat?(id) }
     }
 

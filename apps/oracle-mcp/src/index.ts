@@ -119,7 +119,6 @@ import {
 } from "./native-events.ts";
 import { registerAttentionTools } from "./attention-tools.ts";
 import { registerDesignRoutes, registerDesignTools } from "./design-tools.ts";
-import { registerTodayTools } from "./today-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
@@ -762,7 +761,6 @@ function buildServer(): McpServer {
   registerChainTools(server);
   registerAttentionTools(server);
   registerDesignTools(server, (n) => notifierFor(assistantService).notify(n));
-  registerTodayTools(server, assistantService);
   registerMemoryTools(server, assistantService);
   registerNotifyOwnerTool(server, assistantService);
   registerScheduleTools(server, assistantService);
