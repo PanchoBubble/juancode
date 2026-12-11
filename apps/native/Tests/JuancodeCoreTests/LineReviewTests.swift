@@ -208,6 +208,7 @@ final class LineReviewTests: XCTestCase {
     func testRCommentsOnGitHubAndSSends() {
         XCTAssertEqual(run(chars("r")), [.githubComment])
         XCTAssertEqual(run(chars("r"), visual: true), [.githubComment])
+        XCTAssertEqual(run(chars("R")), [.markReadNext])
         XCTAssertEqual(run(chars("s")), [.send])
     }
 

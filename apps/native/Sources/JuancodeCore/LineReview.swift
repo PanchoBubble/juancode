@@ -305,7 +305,8 @@ public enum ReviewKeyCommand: Sendable, Equatable {
     case send
     case toggleTree
     case focusTree, focusDiff
-    case refresh
+    /// `R`: mark the open file read and open the next unread one (Refresh is ⌘R).
+    case markReadNext
     case close
     /// ⌃P / `␣ff`: the fuzzy picker over the review's changed files.
     case findFiles
@@ -440,7 +441,7 @@ public struct ReviewKeyParser: Sendable {
         case "C": return .generalComment
         case "s": return .send
         case "q": return .close
-        case "R": return .refresh
+        case "R": return .markReadNext
         case "/": return .searchForward
         case "?": return .searchBackward
         case "n": return .searchNext

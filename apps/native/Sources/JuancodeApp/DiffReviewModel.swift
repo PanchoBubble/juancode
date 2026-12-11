@@ -426,9 +426,11 @@ extension AppModel {
     /// a bracketed paste and a separate Enter, so the multi-line message lands whole
     /// before it submits. The comments are cleared only once the paste is delivered;
     /// a refusal keeps them and says why.
-    func sendDiffReview(_ id: String) {
+    /// `onlyGitHub`: nil sends everything; true only the GitHub comments, false only
+    /// the agent's (the review drawer's Submit chevron).
+    func sendDiffReview(_ id: String, onlyGitHub: Bool? = nil) {
         let review = diffReview
-        let staged = review.comments(id)
+        let staged = review.comments(id).filter { c in onlyGitHub.map { c.isForGitHub == $0 } ?? true }
         guard !staged.isEmpty else {
             review.say("No comments yet: gcc on a line, V then gc, or C for a general one", isError: true, in: id)
             return

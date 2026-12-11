@@ -26,6 +26,8 @@ struct DiffReviewPanel: View {
 
     private enum Focus { case diff, tree }
     private let prCommitsPath = "\u{0}pr-commits"
+    /// The tree's Conversations page: every GitHub thread of the PR in one list.
+    private let prConversationsPath = "\u{0}pr-conversations"
 
     /// A cursor stop in the diff: a row (code line, hunk header or note) or a comment
     /// — plus the open comment editor, which is in the list (not drawn beside it) so
@@ -84,6 +86,9 @@ struct DiffReviewPanel: View {
         var path: String
         var row: Int
         var thread: String? = nil
+        /// A staged comment to land on (a drawer item); `edit` opens its editor too.
+        var comment: String? = nil
+        var edit = false
     }
 
     @AppStorage("diffReview.treeShown") private var treeShown = true
@@ -137,6 +142,22 @@ struct DiffReviewPanel: View {
     @State private var generalDraft: GlobalCommentDraft?
     @State private var globalCommentSerial = 0
     @State private var postingGlobalComment = false
+    /// The "Your review" drawer on the right. It hides itself at 0 pending unless
+    /// opened by hand (`drawerPeek`).
+    @AppStorage("diffReview.drawerShown") private var drawerShown = true
+    @State private var drawerPeek = false
+    /// Files marked read: path → the diff hash it was read at (the Changes panel's
+    /// viewed state, same store), so a file that changes again reads as unread.
+    @State private var viewedHashes: [String: String] = [:]
+    @AppStorage("diffReview.hideRead") private var hideRead = false
+    /// The tree / % toggle: % lists files by AI risk score once scored.
+    @AppStorage("diffReview.sortByRisk") private var sortByRisk = false
+    @AppStorage("reviewRisk.provider") private var riskProvider = "claude"
+    @AppStorage("reviewRisk.model") private var riskModel = "haiku"
+    /// The ranking's cache key, kept here: it hashes every patch, too slow per render.
+    @State private var riskKey: String?
+    @State private var hoveredTreeRow: String?
+    @State private var showKeys = false
 
     private let rowHeight: CGFloat = 18
     private let dragSpace = "diff-review-lines"
@@ -168,6 +189,13 @@ struct DiffReviewPanel: View {
     private var isShowingGlobalComments: Bool {
         prTarget != nil && selectedPath == prGlobalCommentsPath
     }
+    private var isShowingConversations: Bool {
+        prTarget != nil && selectedPath == prConversationsPath
+    }
+    /// The PR's pages above the file tree.
+    private var pagePaths: [String] {
+        prTarget == nil ? [] : [prGlobalCommentsPath, prConversationsPath, prCommitsPath]
+    }
     /// The PR's inline threads, when this reviews a PR and they are shown.
     private var prThreads: [PrReviewThread] {
         guard showThreads, let t = prTarget else { return [] }
@@ -179,14 +207,26 @@ struct DiffReviewPanel: View {
         return prThreads.filter { $0.path == path }
     }
     private func thread(_ id: String) -> PrReviewThread? { prThreads.first { $0.id == id } }
-    private var treeRows: [ReviewTreeRow] { reviewTreeRows(files, collapsed: collapsedDirs) }
-    private var treeRowIDs: [String] {
-        (prTarget == nil ? [] : [prGlobalCommentsPath, prCommitsPath]) + treeRows.map(\.id)
+    private func isRead(_ f: DiffFile) -> Bool { isFileViewed(f, viewed: viewedHashes) }
+    private var riskScores: [String: ReviewRiskScore] {
+        guard let key = riskKey, let r = ReviewRiskModel.shared.results[key] else { return [:] }
+        return Dictionary(r.scores.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
     }
+    private var sortingByRisk: Bool { sortByRisk && !riskScores.isEmpty }
+    /// The tree's rows: folders and files, or in % order a flat list riskiest first.
+    /// The eye button leaves read files out.
+    private var treeRows: [ReviewTreeRow] {
+        let shown = hideRead ? files.filter { !isRead($0) } : files
+        guard sortingByRisk else { return reviewTreeRows(shown, collapsed: collapsedDirs) }
+        let scores = riskScores
+        return reviewTreeRows(shown, collapsed: []).filter { !$0.isDirectory }.sorted { a, b in
+            let sa = scores[a.id]?.score ?? -1, sb = scores[b.id]?.score ?? -1
+            return sa != sb ? sa > sb : a.id < b.id
+        }
+    }
+    private var treeRowIDs: [String] { pagePaths + treeRows.map(\.id) }
     private var realFileOrder: [String] { reviewFileOrder(files) }
-    private var fileOrder: [String] {
-        prTarget == nil ? realFileOrder : [prGlobalCommentsPath, prCommitsPath] + realFileOrder
-    }
+    private var fileOrder: [String] { pagePaths + realFileOrder }
     private var isVisual: Bool { anchor != nil }
     private var isMarkdown: Bool {
         guard let file, !file.binary else { return false }
@@ -262,8 +302,12 @@ struct DiffReviewPanel: View {
         }
         .onAppear {
             if snapshot == nil { model.loadDiffReview(sessionId) }
+            viewedHashes = loadViewedHashes()
+            updateRiskKey()
             syncSelection()
         }
+        .onChange(of: riskProvider) { _, _ in updateRiskKey() }
+        .onChange(of: riskModel) { _, _ in updateRiskKey() }
         .task(id: sessionId) {
             guard prTarget != nil else { return }
             // URL-only reviews have no checkout watcher; refresh while the review is visible.
@@ -273,7 +317,7 @@ struct DiffReviewPanel: View {
             }
         }
         .onDisappear { saveDraft(); saveGeneralDraft() }
-        .onChange(of: snapshot) { _, _ in syncSelection() }
+        .onChange(of: snapshot) { _, _ in updateRiskKey(); syncSelection() }
         // The Worktree viewer and this review are one review state: the file open here
         // is the file open there.
         .onChange(of: selectedPath) { _, path in
@@ -290,84 +334,43 @@ struct DiffReviewPanel: View {
 
     // MARK: - Header
 
+    /// Title, base, the ••• menu (everything that is not sending), the drawer toggle
+    /// with the pending count, and close.
     private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "text.bubble").foregroundStyle(.secondary)
+        HStack(spacing: 8) {
             if let pr = prTarget?.pr {
-                Text("Review PR #\(pr.number)").font(.system(size: 12, weight: .semibold))
+                Image(systemName: "arrow.triangle.pull").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("#\(pr.number)").font(.system(size: 12)).foregroundStyle(.secondary)
                 Text(pr.title)
-                    .font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: 360, alignment: .leading)
+                    .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 420, alignment: .leading)
                     .help(pr.title)
-            } else {
-                Text("Review").font(.system(size: 12, weight: .semibold))
-                Picker("", selection: Binding(
-                    get: { review.base(sessionId) },
-                    set: { base in
-                        if let checkout = worktreeCheckout {
-                            model.worktreeViews.update(checkout) { $0.comparison = base }
-                        }
-                        model.loadDiffReview(sessionId, base: base)
-                        keyToken &+= 1
-                    }
-                )) {
-                    ForEach(ReviewBase.allCases, id: \.self) { Text($0.title).tag($0) }
+                if let snapshot {
+                    Text(snapshot.label)
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("What to diff against")
-            }
-            if let snapshot {
-                Text(snapshot.label)
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            } else {
+                Image(systemName: "text.bubble").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("Review").font(.system(size: 12, weight: .semibold))
+                baseMenu
             }
             if review.loading.contains(sessionId) { ProgressView().controlSize(.small) }
             Spacer(minLength: 8)
-            if prTarget != nil { agentMenu }
-            if !files.isEmpty {
-                let adds = files.reduce(0) { $0 + $1.additions }
-                let dels = files.reduce(0) { $0 + $1.deletions }
-                HStack(spacing: 6) {
-                    Text("\(files.count) file\(files.count == 1 ? "" : "s")").foregroundStyle(.secondary)
-                    Text("+\(adds)").foregroundStyle(VimSyntaxPalette.diffAdd)
-                    Text("−\(dels)").foregroundStyle(VimSyntaxPalette.diffRemove)
+            overflowMenu
+            let pending = allComments.count
+            Button { toggleDrawer() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "tray").font(.system(size: 10))
+                    Text(pending == 0 ? "Your review" : "Your review · \(pending)")
+                        .font(.system(size: 11, weight: .semibold))
                 }
-                .font(.system(size: 11)).fixedSize()
+                .foregroundStyle(drawerVisible ? Color.accentColor : .secondary)
+                .padding(.horizontal, 8).frame(height: 22)
+                .background(RoundedRectangle(cornerRadius: 5)
+                    .fill(drawerVisible ? Color.accentColor.opacity(0.18) : Color.appHairline(0.06)))
             }
-            if prTarget != nil, showThreads { threadSummary }
-            if prTarget != nil {
-                let open = prThreads.filter { !$0.isResolved }.count
-                Button { showThreads.toggle(); keyToken &+= 1 } label: {
-                    Label(showThreads ? "\(open)" : "",
-                          systemImage: showThreads ? "bubble.left.and.bubble.right.fill"
-                                                   : "bubble.left.and.bubble.right")
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(showThreads ? Color.purple : .secondary)
-                .help(showThreads ? "Hide the PR's GitHub comments (\(open) unresolved)"
-                                  : "Show the PR's GitHub comments under their lines")
-                .clickCursor()
-            }
-            Button { model.loadDiffReview(sessionId); keyToken &+= 1 } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.borderless)
-            .help("Refresh the diff (R)")
-            .clickCursor()
-            let count = allComments.count
-            let toGitHub = allComments.filter(\.isForGitHub).count
-            Button {
-                sendReview()
-            } label: {
-                Label(sendLabel(count: count, toGitHub: toGitHub), systemImage: "paperplane")
-            }
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
-            .disabled((count == 0 && !hasDraftText) || review.sending.contains(sessionId))
-            .help(prTarget == nil
-                  ? "Send every comment to the session as one review message (s or ␣w)"
-                  : "Post the r comments on GitHub as one review, and queue the rest on the chosen agent session (s or ␣w)")
+            .buttonStyle(.plain)
+            .help(drawerVisible ? "Hide your review" : "Show your review: staged comments and Submit")
             .clickCursor()
             Button { model.closeDiffReview() } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
@@ -375,8 +378,119 @@ struct DiffReviewPanel: View {
                 .clickCursor()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .frame(height: 36)
         .background(Color.appPanel)
+        // ⌘R: the ⌘ keys pass the key catcher by, so the shortcut lives on a button.
+        .background {
+            Button("") { refresh() }.keyboardShortcut("r", modifiers: .command)
+                .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+    }
+
+    /// A local review's comparison (working tree / branch / staged) and its label.
+    private var baseMenu: some View {
+        Menu {
+            Picker("", selection: Binding(
+                get: { review.base(sessionId) },
+                set: { base in
+                    if let checkout = worktreeCheckout {
+                        model.worktreeViews.update(checkout) { $0.comparison = base }
+                    }
+                    model.loadDiffReview(sessionId, base: base)
+                    keyToken &+= 1
+                }
+            )) {
+                ForEach(ReviewBase.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            Text(snapshot?.label ?? review.base(sessionId).title).font(.system(size: 11))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("What to diff against")
+    }
+
+    /// Everything the header used to show as buttons, except sending and closing.
+    private var overflowMenu: some View {
+        Menu {
+            Button("Refresh") { refresh() }.keyboardShortcut("r", modifiers: .command)
+            if prTarget != nil {
+                Toggle("Show GitHub threads", isOn: Binding(
+                    get: { showThreads }, set: { showThreads = $0; keyToken &+= 1 }))
+                let open = prThreads.filter { !$0.isResolved }.count
+                Button("Next open thread") { jumpToNextOpenThread() }.disabled(open == 0)
+            }
+            Divider()
+            Toggle("Full context", isOn: Binding(get: { fullContext }, set: { _ in toggleFullContext() }))
+                .disabled(!canToggleFullContext)
+            if isMarkdown {
+                Toggle("Rendered Markdown", isOn: $markdownPreview)
+                    .disabled(draft != nil || reply != nil || prompt != nil)
+            }
+            Divider()
+            Button("Keyboard shortcuts") { showKeys = true }
+            Button("Close review") { model.closeDiffReview() }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Refresh, GitHub threads, full context, keyboard shortcuts")
+        .popover(isPresented: $showKeys, arrowEdge: .bottom) { keysSheet }
+    }
+
+    private var keysSheet: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Keyboard").font(.system(size: 12, weight: .semibold)).padding(.bottom, 4)
+            ForEach(Self.keyHelp, id: \.0) { key, what in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(key).font(.system(size: 11, design: .monospaced)).frame(width: 110, alignment: .leading)
+                    Text(what).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(14)
+    }
+
+    private static let keyHelp: [(String, String)] = [
+        ("j k  ⌃D ⌃U  gg G", "move · half page · top / bottom"),
+        ("h l  w b e  0 $", "move in the line"),
+        ("gcc  /  V gc", "comment the line / the selection"),
+        ("r", "GitHub comment · on a staged one: flip agent ↔ GitHub · in the tree: mark read"),
+        ("C", "general comment"),
+        ("⏎", "edit a comment · open a thread · reply to an open one"),
+        ("dd  x", "delete the comment"),
+        ("]c [c", "next / previous hunk"),
+        ("gt gT", "next / previous file"),
+        ("]d [d", "next / previous comment or thread"),
+        ("R", "mark the file read, open the next unread"),
+        ("⌃P  ␣ff", "find a changed file"),
+        ("␣fg  ␣/", "grep every changed line"),
+        ("/ ? n N", "search this file"),
+        ("s  ␣w", "submit the review"),
+        ("␣n  ⌃H ⌃L", "toggle the tree · tree / diff focus"),
+        ("⌘R", "refresh"),
+        ("q  esc esc", "close"),
+    ]
+
+    private var canToggleFullContext: Bool {
+        guard let file else { return false }
+        return !(contextLoading || file.binary || file.truncated || (prTarget == nil && snapshot?.base == .staged)
+                 || draft != nil || reply != nil)
+    }
+
+    private func toggleFullContext() {
+        guard canToggleFullContext else { return }
+        anchor = nil
+        fullContext.toggle()
+        keyToken &+= 1
+    }
+
+    private func refresh() {
+        model.loadDiffReview(sessionId)
+        keyToken &+= 1
     }
 
     private var agentMenu: some View {
@@ -398,7 +512,8 @@ struct DiffReviewPanel: View {
                 }
             }
         } label: {
-            Text(agentMenuTitle).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
+            Text(agentMenuTitle).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 150)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -410,49 +525,8 @@ struct DiffReviewPanel: View {
         switch model.prReviewDelivery(sessionId) {
         case .session(let id):
             let title = model.diffReviewAgentSessions.first { $0.id == id }?.title ?? "Unavailable session"
-            return "Agent: \(title)"
-        case .chooseSession: return "Agent: Choose session…"
-        }
-    }
-
-    private func sendLabel(count: Int, toGitHub: Int) -> String {
-        if count == 0 { return "Send review" }
-        let agent = count - toGitHub
-        if toGitHub == 0 { return "Send \(count) comment\(count == 1 ? "" : "s")" }
-        if agent == 0 { return "Post \(toGitHub) on GitHub" }
-        return "Send \(agent) · \(toGitHub) on GitHub"
-    }
-
-    /// The PR's threads at a glance, wherever the cursor is: how many are still open
-    /// and how many are resolved. Clicking the open count steps to the next open one,
-    /// across files.
-    @ViewBuilder
-    private var threadSummary: some View {
-        let all = prThreads
-        let open = all.filter { !$0.isResolved }.count
-        let resolved = all.count - open
-        if !all.isEmpty {
-            HStack(spacing: 8) {
-                Button { jumpToNextOpenThread() } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: open > 0 ? "exclamationmark.bubble.fill" : "checkmark.bubble.fill")
-                        Text("\(open) open")
-                    }
-                    .foregroundStyle(open > 0 ? Color.orange : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .disabled(open == 0)
-                .help(open > 0 ? "Jump to the next unresolved GitHub thread" : "No unresolved GitHub threads")
-                .clickCursor()
-                HStack(spacing: 3) {
-                    Image(systemName: "checkmark.circle.fill")
-                    Text("\(resolved) resolved")
-                }
-                .foregroundStyle(resolved > 0 ? Color.green : .secondary)
-                .help("\(resolved) resolved GitHub thread\(resolved == 1 ? "" : "s")")
-            }
-            .font(.system(size: 11))
-            .fixedSize()
+            return title
+        case .chooseSession: return "Choose session…"
         }
     }
 
@@ -513,6 +587,10 @@ struct DiffReviewPanel: View {
                     DragResizeHandle(axis: .vertical, value: $treeWidth, min: 180, max: 640, invert: false)
                 }
                 diffPane.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if drawerVisible {
+                    Divider()
+                    drawer.frame(width: 300)
+                }
             }
         }
     }
@@ -528,18 +606,25 @@ struct DiffReviewPanel: View {
     // MARK: - Tree
 
     private var treePane: some View {
-        ScrollViewReader { proxy in
+        let rows = treeRows
+        let scores = riskScores
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if prTarget != nil {
                         globalCommentsTreeRow.id(prGlobalCommentsPath)
+                        conversationsTreeRow.id(prConversationsPath)
                         commitsTreeRow.id(prCommitsPath)
+                        Divider().padding(.vertical, 2)
                     }
-                    if let prTarget {
-                        ReviewRiskSection(prURL: prTarget.pr.url, files: files, openFile: openFile)
+                    filesHeader
+                    ForEach(rows) { row in
+                        treeRow(row, scores: scores).id(row.id)
                     }
-                    ForEach(treeRows) { row in
-                        treeRow(row).id(row.id)
+                    if rows.isEmpty, hideRead, !files.isEmpty {
+                        Text("Every file is read — the eye shows them again.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).padding(.vertical, 6)
                     }
                 }
                 .padding(.vertical, 6)
@@ -551,6 +636,65 @@ struct DiffReviewPanel: View {
         .background(Color.appPanel)
         .overlay(alignment: .top) {
             if focus == .tree { Rectangle().fill(Color.accentColor).frame(height: 2) }
+        }
+    }
+
+    /// FILES, how many are read, the hide-read eye, the tree / % sort and the
+    /// sparkles risk-scoring menu (a PR's only).
+    private var filesHeader: some View {
+        HStack(spacing: 6) {
+            Text("FILES").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
+            Text("\(viewedCount(files, viewed: viewedHashes))/\(files.count) read")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+            Spacer(minLength: 4)
+            Button { hideRead.toggle(); keyToken &+= 1 } label: {
+                Image(systemName: hideRead ? "eye.slash" : "eye")
+                    .font(.system(size: 10))
+                    .foregroundStyle(hideRead ? Color.accentColor : .secondary)
+                    .frame(width: 24, height: 20)
+                    .background(RoundedRectangle(cornerRadius: 5)
+                        .fill(hideRead ? Color.accentColor.opacity(0.18) : Color.appHairline(0.08)))
+            }
+            .buttonStyle(.plain)
+            .help(hideRead ? "Show read files" : "Hide read files")
+            .clickCursor()
+            if let prTarget {
+                HStack(spacing: 0) {
+                    sortSegment(risk: false)
+                    sortSegment(risk: true)
+                }
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.appHairline(0.08)))
+                ReviewRiskMenu(prURL: prTarget.pr.url, files: files, key: riskKey,
+                               providerName: $riskProvider, modelName: $riskModel)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 30)
+    }
+
+    private func sortSegment(risk: Bool) -> some View {
+        let on = sortByRisk == risk
+        let usable = !risk || !riskScores.isEmpty
+        return Button { sortByRisk = risk; keyToken &+= 1 } label: {
+            Group {
+                if risk { Text("%").font(.system(size: 10, weight: .bold)) }
+                else { Image(systemName: "list.bullet.indent").font(.system(size: 10)) }
+            }
+            .foregroundStyle(on ? Color.primary : .secondary)
+            .frame(width: 22, height: 16)
+            .background(RoundedRectangle(cornerRadius: 4).fill(on ? Color.appHairline(0.2) : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .disabled(!usable)
+        .help(risk ? (usable ? "Riskiest files first" : "Score the files (sparkles) to sort by risk")
+                   : "Folder tree")
+        .clickCursor()
+    }
+
+    private func updateRiskKey() {
+        riskKey = prTarget.flatMap {
+            ReviewRiskModel.key(prURL: $0.pr.url, files: files, provider: riskProvider, model: riskModel)
         }
     }
 
@@ -577,6 +721,51 @@ struct DiffReviewPanel: View {
             openFile(prCommitsPath)
             keyToken &+= 1
         }
+        .clickCursor()
+    }
+
+    /// Every GitHub thread of the PR: how many are open (click: the next one) and
+    /// resolved; the row opens a page listing them all.
+    private var conversationsTreeRow: some View {
+        let isCursor = focus == .tree && treeCursor == prConversationsPath
+        let all = prThreads
+        let open = all.filter { !$0.isResolved }.count
+        return HStack(spacing: 5) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 10)
+            Text("Conversations").font(.system(size: 11.5))
+            Spacer(minLength: 4)
+            if !showThreads {
+                Text("hidden").font(.system(size: 9.5)).foregroundStyle(.tertiary)
+            } else {
+                if open > 0 {
+                    Button { jumpToNextOpenThread() } label: {
+                        Text("\(open) open")
+                            .font(.system(size: 9.5, weight: .medium)).foregroundStyle(Color.orange)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(RoundedRectangle(cornerRadius: 3).fill(Color.orange.opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to the next unresolved GitHub thread (]d steps within a file)")
+                    .clickCursor()
+                }
+                if all.count - open > 0 {
+                    Text("\(all.count - open) resolved").font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(isShowingConversations ? Color.appSelection : Color.clear)
+        .overlay(alignment: .leading) {
+            if isCursor { Rectangle().fill(Color.accentColor).frame(width: 2) }
+        }
+        .background(isCursor ? Color.appHairline(0.06) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            openFile(prConversationsPath)
+            keyToken &+= 1
+        }
+        .help("Every GitHub thread on this PR")
         .clickCursor()
     }
 
@@ -610,11 +799,18 @@ struct DiffReviewPanel: View {
         .clickCursor()
     }
 
-    private func treeRow(_ row: ReviewTreeRow) -> some View {
+    private func treeRow(_ row: ReviewTreeRow, scores: [String: ReviewRiskScore]) -> some View {
         let isSelected = row.file?.path == selectedPath && row.file != nil
         let isCursor = focus == .tree && row.id == treeCursor
+        let read = row.file.map(isRead) ?? false
+        let hovered = hoveredTreeRow == row.id
         let comments = row.file.map { f in allComments.filter { $0.path == f.path }.count } ?? 0
         let threads = row.file.map { f in prThreads.filter { $0.path == f.path && !$0.isResolved }.count } ?? 0
+        // A file's own score; a collapsed folder shows its riskiest file's.
+        let score: ReviewRiskScore? = row.file.map { scores[$0.path] } ?? (row.isCollapsed
+            ? scores.filter { $0.key.hasPrefix(row.id + "/") }.values.max { $0.score < $1.score } : nil)
+        let unavailable = row.file.flatMap { scores.isEmpty ? nil : ReviewRisk.unavailable($0) }
+        let flat = sortingByRisk
         return HStack(spacing: 5) {
             if row.isDirectory {
                 Image(systemName: row.isCollapsed ? "chevron.right" : "chevron.down")
@@ -629,7 +825,7 @@ struct DiffReviewPanel: View {
             Text(row.name)
                 .font(.system(size: 11.5, weight: row.isDirectory ? .medium : .regular,
                               design: row.isDirectory ? .default : .monospaced))
-                .lineLimit(1).truncationMode(.middle)
+                .lineLimit(1).truncationMode(flat ? .head : .middle)
             Spacer(minLength: 4)
             if threads > 0 {
                 Text("◆\(threads)").font(.system(size: 9.5)).foregroundStyle(Color.purple)
@@ -638,22 +834,44 @@ struct DiffReviewPanel: View {
             if comments > 0 {
                 Text("●\(comments)").font(.system(size: 9.5)).foregroundStyle(Color.accentColor)
             }
-            if row.additions > 0 {
-                Text("+\(row.additions)").font(.system(size: 9.5)).foregroundStyle(VimSyntaxPalette.diffAdd)
+            if let f = row.file, read || hovered {
+                Button { toggleRead(f) } label: {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(read ? Color.green : .secondary)
+                        .frame(width: 16, height: 16)
+                        .overlay { if !read { Circle().stroke(Color.secondary.opacity(0.6)) } }
+                }
+                .buttonStyle(.plain)
+                .help(read ? "Mark unread (r)" : "Mark read (r)")
+                .clickCursor()
             }
-            if row.deletions > 0 {
-                Text("−\(row.deletions)").font(.system(size: 9.5)).foregroundStyle(VimSyntaxPalette.diffRemove)
+            if let score {
+                riskChip(score.score, dim: read).help(score.reason)
+            } else if let unavailable {
+                Text("—").font(.system(size: 9.5)).foregroundStyle(.tertiary).help(unavailable)
+            } else if scores.isEmpty {
+                if row.additions > 0 {
+                    Text("+\(row.additions)").font(.system(size: 9.5)).foregroundStyle(VimSyntaxPalette.diffAdd)
+                }
+                if row.deletions > 0 {
+                    Text("−\(row.deletions)").font(.system(size: 9.5)).foregroundStyle(VimSyntaxPalette.diffRemove)
+                }
             }
         }
-        .padding(.leading, 8 + CGFloat(row.depth) * 12)
+        .opacity(read && !isSelected ? 0.45 : 1)
+        .padding(.leading, 8 + CGFloat(flat ? 1 : row.depth) * 12)
         .padding(.trailing, 8)
         .padding(.vertical, 3)
-        .background(isSelected ? Color.appSelection : Color.clear)
+        .background(isSelected ? Color.appSelection : hovered ? Color.appHairline(0.05) : Color.clear)
         .overlay(alignment: .leading) {
             if isCursor { Rectangle().fill(Color.accentColor).frame(width: 2) }
         }
         .background(isCursor ? Color.appHairline(0.06) : Color.clear)
         .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { hoveredTreeRow = row.id } else if hoveredTreeRow == row.id { hoveredTreeRow = nil }
+        }
         .onTapGesture {
             treeCursor = row.id
             if row.isDirectory {
@@ -664,55 +882,276 @@ struct DiffReviewPanel: View {
             }
             keyToken &+= 1
         }
+        .contextMenu {
+            if let f = row.file {
+                Button(read ? "Mark unread" : "Mark read") { toggleRead(f) }
+            }
+        }
         .clickCursor()
+    }
+
+    /// A risk score in the +/− slot: red from 60, orange from 30, grey below and
+    /// once the file is read.
+    private func riskChip(_ score: Int, dim: Bool) -> some View {
+        let color: Color = dim || score < 30 ? .secondary : score >= 60 ? .red : .orange
+        return Text("\(score)%")
+            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(color)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4)
+                .fill(dim || score < 30 ? Color.clear : color.opacity(0.18)))
+    }
+
+    // MARK: - Read state
+
+    private var viewedDefaultsKey: String { "changes.viewed.\(sessionId)" }
+
+    private func loadViewedHashes() -> [String: String] {
+        guard let data = UserDefaults.standard.data(forKey: viewedDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    private func toggleRead(_ f: DiffFile) {
+        if isRead(f) { viewedHashes[f.path] = nil } else { viewedHashes = markingViewed(f, in: viewedHashes) }
+        if let data = try? JSONEncoder().encode(viewedHashes) {
+            UserDefaults.standard.set(data, forKey: viewedDefaultsKey)
+        }
+        keyToken &+= 1
+    }
+
+    /// R: mark the open file read and open the next unread one after it, wrapping.
+    private func markReadAndNext() {
+        guard let path = selectedPath, let f = files.first(where: { $0.path == path }) else {
+            review.say("open a file to mark it read", isError: true, in: sessionId)
+            return
+        }
+        if !isRead(f) { toggleRead(f) }
+        let order = realFileOrder
+        let at = order.firstIndex(of: path) ?? 0
+        let next = (order[(at + 1)...] + order[..<at]).first { p in
+            files.first { $0.path == p }.map { !isRead($0) } ?? false
+        }
+        guard let next else {
+            review.say("Every file is read", in: sessionId)
+            return
+        }
+        let kept = focus
+        openFile(next)
+        focus = kept
     }
 
     // MARK: - Diff
 
-    private var diffPane: some View {
-        VStack(spacing: 0) {
-            generalCommentsStrip
-            filePane
-        }
+    private var diffPane: some View { filePane }
+
+    // MARK: - Your review drawer
+
+    private var drawerVisible: Bool {
+        drawerShown && (drawerPeek || !allComments.isEmpty || generalDraft != nil)
     }
 
-    /// Staged general comments (`C`) and their editor, above whatever file is open.
-    @ViewBuilder
-    private var generalCommentsStrip: some View {
-        if generalDraft != nil || !generalComments.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(generalComments) { c in
-                    if generalDraft?.editId == c.id { generalEditor } else { generalCommentRow(c) }
-                }
-                if generalDraft != nil, generalDraft?.editId == nil { generalEditor }
+    private func toggleDrawer() {
+        if drawerVisible {
+            drawerShown = false
+            drawerPeek = false
+        } else {
+            drawerShown = true
+            drawerPeek = true
+        }
+        keyToken &+= 1
+    }
+
+    /// Everything Submit will send, grouped by where it goes, with the general
+    /// comment composer and the one Submit button.
+    private var drawer: some View {
+        let agentItems = allComments.filter { !$0.isForGitHub }
+        let githubItems = allComments.filter(\.isForGitHub)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("YOUR REVIEW").font(.system(size: 10, weight: .semibold)).tracking(0.6)
+                    .foregroundStyle(.secondary)
+                Text("\(allComments.count) pending").font(.system(size: 10)).foregroundStyle(.tertiary)
+                Spacer()
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.appPanel)
-            Divider()
+            .padding(.horizontal, 10).frame(height: 30)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    drawerGroupHeader(icon: "cpu", title: "Agent") {
+                        if prTarget != nil { agentMenu } else {
+                            Text("this session").font(.system(size: 10)).foregroundStyle(.tertiary)
+                        }
+                    }
+                    ForEach(agentItems) { c in
+                        if generalDraft?.editId == c.id { generalEditor } else { drawerItem(c) }
+                    }
+                    if generalDraft != nil, generalDraft?.editId == nil { generalEditor }
+                    if agentItems.isEmpty, generalDraft == nil {
+                        drawerHint("gcc on a line, or V then gc")
+                    }
+                    if prTarget != nil {
+                        drawerGroupHeader(icon: "arrow.triangle.pull", title: "GitHub") {
+                            Text("pending review").font(.system(size: 10)).foregroundStyle(.tertiary)
+                        }
+                        .padding(.top, 6)
+                        ForEach(githubItems) { c in drawerItem(c) }
+                        if githubItems.isEmpty { drawerHint("r on a line") }
+                    }
+                    Button { openGeneralDraft() } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus").font(.system(size: 10))
+                            Text("General comment").font(.system(size: 11))
+                            Spacer()
+                            Text("C").font(.system(size: 10)).foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).frame(height: 24)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 6)
+                    .help("A comment on the whole change, not on a line (C)")
+                    .clickCursor()
+                }
+                .padding(.vertical, 4)
+            }
+            submitFooter
         }
+        .background(Color.appPanel)
     }
 
-    private func generalCommentRow(_ c: ReviewComment) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "text.bubble").font(.system(size: 11)).foregroundStyle(.secondary)
-            Text(c.text).font(.system(size: 12)).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button { openGeneralDraft(editing: c) } label: { Image(systemName: "pencil") }
-                .buttonStyle(.borderless).help("Edit").clickCursor()
-            Button { review.delete(c.id, in: sessionId); keyToken &+= 1 } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless).help("Delete").clickCursor()
+    private func drawerGroupHeader(icon: String, title: String,
+                                   @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(title).font(.system(size: 11, weight: .semibold))
+            Spacer(minLength: 4)
+            trailing()
         }
+        .padding(.horizontal, 10).frame(height: 22)
+    }
+
+    private func drawerHint(_ text: String) -> some View {
+        Text(text).font(.system(size: 10)).foregroundStyle(.tertiary)
+            .padding(.leading, 26).padding(.vertical, 3)
+    }
+
+    /// A staged comment: where and what. Click goes to it, double-click edits; the
+    /// context menu edits, moves it between agent and GitHub, or deletes it.
+    private func drawerItem(_ c: ReviewComment) -> some View {
+        let isCursor = cursor == .comment(c.id)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(c.isGeneral ? "General" : c.location)
+                .font(.system(size: 10, design: c.isGeneral ? .default : .monospaced))
+                .foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
+            Text(c.text).font(.system(size: 11)).lineLimit(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 4)
+        .background(isCursor ? Color.accentColor.opacity(0.10) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { goToComment(c, edit: true) }
+        .onTapGesture { goToComment(c, edit: false) }
+        .contextMenu {
+            Button("Edit") { goToComment(c, edit: true) }
+            if prTarget != nil, !c.isGeneral {
+                Button(c.isForGitHub ? "Send to the agent instead" : "Post on GitHub instead") {
+                    review.setForGitHub(!c.isForGitHub, c.id, in: sessionId)
+                }
+            }
+            Divider()
+            Button("Delete", role: .destructive) { deleteComment(c.id) }
+        }
+        .help(c.isGeneral ? "Click to edit" : "Click to go to it, double-click to edit")
+        .clickCursor()
+    }
+
+    private var submitFooter: some View {
+        let toGitHub = allComments.filter(\.isForGitHub).count
+        let toAgent = allComments.count - toGitHub
+        let busy = review.sending.contains(sessionId)
+        let canSend = (allComments.count > 0 || hasDraftText) && !busy
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 0) {
+                Button { sendReview() } label: {
+                    HStack(spacing: 5) {
+                        if busy { ProgressView().controlSize(.mini) } else { Image(systemName: "paperplane") }
+                        Text("Submit review").font(.system(size: 11, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 26)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(prTarget == nil
+                      ? "Send every comment to the session as one review message (s or ␣w)"
+                      : "Post the GitHub comments as one review, and queue the rest on the agent session (s or ␣w)")
+                if prTarget != nil {
+                    Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1, height: 26)
+                    Menu {
+                        Button("Send to agent only") { sendReview(onlyGitHub: false) }.disabled(toAgent == 0)
+                        Button("Post on GitHub only") { sendReview(onlyGitHub: true) }.disabled(toGitHub == 0)
+                    } label: {
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 24, height: 26)
+                }
+            }
+            .foregroundStyle(.white)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor))
+            .opacity(canSend ? 1 : 0.45)
+            .disabled(!canSend)
+            .clickCursor()
+            Text(submitSummary(toAgent: toAgent, toGitHub: toGitHub))
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+                .lineLimit(2)
+        }
+        .padding(10)
+    }
+
+    private func submitSummary(toAgent: Int, toGitHub: Int) -> String {
+        if toAgent + toGitHub == 0 { return "Nothing staged yet · gcc comments a line" }
+        let who: String = {
+            guard prTarget != nil else { return "the session" }
+            if case .session(let id) = model.prReviewDelivery(sessionId) {
+                return model.diffReviewAgentSessions.first { $0.id == id }?.title ?? "the agent"
+            }
+            return "a new session"
+        }()
+        var parts: [String] = []
+        if toAgent > 0 { parts.append("\(toAgent) note\(toAgent == 1 ? "" : "s") to \(who)") }
+        if toGitHub > 0 { parts.append("\(toGitHub) comment\(toGitHub == 1 ? "" : "s") on GitHub") }
+        return parts.joined(separator: ", ") + " · s"
+    }
+
+    /// Open a staged comment's file with the cursor on it; `edit` opens its editor.
+    /// A general comment has no line: it edits in the drawer.
+    private func goToComment(_ c: ReviewComment, edit: Bool) {
+        if c.isGeneral { openGeneralDraft(editing: c); return }
+        focus = .diff
+        anchor = nil
+        if c.path == selectedPath, items.contains(.comment(c.id)) {
+            centerNextScroll = true
+            cursor = .comment(c.id)
+            if edit { beginEdit(c) }
+        } else {
+            pendingJump = Jump(path: c.path, row: 0, comment: c.id, edit: edit)
+            openFile(c.path)
+        }
+        keyToken &+= 1
     }
 
     private var generalEditor: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("General comment, not on any line").font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(generalDraft?.editId == nil ? "General comment, not on any line" : "Edit general comment")
+                .font(.system(size: 10)).foregroundStyle(.secondary)
             ReviewDraftEditor(
                 text: Binding(get: { generalDraft?.text ?? "" }, set: { generalDraft?.text = $0 }),
                 focusToken: generalDraft?.serial ?? 0,
                 onSubmit: { saveGeneralDraft(explicitlySubmitted: true) },
-                onSend: sendReview,
+                onSend: { sendReview() },
                 onCancel: { generalDraft = nil })
                 .frame(height: 64)
                 .background(Color.appSurface)
@@ -723,10 +1162,11 @@ struct DiffReviewPanel: View {
                     .disabled((generalDraft?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .clickCursor()
                 Button("Cancel") { generalDraft = nil }.controlSize(.small).clickCursor()
-                Text("⏎ save · ⌘⏎ save & send · ⇧⏎ newline · esc cancel")
-                    .font(.system(size: 10)).foregroundStyle(.tertiary)
             }
+            Text("⏎ save · ⌘⏎ save & send · ⇧⏎ newline · esc cancel")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
+        .padding(.leading, 26).padding(.trailing, 10).padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -739,6 +1179,8 @@ struct DiffReviewPanel: View {
             }
         } else if isShowingGlobalComments {
             globalCommentsPane
+        } else if isShowingConversations {
+            conversationsPane
         } else {
             VStack(spacing: 0) {
                 if let file { fileHeader(file) }
@@ -795,6 +1237,65 @@ struct DiffReviewPanel: View {
                 restoreCursor(after: previous, in: out.0)
             }
         }
+    }
+
+    /// Every GitHub thread, open ones first, each expanded. Clicking a thread's
+    /// location (or Reply) goes to it in its file.
+    private var conversationsPane: some View {
+        let threads = prThreads.sorted { a, b in
+            a.isResolved != b.isResolved ? !a.isResolved : (a.path, a.line ?? 0) < (b.path, b.line ?? 0)
+        }
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.secondary)
+                Text("Conversations").font(.system(size: 12, weight: .semibold))
+                let open = threads.filter { !$0.isResolved }.count
+                Text("\(open) open · \(threads.count - open) resolved")
+                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+                Spacer(minLength: 8)
+                if globalCommentsLoading { ProgressView().controlSize(.mini) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(Color.appBand)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if !showThreads {
+                        Text("GitHub threads are hidden — turn on Show GitHub threads in the ••• menu.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding(.vertical, 60)
+                    } else if threads.isEmpty {
+                        Text(globalCommentsLoading ? "Loading GitHub threads…" : "No GitHub review threads on this PR.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding(.vertical, 60)
+                    }
+                    ForEach(threads) { t in
+                        GitHubThreadBox(
+                            thread: t, contentInset: 0, isCursor: false, expanded: true,
+                            busy: threadBusy.contains(t.id),
+                            canReply: t.comments.first?.databaseId != nil,
+                            onSelect: { goToThread(t, reply: false) },
+                            onToggle: { goToThread(t, reply: false) },
+                            onReply: { goToThread(t, reply: true) },
+                            onResolve: { setResolved(t, !t.isResolved) },
+                            onLocation: { goToThread(t, reply: false) })
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: 900, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// Open a thread in its file, expanded, optionally with the reply box open.
+    private func goToThread(_ t: PrReviewThread, reply openReplyBox: Bool) {
+        expandedThreads.insert(t.id)
+        focus = .diff
+        anchor = nil
+        pendingJump = Jump(path: t.path, row: 0, thread: t.id, edit: openReplyBox)
+        openFile(t.path)
+        keyToken &+= 1
     }
 
     private var globalCommentsPane: some View {
@@ -919,43 +1420,45 @@ struct DiffReviewPanel: View {
                 .lineLimit(1).truncationMode(.middle)
                 .textSelection(.enabled)
             Spacer(minLength: 6)
-            Group {
-                if contextLoading { ProgressView().controlSize(.mini) }
-                Button {
-                    anchor = nil
-                    fullContext.toggle()
-                    keyToken &+= 1
-                } label: {
-                    Label(fullContext ? "Changes only" : "Full context",
-                          systemImage: fullContext ? "arrow.up.and.down.righttriangle.up.righttriangle.down" : "arrow.up.and.down")
-                }
-                .controlSize(.small)
-                .disabled(contextLoading || file.binary || file.truncated || (prTarget == nil && snapshot?.base == .staged)
-                          || draft != nil || reply != nil)
-                .help("Show or hide unchanged code between diff hunks. PR context comes from the PR head.")
-                .clickCursor()
-            }
-            if isMarkdown {
-                Picker("Markdown view", selection: $markdownPreview) {
-                    Text("Diff").tag(false)
-                    Text("Rendered").tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                .help("Review source lines or formatted Markdown with the same Vim keys. Rendered mode keeps removed lines visible as source.")
-                .disabled(draft != nil || reply != nil || prompt != nil)
-                .onChange(of: markdownPreview) { _, _ in
-                    anchor = nil
-                    parser.reset()
-                    keyToken &+= 1
-                }
-            }
             if let at = realFileOrder.firstIndex(of: file.path) {
                 Text("\(at + 1)/\(realFileOrder.count)").font(.system(size: 10)).foregroundStyle(.tertiary)
             }
             Text("+\(file.additions)").font(.system(size: 10)).foregroundStyle(VimSyntaxPalette.diffAdd)
             Text("−\(file.deletions)").font(.system(size: 10)).foregroundStyle(VimSyntaxPalette.diffRemove)
+            if isMarkdown {
+                Button {
+                    markdownPreview.toggle()
+                    anchor = nil
+                    parser.reset()
+                    keyToken &+= 1
+                } label: {
+                    Image(systemName: markdownPreview ? "doc.richtext.fill" : "doc.richtext")
+                        .foregroundStyle(markdownPreview ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .disabled(draft != nil || reply != nil || prompt != nil)
+                .help(markdownPreview ? "Show the Markdown source diff"
+                      : "Show rendered Markdown (removed lines stay visible as source)")
+                .clickCursor()
+            }
+            if contextLoading { ProgressView().controlSize(.mini) }
+            Button { toggleFullContext() } label: {
+                Image(systemName: fullContext ? "arrow.down.right.and.arrow.up.left" : "arrow.up.and.down")
+                    .foregroundStyle(fullContext ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!canToggleFullContext)
+            .help(fullContext ? "Changes only" : "Full context: show unchanged code between hunks. PR context comes from the PR head.")
+            .clickCursor()
+            Button { markReadAndNext() } label: {
+                Image(systemName: isRead(file) ? "checkmark.circle.fill" : "checkmark.circle")
+                    .foregroundStyle(isRead(file) ? Color.green : .secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Mark read and open the next unread file (R)")
+            .clickCursor()
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
+        .padding(.horizontal, 12).frame(height: 30)
         .background(Color.appBand)
     }
 
@@ -1015,7 +1518,7 @@ struct DiffReviewPanel: View {
                                         busy: threadBusy.contains(id),
                                         canReply: t.comments.first?.databaseId != nil,
                                         onSelect: { cursor = item; anchor = nil; focus = .diff; keyToken &+= 1 },
-                                        onToggle: { toggleThread(id) },
+                                        onToggle: { cursor = item; toggleThread(id); keyToken &+= 1 },
                                         onReply: { cursor = item; openReply(id) },
                                         onResolve: { setResolved(t, !t.isResolved) })
                                     if let r = reply, r.threadId == id { replyEditor(r) }
@@ -1029,8 +1532,10 @@ struct DiffReviewPanel: View {
                                     contentInset: showingMarkdown ? 28 : ReviewRowView.codeInset,
                                     isCursor: cursor == item && focus == .diff,
                                     isOrphan: rf.rows.allSatisfy { $0.line.map(reviewLineKey) != c.endKey },
+                                    canFlip: prTarget != nil,
                                     onSelect: { cursor = item; anchor = nil; focus = .diff; keyToken &+= 1 },
                                     onEdit: { cursor = item; beginEdit(c) },
+                                    onFlip: { review.setForGitHub(!c.isForGitHub, c.id, in: sessionId) },
                                     onDelete: { deleteComment(c.id) })
                                 .id(item)
                             }
@@ -1114,13 +1619,22 @@ struct DiffReviewPanel: View {
                 text: Binding(get: { draft?.text ?? "" }, set: { draft?.text = $0 }),
                 focusToken: d.serial,
                 onSubmit: { saveDraft(explicitlySubmitted: true) },
-                onSend: sendReview,
+                onSend: { sendReview() },
                 onCancel: cancelDraft)
                 .frame(height: 64)
                 .background(Color.appPanel)
                 .overlay(RoundedRectangle(cornerRadius: 4)
                     .stroke((d.toGitHub ? Color.purple : Color.accentColor).opacity(0.6)))
             HStack(spacing: 8) {
+                if prTarget != nil {
+                    Picker("Send to", selection: Binding(
+                        get: { draft?.toGitHub ?? false }, set: { draft?.toGitHub = $0 })) {
+                        Label("Agent", systemImage: "cpu").tag(false)
+                        Label("GitHub", systemImage: "arrow.triangle.pull").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+                    .help("Where this comment goes when you submit")
+                }
                 Button("Comment") { saveDraft(explicitlySubmitted: true) }
                     .controlSize(.small)
                     .disabled((draft?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1142,7 +1656,7 @@ struct DiffReviewPanel: View {
         if let id = d.editId, let c = allComments.first(where: { $0.id == id }) {
             return "Edit comment on \(c.location)"
         }
-        let kind = d.toGitHub ? "GitHub review comment" : "Comment"
+        let kind = "Comment"
         guard let rf = rendered, let path = selectedPath,
               let c = makeReviewComment(path: path, rows: rf.rows, from: d.from, to: d.to, text: "")
         else { return kind }
@@ -1181,8 +1695,10 @@ struct DiffReviewPanel: View {
             Text(prompt != nil
                  ? "⏎ accept · esc cancel"
                  : isShowingGlobalComments
-                    ? "⏎ / gcc add PR comment · C general comment · gt/gT file · R refresh · ␣n tree · q / esc esc close"
-                    : "h/l move · w/b/e word · 0/$ line · gcc comment · C general comment · r GitHub comment · V select · ]c/[c hunk · gt/gT file · ]d/[d comment · dd delete · ⌃P/␣ff files · ␣fg grep · / ? n N search · s send · ␣n tree · q / esc esc close")
+                    ? "⏎ / gcc add PR comment · C general comment · gt/gT file · ⌘R refresh · q close"
+                    : focus == .tree
+                        ? "⏎ open · r mark read · ⌃L diff · ••• all keys"
+                        : "gcc comment · ⏎ edit / open · dd delete · R read & next · s submit · ••• all keys")
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
                 .lineLimit(1).truncationMode(.head)
         }
@@ -1239,7 +1755,13 @@ struct DiffReviewPanel: View {
             anchor = nil
             draft = nil
             centerNextScroll = true
-            cursor = jump.thread.map(Item.thread) ?? .row(min(jump.row, now.rows.count - 1))
+            cursor = jump.thread.map(Item.thread) ?? jump.comment.map(Item.comment)
+                ?? .row(min(jump.row, now.rows.count - 1))
+            if jump.edit, let id = jump.comment, let c = allComments.first(where: { $0.id == id }) {
+                beginEdit(c)
+            } else if jump.edit, let id = jump.thread {
+                openReply(id)
+            }
             return
         }
         if let previous, previous.path == now.path {
@@ -1262,7 +1784,7 @@ struct DiffReviewPanel: View {
     }
 
     private func openFile(_ path: String) {
-        if path == prCommitsPath {
+        if path == prCommitsPath || path == prConversationsPath {
             rendered = nil
             pendingJump = nil
             reply = nil
@@ -1383,8 +1905,8 @@ struct DiffReviewPanel: View {
             treeCursor = selectedPath ?? treeCursor
         case .focusDiff:
             focus = .diff
-        case .refresh:
-            model.loadDiffReview(sessionId)
+        case .markReadNext:
+            markReadAndNext()
         default:
             if focus == .tree { treeCommand(command) } else { diffCommand(command) }
         }
@@ -1392,7 +1914,7 @@ struct DiffReviewPanel: View {
     }
 
     private func diffCommand(_ command: ReviewKeyCommand) {
-        if selectedPath == prCommitsPath {
+        if selectedPath == prCommitsPath || isShowingConversations {
             switch command {
             case .nextFile(let n): stepFile(n)
             case .prevFile(let n): stepFile(-n)
@@ -1465,7 +1987,8 @@ struct DiffReviewPanel: View {
             }
         case .activate:
             if case .thread(let id)? = cursor {
-                openReply(id)
+                // A marker opens first; ⏎ on an open thread replies.
+                if expandedThreads.contains(id) { openReply(id) } else { expandedThreads.insert(id) }
             } else if case .comment(let id)? = cursor, let c = allComments.first(where: { $0.id == id }) {
                 beginEdit(c)
             } else {
@@ -1483,7 +2006,7 @@ struct DiffReviewPanel: View {
                let line = rf.rows[i].line {
                 cursorColumn = reviewColumn(in: line.text, from: cursorColumn, command: command)
             }
-        case .send, .generalComment, .toggleTree, .focusTree, .focusDiff, .refresh,
+        case .send, .generalComment, .toggleTree, .focusTree, .focusDiff, .markReadNext,
              .findFiles, .findText, .searchForward, .searchBackward, .searchNext, .searchPrev:
             break
         }
@@ -1503,17 +2026,20 @@ struct DiffReviewPanel: View {
         case .halfPageUp: treeCursor = ids[max(0, at - 10)]
         case .top: treeCursor = ids[0]
         case .bottom: treeCursor = ids[ids.count - 1]
+        case .githubComment:
+            // r in the tree: mark the file under the cursor read (again: unread).
+            if let f = row?.file { toggleRead(f) }
         case .activate, .comment:
-            if id == prCommitsPath {
-                openFile(prCommitsPath)
+            if id == prCommitsPath || id == prConversationsPath {
+                openFile(id)
             } else if id == prGlobalCommentsPath {
                 openGlobalComments()
             } else if let row {
                 if row.isDirectory { toggleDir(row.id) } else if let p = row.file?.path { openFile(p) }
             }
         case .right:
-            if id == prCommitsPath {
-                openFile(prCommitsPath)
+            if id == prCommitsPath || id == prConversationsPath {
+                openFile(id)
             } else if id == prGlobalCommentsPath {
                 selectedPath = prGlobalCommentsPath
             } else if let row {
@@ -1883,25 +2409,32 @@ struct DiffReviewPanel: View {
         }
         // The editor goes under the last CODE line of the range, where the comment
         // will render once saved.
-        if toGitHub, fullContext, let file {
-            let originalKeys = Set(reviewRows(for: file).compactMap { $0.line.map(reviewLineKey) })
-            guard (lo...hi).allSatisfy({ i in
-                rf.rows[i].line.map { originalKeys.contains(reviewLineKey($0)) } ?? true
-            }) else {
-                review.say("GitHub comments must be on lines in the PR diff. Use gcc to comment for the agent on expanded context.",
-                           isError: true, in: sessionId)
-                return
-            }
-        }
+        if toGitHub, !githubLinesOK(lo, hi) { return }
         let last = (lo...hi).last { rf.rows[$0].line != nil } ?? hi
         draftSerial &+= 1
         draft = Draft(serial: draftSerial, from: lo, to: last, editId: nil, text: "", toGitHub: toGitHub)
         parser.reset()
     }
 
+    /// Whether rows `lo...hi` can carry a GitHub comment: with full context on, only
+    /// lines that are in the PR diff can. Says why not.
+    private func githubLinesOK(_ lo: Int, _ hi: Int) -> Bool {
+        guard fullContext, let file, let rf = rendered else { return true }
+        let originalKeys = Set(reviewRows(for: file).compactMap { $0.line.map(reviewLineKey) })
+        let ok = (min(lo, hi)...max(lo, hi)).allSatisfy { i in
+            !rf.rows.indices.contains(i) || rf.rows[i].line.map { originalKeys.contains(reviewLineKey($0)) } ?? true
+        }
+        if !ok {
+            review.say("GitHub comments must be on lines in the PR diff. Use gcc to comment for the agent on expanded context.",
+                       isError: true, in: sessionId)
+        }
+        return ok
+    }
+
     private func openGeneralDraft(editing c: ReviewComment? = nil) {
         if draft != nil { saveDraft() }
         draftSerial &+= 1
+        drawerShown = true
         generalDraft = GlobalCommentDraft(serial: draftSerial, text: c?.text ?? "", editId: c?.id)
         parser.reset()
     }
@@ -1933,9 +2466,16 @@ struct DiffReviewPanel: View {
     private func saveDraft(explicitlySubmitted: Bool = false) {
         guard let d = draft else { return }
         let text = d.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The composer's destination toggle moved it to GitHub onto expanded context:
+        // keep the editor open (an implicit save, leaving the file, keeps it for the agent).
+        if d.toGitHub, explicitlySubmitted, !text.isEmpty, !githubLinesOK(d.from, d.to) { return }
+        let toGitHub = d.toGitHub && githubLinesOK(d.from, d.to)
         defer { draft = nil; anchor = nil }
         if let id = d.editId {
             review.edit(id, text: text, in: sessionId, explicitlySubmitted: explicitlySubmitted)
+            if !text.isEmpty, let c = allComments.first(where: { $0.id == id }), c.isForGitHub != toGitHub {
+                review.setForGitHub(toGitHub, id, in: sessionId)
+            }
             if explicitlySubmitted && text.isEmpty { cursor = .row(d.to) }
             return
         }
@@ -1943,7 +2483,7 @@ struct DiffReviewPanel: View {
         guard let rf = rendered, let path = selectedPath,
               var c = makeReviewComment(path: path, rows: rf.rows, from: d.from, to: d.to, text: text)
         else { return }
-        if d.toGitHub { c.forGitHub = true }
+        if toGitHub { c.forGitHub = true }
         review.add(c, to: sessionId)
         cursor = .row(d.to)
         let n = allComments.count
@@ -1956,10 +2496,10 @@ struct DiffReviewPanel: View {
 
     /// s, ␣w or the Send button: a comment still being typed is saved first, so ⌘⏎
     /// from the editor sends it along with the rest.
-    private func sendReview() {
+    private func sendReview(onlyGitHub: Bool? = nil) {
         if draft != nil { saveDraft(explicitlySubmitted: true) }
         if generalDraft != nil { saveGeneralDraft(explicitlySubmitted: true) }
-        model.sendDiffReview(sessionId)
+        model.sendDiffReview(sessionId, onlyGitHub: onlyGitHub)
         keyToken &+= 1
     }
 
@@ -2274,59 +2814,52 @@ private struct ReviewRowView: View, Equatable {
     }
 }
 
-/// A staged comment, inline under the line it ends on: a rounded box with where it
-/// points and what it says.
+/// A staged comment, as a one-line marker under the line it ends on: its first line
+/// and where it goes (agent or GitHub). ⏎ or a double-click edits it; the context
+/// menu edits, flips its destination or deletes it. The drawer shows it whole.
 private struct ReviewCommentBox: View {
     let comment: ReviewComment
     var contentInset: CGFloat = ReviewRowView.codeInset
     let isCursor: Bool
     /// Its line has left the diff (it is still sent).
     let isOrphan: Bool
+    let canFlip: Bool
     let onSelect: () -> Void
     let onEdit: () -> Void
+    let onFlip: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Image(systemName: comment.isForGitHub ? "arrow.triangle.pull" : "text.bubble.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(comment.isForGitHub ? Color.purple : Color.accentColor)
-                    if comment.isForGitHub {
-                        Text("GitHub · pending").font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.purple)
-                    }
-                    Text(comment.location)
-                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    if isOrphan {
-                        Text("line no longer in the diff").font(.system(size: 10)).foregroundStyle(.orange)
-                    }
-                }
-                Text(comment.text)
-                    .font(.system(size: 12))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 6) {
+            Image(systemName: "plus.bubble.fill").font(.system(size: 10)).foregroundStyle(Color.accentColor)
+            Text(comment.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "")
+                .font(.system(size: 11))
+                .foregroundStyle(isCursor ? Color.primary : .secondary)
+                .lineLimit(1).truncationMode(.tail)
+            if isOrphan {
+                Text("line no longer in the diff").font(.system(size: 10)).foregroundStyle(.orange)
             }
-            Button(action: onEdit) { Image(systemName: "pencil").font(.system(size: 10)) }
-                .buttonStyle(.borderless).foregroundStyle(.secondary)
-                .help("Edit (⏎)")
-                .clickCursor()
-            Button(action: onDelete) { Image(systemName: "xmark").font(.system(size: 10)) }
-                .buttonStyle(.borderless).foregroundStyle(.secondary)
-                .help("Delete (dd)")
-                .clickCursor()
+            Spacer(minLength: 4)
+            Image(systemName: comment.isForGitHub ? "arrow.triangle.pull" : "cpu")
+                .font(.system(size: 9)).foregroundStyle(.tertiary)
+                .help(comment.isForGitHub ? "Goes to GitHub (r flips)" : "Goes to the agent (r flips)")
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.appPanelElevated))
-        .overlay(RoundedRectangle(cornerRadius: 6)
-            .stroke(isCursor ? Color.accentColor : Color.appHairline(0.15), lineWidth: isCursor ? 1.5 : 1))
-        .padding(.leading, contentInset)
-        .padding(.trailing, 16)
-        .padding(.vertical, 4)
+        .padding(.leading, contentInset).padding(.trailing, 16)
+        .frame(height: 22)
+        .background(isCursor ? Color.accentColor.opacity(0.10) : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onEdit)
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button("Edit (⏎)", action: onEdit)
+            if canFlip {
+                Button(comment.isForGitHub ? "Send to the agent instead (r)" : "Post on GitHub instead (r)",
+                       action: onFlip)
+            }
+            Divider()
+            Button("Delete (dd)", role: .destructive, action: onDelete)
+        }
+        .help("⏎ edit · dd delete · right-click for more")
     }
 }
 
@@ -2388,8 +2921,9 @@ private func githubThreadRow(_ t: PrReviewThread, in rows: [ReviewRow]) -> Int? 
         ?? rows.firstIndex { $0.line.map { $0.kind == .delete && $0.oldLine == n } ?? false }
 }
 
-/// A GitHub review thread, inline under its line: every comment in it, with Reply
-/// and Resolve. A resolved thread folds to its first line until opened.
+/// A GitHub review thread under its line: a one-line marker (author, first line,
+/// reply count) until opened with ⏎ or a click on its chevron; open, every comment
+/// with Reply, Resolve, Fold and ↗. The same actions are on its context menu.
 private struct GitHubThreadBox: View {
     let thread: PrReviewThread
     var contentInset: CGFloat = ReviewRowView.codeInset
@@ -2401,42 +2935,85 @@ private struct GitHubThreadBox: View {
     let onToggle: () -> Void
     let onReply: () -> Void
     let onResolve: () -> Void
+    /// Set on the Conversations page: the location goes to the thread in its file.
+    var onLocation: (() -> Void)? = nil
 
-    private var folded: Bool { thread.isResolved && !expanded }
     private var location: String { thread.line.map { "\(thread.path):\($0)" } ?? thread.path }
+    private var url: URL? { thread.comments.first.flatMap { URL(string: $0.url) } }
 
     var body: some View {
+        Group {
+            if expanded { open } else { marker }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button(expanded ? "Fold" : "Open (⏎)", action: onToggle)
+            if canReply { Button("Reply on GitHub", action: onReply) }
+            Button(thread.isResolved ? "Unresolve" : "Resolve", action: onResolve).disabled(busy)
+            if let url { Button("Open on github.com") { NSWorkspace.shared.open(url) } }
+        }
+    }
+
+    private var marker: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "bubble.left.fill").font(.system(size: 10))
+                .foregroundStyle(thread.isResolved ? Color.secondary : Color.purple)
+            if let first = thread.comments.first {
+                Text(first.author).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isCursor ? Color.primary : .secondary)
+                Text(firstLine(first.body) + (thread.comments.count > 1
+                     ? " · \(thread.comments.count - 1) repl\(thread.comments.count == 2 ? "y" : "ies")" : ""))
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if thread.isResolved { chip("resolved", .green) }
+            if thread.isOutdated { chip("outdated", .orange) }
+            Spacer(minLength: 4)
+            if busy { ProgressView().controlSize(.mini) }
+            Button(action: onToggle) {
+                Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.borderless).help("Open the thread (⏎)").clickCursor()
+        }
+        .padding(.leading, contentInset).padding(.trailing, 16)
+        .frame(height: 22)
+        .background(isCursor ? Color.accentColor.opacity(0.10) : Color.clear)
+        .opacity(thread.isResolved && !isCursor ? 0.75 : 1)
+        .help("⏎ open · right-click: reply, resolve, open on GitHub")
+    }
+
+    private var open: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 9))
                     .foregroundStyle(.purple)
-                Text(location)
-                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.head)
+                if let onLocation {
+                    Button(action: onLocation) {
+                        Text(location).font(.system(size: 10, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                    }
+                    .buttonStyle(.link).help("Go to it in the diff").clickCursor()
+                } else {
+                    Text(location)
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.head)
+                }
                 if thread.isResolved { chip("resolved", .green) }
                 if thread.isOutdated { chip("outdated", .orange) }
-                if folded, let first = thread.comments.first {
-                    Text("@\(first.author): \(firstLine(first.body))")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                    if thread.comments.count > 1 {
-                        Text("+\(thread.comments.count - 1)").font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
-                }
                 Spacer(minLength: 4)
                 if busy { ProgressView().controlSize(.mini) }
-                if thread.isResolved {
-                    Button(folded ? "Show" : "Fold", action: onToggle)
-                        .buttonStyle(.borderless).font(.system(size: 10)).clickCursor()
-                }
                 if canReply {
                     Button("Reply", action: onReply)
                         .buttonStyle(.borderless).font(.system(size: 10)).clickCursor()
-                        .help("Reply on GitHub (⏎ or gcc on the thread)")
+                        .help("Reply on GitHub (⏎ or gcc on the open thread)")
                 }
                 Button(thread.isResolved ? "Unresolve" : "Resolve", action: onResolve)
                     .buttonStyle(.borderless).font(.system(size: 10)).clickCursor()
                     .disabled(busy)
-                if let url = thread.comments.first.flatMap({ URL(string: $0.url) }) {
+                if onLocation == nil {
+                    Button("Fold", action: onToggle)
+                        .buttonStyle(.borderless).font(.system(size: 10)).clickCursor()
+                }
+                if let url {
                     Button { NSWorkspace.shared.open(url) } label: {
                         Image(systemName: "arrow.up.right.square").font(.system(size: 10))
                     }
@@ -2445,17 +3022,15 @@ private struct GitHubThreadBox: View {
                     .clickCursor()
                 }
             }
-            if !folded {
-                ForEach(thread.comments) { c in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("@\(c.author)").font(.system(size: 11, weight: .semibold))
-                            if let ms = c.createdAt {
-                                Text(relativeTime(ms)).font(.system(size: 10)).foregroundStyle(.tertiary)
-                            }
+            ForEach(thread.comments) { c in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("@\(c.author)").font(.system(size: 11, weight: .semibold))
+                        if let ms = c.createdAt {
+                            Text(relativeTime(ms)).font(.system(size: 10)).foregroundStyle(.tertiary)
                         }
-                        CommentMarkdown(text: c.body)
                     }
+                    CommentMarkdown(text: c.body)
                 }
             }
         }
@@ -2463,12 +3038,9 @@ private struct GitHubThreadBox: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.appPanelElevated))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(isCursor ? Color.accentColor : Color.purple.opacity(0.35), lineWidth: isCursor ? 1.5 : 1))
-        .opacity(thread.isResolved && !isCursor ? 0.75 : 1)
         .padding(.leading, contentInset)
         .padding(.trailing, 16)
         .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
     }
 
     private func chip(_ text: String, _ color: Color) -> some View {
