@@ -2392,7 +2392,11 @@ final class AppModel {
             showingNewSession = true
             return
         }
-        let project = repoRoot(forSession: meta)
+        openNewSessionPopover(project: repoRoot(forSession: meta))
+    }
+
+    /// Ask `project`'s header for its popover; the New Session sheet if none claims it.
+    func openNewSessionPopover(project: String) {
         unhideProject(project)
         projectsSidebarVisible = true
         let id = newSessionPopover.ask(project: project)
@@ -2413,6 +2417,9 @@ final class AppModel {
 
     /// The pending ⌘N ask for a project's popover; see `NewSessionPopoverSlot`.
     var newSessionPopover = NewSessionPopoverSlot()
+    /// A popover prompt carried to Start chain and handed back on Cancel (juancode-hd99.7),
+    /// by project; the popover takes it when it next opens there.
+    var newSessionDrafts: [String: String] = [:]
 
     /// Where a new session cloning the selection lands: its agent (or `provider`)
     /// in its project, honoring the project's worktree default. nil with nothing

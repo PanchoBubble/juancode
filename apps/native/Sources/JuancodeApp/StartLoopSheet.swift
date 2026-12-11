@@ -19,6 +19,10 @@ struct StartLoopSeed: Identifiable {
     var epic: String?
     var epicTitle: String?
     var cwd: String
+    /// The draft goal it opens with (the new-session popover's prompt).
+    var goal = ""
+    /// Opened from the new-session popover: Cancel hands the draft back to it.
+    var fromPopover = false
 }
 
 extension AppModel {
@@ -27,6 +31,11 @@ extension AppModel {
     func startLoop(epic: BeadsIssue? = nil, cwd: String? = nil) {
         let project = cwd ?? newSessionTarget().map { projectCwd(for: $0.cwd) } ?? Config.defaultCwd
         startLoopSeed = StartLoopSeed(epic: epic?.id, epicTitle: epic?.title, cwd: project)
+    }
+
+    /// The popover's "Start a chain from this goal": nothing is dispatched until Start.
+    func startChain(fromPopoverGoal goal: String, project: String) {
+        startLoopSeed = StartLoopSeed(cwd: project, goal: goal, fromPopover: true)
     }
 }
 
@@ -134,7 +143,13 @@ struct StartLoopSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Cancel", role: .cancel) {
+                    if seed.fromPopover {
+                        model.newSessionDrafts[seed.cwd] = goal
+                        model.openNewSessionPopover(project: seed.cwd)
+                    }
+                    dismiss()
+                }
                     .keyboardShortcut(.cancelAction).disabled(starting).clickCursor()
                 Button(starting ? "Starting…" : error != nil ? "Retry" : epic.map { "Start chain on \($0)" } ?? "Start chain") { start() }
                     .keyboardShortcut(.return, modifiers: .command)
@@ -147,6 +162,7 @@ struct StartLoopSheet: View {
         .frame(width: 520)
         .onAppear {
             cwd = seed.cwd
+            goal = seed.goal
             epicId = seed.epic
             if seed.epic != nil { source = .epic }
         }

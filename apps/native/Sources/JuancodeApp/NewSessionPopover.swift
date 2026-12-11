@@ -234,7 +234,7 @@ struct NewSessionPopover: View {
                     }
                     .help("Accept all skips the CLI's permission prompts; Ask keeps them.")
                 }
-                if model.supportsChains { row("Chain") { chainField } }
+                if model.supportsChains { row("Join chain") { chainField } }
             }
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
             if chainLookup { chainList }
@@ -274,6 +274,7 @@ struct NewSessionPopover: View {
                     .disabled(started)
                     .clickCursor()
             }
+            if model.supportsChains && inChain == nil { startChainButton }
         }
         .padding(12)
         .frame(width: 320)
@@ -281,6 +282,7 @@ struct NewSessionPopover: View {
         .onAppear {
             worktree = model.worktreeDefault(forProject: project)
             if inChain == nil { choice.chain = choice.chain(among: model.chains.active) }
+            if let draft = model.newSessionDrafts.removeValue(forKey: project) { prompt = draft }
             DispatchQueue.main.async { focus = .prompt }
             installPasteMonitor()
         }
@@ -491,6 +493,33 @@ struct NewSessionPopover: View {
     }
 
     // MARK: Start
+
+    /// juancode-hd99.7: hand the project and draft to Start chain; it dispatches nothing here.
+    private var startChainButton: some View {
+        Button {
+            model.startChain(fromPopoverGoal: prompt, project: project)
+            dismiss()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(prompt.isEmpty ? "Start a chain…" : "Start a chain from this goal…")
+                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(SidebarStyle.chainBlue)
+                Text("An orchestrator plans and assigns tickets.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(SidebarStyle.chainFill))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(started)
+        .help("Open Start chain with this project and goal; nothing starts until you confirm")
+        .clickCursor()
+    }
 
     private func start() {
         guard !started else { return }
