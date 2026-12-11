@@ -124,12 +124,15 @@ struct PrSessionPopover: View {
             }
             HStack {
                 Text(askAgent ? "Sent to the watching agent" : "New worktree · \(row.repo)")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
+                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
                 Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction).clickCursor()
-                Button(askAgent ? "Send ⌘↩" : "Start session ⌘↩", action: start)
+                    .fixedSize()
+                // ⌘↩ is already in the hint under the instructions box; in the label it truncated.
+                Button(askAgent ? "Send" : "Start session", action: start)
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
+                    .fixedSize()
                     .disabled(!canStart)
                     .clickCursor()
             }
