@@ -16,13 +16,9 @@ import {
   updateFrameComment,
 } from "./design.ts";
 import type { OwnerNotify } from "./assistant-service.ts";
+import { docSession, linkDocSession } from "./design-sessions.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { fail, ok, tool } from "./tool-result.ts";
-
-/** The juancode session that last ran a design tool on each doc, by absolute path: the
- *  Designs viewer links to it. shortcut: in memory, lost on a sidecar restart; persist
- *  it if the link going blank after a restart matters. */
-const docSessions = new Map<string, string>();
 
 // Core has ~110 tools; registering each would put every schema in every oracle session's
 // context. Agents discover them with design_tools and run them through design_call instead.
@@ -69,7 +65,7 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
     {
       title: "List OpenPencil design tools",
       description:
-        "Without name: every design tool (name, mutates, description) runnable with design_call. With name: that tool's input JSON Schema. Start with get_page_tree, describe, get_jsx; edit with update_node / set_* / render; export_image returns a PNG. States of one screen (default/hover, before/after, now/proposed) go in one top-level Section, or are named \"Screen / State\", so the juancode Designs panel shows them as one screen with switchable states.",
+        'Without name: every design tool (name, mutates, description) runnable with design_call. With name: that tool\'s input JSON Schema. Start with get_page_tree, describe, get_jsx; edit with update_node / set_* / render; export_image returns a PNG. States of one screen (default/hover, before/after, now/proposed) go in one top-level Section, or are named "Screen / State", so the juancode Designs panel shows them as one screen with switchable states.',
       inputSchema: { name: z.string().optional() },
       annotations: { readOnlyHint: true },
     },
@@ -119,7 +115,7 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
         const edits = (await designTools()).find((t) => t.name === name)?.mutates;
         if (edits && fromSessionId?.trim()) {
           const id = await resolveDispatchOrigin(fromSessionId);
-          if (id) docSessions.set(resolve(path), id);
+          if (id) linkDocSession(resolve(path), id);
         }
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
@@ -181,7 +177,7 @@ export function registerDesignRoutes(app: Express): void {
     if (!project) return void res.status(400).json({ error: "project required" });
     try {
       const docs = await listDesignDocs(project);
-      res.json(docs.map((d) => ({ ...d, sessionId: docSessions.get(d.path) })));
+      res.json(docs.map((d) => ({ ...d, sessionId: docSession(d.path) })));
     } catch (e) {
       designErr(res, e);
     }
