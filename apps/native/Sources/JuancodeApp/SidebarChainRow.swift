@@ -31,6 +31,7 @@ struct SidebarChainRow: View {
         let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
         let name = displayName ?? chain.name
         // Not `.disabled` when held open: that would grey the name.
+        HStack(spacing: 0) {
         Button { if node.fold != .forced { toggle() } } label: {
             HStack(spacing: 6) {
                 Image(systemName: "link")
@@ -66,7 +67,22 @@ struct SidebarChainRow: View {
         .buttonStyle(.plain)
         .hintTarget(toggle)
         .pointerCursor()
-        .help(node.fold == .forced ? "Held open: a member is selected" : "Chain \(name) — click to \(open ? "fold" : "open") it, right-click to open the chain view")
+        .help(node.fold == .forced ? "Held open: a member is selected" : "Chain \(name) — click to \(open ? "fold" : "open") it")
+        // juancode-hd99.2: the chain view is one click away, not buried in the context menu.
+        Button { model.openChain(slug: chain.slug) } label: {
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(SidebarStyle.chainBlue)
+                .frame(width: 20, height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(SidebarStyle.chainBlue.opacity(hovering ? 0.18 : 0.08)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+        .help("Open the chain overview")
+        .accessibilityLabel("Open chain \(name)")
+        .padding(.trailing, 4)
+        }
         .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
             .fill(hovering ? SidebarStyle.hover : .clear))
         .chainCard(open ? cardPart : .whole)
