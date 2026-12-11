@@ -21,10 +21,6 @@ struct RootView: View {
     enum Panel: String, Identifiable { case projects, search, chains, prs; var id: String { rawValue } }
     enum Popover { case new, active, keys }
 
-    @State private var assistant = false
-    @State private var assistantAccess = AssistantAccess.shared
-    @State private var assistantSettings = false
-    @Environment(\.scenePhase) private var scenePhase
 
     private var current: SessionMeta? { core.sessions.first { $0.id == selected } }
     // On the left half the popover opens to the dock's right, so it stays on screen.
@@ -38,7 +34,7 @@ struct RootView: View {
                 if let id = selected {
                     SessionView(core: core, sessionId: id, manageDevices: manageDevices,
                                 openChains: { popover = nil; panel = .chains },
-                                openAssistant: openAssistant, compact: keyboardUp).id(id)
+                                compact: keyboardUp).id(id)
                 } else {
                     ContentUnavailableView {
                         Label("No session", systemImage: "terminal")
@@ -52,9 +48,6 @@ struct RootView: View {
                 if selected == nil {
                     ToolbarItem(placement: .topBarLeading) { StatusLine(core: core, sessionId: nil, manageDevices: manageDevices) }
                         .hidingSharedBackground()
-                    ToolbarItem(placement: .topBarTrailing) {
-                        AssistantHeaderButton(action: openAssistant)
-                    }
                 }
             }
         }
@@ -86,30 +79,6 @@ struct RootView: View {
                 .transition(.opacity)
             }
         }
-        .accessibilityHidden(assistant || assistantAccess.presented)
-        .overlay {
-            if assistant || assistantAccess.presented {
-                AssistantView(model: assistantAccess.model, close: { assistant = false; assistantAccess.presented = false },
-                              access: { assistantSettings = true }, itemId: assistantAccess.itemId, linkError: assistantAccess.error)
-                    .id(assistantAccess.linkGeneration)
-                    .id(ObjectIdentifier(assistantAccess.model))
-                    .preferredColorScheme(.dark)
-            }
-        }
-        .sheet(isPresented: $assistantSettings) {
-            AssistantAccessView(access: assistantAccess, pairing: core.pairing)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task {
-                await assistantAccess.resumeLink()
-                if assistant || assistantAccess.presented { await assistantAccess.model.refresh() }
-            } }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-            Task { await assistantAccess.resumeLink() }
-        }
-        .onChange(of: core.pairing) { _, _ in assistantAccess.synchronize() }
-        .onDisappear { assistantAccess.synchronize() }
         .sheet(item: $panel) { p in
             Group {
                 switch p {
@@ -131,7 +100,7 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             withAnimation(.snappy) { keyboardUp = false }
         }
-        .task { core.start(); await assistantAccess.resumeLink() }
+        .task { core.start() }
     }
 
     private var moveDock: some Gesture {
@@ -173,11 +142,6 @@ struct RootView: View {
                 .frame(width: 52) // centred under the + button
         }
         .accessibilityLabel(dockCollapsed ? "Show actions" : "Hide actions")
-    }
-
-    private func openAssistant() {
-        popover = nil
-        assistant = true
     }
 
     private func tap(_ item: ActionDock.Item) {
@@ -290,20 +254,6 @@ struct ActionDock: View {
                 .background(selected ? Tok.surface2 : .clear, in: Circle())
         }
         .accessibilityLabel(label)
-    }
-}
-
-struct AssistantHeaderButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label("Assistant", systemImage: "sparkles")
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
     }
 }
 

@@ -4,21 +4,17 @@ import { z, ZodError } from "zod";
 import { assistantOwnerRequest } from "./assistant-routes.ts";
 import type { TrustGate } from "./assistant-gate.ts";
 import type { AssistantService } from "./assistant-service.ts";
-import type { AssistantItem } from "./assistant-types.ts";
 import { requestCredentials } from "./remote-auth.ts";
 
 const prefix = "/api/mobile-assistant";
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
-const verb = z.enum(["open", "review", "snooze", "done", "dismiss"]);
 const consent = z.literal("mobile-assistant-v1");
 const devicesSchema = z.object({
   macId: z.string().uuid(),
   devices: z.array(z.object({ deviceId: id, tokenHash: revision, revoked: z.boolean() })),
 });
-const actionSchema = z.object({ version: z.literal(1), key: id, revision, action: verb }).strict();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const receiptSchema = z.object({ digest: revision, result: z.unknown() });
 
 /** Install before every route, including independently authenticated webhooks. */
 export const mobileAssistantCredentialBoundary: RequestHandler = (req, res, next) => {
@@ -58,33 +54,7 @@ export function registerMobileAssistantRoutes(
       store.putServiceState(stateKey, { macId: randomUUID(), devices: [] });
   });
 
-  const itemRevision = (item: AssistantItem) =>
-    hash([item, store.schedules(service.assistantId).filter((s) => s.itemId === item.id)]);
-  const projectItem = (item: AssistantItem) => ({
-    id: item.id,
-    kind: item.kind,
-    state: item.state,
-    dueAt: item.dueAt,
-    revision: itemRevision(item),
-    actions:
-      item.invalidatedState ||
-      ["completed", "dismissed", "failed", "dispatched"].includes(item.state)
-        ? ["open", "review"]
-        : verb.options,
-  });
-  const itemFor = (itemId: string) => {
-    const item = store.getItem(itemId);
-    if (!item || item.assistantId !== service.assistantId) throw new Refused(404);
-    return item;
-  };
   const envelope = () => ({ version: 1, macId: state().macId });
-  const notifications = () =>
-    service.notifications.pending().map(({ id, itemId, revision, state }) => ({
-      id,
-      itemId,
-      revision,
-      state,
-    }));
   const deviceFor = (req: Request) => {
     const token = requestCredentials(req).bearer ?? "";
     const match = /^jca1\.([A-Za-z0-9_-]{1,128})\.([a-f0-9]{64})$/.exec(token);
@@ -150,90 +120,6 @@ export function registerMobileAssistantRoutes(
   mac.use((req, _res, next) => {
     if (req.params.macId !== state().macId) throw new Refused(404);
     next();
-  });
-  mac.get("/today", (_req, res) => {
-    const brief = store.briefs(service.assistantId).at(-1);
-    res.json({
-      ...envelope(),
-      brief: brief
-        ? {
-            id: brief.id,
-            localDate: brief.localDate,
-            timezone: brief.timezone,
-            generatedAt: brief.generatedAt,
-            itemIds: brief.itemIds,
-          }
-        : null,
-      items: (brief?.itemIds ?? []).map((id) => projectItem(itemFor(id))),
-      coverage: store
-        .coverage()
-        .map(({ sourceKind, status, lastSuccessAt }) => ({ sourceKind, status, lastSuccessAt })),
-    });
-  });
-  mac.get("/inbox", (_req, res) => {
-    res.json({
-      ...envelope(),
-      items: store.items(service.assistantId).map(projectItem),
-      receipts: notifications(),
-    });
-  });
-  mac.get("/items/:itemId", (req, res) => {
-    const item = itemFor(req.params.itemId);
-    if (req.query.revision !== undefined && req.query.revision !== itemRevision(item))
-      throw new Refused(409);
-    res.json({ ...envelope(), item: projectItem(item) });
-  });
-  mac.get("/receipts/:receiptId", (req, res) => {
-    revision.parse(req.query.revision);
-    const receipt = notifications().find((r) => r.id === req.params.receiptId);
-    if (!receipt || receipt.revision !== req.query.revision) throw new Refused(409);
-    res.json({
-      ...envelope(),
-      receipt,
-      item: receipt.itemId ? projectItem(itemFor(receipt.itemId)) : null,
-    });
-  });
-  mac.post("/items/:itemId/actions", (req, res) => {
-    const action = actionSchema.parse(req.body);
-    const result = store.transaction(() => {
-      // Recheck inside the write transaction so revocation from another process wins.
-      const grantHash = deviceFor(req);
-      const receiptKey = `mobile-assistant:action:${JSON.stringify([grantHash, action.key])}`;
-      const digest = hash([req.params.itemId, action]);
-      const old = store.serviceState(receiptKey, receiptSchema);
-      if (old) {
-        if (old.digest !== digest) throw new Refused(409);
-        return old.result;
-      }
-      const item = itemFor(req.params.itemId);
-      if (
-        itemRevision(item) !== action.revision ||
-        !projectItem(item).actions.includes(action.action)
-      )
-        throw new Refused(409);
-      service.applyItemAction({
-        version: 1,
-        key: action.key,
-        type: "item",
-        itemId: item.id,
-        action: action.action,
-        ...(action.action === "snooze"
-          ? { until: new Date(Date.now() + 3_600_000).toISOString() }
-          : {}),
-      });
-      const result = {
-        ...envelope(),
-        key: action.key,
-        requestState: "done",
-        // A cleared card is gone; answer with a terminal stub so clients still see their action land.
-        item: store.getItem(item.id)
-          ? projectItem(itemFor(item.id))
-          : { ...projectItem(item), state: "dismissed", actions: ["open", "review"] },
-      };
-      store.putServiceState(receiptKey, { digest, result });
-      return result;
-    });
-    res.json(result);
   });
   if (gate) {
     // Minimized: tool and a short summary only; never the args. No "always" from the phone.

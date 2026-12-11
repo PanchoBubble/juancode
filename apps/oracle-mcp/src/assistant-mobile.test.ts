@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Server } from "node:http";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +21,9 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
-async function host(path = ":memory:", gate?: TrustGate) {
+const allowAll = () => ({ deny: [], ask: [], allow: [], connectors: {} });
+async function host(path = ":memory:", gate = new TrustGate(":memory:", allowAll)) {
+  cleanup.push(async () => gate.close());
   const store = new AssistantStore(path);
   const generate = vi.fn(async () => {
     throw new Error("Synthetic only: model forbidden");
@@ -32,7 +31,7 @@ async function host(path = ":memory:", gate?: TrustGate) {
   const service = new AssistantService(store, { generate });
   const app = express();
   app.use(mobileAssistantCredentialBoundary);
-  registerMobileAssistantRoutes(app, service, ownerToken, gate && (() => gate));
+  registerMobileAssistantRoutes(app, service, ownerToken, () => gate);
   app.use(remoteAuth(ownerToken));
   registerAssistantRoutes(app, service, ownerToken);
   const dispatch = vi.fn((_req, res: express.Response) => {
@@ -79,30 +78,8 @@ async function host(path = ":memory:", gate?: TrustGate) {
       },
     };
   };
-  const seed = (id = "synthetic-item") =>
-    store.putItem({
-      version: 1,
-      id,
-      assistantId: "owner",
-      kind: "reminder",
-      state: "proposed",
-      dueAt: "2026-12-02T12:00:00.000Z",
-      sourceRefs: [],
-      whyNow: "PRIVATE-EVIDENCE https://untrusted.test",
-    });
-  return { store, service, request, grant, seed, close };
+  return { store, service, request, grant, close };
 }
-type Item = { id: string; revision: string; state: string; dueAt: string; actions: string[] };
-const readItem = async (
-  h: Awaited<ReturnType<typeof host>>,
-  g: Awaited<ReturnType<Awaited<ReturnType<typeof host>>["grant"]>>,
-  id = "synthetic-item",
-) => {
-  const response = await h.request(`${g.base}/items/${id}`, g.headers);
-  expect(response.status).toBe(200);
-  return ((await response.json()) as { item: Item }).item;
-};
-
 describe("paired mobile Assistant boundary (synthetic loopback)", () => {
   it("requires direct owner consent, distinct device bearer, Mac binding and durable revocation", async () => {
     const h = await host();
@@ -137,14 +114,14 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
       { ...g.headers, Origin: "https://evil.test" },
       { "CF-Access-Jwt-Assertion": "untrusted" },
     ] as Record<string, string>[])
-      expect((await h.request(`${g.base}/today`, headers)).status).toBe(401);
-    expect((await h.request(`${g.base}/today?token=${g.token}`, {})).status).toBe(401);
+      expect((await h.request(`${g.base}/approvals`, headers)).status).toBe(401);
+    expect((await h.request(`${g.base}/approvals?token=${g.token}`, {})).status).toBe(401);
     expect(
-      (await h.request(g.base.replace(g.macId, "another-mac") + "/today", g.headers)).status,
+      (await h.request(g.base.replace(g.macId, "another-mac") + "/approvals", g.headers)).status,
     ).toBe(404);
     const other = await host();
     const otherGrant = await other.grant();
-    expect((await other.request(`${otherGrant.base}/today`, g.headers)).status).toBe(401);
+    expect((await other.request(`${otherGrant.base}/approvals`, g.headers)).status).toBe(401);
     const second = await h.grant("second-phone");
     expect(
       (
@@ -153,319 +130,34 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
         })
       ).status,
     ).toBe(200);
-    expect((await h.request(`${g.base}/inbox`, g.headers)).status).toBe(401);
-    expect((await h.request(`${second.base}/today`, second.headers)).status).toBe(200);
+    expect((await h.request(`${g.base}/approvals`, g.headers)).status).toBe(401);
+    expect((await h.request(`${second.base}/approvals`, second.headers)).status).toBe(200);
     const rotated = await h.grant("second-phone");
     expect(rotated.macId).toBe(second.macId);
-    expect((await h.request(`${second.base}/today`, second.headers)).status).toBe(401);
+    expect((await h.request(`${second.base}/approvals`, second.headers)).status).toBe(401);
     expect(
       JSON.stringify(await (await h.request("/api/assistant/mobile-devices")).json()),
     ).not.toMatch(/tokenHash|jca1\./);
   });
 
-  it("discloses only minimal saved projections; empty states stay empty without generation", async () => {
-    const h = await host();
-    const g = await h.grant();
-    const empty = (await (await h.request(`${g.base}/today`, g.headers)).json()) as {
-      brief: unknown;
-      items: Item[];
-    };
-    expect(empty.brief).toBeNull();
-    expect(empty.items).toEqual([]);
-    h.seed();
-    h.store.appendMessage({
-      version: 1,
-      id: "private-message",
-      conversationId: h.service.conversationId,
-      role: "user",
-      text: "PRIVATE-CHAT",
-      createdAt: "2026-12-02T12:00:00.000Z",
-    });
-    h.store.putBrief({
-      version: 1,
-      id: "synthetic-brief",
-      assistantId: "owner",
-      localDate: "2026-12-02",
-      timezone: "UTC",
-      generatedAt: "2026-12-02T12:00:00.000Z",
-      coverage: [],
-      itemIds: ["synthetic-item"],
-    });
-    for (const route of ["today", "inbox", "items/synthetic-item"]) {
-      const response = await h.request(`${g.base}/${route}`, g.headers);
-      expect(response.status).toBe(200);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      const text = await response.text();
-      expect(text).not.toMatch(
-        /PRIVATE|whyNow|sourceRefs|conversationId|messages|accountId|scope|reason|https?:|disclosure|tokenHash/,
-      );
-    }
-    const item = await readItem(h, g);
-    expect(Object.keys(item).sort()).toEqual([
-      "actions",
-      "dueAt",
-      "id",
-      "kind",
-      "revision",
-      "state",
-    ]);
-  });
-
-  it("fences stale actions, serializes concurrent retries, and persists Mac/grants/results across restart", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mobile-assistant-synthetic-"));
-    cleanup.push(async () => {
-      rmSync(dir, { recursive: true, force: true });
-    });
-    const path = join(dir, "assistant.sqlite");
-    const h = await host(path);
-    const g = await h.grant();
-    h.seed();
-    const item = await readItem(h, g);
-    const apply = vi.spyOn(h.service, "applyItemAction");
-    const action = { version: 1, key: "snooze-once", revision: item.revision, action: "snooze" };
-    const route = `${g.base}/items/${item.id}/actions`;
-    const responses = await Promise.all(
-      Array.from({ length: 4 }, () => h.request(route, g.headers, action)),
-    );
-    for (const response of responses) expect(response.status).toBe(200);
-    const first = (await responses[0]!.json()) as { item: Item };
-    for (const response of responses.slice(1)) expect(await response.json()).toEqual(first);
-    expect(apply).toHaveBeenCalledTimes(1);
-    expect(first.item.state).toBe("snoozed");
-    expect((await h.request(route, g.headers, { ...action, action: "done" })).status).toBe(409);
-    expect(
-      (await h.request(route, g.headers, { ...action, key: "stale-done", action: "done" })).status,
-    ).toBe(409);
-    expect(
-      (await h.request(`${g.base}/items/${item.id}?revision=${item.revision}`, g.headers)).status,
-    ).toBe(409);
-    await h.close();
-    const restarted = await host(path);
-    expect((await restarted.grant("another-phone")).macId).toBe(g.macId);
-    expect(await (await restarted.request(route, g.headers, action)).json()).toEqual(first);
-    expect((await readItem(restarted, g)).dueAt).toBe(first.item.dueAt);
-    expect(
-      (
-        await restarted.request("/api/assistant/mobile-devices/revoke", ownerHeaders, {
-          deviceId: "synthetic-phone",
-        })
-      ).status,
-    ).toBe(200);
-    await restarted.close();
-    const revoked = await host(path);
-    expect((await revoked.request(route, g.headers, action)).status).toBe(401);
-  });
-
-  it("Open/Review are read-only, Done/Dismiss use the shared behavior and cannot revive terminal work", async () => {
-    const h = await host();
-    const g = await h.grant();
-    for (const terminal of ["done", "dismiss"]) {
-      h.seed(terminal);
-      const item = await readItem(h, g, terminal);
-      const before = h.store.getItem(terminal);
-      for (const action of ["open", "review"]) {
-        expect(
-          (
-            await h.request(`${g.base}/items/${terminal}/actions`, g.headers, {
-              version: 1,
-              key: `${terminal}-${action}`,
-              revision: item.revision,
-              action,
-            })
-          ).status,
-        ).toBe(200);
-        expect(h.store.getItem(terminal)).toEqual(before);
-      }
-      expect(
-        (
-          await h.request(`${g.base}/items/${terminal}/actions`, g.headers, {
-            version: 1,
-            key: terminal,
-            revision: item.revision,
-            action: terminal,
-          })
-        ).status,
-      ).toBe(200);
-      if (terminal === "dismiss") {
-        // Clearing deletes the card; there is nothing left to revive.
-        expect(h.store.getItem(terminal)).toBeUndefined();
-        continue;
-      }
-      const after = await readItem(h, g, terminal);
-      expect(after.state).toBe("completed");
-      expect(
-        (
-          await h.request(`${g.base}/items/${terminal}/actions`, g.headers, {
-            version: 1,
-            key: "revive",
-            revision: after.revision,
-            action: "snooze",
-          })
-        ).status,
-      ).toBe(409);
-    }
-  });
-
-  it("resolves exact saved receipt/Mac/revision and refuses stale or untrusted notification links", async () => {
-    const h = await host();
-    const g = await h.grant();
-    h.seed();
-    const item = h.store.getItem("synthetic-item")!;
-    const dueAt = new Date(Date.now() - 60_000).toISOString();
-    h.store.putItem({ ...item, dueAt });
-    h.service.scheduler.configure({
-      version: 1,
-      id: "synthetic-reminder",
-      assistantId: "owner",
-      kind: "reminder",
-      itemId: item.id,
-      dueAt,
-      timezone: "UTC",
-      expression: "once",
-      enabled: true,
-    });
-    await h.service.scheduler.tick();
-    const inbox = (await (await h.request(`${g.base}/inbox`, g.headers)).json()) as {
-      receipts: { id: string; itemId: string; revision: string }[];
-    };
-    const receipt = inbox.receipts[0]!;
-    expect(receipt.itemId).toBe(item.id);
-    const route = `${g.base}/receipts/${receipt.id}?revision=${receipt.revision}`;
-    expect((await h.request(route, g.headers)).status).toBe(200);
-    expect((await h.request(`${g.base}/receipts/${receipt.id}`, g.headers)).status).toBe(400);
-    expect(
-      (await h.request(`${g.base}/receipts/${receipt.id}?revision=${"0".repeat(64)}`, g.headers))
-        .status,
-    ).toBe(409);
-    expect((await h.request(`${route}&url=https://untrusted.test`, g.headers)).status).toBe(401);
-    h.store.putItem({ ...item, state: "completed" });
-    expect((await h.request(route, g.headers)).status).toBe(409);
-  });
-
-  it("fences schedule changes and rolls back both reminder effects and retry records on failure", async () => {
-    const h = await host();
-    const g = await h.grant();
-    h.seed();
-    h.seed("second-item");
-    const beforeSchedule = await readItem(h, g);
-    h.service.scheduler.configure({
-      version: 1,
-      id: "scheduled",
-      assistantId: "owner",
-      kind: "reminder",
-      itemId: beforeSchedule.id,
-      dueAt: beforeSchedule.dueAt,
-      timezone: "UTC",
-      expression: "once",
-      enabled: true,
-    });
-    const route = `${g.base}/items/${beforeSchedule.id}/actions`;
-    const action = {
-      version: 1,
-      key: "atomic-snooze",
-      revision: beforeSchedule.revision,
-      action: "snooze",
-    };
-    expect((await h.request(route, g.headers, action)).status).toBe(409);
-    const current = await readItem(h, g);
-    action.revision = current.revision;
-    const before = h.store.schedules("owner");
-    const write = h.store.putServiceState.bind(h.store);
-    const fail = vi.spyOn(h.store, "putServiceState").mockImplementation((key, value) => {
-      if (key.startsWith("mobile-assistant:action:")) throw new Error("Synthetic disk failure");
-      write(key, value);
-    });
-    expect((await h.request(route, g.headers, action)).status).toBe(409);
-    expect(await readItem(h, g)).toEqual(current);
-    expect(h.store.schedules("owner")).toEqual(before);
-    fail.mockRestore();
-    const applied = await h.request(route, g.headers, action);
-    expect(applied.status).toBe(200);
-    const saved = await applied.json();
-    const schedules = h.store.schedules("owner");
-    expect(schedules[0]!.dueAt).not.toBe(before[0]!.dueAt);
-    expect(await (await h.request(route, g.headers, action)).json()).toEqual(saved);
-    expect(h.store.schedules("owner")).toEqual(schedules);
-    const second = await readItem(h, g, "second-item");
-    expect(
-      (
-        await h.request(`${g.base}/items/second-item/actions`, g.headers, {
-          ...action,
-          revision: second.revision,
-        })
-      ).status,
-    ).toBe(409);
-    // System invalidation is never treated as a new mobile proposal.
-    h.store.putItem({ ...h.store.getItem("second-item")!, state: "dismissed" });
-    const terminal = await readItem(h, g, "second-item");
-    expect(
-      (
-        await h.request(`${g.base}/items/second-item/actions`, g.headers, {
-          ...action,
-          key: "invalidated",
-          revision: terminal.revision,
-        })
-      ).status,
-    ).toBe(409);
-  });
-
-  it("Done stays consistent between the Mac mutation and the phone (juancode-kpnx.4)", async () => {
-    const h = await host();
-    const g = await h.grant();
-    h.seed("a");
-    h.seed("b");
-    const done = (id: string, rev: string, key: string) =>
-      h.request(`${g.base}/items/${id}/actions`, g.headers, {
-        version: 1,
-        key,
-        revision: rev,
-        action: "done",
-      });
-    const staleA = await readItem(h, g, "a");
-
-    // Mac Done reaches the phone: completed, open-only actions, no source text leaked.
-    await h.service.mutate({ version: 1, key: "mac-a", type: "item", itemId: "a", action: "done" });
-    const inbox = await (await h.request(`${g.base}/inbox`, g.headers)).json();
-    expect(JSON.stringify(inbox)).not.toContain("PRIVATE-EVIDENCE");
-    const a = (inbox as { items: Item[] }).items.find((i) => i.id === "a")!;
-    expect([a.state, a.actions]).toEqual(["completed", ["open", "review"]]);
-
-    // A phone holding the pre-Done revision is refused and the final state holds.
-    expect((await done("a", staleA.revision, "stale")).status).toBe(409);
-    expect(h.store.getItem("a")?.state).toBe("completed");
-
-    // Phone Done reaches the Mac snapshot; a replay and a stale retry keep it.
-    const b = await readItem(h, g, "b");
-    expect((await done("b", b.revision, "k1")).status).toBe(200);
-    expect(h.service.snapshot().items.find((i) => i.id === "b")?.state).toBe("completed");
-    expect((await done("b", b.revision, "k1")).status).toBe(200);
-    expect((await done("b", b.revision, "k2")).status).toBe(409);
-    expect(h.store.getItem("b")?.state).toBe("completed");
-
-    // The Assistant device credential never reaches the agent MCP endpoint.
-    for (const path of ["/mcp", `/mcp?token=${g.token}`])
-      expect(
-        (await h.request(path, g.headers, { jsonrpc: "2.0", id: 1, method: "tools/list" })).status,
-      ).toBe(403);
-  });
-
   it("denies unsupported mutations, URL input, private/dispatch/proxy paths including loopback and Access", async () => {
     const h = await host();
     const g = await h.grant();
-    h.seed();
-    const item = await readItem(h, g);
-    const action = { version: 1, key: "bad", revision: item.revision, action: "done" };
-    for (const body of [
-      { ...action, action: "dispatch" },
-      { ...action, until: "2027-01-01T00:00:00Z" },
-      { ...action, url: "file:///etc/passwd" },
-      { ...action, confirmed: true },
-      { ...action, type: "source" },
-    ])
-      expect((await h.request(`${g.base}/items/${item.id}/actions`, g.headers, body)).status).toBe(
-        400,
-      );
-    for (const path of ["mutate", "chat", "sources", "dispatch", "refresh", "proxy"]) {
+    const action = { version: 1, key: "bad", action: "done" };
+    // The Today/Inbox/item routes are gone with the phone's board; only approvals remain.
+    for (const path of [
+      "today",
+      "inbox",
+      "items/x",
+      "items/x/actions",
+      "receipts/x",
+      "mutate",
+      "chat",
+      "sources",
+      "dispatch",
+      "refresh",
+      "proxy",
+    ]) {
       expect((await h.request(`${g.base}/${path}`, g.headers, action)).status).toBe(404);
     }
     for (const headers of [
@@ -482,7 +174,6 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
       ])
         expect((await h.request(path, headers, action)).status).toBe(403);
     expect((await h.request(`/api/dispatch?token=${g.token}`, {})).status).toBe(403);
-    expect(h.store.getItem(item.id)?.state).toBe("proposed");
     expect((await h.request("/api/assistant/snapshot", ownerHeaders)).status).toBe(200);
     expect(
       (
@@ -502,7 +193,6 @@ describe("paired mobile Assistant boundary (synthetic loopback)", () => {
       connectors: {},
     }));
     const h = await host(":memory:", gate);
-    cleanup.push(async () => gate.close());
     const g = await h.grant();
     expect((await h.request(`${g.base}/approvals`, {})).status).toBe(401);
     const decision = gate.preToolUse({

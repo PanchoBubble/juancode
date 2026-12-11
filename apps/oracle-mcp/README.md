@@ -790,39 +790,17 @@ query tokens never authorize mobile routes.
 Device IDs and action keys are 1–128 ASCII letters, digits, `_` or `-`.
 All responses use `Cache-Control: no-store`.
 
-Under `/api/mobile-assistant/v1/macs/:macId`:
+Under `/api/mobile-assistant/v1/macs/:macId` the only routes are the pending trust-gate
+approvals: `GET /approvals` (`[{id,tool,summary,createdAt}]`, summary cut to 140
+characters, never the args) and `POST /approvals/:approvalId` with strictly
+`{version:1,decision:"approve"|"deny"}` (no "always" from the phone). The phone app has
+no Assistant screen any more, so these have no shipped client. The earlier
+`/today`, `/inbox`, `/items/*` and `/receipts/*` routes served the removed phone board
+(juancode-a4u7.4, remove the iOS Today/Inbox screen) and now answer 404.
 
-| Method/path                                                  | Response beyond `{version:1,macId}`                                                                                    |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `GET /today`                                                 | `brief:null` or `{id,localDate,timezone,generatedAt,itemIds}`, `items`, `coverage:[{sourceKind,status,lastSuccessAt}]` |
-| `GET /inbox`                                                 | `items`, `receipts:[{id,itemId,revision,state}]`                                                                       |
-| `GET /items/:itemId`                                         | `item`; optional `?revision=<saved item revision>` fences a saved link                                                 |
-| `GET /receipts/:receiptId?revision=<saved receipt revision>` | `receipt`, `item` or null; exact current receipt required                                                              |
-| `POST /items/:itemId/actions`                                | `{key,requestState:"done",item}`                                                                                       |
-
-An item is exactly `{id,kind,state,dueAt,revision,actions}`. Labels are generic on
-the client: `whyNow` may contain private excerpts, so it is deliberately omitted.
-`dueAt`, `lastSuccessAt`, and receipt `itemId` can be null; times are ISO instants.
-Item `kind`/`state` and coverage `status` retain the values in `assistant-types.ts`.
-Receipt `state` is `pending`, `submitted`, or `inbox`, and is not proof of OS display.
-The saved brief date/timezone/generatedAt expose freshness without generating work.
-Item revisions include the full stored item and its reminder schedules; receipt
-revisions identify the original notification, and are separate from item revisions.
-
-An action body is strictly `{version:1,key,revision,action}`, where action is
-`open`, `review`, `snooze`, `done`, or `dismiss`. Open/Review return only projected
-detail and never execute or launch a URL. Snooze uses one hour from server acceptance.
-Effects and their minimized retry result commit atomically in the same SQLite
-transaction; concurrent/restarted retries with the same grant/key/body return that
-result, even if the item subsequently changes. A key reused for another body or item
-conflicts. Terminal/invalidated items cannot be changed by a fresh mobile action.
-
-Bad/revoked grants return 401, cross-Mac/unknown items 404, unsupported routes 404,
-malformed bodies 400, and stale revisions/links or key conflicts 409. Error responses
-are generic and contain no evidence. Query tokens, browser Origin, additional action
-fields, URL/proxy targets and unsupported mutations are rejected. Native notification
-integration must resolve only saved Mac/item/receipt identities against the already
-trusted paired base URL; never take a server URL or bearer from a notification link.
+Bad/revoked grants return 401, cross-Mac routes 404, unsupported routes 404,
+malformed bodies 400, and an approval already answered 409. Error responses are
+generic. Query tokens and browser Origin are rejected.
 
 The stable random `macId` is persisted in the Assistant database, survives sidecar
 restart and credential rotation, and is independent of hostname/address. A database

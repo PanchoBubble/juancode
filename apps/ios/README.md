@@ -1,7 +1,5 @@
 # juancode iOS (`juancode-3aq8`)
 
-See [paired Assistant access and verification](ASSISTANT.md) for the separate opt-in grant and receipt-link flow.
-
 SwiftUI iPhone client for the Mac's `:4280` relay, over Tailscale (see
 `apps/native/README.md` → _Phone access over Tailscale_). Links `JuancodeWire` from
 `apps/native` and SwiftTerm.

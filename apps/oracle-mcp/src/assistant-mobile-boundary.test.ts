@@ -13,6 +13,7 @@ import { registerAssistantRoutes } from "./assistant-routes.ts";
 import { AssistantService } from "./assistant-service.ts";
 import { AssistantStore } from "./assistant-store.ts";
 import { remoteAuth } from "./remote-auth.ts";
+import { TrustGate } from "./assistant-gate.ts";
 
 const owner = "synthetic-owner-only";
 const cleanup: (() => Promise<void>)[] = [];
@@ -37,6 +38,8 @@ async function host() {
   const start = registrations.at(-1)!;
   const exactHandler = source.slice(start, source.indexOf("\n});", start) + 4);
   const store = new AssistantStore(":memory:");
+  const gate = new TrustGate(":memory:", () => ({ deny: [], ask: [], allow: [], connectors: {} }));
+  cleanup.push(async () => gate.close());
   const generate = vi.fn(async () => {
     throw new Error("Synthetic boundary: generation forbidden");
   });
@@ -52,7 +55,7 @@ async function host() {
   // Synthetic sentinel in the real webhook's position; no webhook services or effects.
   const webhook = vi.fn((_req: Request, res: Response) => res.json({ synthetic: true }));
   app.all("/api/github-webhook", webhook);
-  registerMobileAssistantRoutes(app, service, owner);
+  registerMobileAssistantRoutes(app, service, owner, () => gate);
   app.use(remoteAuth(owner));
   registerAssistantRoutes(app, service, owner);
   app.use(express.json());
@@ -187,7 +190,7 @@ it("blocks scoped credentials before MCP, every generic API and the webhook, reg
 
 it("accepts unambiguous mobile bearer variants and rejects ambiguous mobile presentations", async () => {
   const h = await host();
-  const path = `/api/mobile-assistant/v1/macs/${h.grant.macId}/today`;
+  const path = `/api/mobile-assistant/v1/macs/${h.grant.macId}/approvals`;
   const token = h.grant.token;
   for (const scheme of ["Bearer ", "bearer ", "BEARER ", "Bearer  ", "Bearer\t"]) {
     expect((await h.request(path, ["Authorization", scheme + token])).status).toBe(200);

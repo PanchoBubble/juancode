@@ -10,7 +10,6 @@ struct SessionView: View {
     let sessionId: String
     var manageDevices: () -> Void = {}
     var openChains: () -> Void = {}
-    var openAssistant: () -> Void = {}
     /// Keyboard up: the header drops to one line.
     var compact = false
     @State private var line = ""
@@ -161,7 +160,6 @@ struct SessionView: View {
                     .frame(width: 36, height: 44)
             }
             .accessibilityLabel(showChat ? "Show terminal" : "Show chat")
-            AssistantHeaderButton(action: openAssistant)
             sessionMenu.font(.title3).frame(width: 44, height: 44)
         }
         .padding(.trailing, 6).padding(.vertical, compact ? 0 : 4)
