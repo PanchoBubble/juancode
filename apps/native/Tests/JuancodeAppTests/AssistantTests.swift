@@ -455,4 +455,10 @@ import JuancodeWire
         #expect(c.values.joined().count == 6) // finished, dismissed and the inbox are in no column
         #expect(items.filter(\.inInbox).map(\.id) == ["inbox"])
     }
+
+    /// A starter only fills the draft, after whatever was already typed (juancode-npx3.2).
+    @Test func aStarterKeepsTheTypedDraft() {
+        #expect(AssistantChatView.draft(" \n", adding: "File a ticket") == "File a ticket")
+        #expect(AssistantChatView.draft("Keep this", adding: "File a ticket") == "Keep this\n\nFile a ticket")
+    }
 }

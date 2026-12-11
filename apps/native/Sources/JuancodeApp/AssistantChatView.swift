@@ -150,9 +150,27 @@ struct AssistantChatView: View {
             } else {
                 Image(systemName: "sparkles").font(.system(size: 28)).foregroundStyle(.tint)
                 Text("What can I help with?").font(.title3.weight(.semibold))
-                Text("I can start Claude or Codex sessions in your projects, check on the ones running, and file tickets.")
+                Text("Choose a starting point to edit the prompt.")
                     .font(.system(size: 13)).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center).frame(maxWidth: 360)
+                VStack(spacing: 6) {
+                    ForEach(Self.starters, id: \.label) { starter in
+                        Button { useStarter(starter.prompt) } label: {
+                            HStack {
+                                Text(starter.label).font(.system(size: 13))
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Puts “\(starter.prompt)” in the message box to edit; nothing is sent until you send it")
+                        .clickCursor()
+                    }
+                }
+                .frame(maxWidth: 360)
                 status
             }
             Spacer()
@@ -458,7 +476,8 @@ struct AssistantChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if kidsFolded, kidsUnfolded, !runningKids.isEmpty { kidsList }
             if !attachments.isEmpty { AttachmentChips(urls: $attachments) }
-            TextField("Message the assistant", text: $draft, axis: .vertical)
+            TextField(messages.isEmpty ? "Send your first message to \(oracle.oracleProvider.rawValue.capitalized)…" : "Message the assistant",
+                      text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .lineLimit(1...8)
@@ -489,10 +508,14 @@ struct AssistantChatView: View {
                         }
                     }
                 } label: {
-                    Text(oracle.oracleProvider.rawValue.capitalized).font(.caption)
+                    Text("Provider \(oracle.oracleProvider.rawValue.capitalized)").font(.caption)
                 }
                 .menuStyle(.borderlessButton).fixedSize()
+                .accessibilityLabel("Provider \(oracle.oracleProvider.rawValue.capitalized); switching opens a new chat")
                 .help("This chat and the sessions it starts run on \(oracle.oracleProvider.rawValue.capitalized), with its default model. A chat can't change CLI; pick one to start a new chat.")
+                if messages.isEmpty {
+                    Text("Switching opens a new chat.").font(.caption).foregroundStyle(.secondary)
+                }
                 Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
                 .buttonStyle(.borderless)
                 .help("Attach images or files")
@@ -531,6 +554,24 @@ struct AssistantChatView: View {
         .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
             .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
+    }
+
+    /// The empty chat's starting points (juancode-npx3.2): each only fills the draft.
+    /// A [bracket] marks what the owner still has to say, e.g. which project.
+    static let starters: [(label: String, prompt: String)] = [
+        ("Start a session in a project", "Start a session in the [project] project to "),
+        ("Check running sessions", "Check on my running sessions and tell me which ones need me."),
+        ("File a ticket", "File a ticket in the [project] project: "),
+    ]
+
+    /// Adds a starter after any text already typed; attachments stay as they are.
+    static func draft(_ existing: String, adding starter: String) -> String {
+        existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? starter : existing + "\n\n" + starter
+    }
+
+    private func useStarter(_ prompt: String) {
+        draft = Self.draft(draft, adding: prompt)
+        composerFocused = true
     }
 
     private var kidsChip: some View {
