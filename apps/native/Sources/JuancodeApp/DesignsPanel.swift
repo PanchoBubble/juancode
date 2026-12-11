@@ -91,6 +91,7 @@ final class DesignsStore {
                 let found: [DesignDoc] = try await get(DesignRoutes.docs(base, project: project))
                 if !found.isEmpty { listed[project] = found }
             } catch {
+                if Task.isCancelled { return } // a cancelled poll is not a failure; the next one lists again
                 failed += 1
                 failure = error.localizedDescription
                 listed[project] = docs[project] // keep what it listed last time
@@ -115,6 +116,8 @@ final class DesignsStore {
                 pages[doc.path] = p
                 docErrors[doc.path] = nil
             } catch {
+                // Cancelled (the rail or viewer went away mid-fetch): unmark so the next poll refetches.
+                if Task.isCancelled { fetchedAt[doc.path] = nil; return }
                 docErrors[doc.path] = error.localizedDescription
             }
         }
