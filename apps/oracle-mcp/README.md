@@ -507,6 +507,11 @@ can read and edit the same docs without the OpenPencil app running.
 - **Where docs come from:** every `*.fig` file under `<project>/designs/` (recursive). No
   config. The native Designs panel passes the selected session's main checkout as `<project>`,
   so a design committed in a worktree shows there only once the main checkout has it. Core 0.18 reads `.fig` only, so `.pen` files are not listed.
+- **One design per file, its states together:** states of one screen (default/hover,
+  before/after, now/proposed) go in one top-level Section or are named `Screen / State`; the
+  Designs panel shows them as one screen with switchable states. It also groups
+  `Screen · State`, `Screen - State`, `Screen – State` and `Before · Screen` (juancode-3jpq),
+  but a Section or `/` is what to write.
 - **One in-memory doc per file**, shared by the HTTP routes and every agent. Operations on a
   file run one at a time. A doc whose file changed on disk (saved from another editor) is
   reloaded before the next operation, never overwritten from the stale copy.

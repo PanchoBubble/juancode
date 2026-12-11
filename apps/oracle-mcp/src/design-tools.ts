@@ -69,7 +69,7 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
     {
       title: "List OpenPencil design tools",
       description:
-        "Without name: every design tool (name, mutates, description) runnable with design_call. With name: that tool's input JSON Schema. Start with get_page_tree, describe, get_jsx; edit with update_node / set_* / render; export_image returns a PNG.",
+        "Without name: every design tool (name, mutates, description) runnable with design_call. With name: that tool's input JSON Schema. Start with get_page_tree, describe, get_jsx; edit with update_node / set_* / render; export_image returns a PNG. States of one screen (default/hover, before/after, now/proposed) go in one top-level Section, or are named \"Screen / State\", so the juancode Designs panel shows them as one screen with switchable states.",
       inputSchema: { name: z.string().optional() },
       annotations: { readOnlyHint: true },
     },

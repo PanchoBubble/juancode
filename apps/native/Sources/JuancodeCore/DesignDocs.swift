@@ -29,7 +29,7 @@ public struct DesignFrame: Decodable, Sendable, Equatable, Identifiable, Hashabl
 }
 
 /// One screen in the Designs panel: a Section's frames, or frames named
-/// "Screen / State", or a lone frame (one state).
+/// "Screen / State" (or "Screen · State", "Screen - State", …), or a lone frame (one state).
 public struct DesignScreen: Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -41,24 +41,38 @@ public struct DesignScreen: Identifiable, Equatable, Sendable {
     public var deleteIds: [String] { sectionId.map { [$0] } ?? states.map(\.id) }
 
     public func stateName(_ f: DesignFrame) -> String {
-        guard states.count > 1 else { return f.name }
-        let prefix = name + " / "
-        return f.name.hasPrefix(prefix) ? String(f.name.dropFirst(prefix.count)) : f.name
+        guard states.count > 1, let (screen, state) = Self.split(f.name), screen == name else { return f.name }
+        return state
     }
 
-    /// Frames in page order, grouped where they share a Section or a "Screen / " prefix.
+    /// The separators agents put between a screen and its state (juancode-3jpq).
+    static let separators = [" / ", " · ", " — ", " – ", " - ", ": "]
+    /// A state word that may come first: "Before · Today" is Today's "Before".
+    static let leadingStates: Set<String> = ["before", "after", "now", "current", "proposed", "old", "new"]
+
+    /// "Today · hover" → ("Today", "hover"), at the first separator; nil for a plain name.
+    static func split(_ name: String) -> (screen: String, state: String)? {
+        guard let r = separators.compactMap({ name.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound })
+        else { return nil }
+        let head = String(name[..<r.lowerBound]), tail = String(name[r.upperBound...])
+        guard !head.isEmpty, !tail.isEmpty else { return nil }
+        return leadingStates.contains(head.lowercased()) ? (tail, head) : (head, tail)
+    }
+
+    /// Frames in page order, grouped where they share a Section or a screen name before a
+    /// separator ("Screen / State", "Screen · State", …).
     public static func group(_ frames: [DesignFrame]) -> [DesignScreen] {
         var out: [DesignScreen] = []
         var at: [String: Int] = [:]
         for f in frames {
-            let prefix = f.name.range(of: " / ").map { String(f.name[..<$0.lowerBound]) }
+            let prefix = split(f.name)?.screen
             let (key, name) = f.group.map { ("s:" + $0.id, $0.name) }
                 ?? prefix.map { ("n:" + $0, $0) } ?? (f.id, f.name)
             if let i = at[key] { out[i].states.append(f); continue }
             at[key] = out.count
             out.append(DesignScreen(id: key, name: name, sectionId: f.group?.id, states: [f]))
         }
-        // A lone "Screen / State" frame is just a frame.
+        // A lone "Screen · State" frame is just a frame.
         return out.map { s in
             s.states.count == 1 && s.sectionId == nil
                 ? DesignScreen(id: s.states[0].id, name: s.states[0].name, sectionId: nil, states: s.states) : s

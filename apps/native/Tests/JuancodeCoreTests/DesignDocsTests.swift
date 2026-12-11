@@ -13,6 +13,22 @@ import Testing
         #expect(pages[0].frames == [DesignFrame(id: "1:2", name: "Card", width: 200, height: 120)])
     }
 
+    /// juancode-3jpq: states named the way agents name them are one screen, not one row each.
+    @Test func groupsStatesNamedWithAnySeparatorIntoOneScreen() {
+        func f(_ id: String, _ name: String) -> DesignFrame { DesignFrame(id: id, name: name, width: 10, height: 10) }
+        let screens = DesignScreen.group([
+            f("1", "My tasks · default"), f("2", "My tasks · hover"), f("3", "Assistant · default"),
+            f("4", "Assistant · hover"), f("5", "Before · Today"), f("6", "After · Today"),
+            f("7", "Titlebar - now"), f("8", "Titlebar – proposed"), f("9", "Card / Empty"), f("10", "Card / Full"),
+            f("11", "Settings · proposed"), f("12", "Plain"),
+        ])
+        #expect(screens.map(\.name) == ["My tasks", "Assistant", "Today", "Titlebar", "Card", "Settings · proposed", "Plain"])
+        #expect(screens.map { $0.states.map(\.id) } == [["1", "2"], ["3", "4"], ["5", "6"], ["7", "8"], ["9", "10"], ["11"], ["12"]])
+        #expect(screens[0].states.map(screens[0].stateName) == ["default", "hover"])
+        #expect(screens[2].states.map(screens[2].stateName) == ["Before", "After"])
+        #expect(screens[5].stateName(screens[5].states[0]) == "Settings · proposed")
+    }
+
     @Test func pngURLKeepsPathsIntactAndChangesWithTheDocVersion() throws {
         let base = URL(string: "http://127.0.0.1:4281")!
         let path = "/p/designs/a+b c&d.fig"
