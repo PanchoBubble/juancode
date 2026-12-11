@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import JuancodeCore
 
 /// SQLite-backed `PersistentStore` (juancode-u34.5), a faithful port of
@@ -12,6 +13,17 @@ import JuancodeCore
 /// (a lossy UTF-8 decode of the raw pty bytes) so the same data dir is readable
 /// by either implementation. Replay fidelity is preserved end to end because the
 /// trim happens on byte boundaries upstream (see `Scrollback`).
+/// What `GRDBStore.listRecent` loaded, and how many rows per project it left out.
+public struct SessionLoad: Sendable, Equatable {
+    public var sessions: [SessionMeta]
+    /// Project key (`projectCwd`) -> rows not loaded. Absent when nothing was left out.
+    public var olderCounts: [String: Int]
+    public init(sessions: [SessionMeta], olderCounts: [String: Int]) {
+        self.sessions = sessions
+        self.olderCounts = olderCounts
+    }
+}
+
 public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedPrStore, @unchecked Sendable {
     private let dbQueue: DatabaseQueue
 
@@ -27,6 +39,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
         // Match better-sqlite3's `journal_mode = WAL`.
         config.prepareDatabase { db in try db.execute(sql: "PRAGMA journal_mode = WAL") }
         dbQueue = try DatabaseQueue(path: dbPath, configuration: config)
+        dbQueue.inDatabase { $0.add(function: Self.projectCwdFunction) }
         try migrate()
     }
 
@@ -37,6 +50,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     public init(inMemory: Bool) throws {
         precondition(inMemory, "use init(path:) for an on-disk store")
         dbQueue = try DatabaseQueue() // no path ⇒ in-memory
+        dbQueue.inDatabase { $0.add(function: Self.projectCwdFunction) }
         try migrate()
     }
 
@@ -492,6 +506,66 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
         (try? dbQueue.read { db in
             try Row.fetchAll(db, sql: Self.listSQL).map(rowToMeta)
         }) ?? []
+    }
+
+    /// `projectCwd(for:)` as SQL, so the load limit groups worktrees into their repo
+    /// exactly like the sidebar and `enforceSessionCap` do.
+    static let projectCwdFunction: DatabaseFunction = {
+        // Memoized per cwd: a store has a few hundred distinct cwds across thousands of
+        // rows, and `projectCwd` builds URLs.
+        let memo = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+        return DatabaseFunction("project_cwd", argumentCount: 1, pure: true) { values in
+            let cwd = String.fromDatabaseValue(values[0]) ?? ""
+            if let hit = memo.withLock({ $0[cwd] }) { return hit }
+            let key = projectCwd(for: cwd)
+            memo.withLock { $0[cwd] = key }
+            return key
+        }
+    }()
+
+    /// The default load (juancode-bknf): per project (`projectCwd`), the newest
+    /// `perProject` rows by `created_at`, archived or not, plus every running row,
+    /// every row in `alsoIds` (live ptys, a session opened by id) and every row of a
+    /// project in `olderProjects` ("show older"). A LOAD limit: nothing is deleted;
+    /// `list()` and `get(_:)` still see every row. `olderCounts` says, per project
+    /// key, how many rows were left out. `perProject` <= 0 loads everything.
+    public func listRecent(perProject: Int, olderProjects: Set<String> = [],
+                           alsoIds: Set<String> = []) -> SessionLoad {
+        guard perProject > 0 else { return SessionLoad(sessions: list(), olderCounts: [:]) }
+        let marks = { (n: Int) in Array(repeating: "?", count: n).joined(separator: ",") }
+        // One index-only scan: rank and count per project, keep what the load asks for.
+        // `IN ()` is valid SQLite and matches nothing, so empty sets need no branch.
+        let sql = """
+            WITH keyed AS (SELECT \(Self.metaColumns), project_cwd(cwd) AS pk FROM sessions),
+            ranked AS (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY pk ORDER BY created_at DESC, id) AS rn,
+                       COUNT(*) OVER (PARTITION BY pk) AS total
+                FROM keyed)
+            SELECT * FROM ranked
+            WHERE rn <= ? OR status = 'running' OR id IN (\(marks(alsoIds.count)))
+                OR pk IN (\(marks(olderProjects.count)))
+            ORDER BY created_at DESC
+            """
+        var args: [(any DatabaseValueConvertible)?] = [perProject]
+        args += alsoIds.map { $0 }
+        args += olderProjects.map { $0 }
+        return (try? dbQueue.read { db in
+            var sessions: [SessionMeta] = []
+            var totals: [String: Int] = [:]
+            var loaded: [String: Int] = [:]
+            for row in try Row.fetchAll(db, sql: sql, arguments: StatementArguments(args)) {
+                sessions.append(rowToMeta(row))
+                let pk: String = row["pk"]
+                totals[pk] = row["total"]
+                loaded[pk, default: 0] += 1
+            }
+            // Every project loads its newest row, so each one has a total here.
+            var older: [String: Int] = [:]
+            for (pk, total) in totals where total > loaded[pk, default: 0] {
+                older[pk] = total - loaded[pk, default: 0]
+            }
+            return SessionLoad(sessions: sessions, olderCounts: older)
+        }) ?? SessionLoad(sessions: [], olderCounts: [:])
     }
 
     /// SQLite's plan for `sql`, so a test can pin `list()` to its covering index —

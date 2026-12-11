@@ -138,6 +138,8 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
+            // A session past the load limit, opened by id (search, deep link, ⌘-click).
+            if let sel = selection { ensureLoaded([sel]) }
             // A chain view follows a sidebar click onto one of its sessions, and closes
             // on a click anywhere else.
             if selection != oldValue { followSelectionIntoChain() }
@@ -874,7 +876,48 @@ final class AppModel {
     /// running ones so status/title/usage reflect the live pty.
     func refresh() {
         refreshGate.noteSynchronousRefresh()
-        applyRefresh(persisted: core.sessions())
+        let load = core.recentSessions(perProject: Config.sessionsLoadedPerProject,
+                                       olderProjects: olderProjects, alsoIds: alwaysLoadedIds)
+        applyOlderCounts(load.olderCounts)
+        applyRefresh(persisted: load.sessions)
+    }
+
+    /// Project keys (`projectCwd`) whose older sessions the user asked for with
+    /// "show older" (juancode-bknf). Loaded until relaunch.
+    private(set) var olderProjects: Set<String> = []
+    /// Project key → sessions past the load limit, not loaded. Drives "show older".
+    private(set) var olderSessionCounts: [String: Int] = [:]
+    /// Sessions past the load limit that were opened by id, kept loaded from then on.
+    @ObservationIgnored private var openedOlderIds: Set<String> = []
+
+    /// Rows that load whatever their age: opened by id, pinned, or in an active chain.
+    private var alwaysLoadedIds: Set<String> {
+        var ids = openedOlderIds.union(pinnedSessions)
+        for chain in chains.active { for m in chain.members where m.kind == .session { ids.insert(m.ref) } }
+        return ids
+    }
+
+    private func applyOlderCounts(_ counts: [String: Int]) {
+        if olderSessionCounts != counts { olderSessionCounts = counts }
+    }
+
+    /// Load the older sessions of the projects `cwds` belong to ("show older").
+    func showOlderSessions(cwds: some Sequence<String>) {
+        let keys = Set(cwds.map { projectCwd(for: $0) }).intersection(olderSessionCounts.keys)
+        guard !keys.isSubset(of: olderProjects) else { return }
+        olderProjects.formUnion(keys)
+        refresh()
+    }
+
+    /// Put sessions past the load limit into `sessions` (and keep them there), so a
+    /// session opened by id works whatever its age. Unknown ids are skipped.
+    func ensureLoaded(_ ids: some Sequence<String>) {
+        let loaded = Set(sessions.map(\.id))
+        for id in ids where !loaded.contains(id) {
+            guard let meta = core.session(id) else { continue }
+            openedOlderIds.insert(id)
+            insertLiveRow(meta)
+        }
     }
 
     /// Orders `scheduleRefresh`'s off-main reads against synchronous rebuilds and
@@ -893,8 +936,13 @@ final class AppModel {
             guard let self else { return }
             let read = self.refreshGate.beginRead()
             let core = self.core
-            let persisted = await Task.detached(priority: .userInitiated) { core.sessions() }.value
-            guard let rows = self.refreshGate.finishRead(read, persisted: persisted) else { return }
+            let (older, also) = (self.olderProjects, self.alwaysLoadedIds)
+            let load = await Task.detached(priority: .userInitiated) {
+                core.recentSessions(perProject: Config.sessionsLoadedPerProject,
+                                    olderProjects: older, alsoIds: also)
+            }.value
+            guard let rows = self.refreshGate.finishRead(read, persisted: load.sessions) else { return }
+            self.applyOlderCounts(load.olderCounts)
             self.applyRefresh(persisted: rows)
         }
     }
@@ -2135,7 +2183,10 @@ final class AppModel {
     /// falls through to path / normal handling.
     func openTerminalRef(_ word: String) -> Bool {
         let tickets = beadsByCwd.flatMap { cwd, result in result.issues.map { (id: $0.id, cwd: cwd) } }
-        let ref = TerminalRefLink.resolve(word, sessionIds: sessions.map(\.id),
+        // An id past the load limit still resolves: ask the store for that one word.
+        let token = word.trimmingCharacters(in: CharacterSet(charactersIn: "`'\"()[]{}<>.,:;!?").union(.whitespaces))
+        let older = token.isEmpty ? [] : core.session(token.lowercased()).map { [$0.id] } ?? []
+        let ref = TerminalRefLink.resolve(word, sessionIds: sessions.map(\.id) + older,
                                           chainSlugs: chains.chains.map(\.slug),
                                           ticketIds: tickets.map(\.id))
         switch ref {
@@ -3618,6 +3669,7 @@ final class AppModel {
     /// has (reaped, or deleted by hand) says so instead of selecting nothing.
     func openTrackingSession(_ t: TrackedPr) {
         if isTrackPending(t) { return }
+        ensureLoaded([t.sessionId])
         guard let meta = sessions.first(where: { $0.id == t.sessionId }) else {
             errorMessage = "PR #\(t.number)'s tracking session is gone. Untrack and track it again to start a new one."
             return
@@ -6286,6 +6338,7 @@ final class AppModel {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard let chain = chains[slug] else { return }
+        ensureLoaded(chain.members.filter { $0.kind == .session }.map(\.ref))
         // The chain draws in the detail area, under these overlays: opened from a
         // badge on a PR or beads row, it would otherwise open out of sight.
         showingGitHub = false
@@ -6395,7 +6448,8 @@ final class AppModel {
 
     /// Show `slug`'s detail sheet. A no-op for a slug the book does not have.
     func showChainDetail(slug: String) {
-        guard chains[slug] != nil else { return }
+        guard let chain = chains[slug] else { return }
+        ensureLoaded(chain.members.filter { $0.kind == .session }.map(\.ref))
         chainDetail = slug
     }
 

@@ -936,7 +936,8 @@ app.get("/api/projects/issue", async (req: Request, res: Response) => {
 
 app.get("/api/sessions", async (_req: Request, res: Response) => {
   try {
-    res.json(await listSessions());
+    // The phone console's list: the app's default load, not every row.
+    res.json(await listSessions("recent"));
   } catch (e) {
     sendErr(res, e);
   }

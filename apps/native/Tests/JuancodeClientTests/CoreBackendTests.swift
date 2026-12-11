@@ -296,6 +296,9 @@ final class AnsweringCore: CoreClient, @unchecked Sendable {
         inner.onSessionCreated(listener)
     }
     func sessions() -> [SessionMeta] { inner.sessions() }
+    func recentSessions(perProject: Int, olderProjects: Set<String>, alsoIds: Set<String>) -> SessionLoad {
+        inner.recentSessions(perProject: perProject, olderProjects: olderProjects, alsoIds: alsoIds)
+    }
     func session(_ id: String) -> SessionMeta? { inner.session(id) }
     func insertSession(_ meta: SessionMeta) { inner.insertSession(meta) }
     func updateSession(_ meta: SessionMeta, scrollback: [UInt8]) {
@@ -393,6 +396,9 @@ final class FakeCore: CoreClient, @unchecked Sendable {
     func liveSessions() -> [any LiveSession] { [] }
     func onSessionCreated(_ listener: @escaping (any LiveSession) -> Void) -> () -> Void { {} }
     func sessions() -> [SessionMeta] { [] }
+    func recentSessions(perProject: Int, olderProjects: Set<String>, alsoIds: Set<String>) -> SessionLoad {
+        SessionLoad(sessions: [], olderCounts: [:])
+    }
     func session(_ id: String) -> SessionMeta? { nil }
     func insertSession(_ meta: SessionMeta) {}
     func updateSession(_ meta: SessionMeta, scrollback: [UInt8]) {}

@@ -352,7 +352,15 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             // The phone's Commit/Push/Discard, turned into the frames the daemon takes.
             // Nil when this core does not advertise `changes`, which leaves the relay
             // answering 501 and naming that — rather than 200 for a write nothing made.
-            gitWrite: gitWriteRelay())
+            gitWrite: gitWriteRelay(),
+            recentSessions: { [weak self] in
+                self?.recentSessions(perProject: Config.sessionsLoadedPerProject,
+                                     olderProjects: [], alsoIds: []).sessions ?? []
+            },
+            liveSessions: { [weak self] in
+                guard let self else { return [] }
+                return self.liveSessions().compactMap { self.session($0.id) }
+            })
         let upstream = baseURL
         Task.detached {
             do {
@@ -577,6 +585,13 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     // MARK: - Persisted sessions (the desktop's mirror)
 
     public func sessions() -> [SessionMeta] { mirror.list() }
+
+    public func recentSessions(perProject: Int, olderProjects: Set<String>,
+                               alsoIds: Set<String>) -> SessionLoad {
+        let live = lock.withLock { Set(handles.keys) }
+        return mirror.listRecent(perProject: perProject, olderProjects: olderProjects,
+                                 alsoIds: alsoIds.union(live))
+    }
 
     public func session(_ id: String) -> SessionMeta? { mirror.get(id) }
 

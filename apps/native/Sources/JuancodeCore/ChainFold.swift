@@ -220,3 +220,7 @@ public enum ChainFold {
         return !t.isEmpty && t == words(chainName)
     }
 }
+
+// Equatable so a sidebar row built from them can be skipped when unchanged (juancode-bknf).
+extension ChainFold.Strip: Equatable where T: Equatable {}
+extension ChainFold.Node: Equatable where T: Equatable {}

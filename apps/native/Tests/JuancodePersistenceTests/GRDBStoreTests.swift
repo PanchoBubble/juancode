@@ -503,6 +503,46 @@ final class GRDBStoreTests: XCTestCase {
         )
     }
 
+    /// The load limit (juancode-bknf) is never a delete: rows past it stay in the
+    /// store, are fetchable by id, and load on "show older" or by id.
+    func testLoadLimitKeepsOlderSessionsFetchable() {
+        // 15 in a repo and its worktree (one project), archived or not; 3 elsewhere.
+        for i in 0..<10 {
+            var m = metaIn("r-\(i)", cwd: "/w/repo", createdAt: i)
+            m.archived = i % 2 == 0
+            store.insert(m)
+        }
+        for i in 0..<5 { store.insert(metaIn("wt-\(i)", cwd: "/w/repo-worktrees/a", createdAt: 100 + i)) }
+        for i in 0..<3 { store.insert(metaIn("o-\(i)", cwd: "/w/other", createdAt: i)) }
+        var running = metaIn("live-old", cwd: "/w/repo", createdAt: -1)
+        running.status = .running
+        store.insert(running)
+
+        let load = store.listRecent(perProject: 4)
+        // Newest 4 of the folded project, the old running one, and all of /w/other.
+        XCTAssertEqual(Set(load.sessions.map(\.id)),
+                       Set(["wt-4", "wt-3", "wt-2", "wt-1", "live-old", "o-0", "o-1", "o-2"]))
+        XCTAssertEqual(load.olderCounts, ["/w/repo": 11])
+
+        // Nothing was deleted, and any row is still fetchable by id.
+        XCTAssertEqual(store.list().count, 19)
+        XCTAssertEqual(store.get("r-0")?.archived, true)
+
+        // Opened by id: loads from then on.
+        let opened = store.listRecent(perProject: 4, alsoIds: ["r-3"])
+        XCTAssertTrue(opened.sessions.contains { $0.id == "r-3" })
+        XCTAssertEqual(opened.olderCounts, ["/w/repo": 10])
+
+        // "Show older": every row of the project, archived included.
+        let older = store.listRecent(perProject: 4, olderProjects: ["/w/repo"])
+        XCTAssertEqual(older.sessions.count, 19)
+        XCTAssertEqual(older.olderCounts, [:])
+
+        // Still read out of the covering index.
+        let plan = store.queryPlan("WITH r AS (SELECT \(GRDBStore.metaColumns), project_cwd(cwd) AS pk FROM sessions) SELECT * FROM r")
+        XCTAssertTrue(plan.joined().contains("COVERING INDEX idx_sessions_meta"), "\(plan)")
+    }
+
     func testEnforceSessionCapKeepsNewestPerProject() {
         // 25 sessions in one project; the 5 oldest should be pruned.
         for i in 0..<25 { store.insert(metaIn("p-\(i)", cwd: "/repo", createdAt: 1000 + i)) }

@@ -64,7 +64,12 @@ enum RustServe {
             searchSessions: { client.searchSessions($0, limit: $1) },
             kill: { client.kill($0) },
             deleteSession: { client.deleteSession($0) },
-            backendName: "rust")
+            backendName: "rust",
+            recentSessions: {
+                client.recentSessions(perProject: Config.sessionsLoadedPerProject,
+                                      olderProjects: [], alsoIds: []).sessions
+            },
+            liveSessions: { client.liveSessions().compactMap { client.session($0.id) } })
 
         // Intent, not confirmation: the bind happens inside `run`, and Hummingbird
         // prints its own "Server started and listening on …" once it has succeeded.

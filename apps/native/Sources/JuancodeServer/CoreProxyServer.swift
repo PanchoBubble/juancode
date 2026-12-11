@@ -36,7 +36,14 @@ public enum CoreProxyServer {
     /// purpose: that protocol lives in `JuancodeClient`, which depends on this
     /// target, and the dependency cannot run both ways.
     public struct Source: Sendable {
+        /// Every row: `GET /api/sessions?all=1`, and the fallback for the two below.
         public let sessions: @Sendable () -> [SessionMeta]
+        /// The default `GET /api/sessions`: the newest rows per project plus every
+        /// live one (juancode-bknf). A load limit; `session(id)` still finds any row.
+        public let recentSessions: (@Sendable () -> [SessionMeta])?
+        /// `GET /api/sessions?live=1`: rows with a live pty, for pollers that only
+        /// act on running sessions.
+        public let liveSessions: (@Sendable () -> [SessionMeta])?
         public let session: @Sendable (String) -> SessionMeta?
         public let searchSessions: @Sendable (String, Int) -> [SearchHit]
         /// Kill the pty, if one is live. Called before the row is dropped.
@@ -92,8 +99,12 @@ public enum CoreProxyServer {
                     backendName: String,
                     globalPause: GlobalPauseBook? = nil,
                     forwardPrWebhook: (@Sendable (String, Int) -> Bool)? = nil,
-                    gitWrite: (@Sendable (GitWrite) async -> GitWriteOutcome)? = nil) {
+                    gitWrite: (@Sendable (GitWrite) async -> GitWriteOutcome)? = nil,
+                    recentSessions: (@Sendable () -> [SessionMeta])? = nil,
+                    liveSessions: (@Sendable () -> [SessionMeta])? = nil) {
             self.sessions = sessions
+            self.recentSessions = recentSessions
+            self.liveSessions = liveSessions
             self.session = session
             self.searchSessions = searchSessions
             self.kill = kill
@@ -389,7 +400,17 @@ public enum CoreProxyServer {
             throw APIError(.notImplemented, unservedMessage("/presence", core: source.backendName))
         }
 
-        router.get("/api/sessions") { _, _ in source.sessions() }
+        // Same row shape in all three; only how many rows (juancode-bknf).
+        router.get("/api/sessions") { req, _ -> [SessionMeta] in
+            let flag = { (name: String) in
+                req.uri.queryParameters[Substring(name)].map { $0 != "0" && $0 != "false" } ?? false
+            }
+            if flag("live") {
+                return source.liveSessions?() ?? source.sessions().filter { $0.status == .running }
+            }
+            if flag("all") { return source.sessions() }
+            return (source.recentSessions ?? source.sessions)()
+        }
 
         router.get("/api/search") { req, _ in
             let q = (req.uri.queryParameters["q"].map(String.init) ?? "")

@@ -98,7 +98,8 @@ export function startStallWatchdog(
   const dog = new StallWatchdog({
     subscriptions,
     raise,
-    sessions: async () => parseSessionStates(await listSessions()),
+    // Only running sessions can stall; the full list was most of the relay's load.
+    sessions: async () => parseSessionStates(await listSessions("live")),
     progress: async (id) => (await fetchTranscript(id, 1)).records.at(-1)?.seq ?? -1,
     now: Date.now,
   });

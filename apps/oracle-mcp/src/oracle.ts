@@ -322,10 +322,17 @@ export async function appendAsk(text: string): Promise<void> {
   await appendFile(askFile(), JSON.stringify({ text }) + "\n", "utf8");
 }
 
-/** Fetch the live + persisted session list from the native app's embedded server.
- *  Throws a clear error when the app isn't running (the pty host must be up). */
-export async function listSessions(): Promise<unknown> {
-  const url = `${nativeApiBase()}/api/sessions`;
+/** Which rows `GET /api/sessions` serves (juancode-bknf): `all` every persisted row;
+ *  `recent` the app's default load (newest 100 per project plus every live one);
+ *  `live` only sessions with a live pty, for pollers that act on running ones. */
+export type SessionScope = "all" | "recent" | "live";
+
+/** Fetch the session list from the native app's embedded server. `all` by default:
+ *  callers that resolve an id or ref, or treat a missing row as deleted, need every
+ *  row. Throws a clear error when the app isn't running (the pty host must be up). */
+export async function listSessions(scope: SessionScope = "all"): Promise<unknown> {
+  const query = scope === "recent" ? "" : `?${scope}=1`;
+  const url = `${nativeApiBase()}/api/sessions${query}`;
   let res: Response;
   try {
     res = await fetch(url);

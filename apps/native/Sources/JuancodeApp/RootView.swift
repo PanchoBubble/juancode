@@ -435,6 +435,7 @@ private struct SidebarGroupsKey: Equatable {
     var openFolds: Set<String>
     var foldedChains: String
     var rowFloor: Int
+    var older: [String: Int]
 }
 
 /// `makeGroups`' last result and per-cwd memos. A class held in `@State` so writing
@@ -477,6 +478,8 @@ private struct FolderGroup: Identifiable {
     var chainSections: [ChainSection] = []
     /// The N in "SESSIONS · N": every loose session here, listed or behind "N more".
     var sessionsCount = 0
+    /// Sessions of this project past the load limit, behind "N older" (juancode-bknf).
+    var olderCount = 0
     /// Something is open here (a live session or a pending create), or a filter is on;
     /// otherwise the project lists after the active ones as a dim idle row.
     var isOpen = true
@@ -1235,7 +1238,7 @@ struct SidebarView: View {
             unseen: model.unseenCompletions, gitState: model.gitStateByCwd,
             mergedVersion: model.mergedBranchesVersion, query: query, bodyHits: bodyHits,
             showArchived: showArchived, openFolds: openFolds, foldedChains: foldedChains,
-            rowFloor: rowFloor)
+            rowFloor: rowFloor, older: model.olderSessionCounts)
     }
 
     /// `Config.isUnderWorkspaceRoot`, memoized per cwd.
@@ -1368,6 +1371,8 @@ struct SidebarView: View {
                                         uniquingKeysWith: { a, _ in a }),
                 chainSections: chainSections,
                 sessionsCount: body.sessionsCount,
+                olderCount: Set(sessions.map { projectCwd(for: $0.cwd) })
+                    .reduce(0) { $0 + (model.olderSessionCounts[$1] ?? 0) },
                 isOpen: filterActive || sessions.contains { model.isLive($0.id) }
                     || model.pendingCreates.contains { cachedProjectKey($0.cwd) == cwd })
         }
@@ -2217,6 +2222,17 @@ struct SidebarView: View {
             // and each folded session's branch.
             .onAppear { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
         }
+        // Sessions past the load limit (juancode-bknf): loaded, never deleted, on ask.
+        if group.olderCount > 0 {
+            SidebarFoldToggle(count: group.olderCount, opened: false, label: "older") {
+                model.showOlderSessions(cwds: group.allSessions.map(\.cwd))
+            }
+            .padding(.horizontal, SidebarStyle.margin)
+            .bodyRail()
+            .id("older:" + group.cwd)
+            .modifier(SidebarListRow())
+            .selectionDisabled()
+        }
     }
 
     /// An open chain's member rows inside its card (juancode-v68m): role chip and
@@ -2514,6 +2530,7 @@ struct SidebarView: View {
                                title: title, member: member,
                                onToggleFold: onToggleFold ?? { toggleChainFold(meta.id, fold?.fold) },
                                hoverMenu: { AnyView(rowHoverMenu(meta)) })
+                    .equatable()
             }
         }
         .overlay(alignment: .leading) {
@@ -2818,7 +2835,7 @@ private struct SidebarListRow: ViewModifier {
     }
 }
 
-struct SessionRowHost: View {
+struct SessionRowHost: View, Equatable {
     @Environment(AppModel.self) private var model
     let meta: SessionMeta
     /// A discovered terminal session not yet imported. Resolved by the caller, which
@@ -2840,6 +2857,16 @@ struct SessionRowHost: View {
     var onToggleFold: () -> Void = {}
     /// The hover ellipsis menu's content (the short F list, not the context menu's).
     let hoverMenu: () -> AnyView
+
+    /// The row's inputs without its two closures (juancode-bknf). A fresh closure is
+    /// never equal, so comparing them redrew every row on any sidebar pass; both are
+    /// rebuilt from `meta` and `fold`, which are compared, and read model state when
+    /// called. Model state the body paints is observed by the row itself.
+    nonisolated static func == (a: SessionRowHost, b: SessionRowHost) -> Bool {
+        a.meta == b.meta && a.external == b.external && a.selected == b.selected
+            && a.titleHighlight == b.titleHighlight && a.bodySnippet == b.bodySnippet
+            && a.fold == b.fold && a.title == b.title && a.member == b.member
+    }
 
     var body: some View {
         if let bodySnippet {
@@ -3218,7 +3245,7 @@ struct TrackBadge: View {
 
 /// How a chain member row draws (juancode-v68m): its role chip (none when nested),
 /// how deep under a root member it sits, and its segment of the chain card.
-struct ChainMemberLook {
+struct ChainMemberLook: Equatable {
     var chip: String?
     var depth: Int
     var part: ChainCardPart
@@ -5028,7 +5055,9 @@ private struct SidebarFoldToggle: View {
         .hintTarget(toggle)
         .onHover { hovering = $0 }
         .pointerCursor()
-        .help(opened ? "Hide these \(count) sessions" : "Show \(count) \(label == "more" ? "idle and done" : label) sessions")
+        .help(opened ? "Hide these \(count) sessions"
+              : label == "older" ? "Load this project's \(count) older sessions"
+              : "Show \(count) \(label == "more" ? "idle and done" : label) sessions")
         .accessibilityLabel(opened ? "Hide \(count) \(label)" : "Show \(count) \(label)")
     }
 }

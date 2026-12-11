@@ -192,7 +192,8 @@ export async function runScheduleTick(deps: ScheduleTickDeps = {}): Promise<Tick
     if (sessionsFetched) return sessions;
     sessionsFetched = true;
     try {
-      const fetcher = deps.sessions ?? (async () => parseSessionStates(await listSessions()));
+      // `stillRunning` only looks at sessions that have not exited.
+      const fetcher = deps.sessions ?? (async () => parseSessionStates(await listSessions("live")));
       sessions = await fetcher();
     } catch {
       sessions = null;

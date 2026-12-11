@@ -67,6 +67,11 @@ public enum Config {
         env["JUANCODE_SESSIONS_PER_PROJECT"].flatMap(Int.init) ?? 0
     }
 
+    /// Sessions per project the app and the relay load by default (juancode-bknf):
+    /// a LOAD limit, never a delete. Live sessions and ones opened by id always load;
+    /// older ones load per project on "show older".
+    public static let sessionsLoadedPerProject = 100
+
     /// Root the directory picker opens at. Prefers `JUANCODE_DEFAULT_CWD`, then
     /// `~/workdir` if present, else the home directory.
     public static var defaultCwd: String {

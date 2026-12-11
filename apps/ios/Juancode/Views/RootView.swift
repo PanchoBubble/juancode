@@ -35,6 +35,8 @@ struct RootView: View {
                     SessionView(core: core, sessionId: id, manageDevices: manageDevices,
                                 openChains: { popover = nil; panel = .chains },
                                 compact: keyboardUp).id(id)
+                        // A session past the Mac's load limit (juancode-bknf), opened by id.
+                        .task(id: id) { await core.ensureSession(id) }
                 } else {
                     ContentUnavailableView {
                         Label("No session", systemImage: "terminal")

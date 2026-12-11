@@ -92,10 +92,30 @@ final class RemoteCore {
                 lastError = "The Mac rejected the pairing token. Scan the QR again."
                 return
             }
-            sessions = try JSONDecoder().decode([SessionMeta].self, from: data)
+            var fresh = try JSONDecoder().decode([SessionMeta].self, from: data)
+            // The list is the Mac's default load; rows opened past it stay.
+            let ids = Set(fresh.map(\.id))
+            fresh += sessions.filter { openedOlder.contains($0.id) && !ids.contains($0.id) }
+            sessions = fresh
         } catch {
             lastError = "Could not list sessions: \(error.localizedDescription)"
         }
+    }
+
+    /// Sessions fetched by id because the list did not carry them.
+    private var openedOlder: Set<String> = []
+
+    /// `/api/sessions` serves the newest sessions per project (juancode-bknf); one
+    /// opened by id from a link or search may be older, so fetch that row.
+    func ensureSession(_ id: String) async {
+        guard !sessions.contains(where: { $0.id == id }) else { return }
+        var req = URLRequest(url: pairing.server.appending(path: "api/sessions/\(id)"))
+        req.setValue("Bearer \(pairing.token)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let meta = try? JSONDecoder().decode(SessionMeta.self, from: data) else { return }
+        openedOlder.insert(id)
+        upsert(meta)
     }
 
     // MARK: Client frames

@@ -118,6 +118,12 @@ public protocol CoreClient: AnyObject, Sendable {
     /// Every persisted session row, live or exited.
     func sessions() -> [SessionMeta]
 
+    /// The sidebar's load (juancode-bknf): per project the newest `perProject` rows,
+    /// plus every live session, every row in `alsoIds` and every row of a project
+    /// key (`projectCwd`) in `olderProjects`. Nothing is deleted; `session(id)`
+    /// still finds any row.
+    func recentSessions(perProject: Int, olderProjects: Set<String>, alsoIds: Set<String>) -> SessionLoad
+
     /// One persisted row, or nil when it was never persisted or has been pruned.
     func session(_ id: String) -> SessionMeta?
 
