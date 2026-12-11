@@ -590,6 +590,12 @@ struct DesignFrameViewer: View {
                     .scaleEffect(zoom, anchor: .topLeading)
                     .offset(x: origin.x + pan.width, y: origin.y + pan.height)
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    // Unscaled and placed by layout, so each popover's arrow lands on its pin
+                    // and follows it through zoom and pan.
+                    .overlay(alignment: .topLeading) {
+                        markers(k: fit.width / max(f.width, 1) * zoom,
+                                at: CGPoint(x: origin.x + pan.width, y: origin.y + pan.height))
+                    }
                     .overlay {
                         DesignZoomEvents(
                             pan: { d in pan.width += d.width; pan.height += d.height },
@@ -821,9 +827,8 @@ struct DesignFrameViewer: View {
                         draftText = ""
                         openThread = nil
                     })
-            ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
-                // A resolved thread opened from the sidebar needs its marker for the popover.
-                if showResolved || !c.resolved || openThread == c.id { marker(c, number: i + 1, k: k) }
+            ForEach(Array(comments.enumerated()), id: \.element.id) { _, c in
+                if showsMarker(c) { box(c.region, k: k, color: c.resolved ? .secondary : .orange) }
             }
             if let (a, b) = dragging {
                 Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
@@ -831,7 +836,7 @@ struct DesignFrameViewer: View {
                     .offset(x: min(a.x, b.x), y: min(a.y, b.y))
                     .allowsHitTesting(false)
             }
-            if let draft { draftMarker(draft, k: k) }
+            if let draft { box(draft, k: k, color: .accentColor) }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipped()
@@ -865,28 +870,42 @@ struct DesignFrameViewer: View {
             .frame(minWidth: 18, minHeight: 18)
             .background(Circle().fill(color))
             .overlay(Circle().stroke(.white, lineWidth: 1.5))
-            .scaleEffect(1 / zoom) // markers keep their size while the frame zooms
     }
 
-    @ViewBuilder private func marker(_ c: DesignComment, number: Int, k: Double) -> some View {
+    /// A resolved thread opened from the sidebar needs its marker for the popover.
+    private func showsMarker(_ c: DesignComment) -> Bool { showResolved || !c.resolved || openThread == c.id }
+
+    /// The badges, in viewer points: `k` is view points per design point at this zoom,
+    /// `at` where the frame's top-left corner is.
+    private func markers(k: Double, at o: CGPoint) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear.allowsHitTesting(false)
+            ForEach(Array(comments.enumerated()), id: \.element.id) { i, c in
+                if showsMarker(c) {
+                    marker(c, number: i + 1).position(x: o.x + c.region.x * k, y: o.y + c.region.y * k)
+                }
+            }
+            if let draft {
+                draftMarker(draft).position(x: o.x + draft.x * k, y: o.y + draft.y * k)
+            }
+        }
+    }
+
+    private func marker(_ c: DesignComment, number: Int) -> some View {
         let color: Color = c.resolved ? .secondary : .orange
-        box(c.region, k: k, color: color)
-        Button { openThread = c.id; replyText = ""; draft = nil } label: { badge("\(number)", color: color) }
+        return Button { openThread = c.id; replyText = ""; draft = nil } label: { badge("\(number)", color: color) }
             .buttonStyle(.plain)
             .clickCursor()
             .help(c.text)
             .accessibilityLabel("Comment \(number): \(c.text)")
-            .offset(x: c.region.x * k - 9, y: c.region.y * k - 9)
             .popover(isPresented: Binding(get: { openThread == c.id },
                                           set: { if !$0, openThread == c.id { openThread = nil } })) {
                 thread(c, number: number)
             }
     }
 
-    @ViewBuilder private func draftMarker(_ r: DesignRegion, k: Double) -> some View {
-        box(r, k: k, color: .accentColor)
+    private func draftMarker(_ r: DesignRegion) -> some View {
         badge("+", color: .accentColor)
-            .offset(x: r.x * k - 9, y: r.y * k - 9)
             .popover(isPresented: Binding(get: { draft != nil }, set: { if !$0 { draft = nil } })) {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("Comment", text: $draftText, axis: .vertical)
