@@ -857,3 +857,82 @@ describe("same meeting from calendar and a Gmail invite (juancode-5flz.6)", () =
     expect(await brief([calendar, gmail])).toEqual([["calendar:abc:event1"], ["invite1"]]);
   });
 });
+
+it("suggests from calendar and Slack evidence alone, and still drops a suggestion citing unsupplied evidence (juancode-da49)", async () => {
+  const store = new AssistantStore(":memory:");
+  stores.push(store);
+  store.ensureAssistant("owner");
+  const sources = (["calendar", "slack"] as const).map(
+    (sourceKind): SourceRecord => ({
+      version: 1,
+      sourceKind,
+      accountId: "synthetic",
+      externalId: sourceKind,
+      revision: "r1",
+      threadId: sourceKind + "-thread",
+      authorId: "someone",
+      occurredAt: time,
+      fetchedAt: time,
+      uri: `https://example.com/synthetic/${sourceKind}`,
+      text:
+        sourceKind === "calendar"
+          ? "Lantern review\n2026-12-02T15:00:00 to 2026-12-02T16:00:00"
+          : "Can you bring the risk list to the Lantern review?",
+      ownerAuthored: false,
+    }),
+  );
+  for (const s of sources) {
+    store.putSource(s);
+    store.putCoverage({
+      version: 1,
+      sourceKind: s.sourceKind,
+      accountId: s.accountId,
+      scope: s.threadId,
+      status: "ok",
+      lastSuccessAt: time,
+      coveredFrom: time,
+      coveredTo: time,
+      reason: null,
+    });
+  }
+  const cite = (s: SourceRecord) => ({
+    sourceKind: s.sourceKind,
+    accountId: s.accountId,
+    externalId: s.externalId,
+    revision: s.revision,
+  });
+  const other = "https://example.com/projects/other";
+  const suggestion = {
+    whyNow: "The Lantern review is today and Slack asks for the risk list.",
+    nextSteps: ["Prepare the risk list"],
+    uncertainty: "None noted.",
+    memoryIds: [],
+  };
+  const plan = new AssistantPlan(store, {
+    assistantId: "owner",
+    threadScopes: Object.fromEntries(sources.map((s) => [threadKey(s), work])),
+    coverageScopes: sources.map(({ sourceKind, accountId, threadId }) => ({
+      sourceKind,
+      accountId,
+      scope: threadId,
+    })),
+    now: () => time,
+    generate: createFakeAssistantGenerator({
+      version: 1,
+      suggestions: [
+        { ...suggestion, workRef: work, evidenceIds: sources.map(cite) },
+        {
+          ...suggestion,
+          workRef: other,
+          evidenceIds: [{ ...cite(sources[1]!), externalId: "never-supplied" }],
+        },
+      ],
+    }),
+  });
+  expect(store.memories("owner")).toEqual([]);
+  const result = await plan.refresh(request());
+  expect(result.items!.map((i) => i.sourceRefs.map((r) => r.sourceKind).sort())).toEqual([
+    ["calendar", "slack"],
+  ]);
+  expect(result.brief.itemIds).toHaveLength(1);
+});
