@@ -50,7 +50,8 @@ public enum PebbleLayout {
     /// order given; removed ones keep theirs. Groups that already settled are placed first and
     /// stay put; newcomers settle after them at the first clear distance, so an addition moves
     /// nobody. A new chain settles as one piece, laid out alone and then slid out along its
-    /// bearing, so its groups never land beyond another chain's hollows. A settled group moves out along its bearing only if a neighbouring hollow grew
+    /// bearing, so its groups never land beyond another chain's hollows. A new group in a settled
+    /// chain whose bearing ray would run into another chain's hollow takes the next seat whose ray is clear. A settled group moves out along its bearing only if a neighbouring hollow grew
     /// (a Fibonacci step) into it.
     public static func layout(_ tree: [PebbleNode], seats: PebbleSeats = PebbleSeats()) -> PebbleLayoutResult {
         var b = Builder(seats: seats)
@@ -145,6 +146,8 @@ private struct Pending {
     var parentCenter: CGPoint
     var bearing: Double
     var seat: Int
+    /// The dispatcher's stem in degrees (nil for the origin), to find another seat's bearing.
+    var stem: Double?
     /// Group ancestors, outermost (the chain) first, not counting the node itself.
     var path: [String]
 }
@@ -185,10 +188,7 @@ private struct Builder {
         let leafSeats = Self.seat(leaves.map(\.id), in: &seats.seats, of: id)
         let groupSeats = Self.seat(groups.map(\.id), in: &seats.groupSeats, of: id)
 
-        func bearing(_ k: Int) -> Double {
-            let deg = stem.map { $0 + Double(k) * PebbleLayout.goldenAngle } ?? Double(k - 1) * PebbleLayout.goldenAngle
-            return deg * .pi / 180
-        }
+        func bearing(_ k: Int) -> Double { Self.bearing(stem: stem, seat: k) }
 
         let size = leafSeats.isEmpty ? 0 : PebbleLayout.hollowSize(leafSeats.count)
         let radius = hollowRadius(leafSeats: leafSeats.count, origin: path.isEmpty)
@@ -204,7 +204,7 @@ private struct Builder {
         }
         for c in groups {
             let k = groupSeats[c.id]!
-            let p = Pending(node: c, parent: id, parentCenter: center, bearing: bearing(k), seat: k, path: path)
+            let p = Pending(node: c, parent: id, parentCenter: center, bearing: bearing(k), seat: k, stem: stem, path: path)
             if fixedOnly && seats.groupDistance[c.id] == nil {
                 deferred.append(p)
             } else {
@@ -213,14 +213,46 @@ private struct Builder {
         }
     }
 
+    private static func bearing(stem: Double?, seat k: Int) -> Double {
+        let deg = stem.map { $0 + Double(k) * PebbleLayout.goldenAngle } ?? Double(k - 1) * PebbleLayout.goldenAngle
+        return deg * .pi / 180
+    }
+
+    /// A group new to a settled chain keeps its seat unless the first clear distance along its
+    /// bearing lies past another chain's hollow (its stem would cross it). Then it takes the next
+    /// seat whose ray is clear; the skipped seats stay reserved, so a bearing never changes later.
+    /// shortcut: gives up after 12 seats and keeps the original one, when every ray is blocked.
+    private mutating func clearSeat(_ p: Pending, radius: Double) -> Pending {
+        let path = p.path + [p.node.id]
+        func crosses(_ q: Pending) -> Bool {
+            let u = CGPoint(x: cos(q.bearing), y: sin(q.bearing))
+            let t = firstClear(forbidden(from: q.parentCenter, along: u, radius: radius, path: path), lo: 0)
+            return forbidden(from: q.parentCenter, along: u, radius: radius, path: path, otherChains: true)
+                .contains { $0.0 < t && $0.1 > 0 }
+        }
+        var q = p
+        for _ in 0..<12 where crosses(q) {
+            q.seat = (seats.groupSeats[p.parent]?.values.max() ?? 0) + 1
+            seats.groupSeats[p.parent]?[p.node.id] = q.seat
+            q.bearing = Self.bearing(stem: p.stem, seat: q.seat)
+        }
+        if crosses(q) {
+            seats.groupSeats[p.parent]?[p.node.id] = p.seat
+            return p
+        }
+        return q
+    }
+
     /// Places a group at the first clear distance along its bearing (from where it settled
     /// before, if it did), then lays out its own dispatcher.
     mutating func settle(_ p: Pending, fixedOnly: Bool) {
-        let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
+        var p = p
         let path = p.path + [p.node.id]
         // Its hollow, from the seats it will hold once its new leaves sit down.
         let newLeaves = p.node.children.filter { $0.children.isEmpty && seats.seats[p.node.id]?[$0.id] == nil }
         let radius = hollowRadius(leafSeats: (seats.seats[p.node.id]?.count ?? 0) + newLeaves.count, origin: false)
+        if seats.groupDistance[p.node.id] == nil && !p.path.isEmpty { p = clearSeat(p, radius: radius) }
+        let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
         let t = firstClear(forbidden(from: p.parentCenter, along: u, radius: radius, path: path),
                            lo: seats.groupDistance[p.node.id] ?? 0)
         seats.groupDistance[p.node.id] = t
@@ -254,10 +286,12 @@ private struct Builder {
     /// The `t` at which a hollow of `radius` at `origin + t·u` would come too close to a placed
     /// hollow: within the sibling gap inside one chain, the chain gap between two chains'
     /// grounds. Exact: each placed hollow forbids one open interval of `t`.
-    private func forbidden(from origin: CGPoint, along u: CGPoint, radius: Double, path: [String]) -> [(Double, Double)] {
+    private func forbidden(from origin: CGPoint, along u: CGPoint, radius: Double, path: [String],
+                           otherChains: Bool = false) -> [(Double, Double)] {
         var forbidden: [(Double, Double)] = []
         for (a, aPath) in placed {
             let sameChain = !aPath.isEmpty && aPath[0] == path[0]
+            if otherChains && sameChain { continue }
             let need = a.radius + radius + (sameChain
                 ? PebbleLayout.siblingGap
                 : PebbleLayout.chainGap + PebbleLayout.chainGround + (aPath.isEmpty ? 0 : PebbleLayout.chainGround))

@@ -156,12 +156,44 @@ import Testing
         }
     }
 
-    /// Chains do not interleave (juancode-l4im.14): at ~300 sessions no chain's hollow reaches
-    /// into another chain's ground, drawn along its dispatch stems.
-    @Test func chainsStayApartAtThreeHundredSessions() {
-        func group(_ id: String, _ n: Int, _ sub: [PebbleNode] = []) -> PebbleNode {
-            PebbleNode(id: id, children: leaves(id + "-", n) + sub)
+    private func group(_ id: String, _ n: Int, _ sub: [PebbleNode] = []) -> PebbleNode {
+        PebbleNode(id: id, children: leaves(id + "-", n) + sub)
+    }
+
+    /// The hollows that reach into another chain's ground, drawn along its dispatch stems:
+    /// a ground is its hollows and the hull of each stem, grown by `d`; a stem's hull is
+    /// sampled as circles stepping from the dispatcher's hollow to the group's.
+    private func intrusions(_ r: PebbleLayoutResult, chains: Int) -> [String] {
+        let parent = Dictionary(uniqueKeysWithValues: r.pebbles.map { ($0.id, $0.parent) })
+        func chain(_ id: String) -> String {
+            var c = id
+            while let p = parent[c], p != PebbleLayout.origin { c = p }
+            return c
         }
+        let hollow = Dictionary(uniqueKeysWithValues: r.hollows.map { ($0.id, $0.circle) })
+        let hollows = r.hollows.filter(\.visible)
+        var ground: [String: [PebbleCircle]] = [:]
+        for h in hollows { ground[chain(h.id), default: []].append(h.circle) }
+        for p in r.pebbles where p.isGroup && p.parent != PebbleLayout.origin {
+            let a = hollow[p.parent]!, b = hollow[p.id]!
+            for i in 1..<32 {
+                let f = Double(i) / 32
+                ground[chain(p.id)]!.append(PebbleCircle(
+                    center: CGPoint(x: a.center.x + (b.center.x - a.center.x) * f, y: a.center.y + (b.center.y - a.center.y) * f),
+                    radius: a.radius + (b.radius - a.radius) * f))
+            }
+        }
+        #expect(ground.count == chains)
+        return hollows.compactMap { h in
+            ground.contains { id, circles in
+                id != chain(h.id) && circles.contains {
+                    dist($0.center, h.circle.center) < $0.radius + PebbleLayout.chainGround + h.circle.radius
+                }
+            } ? h.id : nil
+        }
+    }
+
+    private func bigTree() -> [PebbleNode] {
         var tree = [
             group("relay", 12, [group("transport", 8), group("storage", 5),
                                 group("prwatch", 9, [group("checks", 6), group("reviews", 4)]),
@@ -174,37 +206,30 @@ import Testing
             PebbleNode(id: "chain:loose", children: leaves("loose", 7)),
         ]
         tree += leaves("solo", 292 - count(tree))
-        let r = PebbleLayout.layout(tree)
+        return tree
+    }
 
-        let parent = Dictionary(uniqueKeysWithValues: r.pebbles.map { ($0.id, $0.parent) })
-        func chain(_ id: String) -> String {
-            var c = id
-            while let p = parent[c], p != PebbleLayout.origin { c = p }
-            return c
+    /// Chains do not interleave (juancode-l4im.14): at ~300 sessions no chain's hollow reaches
+    /// into another chain's ground.
+    @Test func chainsStayApartAtThreeHundredSessions() {
+        #expect(intrusions(PebbleLayout.layout(bigTree()), chains: 7) == [])
+    }
+
+    /// A group added later to an already-settled chain does not land past a neighbouring
+    /// chain, and nobody moves (juancode-l4im.16).
+    @Test func aGroupAddedToASettledChainStaysClearOfOtherChains() {
+        var tree = bigTree()
+        var r = PebbleLayout.layout(tree)
+        for (i, chain) in [0, 1, 2, 3, 4, 5].enumerated() {
+            let before = positions(r)
+            tree[chain].children.append(group("late\(i)", 9))
+            r = PebbleLayout.layout(tree, seats: r.seats)
+            for (id, p) in before { #expect(dist(p, positions(r)[id]!) < 1e-6, "\(id) moved") }
+            #expect(intrusions(r, chains: 7) == [], "late\(i) reaches into another chain")
         }
-        let hollow = Dictionary(uniqueKeysWithValues: r.hollows.map { ($0.id, $0.circle) })
-        let hollows = r.hollows.filter(\.visible)
-        // A ground is its hollows and the hull of each stem, grown by `d`; a stem's hull is
-        // sampled as circles stepping from the dispatcher's hollow to the group's.
-        var ground: [String: [PebbleCircle]] = [:]
-        for h in hollows { ground[chain(h.id), default: []].append(h.circle) }
-        for p in r.pebbles where p.isGroup && p.parent != PebbleLayout.origin {
-            let a = hollow[p.parent]!, b = hollow[p.id]!
-            for i in 1..<32 {
-                let f = Double(i) / 32
-                ground[chain(p.id)]!.append(PebbleCircle(
-                    center: CGPoint(x: a.center.x + (b.center.x - a.center.x) * f, y: a.center.y + (b.center.y - a.center.y) * f),
-                    radius: a.radius + (b.radius - a.radius) * f))
-            }
-        }
-        #expect(ground.count == 7)
-        for h in hollows {
-            for (id, circles) in ground where id != chain(h.id) {
-                let inside = circles.contains {
-                    dist($0.center, h.circle.center) < $0.radius + PebbleLayout.chainGround + h.circle.radius
-                }
-                #expect(!inside, "\(h.id) reaches into \(id)")
-            }
-        }
+        // Laid out again from the persisted seats, everybody is where they were.
+        let again = PebbleLayout.layout(tree, seats: r.seats)
+        for (id, p) in positions(r) { #expect(dist(p, positions(again)[id]!) < 1e-6, "\(id) moved") }
+        #expect(again.seats == r.seats)
     }
 }
