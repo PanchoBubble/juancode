@@ -1872,7 +1872,7 @@ struct SidebarView: View {
             List(selection: Binding(
                 // Also nil while a multi-selection is up, so a ⇧-click on the row that is
                 // already selected still reaches the setter.
-                get: { model.showingGitHub || model.showingBeads || model.showingBrief || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
+                get: { model.showingGitHub || model.showingBeads || model.showingBrief || model.showingAgentMap || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
                 set: { newValue in
                     guard let newValue else { return }
                     // ⇧-click selects the row for a bulk action instead of opening it.
@@ -1896,6 +1896,11 @@ struct SidebarView: View {
                 // The Assistant group sits above the projects (juancode-i2hv.10).
                 AssistantGroup()
                     .padding(.horizontal, SidebarStyle.margin).padding(.top, 4).padding(.bottom, 6)
+                    .modifier(SidebarListRow())
+                    .selectionDisabled()
+                    .background(NativeListSelectionSuppressor())
+                AgentMapSidebarRow()
+                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 2)
                     .modifier(SidebarListRow())
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
@@ -3757,7 +3762,7 @@ struct DetailView: View {
                 // raced the new session's.
                 SessionContainer(meta: meta, chromeShown: pending == nil && chainCard == nil
                                  && !(model.isOracleSession(id) && !oracle.showTerminal)
-                                 && !model.showingGitHub && !model.showingBeads && !model.showingBrief
+                                 && !model.showingGitHub && !model.showingBeads && !model.showingBrief && !model.showingAgentMap
                                  && model.designs.shown == nil && !model.showingDiffReview)
                     .opacity(pending == nil ? 1 : 0)
                     .allowsHitTesting(pending == nil)
@@ -3802,6 +3807,10 @@ struct DetailView: View {
             }
             if model.showingBrief {
                 BriefChatView(assistant: oracle.assistant)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if model.showingAgentMap {
+                AgentMapView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let shown = model.designs.shown {

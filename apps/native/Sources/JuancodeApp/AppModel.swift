@@ -168,6 +168,7 @@ final class AppModel {
             showingGitHub = false
             showingBeads = false
             showingBrief = false
+            showingAgentMap = false
             // Any session navigation dismisses the review, including selecting the
             // session already underneath a PR review.
             showingDiffReview = false
@@ -379,7 +380,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingGitHub { showingBeads = false; showingDiffReview = false; showingBrief = false }
+            if showingGitHub { showingBeads = false; showingDiffReview = false; showingBrief = false; showingAgentMap = false }
         }
     }
     /// The app-wide Beads view (BeadsView.swift): the same kind of overlay as the
@@ -388,7 +389,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingBeads { showingGitHub = false; showingDiffReview = false; showingBrief = false }
+            if showingBeads { showingGitHub = false; showingDiffReview = false; showingBrief = false; showingAgentMap = false }
         }
     }
     /// The Assistant brief chat (BriefChatView.swift): the same kind of overlay as Beads,
@@ -397,7 +398,16 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingBrief { showingGitHub = false; showingBeads = false; showingDiffReview = false }
+            if showingBrief { showingGitHub = false; showingBeads = false; showingDiffReview = false; showingAgentMap = false }
+        }
+    }
+    /// The Agents at work map (AgentMapView.swift, juancode-l4im.4): the same kind of
+    /// overlay as Beads, and never with another one.
+    var showingAgentMap = false {
+        willSet { beginNavigationChange() }
+        didSet {
+            defer { endNavigationChange() }
+            if showingAgentMap { showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -408,7 +418,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingDiffReview { showingGitHub = false; showingBeads = false; showingBrief = false }
+            if showingDiffReview { showingGitHub = false; showingBeads = false; showingBrief = false; showingAgentMap = false }
             else { diffReviewPrId = nil }
         }
     }
@@ -1277,6 +1287,7 @@ final class AppModel {
         var beadsProject: String?
         var beadsTicket: String?
         var brief = false
+        var agentMap = false
     }
 
     private var navigationDestination: NavigationDestination {
@@ -1289,10 +1300,19 @@ final class AppModel {
                               chain: chainView,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
                               beadsTicket: showingBeads ? beadsBoard.ticket : nil,
-                              brief: showingBrief)
+                              brief: showingBrief, agentMap: showingAgentMap)
     }
 
     func openBrief() { showingBrief = true }
+
+    /// Shows the Agents at work map over the detail area; an open chain view closes first,
+    /// since it replaces the content the map overlays.
+    func openAgentMap() {
+        beginNavigationChange()
+        defer { endNavigationChange() }
+        exitChain()
+        showingAgentMap = true
+    }
 
     private var navHistory = NavigationHistory<NavigationDestination>()
     @ObservationIgnored private var navigatingHistory = false
@@ -1314,7 +1334,7 @@ final class AppModel {
         guard !navigatingHistory, let previous = navigationBeforeChange,
               previous != navigationDestination else { return }
         // The empty startup window is not a destination to revisit.
-        guard previous.session != nil || previous.github || previous.beads || previous.brief
+        guard previous.session != nil || previous.github || previous.beads || previous.brief || previous.agentMap
                 || previous.review || previous.chain != nil else { return }
         navHistory.record(leaving: previous)
     }
@@ -1349,6 +1369,7 @@ final class AppModel {
         showingGitHub = target.github
         showingBeads = target.beads
         showingBrief = target.brief
+        showingAgentMap = target.agentMap
         beadsBoard.project = target.beadsProject
         beadsBoard.ticket = target.beadsTicket
         diffReviewPrId = target.reviewId
@@ -6397,6 +6418,7 @@ final class AppModel {
         showingGitHub = false
         showingBeads = false
         showingBrief = false
+        showingAgentMap = false
         let returnTo = chainView?.returnTo ?? selection
         UserDefaults.standard.set(mode.rawValue, forKey: ChainOverviewMode.storageKey)
         chainView = ChainViewState(slug: slug, returnTo: returnTo)
