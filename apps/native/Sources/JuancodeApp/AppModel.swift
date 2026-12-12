@@ -424,8 +424,12 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
-            if showingDiffReview { showingGitHub = false; showingBeads = false; showingBrief = false; showingAgentMap = false }
-            else { diffReviewPrId = nil }
+            // A PR review opened over the map keeps the map mounted underneath, so closing it
+            // returns to the same camera, selection and PR (juancode-l4im.9).
+            if showingDiffReview {
+                showingGitHub = false; showingBeads = false; showingBrief = false
+                if diffReviewPrId == nil { showingAgentMap = false }
+            } else { diffReviewPrId = nil }
         }
     }
     /// The PR review id (`DiffReviewModel.prReviewId`) while the panel reviews a pull

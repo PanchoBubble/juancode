@@ -1,5 +1,6 @@
 import SwiftUI
 import JuancodeCore
+import JuancodeClient
 
 // Agents at work (juancode-l4im.4): every agent session as a pebble on one charcoal
 // canvas, placed by the φ rule (`PebbleLayout`) from the map model (`AgentMap`).
@@ -459,6 +460,10 @@ struct AgentMapView: View {
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
     @State private var panelWidth = AgentMapPanelWidth.peek
+    // The PRs panel (juancode-l4im.9): it takes the session panel's place while open.
+    @State private var prsOpen = false
+    @State private var prScope: MapPrScope?
+    @State private var selectedPr: String?
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -491,20 +496,28 @@ struct AgentMapView: View {
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         GeometryReader { outer in
             // The session panel (juancode-l4im.7) opens on selection, beside the map.
-            let pebble = selected.flatMap { byId[$0] }?.session
+            let pebble = prsOpen ? nil : selected.flatMap { byId[$0] }?.session
             let total = outer.size.width
-            let pw = pebble == nil ? 0 : panelWidth.width(in: total)
+            let pw = prsOpen ? min(AgentMapPanelWidth.peekWidth, total) : pebble == nil ? 0 : panelWidth.width(in: total)
+            let prs = prsOpen || selectedPr != nil ? prRows(scene: scene, nav: nav) : []
+            let watch = selectedPr.flatMap { id in prs.first { $0.id == id } }.flatMap { r in
+                r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
+            }
             HStack(spacing: 0) {
                 if pw < total {
                     GeometryReader { geo in
                         let f = Frame(map: map, scene: scene, nav: nav, byId: byId,
                                       cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets),
                                       size: geo.size)
-                        overlays(f, canvas(f).focusable().focused($focused).focusEffectDisabled()
+                        overlays(f, canvas(f, watch: watch).focusable().focused($focused).focusEffectDisabled()
                             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete]) { key($0.key, f) })
                     }
                 }
-                if let pebble {
+                if prsOpen {
+                    prsPanel(prs, nav: nav, scene: scene, byId: byId,
+                             mapSize: CGSize(width: total - pw, height: outer.size.height))
+                        .frame(width: pw)
+                } else if let pebble {
                     sessionPanel(pebble, nav: nav, scene: scene, byId: byId, total: total, height: outer.size.height)
                         .frame(width: pw)
                         .overlay(alignment: .leading) {
@@ -524,6 +537,8 @@ struct AgentMapView: View {
             }
         }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .peek } }
+        // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
+        .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
         .environment(\.colorScheme, .dark)
         // Esc steps back: from a travelled-to request to the old view, then off the
         // selection, then off the map.
@@ -533,12 +548,86 @@ struct AgentMapView: View {
             } else if let back = travelledFrom {
                 camera = back
                 travelledFrom = nil
+            } else if selectedPr != nil {
+                selectedPr = nil
+            } else if prsOpen {
+                prsOpen = false
             } else if selected != nil {
                 selected = nil
             } else {
                 model.showingAgentMap = false
             }
         }
+    }
+
+    /// The queue the rail's PRs panel shows, each row placed on the map through its watch link.
+    private func prRows(scene: AgentMapScene, nav: MapNavigation) -> [MapPrRow] {
+        let watchers = Dictionary(scene.links.compactMap { l -> (String, String)? in
+            guard case let .prWatch(key, _) = l.kind else { return nil }
+            return (key, l.from)
+        }, uniquingKeysWith: { a, _ in a })
+        let decisions = model.viewerPrDecisionIDs
+        return model.viewerPrs.rows.map { r in
+            let cwd = model.folder(forRepo: r.repo)
+            let t = cwd.flatMap { model.trackedPr(cwd: $0, number: r.pr.number) }
+            let w = t.flatMap { watchers[$0.id] }
+            return MapPrRow(row: r, cwd: cwd, tracked: t, watcher: w,
+                            watcherTitle: w.flatMap { nav.titles[$0] }
+                                ?? t.flatMap { t in model.sessions.first { $0.id == t.sessionId }?.title },
+                            chains: w.flatMap { nav.chains[$0] } ?? [], needsYou: decisions.contains(r.id))
+        }
+    }
+
+    /// The PRs panel (juancode-l4im.9): Review opens the existing diff review over the map,
+    /// which stays mounted underneath, so closing it lands here with the PR still selected.
+    private func prsPanel(_ rows: [MapPrRow], nav: MapNavigation, scene: AgentMapScene,
+                          byId: [String: AgentMapScene.Pebble], mapSize: CGSize) -> some View {
+        let chain = selected.flatMap { nav.chains[$0]?.first }
+        let fallback: MapPrScope = chain.map { .chain($0) } ?? .onMap
+        return AgentMapPrsPanel(
+            rows: rows, chain: chain,
+            scope: Binding(get: {
+                // A chain scope outlives its selection only while that chain is still the selected one.
+                if case let .chain(c) = prScope, c != chain { return fallback }
+                return prScope ?? fallback
+            }, set: { prScope = $0 }),
+            selectedPr: $selectedPr,
+            fetchedAt: model.viewerPrsFetchedAt,
+            review: { r in
+                selectedPr = r.id
+                if let cwd = r.cwd {
+                    // The watcher is the recipient; the review's agent picker can still change it.
+                    if let t = r.tracked {
+                        model.diffReview.chooseAgent(t.sessionId, for: DiffReviewModel.prReviewId(cwd: cwd, number: r.pr.number))
+                    }
+                    model.openPrDiffReview(r.pr, cwd: cwd)
+                } else if let address = PrAddress(parsing: r.pr.url) {
+                    Task { _ = await model.reviewPr(at: address) }
+                }
+            },
+            openTerminal: { r in
+                selectedPr = r.id
+                if let w = r.watcher, byId[w] != nil {
+                    prsOpen = false
+                    selected = w
+                    panelWidth = .work
+                } else if let t = r.tracked {
+                    model.openTrackingSession(t)
+                }
+            },
+            showOnMap: { r in
+                selectedPr = r.id
+                guard let w = r.watcher, let p = byId[w] else { return }
+                let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
+                camera = cam.centred(on: p.center, in: mapSize)
+                focused = true
+            },
+            close: {
+                prsOpen = false
+                focused = true
+            })
+            // Floored to one search a minute inside `refreshViewerPrs`.
+            .onAppear { model.refreshViewerPrs() }
     }
 
     /// The selected session in the side panel (juancode-l4im.7).
@@ -605,7 +694,7 @@ struct AgentMapView: View {
         return .handled
     }
 
-    private func canvas(_ f: Frame) -> some View {
+    private func canvas(_ f: Frame, watch: (session: String, prKey: String)?) -> some View {
         let cam = f.cam, scene = f.scene
         let context = Dictionary(model.sessions.compactMap { m in m.usage?.contextFraction.map { (m.id, $0) } },
                                  uniquingKeysWith: { a, _ in a })
@@ -616,7 +705,7 @@ struct AgentMapView: View {
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 Self.draw(&ctx, size: size, scene: scene, camera: cam, context: context,
-                          time: moving ? t : nil, selected: selected, spotlight: spotlight)
+                          time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch)
             }
         }
         .background(AgentMapStyle.canvas)
@@ -777,6 +866,14 @@ struct AgentMapView: View {
             Text("\(n) session\(n == 1 ? "" : "s") · \(chainCount(map.chains)) chains · \(unchained) unchained")
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
             Spacer()
+            Button { prsOpen.toggle() } label: {
+                Text("PRs \(model.viewerPrs.rows.count)").font(.system(size: 12, weight: prsOpen ? .semibold : .regular))
+                    .foregroundStyle(AgentMapStyle.label)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(prsOpen ? 0.14 : 0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1)))
+            }
+            .buttonStyle(.plain).clickCursor().help("Pull requests and the sessions watching them")
             Button { model.showingAgentMap = false } label: { Image(systemName: "xmark") }
                 .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                 .help("Close the map (Esc)")
@@ -918,7 +1015,8 @@ struct AgentMapView: View {
 
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
-                     context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil) {
+                     context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
+                     watch: (session: String, prKey: String)? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         for g in scene.grounds {
@@ -982,9 +1080,10 @@ struct AgentMapView: View {
                           at: CGPoint(x: c.x, y: below + 3), anchor: .top)
             }
             if !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
-            if isSelected { brackets(&ctx, around: c, diameter: d) }
+            if isSelected || p.session.id == watch?.session { brackets(&ctx, around: c, diameter: d) }
         }
-        drawPrWatch(&ctx, scene: scene, camera: cam, selected: selected)
+        // A PR picked in the PRs panel shows its own watch link only.
+        drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
     }
 
     /// Corner brackets that snap onto the selected pebble.

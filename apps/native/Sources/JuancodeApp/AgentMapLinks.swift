@@ -128,10 +128,11 @@ extension AgentMapView {
     }
 
     /// Dotted PR watch links, only while the watcher is selected: one chip per tracked PR.
-    static func drawPrWatch(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, selected: String?) {
+    static func drawPrWatch(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, selected: String?,
+                            only: String? = nil) {
         guard let selected, let p = scene.pebbles.first(where: { $0.session.id == selected }) else { return }
         let prs = scene.links.compactMap { l -> Int? in
-            guard l.from == selected, case let .prWatch(_, number) = l.kind else { return nil }
+            guard l.from == selected, case let .prWatch(key, number) = l.kind, only == nil || key == only else { return nil }
             return number
         }
         guard !prs.isEmpty else { return }

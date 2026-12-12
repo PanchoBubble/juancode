@@ -225,6 +225,8 @@ extension AppModel {
         for id in Array(diffReview.watchTokens.keys) where diffReview.liveInViewer[id] == nil {
             stopWatchingDiffReview(id)
         }
+        // Over the map, closing simply uncovers it (it was never unmounted).
+        if showingAgentMap { return }
         if fromPr { showingGitHub = true } else { focusTerminal() }
     }
 
