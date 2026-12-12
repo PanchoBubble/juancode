@@ -565,6 +565,8 @@ struct AgentMapView: View {
         .onDisappear { model.agentMapSelection = [] }
         // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
         .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
+        // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
+        .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } else { panZoom.pointer = nil } }
         .environment(\.colorScheme, .dark)
         // Esc steps back: from a travelled-to request to the old view, then off the
         // selection, then off the map.

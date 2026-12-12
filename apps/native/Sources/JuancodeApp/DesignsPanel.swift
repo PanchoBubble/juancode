@@ -745,6 +745,8 @@ struct DesignFrameViewer: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) { editingBanner.padding(.top, 12) }
+            .overlay(alignment: .topLeading) { if model.showingAgentMap { mapBar.padding(12) } }
+            .overlay(alignment: .bottomLeading) { if model.showingAgentMap { mapEscHint.padding(12) } }
             .background(Color.black.opacity(0.25))
             // ⌘0 fits even while the pill is hidden.
             .background {
@@ -938,6 +940,49 @@ struct DesignFrameViewer: View {
         .contextMenu {
             if !current { Button("Compare with This State") { referenceId = s.id; comparing = true } }
         }
+    }
+
+    // MARK: Over the agents map (juancode-l4im.10, frame 'Designs open')
+
+    /// The map stays mounted underneath, so closing the design lands on it exactly as left.
+    private var mapBar: some View {
+        let owner = store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+        return HStack(spacing: 8) {
+            Button { store.shown = nil } label: { Label("Map", systemImage: "arrow.left") }
+                .controlSize(.small)
+                .help("Back to the agents map (Esc)").accessibilityLabel("Back to the agents map")
+            Text("Designs › \(URL(fileURLWithPath: shown.project).lastPathComponent) ›").foregroundStyle(.secondary)
+            Text(shown.docName).fontWeight(.semibold)
+            if let owner {
+                // The editing session, one click away: back on the map, travelled to and selected.
+                Button {
+                    store.shown = nil
+                    _ = model.focusAgentMap(owner.id)
+                } label: {
+                    Label("\(owner.title) · on map", systemImage: "circle.fill")
+                        .labelStyle(.titleAndIcon).foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.borderless)
+                .help("Show \(owner.title) on the agents map")
+            }
+        }
+        .font(.system(size: 11.5)).lineLimit(1)
+        .padding(.horizontal, 6).frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.regularMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+        .clickCursor()
+    }
+
+    private var mapEscHint: some View {
+        HStack(spacing: 6) {
+            Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+            Text("back to the agents map, exactly where you left it")
+        }
+        .font(.system(size: 11)).foregroundStyle(.secondary)
+        .padding(.horizontal, 10).frame(height: 24)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().stroke(.quaternary))
+        .accessibilityHidden(true)
     }
 
     /// "<session> is editing <frame>" for a few seconds after an agent's last edit.
