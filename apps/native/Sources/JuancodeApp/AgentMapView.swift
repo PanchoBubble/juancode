@@ -482,6 +482,10 @@ struct AgentMapView: View {
     @State private var prsOpen = false
     @State private var prScope: MapPrScope?
     @State private var selectedPr: String?
+    // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
+    @State private var assistantOpen = false
+    @State private var assistantWidth = AgentMapPanelWidth.peek
+    @State private var assistantScope: MapAssistantScope?
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -514,9 +518,10 @@ struct AgentMapView: View {
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         GeometryReader { outer in
             // The session panel (juancode-l4im.7) opens on selection, beside the map.
-            let pebble = prsOpen ? nil : selected.flatMap { byId[$0] }?.session
+            let pebble = prsOpen || assistantOpen ? nil : selected.flatMap { byId[$0] }?.session
             let total = outer.size.width
-            let pw = prsOpen ? min(AgentMapPanelWidth.peekWidth, total) : pebble == nil ? 0 : panelWidth.width(in: total)
+            let pw = prsOpen ? min(AgentMapPanelWidth.peekWidth, total)
+                : assistantOpen ? assistantWidth.width(in: total) : pebble == nil ? 0 : panelWidth.width(in: total)
             let prs = prsOpen || selectedPr != nil ? prRows(scene: scene, nav: nav) : []
             let watch = selectedPr.flatMap { id in prs.first { $0.id == id } }.flatMap { r in
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
@@ -537,6 +542,15 @@ struct AgentMapView: View {
                     prsPanel(prs, nav: nav, scene: scene, byId: byId,
                              mapSize: CGSize(width: total - pw, height: outer.size.height))
                         .frame(width: pw)
+                } else if assistantOpen {
+                    assistantPanel(nav: nav, scene: scene, byId: byId, mapSize: CGSize(width: total - pw, height: outer.size.height))
+                        .frame(width: pw)
+                        .overlay(alignment: .leading) {
+                            DragResizeHandle(axis: .vertical,
+                                             value: Binding(get: { pw }, set: { assistantWidth = .snap($0, in: total) }),
+                                             min: AgentMapPanelWidth.peek.width(in: total), max: total, previewOnly: true)
+                                .offset(x: -7)
+                        }
                 } else if let pebble {
                     sessionPanel(pebble, nav: nav, scene: scene, byId: byId, total: total, height: outer.size.height)
                         .frame(width: pw)
@@ -581,6 +595,9 @@ struct AgentMapView: View {
                 selectedPr = nil
             } else if prsOpen {
                 prsOpen = false
+            } else if assistantOpen {
+                assistantOpen = false
+                focused = true
             } else if selected != nil {
                 selected = nil
             } else {
@@ -657,6 +674,30 @@ struct AgentMapView: View {
             })
             // Floored to one search a minute inside `refreshViewerPrs`.
             .onAppear { model.refreshViewerPrs() }
+    }
+
+    /// The Assistant panel (juancode-l4im.11): the scope follows the selection unless a chip
+    /// the selection still offers was picked.
+    private func assistantPanel(nav: MapNavigation, scene: AgentMapScene,
+                                byId: [String: AgentMapScene.Pebble], mapSize: CGSize) -> some View {
+        let chips = AgentMapAssistantPanel.chips(selected: selected, nav: nav)
+        let scope = assistantScope.flatMap { s in chips.contains { $0.scope == s } ? s : nil } ?? chips[0].scope
+        return AgentMapAssistantPanel(
+            chips: chips,
+            scope: Binding(get: { scope }, set: { assistantScope = $0 }),
+            hooks: AssistantMapHooks(
+                scopeNote: AgentMapAssistantPanel.note(scope, nav: nav),
+                sessions: nav.titles.map { (id: $0.key, title: $0.value) },
+                select: { id in
+                    guard let p = byId[id] else { return }
+                    selected = id
+                    let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
+                    if mapSize.width > 0 { camera = cam.centred(on: p.center, in: mapSize) }
+                }),
+            close: {
+                assistantOpen = false
+                focused = true
+            })
     }
 
     /// The selected session in the side panel (juancode-l4im.7).
@@ -971,7 +1012,22 @@ struct AgentMapView: View {
             Text("\(n) session\(n == 1 ? "" : "s") · \(chainCount(map.chains)) chains · \(unchained) unchained")
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
             Spacer()
-            Button { prsOpen.toggle() } label: {
+            Button {
+                assistantOpen.toggle()
+                if assistantOpen { prsOpen = false }
+            } label: {
+                Text("Assistant").font(.system(size: 12, weight: assistantOpen ? .semibold : .regular))
+                    .foregroundStyle(AgentMapStyle.label)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(assistantOpen ? 0.14 : 0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1)))
+            }
+            .buttonStyle(.plain).clickCursor().keyboardShortcut("j", modifiers: .command)
+            .help("Ask the assistant about the selection (⌘J)")
+            Button {
+                prsOpen.toggle()
+                if prsOpen { assistantOpen = false }
+            } label: {
                 Text("PRs \(model.viewerPrs.rows.count)").font(.system(size: 12, weight: prsOpen ? .semibold : .regular))
                     .foregroundStyle(AgentMapStyle.label)
                     .padding(.horizontal, 10).padding(.vertical, 4)

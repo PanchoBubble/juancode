@@ -258,10 +258,11 @@ final class OracleModel {
     /// The CLIs an assistant chat can run on: the ones the daemon projects a transcript for.
     static let chatProviders: [ProviderId] = [.claude, .codex, .opencode]
 
-    func newAssistantChat(provider: ProviderId? = nil) {
+    /// `open: false` only points the chat at it, for a chat shown outside the main pane (the map).
+    func newAssistantChat(provider: ProviderId? = nil, open: Bool = true) {
         bootstrap()
         guard ready else { return }
-        spawnAgent(provider: provider ?? oracleProvider, open: true)
+        spawnAgent(provider: provider ?? oracleProvider, open: open)
     }
 
     /// Close an assistant chat: stop its agent and hide the row, keeping its history

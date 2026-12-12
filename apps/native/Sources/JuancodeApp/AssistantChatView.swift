@@ -12,6 +12,8 @@ import JuancodeClient
 /// so it is the same real CLI session the terminal shows.
 struct AssistantChatView: View {
     let sessionId: String
+    /// Set when the chat is the map's right panel (juancode-l4im.11).
+    var map: AssistantMapHooks? = nil
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
     @State private var messages: [ChatMessage] = []
@@ -44,6 +46,8 @@ struct AssistantChatView: View {
     typealias Row = ChatTranscript.Row
     typealias Note = ChatTranscript.Note
     static let ownerMarker = ChatTranscript.ownerMarker
+    /// Opens the scope line the map sends ahead of a message; the bubble hides that line.
+    static let mapScopePrefix = "[Map scope:"
     static func rows(_ messages: [ChatMessage], openTurn: Bool = false) -> [Row] { ChatTranscript.rows(messages, openTurn: openTurn) }
     static func note(_ text: String) -> Note? { ChatTranscript.note(text) }
     static func isCompactSummary(_ m: ChatMessage) -> Bool { ChatTranscript.isCompactSummary(m) }
@@ -349,7 +353,10 @@ struct AssistantChatView: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(final ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)).frame(width: 16).padding(.top, 2)
-                assistantText(m.text).foregroundStyle(final ? Color.primary : Color.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    assistantText(m.text).foregroundStyle(final ? Color.primary : Color.secondary)
+                    if final, let map { sessionChips(m.text, map) }
+                }
             }
         case let .tools(ms): toolsRow(ms)
         case let .note(_, note): noteRow(note)
@@ -388,8 +395,37 @@ struct AssistantChatView: View {
         }
     }
 
+    /// The sessions an answer names, in the order it names them, as chips that select the pebble.
+    @ViewBuilder private func sessionChips(_ text: String, _ map: AssistantMapHooks) -> some View {
+        let named = map.sessions.compactMap { s -> (Range<String.Index>, String, String)? in
+            let r = s.title.count >= 4 ? text.range(of: s.title) : nil
+            return (r ?? text.range(of: String(s.id.prefix(8)))).map { ($0, s.id, s.title) }
+        }
+        .sorted { $0.0.lowerBound < $1.0.lowerBound }
+        .reduce(into: [(String, String)]()) { acc, n in if !acc.contains(where: { $0.0 == n.1 }) { acc.append((n.1, n.2)) } }
+        if !named.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(named.prefix(8), id: \.0) { id, title in
+                        Button { map.select(id) } label: {
+                            Text(title).font(.system(size: 11)).lineLimit(1)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(Capsule().fill(Color.white.opacity(0.06)))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain).clickCursor()
+                        .help("Select \(title) on the map")
+                    }
+                }
+            }
+        }
+    }
+
     private func userBubble(_ raw: String) -> some View {
-        let (text, images) = ChatTranscript.images(raw)
+        // The map's scope line rides ahead of the message; show only what you typed.
+        let typed = raw.hasPrefix(Self.mapScopePrefix)
+            ? String(raw.drop { $0 != "\n" }).trimmingCharacters(in: .whitespacesAndNewlines) : raw
+        let (text, images) = ChatTranscript.images(typed)
         return VStack(alignment: .trailing, spacing: 6) {
             if !images.isEmpty {
                 HStack(spacing: 6) {
@@ -714,7 +750,7 @@ struct AssistantChatView: View {
         let paths = attachments.map { shellQuote($0.path) + " " }
         func deliver(_ rest: ArraySlice<String>) {
             guard let next = rest.first else {
-                if text.isEmpty { session.write("\r") } else { session.submit(text) }
+                if text.isEmpty { session.write("\r") } else { session.submit(map.map { "\($0.scopeNote)\n\(text)" } ?? text) }
                 return
             }
             session.insert(next) { outcome in
