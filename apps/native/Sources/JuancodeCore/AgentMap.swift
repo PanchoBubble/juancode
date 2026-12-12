@@ -101,8 +101,8 @@ public enum MapLinkKind: Equatable, Sendable {
     case handoff(ChainHandoff)
     /// predecessor → successor context handover.
     case successor
-    /// An explicit PR watch: watcher session → tracked PR key.
-    case prWatch(prKey: String)
+    /// An explicit PR watch: watcher session → tracked PR key, with the PR's number to label it.
+    case prWatch(prKey: String, number: Int)
 }
 
 /// A link drawn between pebbles. Dispatch is the tree itself and is not repeated here.
@@ -161,6 +161,11 @@ public struct AgentMap: Equatable, Sendable {
             while let old = meta[out[0]]?.successorOf, seen.insert(old).inserted { out.insert(old, at: 0) }
             return out
         }
+        // A lineage hangs off whoever dispatched its first session, so a successor (which
+        // often records no parent of its own) keeps its predecessor's hollow and seat.
+        func dispatchedBy(_ headId: String) -> String? {
+            lineage(headId).lazy.compactMap { meta[$0]?.parentSessionId }.first.map(head)
+        }
 
         let stalledOwners = Set(handoffs.filter { h in
             guard h.isOpen, let t = h.target.sessionId else { return false }
@@ -174,7 +179,7 @@ public struct AgentMap: Equatable, Sendable {
         func dispatcher(of chain: Chain) -> String? {
             let s = chain.members.filter { $0.kind == .session }
             let lead = s.first { $0.role == "orchestrator" } ?? s.first
-            return lead.flatMap { meta[$0.ref]?.parentSessionId }.map(head)
+            return lead.flatMap { dispatchedBy(head($0.ref)) }
         }
 
         var placed = Set<String>()
@@ -198,7 +203,8 @@ public struct AgentMap: Equatable, Sendable {
             return MapSession(
                 id: headId, seatKey: line[0],
                 title: row?.title ?? member[headId]?.title ?? headId,
-                role: member[headId]?.role, status: status,
+                // A lead's successor may not be a chain member itself; it inherits the lineage's role.
+                role: line.reversed().lazy.compactMap { member[$0]?.role }.first, status: status,
                 predecessors: Array(line.dropLast()), children: kids,
                 subchains: (chainsUnder[headId] ?? []).map(mapChain))
         }
@@ -214,7 +220,7 @@ public struct AgentMap: Equatable, Sendable {
             var childrenOf: [String: [String]] = [:]
             var roots: [String] = []
             for h in heads.sorted(by: { (meta[$0]?.createdAt ?? 0, $0) < (meta[$1]?.createdAt ?? 0, $1) }) {
-                if let p = meta[h]?.parentSessionId.map(head), p != h, members.contains(p) {
+                if let p = dispatchedBy(h), p != h, members.contains(p) {
                     childrenOf[p, default: []].append(h)
                 } else {
                     roots.append(h)
@@ -267,7 +273,7 @@ public struct AgentMap: Equatable, Sendable {
             links.append(MapLink(from: head(s), to: head(t), kind: .handoff(h)))
         }
         for pr in trackedPrs where placed.contains(head(pr.sessionId)) {
-            links.append(MapLink(from: head(pr.sessionId), to: pr.id, kind: .prWatch(prKey: pr.id)))
+            links.append(MapLink(from: head(pr.sessionId), to: pr.id, kind: .prWatch(prKey: pr.id, number: pr.number)))
         }
         return AgentMap(chains: mapped, unchained: unchained, links: links)
     }

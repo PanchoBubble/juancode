@@ -216,6 +216,10 @@ struct AgentMapScene {
     /// Chain names, hollow names and "Unchained · n".
     var labels: [Label] = []
     var bounds: CGRect = .zero
+    /// Dispatch stems, dispatcher → its groups' rims (AgentMapLinks.swift).
+    var stems: [Stem] = []
+    /// Handoffs, successors and PR watches from the model.
+    var links: [MapLink] = []
 
     /// The layout's input: the model's tree, keyed by seat so a successor takes its
     /// predecessor's place. A chain is centred on its lead when the lead dispatched
@@ -304,6 +308,8 @@ struct AgentMapScene {
         }
         self.labels = labels
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
+        self.stems = Self.stems(layout)
+        links = map.links
     }
 
     static func count(_ s: MapSession) -> Int { 1 + s.children.reduce(0) { $0 + count($1) } + s.subchains.reduce(0) { $0 + count($1) } }
@@ -549,7 +555,8 @@ struct AgentMapView: View {
         let cam = f.cam, scene = f.scene
         let context = Dictionary(model.sessions.compactMap { m in m.usage?.contextFraction.map { (m.id, $0) } },
                                  uniquingKeysWith: { a, _ in a })
-        let moving = !reduceMotion && scene.pebbles.contains { $0.session.status.state == .working || $0.session.status.state == .needsYou }
+        let moving = !reduceMotion && (scene.pebbles.contains { $0.session.status.state == .working || $0.session.status.state == .needsYou }
+            || scene.handoffInFlight(at: Date()))
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
         return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
@@ -885,6 +892,7 @@ struct AgentMapView: View {
                          at: top, anchor: l.anchor)
             }
         }
+        drawLinks(&ctx, scene: scene, camera: cam, time: time, selected: selected)
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
         for p in scene.pebbles {
@@ -919,8 +927,10 @@ struct AgentMapView: View {
                             .foregroundColor(AgentMapStyle.label),
                           at: CGPoint(x: c.x, y: below + 3), anchor: .top)
             }
+            if !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
             if isSelected { brackets(&ctx, around: c, diameter: d) }
         }
+        drawPrWatch(&ctx, scene: scene, camera: cam, selected: selected)
     }
 
     /// Corner brackets that snap onto the selected pebble.

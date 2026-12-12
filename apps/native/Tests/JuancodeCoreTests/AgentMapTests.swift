@@ -84,6 +84,16 @@ import Testing
         #expect(map.links == [MapLink(from: "lead", to: "lead2", kind: .successor)])
     }
 
+    @Test func aSuccessorWithNoParentOfItsOwnStaysUnderItsPredecessorsDispatcher() {
+        let rows = [meta("lead", at: 1), meta("w1", .exited, exit: 0, parent: "lead", at: 2),
+                    meta("w2", successorOf: "w1", at: 3)]
+        let map = AgentMap.build(sessions: rows, activities: [:], chains: ChainBook(), handoffs: [],
+                                 trackedPrs: [], questionAskers: [])
+        #expect(map.unchained.map(\.id) == ["lead"])
+        #expect(map.unchained.first?.children.map(\.id) == ["w2"])
+        #expect(map.unchained.first?.children.first?.seatKey == "w1")
+    }
+
     @Test func seatsSurviveAReloadAndNeverMove() throws {
         let suite = "AgentMapTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
