@@ -232,4 +232,34 @@ import Testing
         for (id, p) in positions(r) { #expect(dist(p, positions(again)[id]!) < 1e-6, "\(id) moved") }
         #expect(again.seats == r.seats)
     }
+
+    /// Archived sessions keep their seats, marked as kept, and nobody moves until the owner
+    /// Tidies; Tidy releases them and keeps chains compact and apart (juancode-l4im.18).
+    @Test func seatsStayUntilTidyAndTidyKeepsChainsCompact() {
+        var tree = bigTree()
+        let before = PebbleLayout.layout(tree)
+        #expect(before.kept.isEmpty)
+        let old = positions(before)
+
+        let archived = Set((3...10).map { "runtime-\($0)" })
+        tree[2].children.removeAll { archived.contains($0.id) }  // archived: 21 → 13 left
+        tree[0].children.removeAll { $0.id == "storage" }  // a whole group goes
+        var r = PebbleLayout.layout(tree, seats: before.seats)
+        for _ in 0..<3 { r = PebbleLayout.layout(tree, seats: r.seats) }  // any number of relayouts
+        for p in r.pebbles { #expect(dist(p.center, old[p.id]!) < 1e-6, "\(p.id) moved without Tidy") }
+        #expect(Set(r.kept.map(\.id)) == archived)
+        #expect(r.hollows.first { $0.id == "runtime" }!.size == 21)
+        for k in r.kept { #expect(dist(k.center, old[k.id]!) < 1e-6, "\(k.id)'s kept ring is off its seat") }
+
+        let tidy = PebbleLayout.tidy(tree)
+        #expect(tidy.kept.isEmpty)
+        #expect(tidy.pebbles.count == r.pebbles.count)
+        // Seats run 1…n with no gaps, and Runtime's hollow shrank back from 21 to 13.
+        for (_, members) in tidy.seats.seats { #expect(Set(members.values) == Set(1...members.count)) }
+        #expect(tidy.hollows.first { $0.id == "runtime" }!.size == 13)
+        #expect(intrusions(tidy, chains: 7) == [])
+        // Tidy's seats are the new normal: the next layout keeps them.
+        let after = PebbleLayout.layout(tree, seats: tidy.seats)
+        for (id, p) in positions(tidy) { #expect(dist(p, positions(after)[id]!) < 1e-6, "\(id) moved after Tidy") }
+    }
 }

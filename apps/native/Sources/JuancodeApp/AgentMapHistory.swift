@@ -14,6 +14,8 @@ struct AgentMapHistoryPanel: View {
     /// Select a pebble on the map (Answer shows its question card there).
     let select: (String) -> Void
     let close: () -> Void
+    /// Repack every seat on the map; the owner's explicit action, never automatic.
+    let tidy: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,9 +36,11 @@ struct AgentMapHistoryPanel: View {
                     section("Archived by you", history.archived.count, amber: false) {
                         ForEach(history.archived, id: \.id) { archivedRow($0) }
                     }
-                    Text("Resume reopens the same session in its seat. Archive hides the pebble, never the transcript.")
+                    Text("Resume reopens the same session in its seat. Archive hides the pebble, never the transcript. Tidy repacks seats.")
                         .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
                         .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                    Button("Tidy", action: tidy).controlSize(.small)
+                        .help("Repack every seat on the map; kept seats are released")
                 }
                 .padding(.horizontal, 14).padding(.bottom, 14)
             }

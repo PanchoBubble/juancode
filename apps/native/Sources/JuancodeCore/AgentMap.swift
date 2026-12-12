@@ -324,4 +324,11 @@ public final class MapSeatStore: @unchecked Sendable {
         cache = merged
         if let data = try? JSONEncoder().encode(merged) { defaults.set(data, forKey: Self.defaultsKey) }
     }
+
+    /// Tidy only (juancode-l4im.18): the owner asked to repack, so `next` replaces every seat.
+    public func replace(_ next: MapSeats) {
+        lock.lock(); defer { lock.unlock() }
+        cache = next
+        if let data = try? JSONEncoder().encode(next) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
 }

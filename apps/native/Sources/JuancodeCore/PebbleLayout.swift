@@ -45,6 +45,11 @@ public enum PebbleLayout {
     /// 5 → 129, 8 → 148, 13 → 174, 21 → 207: the outermost seat's pebble edge plus the rim.
     public static func hollowRadius(size: Int) -> Double { seatRadius(size) + pebble / 2 + rim }
 
+    /// Tidy, on the owner's explicit action only: the map laid out afresh in dispatch order, as if
+    /// every current session had just arrived. Reserved seats are released, so chains repack
+    /// compact; the result's seats replace the stored ones (`MapSeatStore.replace`).
+    public static func tidy(_ tree: [PebbleNode]) -> PebbleLayoutResult { layout(tree) }
+
     /// The layout for `tree` (the origin's children, in dispatch order), keeping every seat
     /// and settled distance already in `seats`. New children take the next free seat in the
     /// order given; removed ones keep theirs. Groups that already settled are placed first and
@@ -134,6 +139,9 @@ public struct PebbleLayoutResult: Equatable, Sendable {
     public var hollows: [PebbleHollow] = []
     /// Outermost first, so drawing in order nests inner grounds on top.
     public var grounds: [PebbleGround] = []
+    /// Reserved leaf seats with nobody in them (an archived or departed session's): where the
+    /// map draws a small "seat kept" ring. `id` is the member that holds the seat.
+    public var kept: [PebblePlacement] = []
     /// The updated seats to persist.
     public var seats: PebbleSeats
 }
@@ -196,11 +204,19 @@ private struct Builder {
         out.hollows.append(PebbleHollow(id: id, circle: circle, size: size, visible: !path.isEmpty))
         placed.append((circle, path))
 
+        func at(_ k: Int) -> CGPoint {
+            let a = bearing(k), r = PebbleLayout.seatRadius(k)
+            return CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
+        }
         for c in leaves {
             let k = leafSeats[c.id]!
-            let a = bearing(k), r = PebbleLayout.seatRadius(k)
-            out.pebbles.append(PebblePlacement(id: c.id, center: CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r),
-                                               diameter: PebbleLayout.pebble, parent: id, seat: k, isGroup: false))
+            out.pebbles.append(PebblePlacement(id: c.id, center: at(k), diameter: PebbleLayout.pebble,
+                                               parent: id, seat: k, isGroup: false))
+        }
+        // A leaf that went on to dispatch keeps its leaf seat too, but it is on the map as a group.
+        let present = Set(children.map(\.id))
+        for (m, k) in leafSeats.sorted(by: { $0.value < $1.value }) where !present.contains(m) {
+            out.kept.append(PebblePlacement(id: m, center: at(k), diameter: PebbleLayout.rim, parent: id, seat: k, isGroup: false))
         }
         for c in groups {
             let k = groupSeats[c.id]!

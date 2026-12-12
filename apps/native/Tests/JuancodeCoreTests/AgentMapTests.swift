@@ -106,5 +106,9 @@ import Testing
 
         let relaunched = MapSeatStore(defaults: defaults)
         #expect(relaunched.seats == [MapSeats.origin: ["chain-a": 1, "solo": 2], "lead": ["kid": 1, "kid2": 2]])
+
+        // Only Tidy moves or drops a seat (juancode-l4im.18).
+        relaunched.replace([MapSeats.origin: ["chain-a": 1]])
+        #expect(MapSeatStore(defaults: defaults).seats == [MapSeats.origin: ["chain-a": 1]])
     }
 }

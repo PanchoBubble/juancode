@@ -212,6 +212,8 @@ struct AgentMapScene {
     var pebbles: [Pebble] = []
     /// Dispatcher hollows with seats, in world coordinates.
     var hollows: [PebbleCircle] = []
+    /// Reserved seats nobody sits in, drawn as a small "seat kept" ring (juancode-l4im.18).
+    var kept: [CGPoint] = []
     /// Grounds as hull paths, outermost first; `isChain` for a root chain's.
     var grounds: [(path: Path, isChain: Bool)] = []
     /// Chain names, hollow names and "Unchained · n".
@@ -265,6 +267,7 @@ struct AgentMapScene {
                 unchainedCount += 1
             }
         }
+        kept = layout.kept.map(\.center)
         for h in layout.hollows where h.visible && h.size > 0 {
             hollows.append(h.circle)
             grow(h.circle.center, h.circle.radius)
@@ -365,6 +368,12 @@ final class AgentMapLayoutCache {
             layout = result
         }
         return AgentMapScene(map: map, layout: layout!, sessions: sessions, chains: chains)
+    }
+
+    /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
+    /// replace the stored seats. The caller swaps in a fresh cache, which reads them back.
+    static func tidy(_ map: AgentMap, store: MapSeatStore) {
+        store.replace(mapSeats(PebbleLayout.tidy(AgentMapScene.tree(map).nodes).seats))
     }
 
     // The store keeps scope → member → Int (juancode-l4im.3); the engine's seats have three
@@ -825,7 +834,11 @@ struct AgentMapView: View {
                         history: MapHistory(hollow: h, map: f.map, nav: f.nav, sessions: model.sessions, chains: model.chains),
                         selected: selected,
                         select: { id in select(id, f); focused = true },
-                        close: { historyHollow = nil })
+                        close: { historyHollow = nil },
+                        tidy: {
+                            AgentMapLayoutCache.tidy(f.map, store: model.mapSeats)
+                            cache = AgentMapLayoutCache()
+                        })
                     .padding(.top, 56).padding(.trailing, 16)
                 }
             }
@@ -1047,6 +1060,17 @@ struct AgentMapView: View {
         drawLinks(&ctx, scene: scene, camera: cam, time: time, selected: selected)
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
+        // An archived session's seat stays reserved; a small ring says so until Tidy.
+        for k in scene.kept {
+            let c = cam.toScreen(k), r = max(2.5, 4 * s)
+            guard view.contains(c) else { continue }
+            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                       with: .color(AgentMapStyle.labelDim), lineWidth: 1)
+            if labels {
+                ctx.draw(Text("seat kept").font(.system(size: 9)).foregroundColor(AgentMapStyle.labelDim),
+                         at: CGPoint(x: c.x, y: c.y + r + 3), anchor: .top)
+            }
+        }
         for p in scene.pebbles {
             let c = cam.toScreen(p.center)
             guard view.contains(c) else { continue }
