@@ -172,6 +172,9 @@ struct NeedsYouPanel: View {
     /// Questions open the Questions window (reply there, or Open session); sessions open in place; approvals open their sheet over the current view; items run their
     /// Today action (review a dispatch, open anything else).
     private func review(_ entry: Entry) {
+        // With the map open, a session's request travels the map to it instead (juancode-l4im.6);
+        // the map's question card then opens the question or the terminal.
+        if let id = Self.sessionId(entry), model.focusAgentMap(id) { return }
         switch entry.source {
         case let .approval(a): oracle.assistant.approvalSheet = a
         case let .question(q): model.questionsWindow.show(.needsYou, select: q.id, model: model)
@@ -180,6 +183,14 @@ struct NeedsYouPanel: View {
         case let .item(item):
             let action: AssistantAction = item.kind == "dispatch" ? .reviewDispatch(itemId: item.id) : .open(itemId: item.id)
             Task { await oracle.assistant.perform(action) }
+        }
+    }
+
+    private static func sessionId(_ entry: Entry) -> String? {
+        switch entry.source {
+        case let .question(q): q.source.sessionId
+        case let .prose(s), let .session(s): s.id
+        case .approval, .item: nil
         }
     }
 

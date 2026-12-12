@@ -427,6 +427,13 @@ struct AgentMapCamera: Equatable {
 
 // MARK: - View
 
+extension AgentMapCamera {
+    /// The same zoom with `world` at the centre of a view of `size`.
+    func centred(on world: CGPoint, in size: CGSize) -> AgentMapCamera {
+        AgentMapCamera(zoom: zoom, offset: CGPoint(x: size.width / 2 - world.x * zoom, y: size.height / 2 - world.y * zoom))
+    }
+}
+
 struct AgentMapView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -435,79 +442,233 @@ struct AgentMapView: View {
     @State private var dragStart: CGPoint?
     @State private var pinchStart: Double?
     @State private var panZoom = ChainGraphPanZoom()
+    // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
+    @State private var selected: String?
+    @State private var hovered: String?
+    /// A state picked in the tally: the others fade to 32%, except Needs you.
+    @State private var spotlight: MapState?
+    /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
+    @State private var travelledFrom: AgentMapCamera?
+    @FocusState private var focused: Bool
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
+
+    /// Where a pebble counts as on screen: below the header, above the bottom controls.
+    fileprivate static func viewport(_ size: CGSize) -> CGRect {
+        CGRect(x: 12, y: 52, width: max(0, size.width - 24), height: max(0, size.height - 52 - 56))
+    }
+
+    /// One render's worth of map: what every helper below reads.
+    private struct Frame {
+        var map: AgentMap
+        var scene: AgentMapScene
+        var nav: MapNavigation
+        var byId: [String: AgentMapScene.Pebble]
+        var cam: AgentMapCamera
+        var size: CGSize
+
+        func onScreen(_ id: String) -> Bool {
+            byId[id].map { AgentMapView.viewport(size).contains(cam.toScreen($0.center)) } ?? false
+        }
+        func screen(_ id: String) -> (center: CGPoint, radius: Double)? {
+            byId[id].map { (cam.toScreen($0.center), $0.diameter * cam.pebbleScale / 2) }
+        }
+    }
 
     var body: some View {
         let map = model.agentMap
         let scene = cache.scene(for: map, store: model.mapSeats)
+        let nav = MapNavigation(map)
+        let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
+        GeometryReader { geo in
+            let f = Frame(map: map, scene: scene, nav: nav, byId: byId,
+                          cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets), size: geo.size)
+            overlays(f, canvas(f).focusable().focused($focused).focusEffectDisabled()
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { key($0.key, f) })
+        }
+        .environment(\.colorScheme, .dark)
+        // Esc steps back: from a travelled-to request to the old view, then off the
+        // selection, then off the map.
+        .onExitCommand {
+            if let back = travelledFrom {
+                camera = back
+                travelledFrom = nil
+            } else if selected != nil {
+                selected = nil
+            } else {
+                model.showingAgentMap = false
+            }
+        }
+    }
+
+    /// Travel to a request: remember the view to come back to, centre it, select it.
+    private func travel(_ id: String, _ f: Frame) {
+        guard let p = f.byId[id] else { return }
+        if travelledFrom == nil { travelledFrom = f.cam }
+        var next = f.cam
+        next.zoom = max(next.zoom, 1)
+        camera = next.centred(on: p.center, in: f.size)
+        selected = id
+        focused = true
+    }
+
+    /// Keyboard walks keep the selection in view; a click is already in view.
+    private func select(_ id: String?, _ f: Frame) {
+        selected = id
+        if let id, !f.onScreen(id), let p = f.byId[id] { camera = f.cam.centred(on: p.center, in: f.size) }
+    }
+
+    /// ← → siblings, ↑ the dispatcher, ↓ its first child, Return opens the session.
+    private func key(_ key: KeyEquivalent, _ f: Frame) -> KeyPress.Result {
+        guard let s = selected, f.byId[s] != nil else {
+            // Nothing selected: the first request, else the first pebble.
+            select((MapAttention.requests(f.map).first ?? f.scene.pebbles.first?.session)?.id, f)
+            return .handled
+        }
+        switch key {
+        case .return: open(s)
+        case .leftArrow: f.nav.sibling(of: s, step: -1).map { select($0, f) }
+        case .rightArrow: f.nav.sibling(of: s, step: 1).map { select($0, f) }
+        case .upArrow: f.nav.dispatcher(of: s).map { select($0, f) }
+        case .downArrow: f.nav.firstChild(of: s).map { select($0, f) }
+        default: return .ignored
+        }
+        return .handled
+    }
+
+    private func canvas(_ f: Frame) -> some View {
+        let cam = f.cam, scene = f.scene
         let context = Dictionary(model.sessions.compactMap { m in m.usage?.contextFraction.map { (m.id, $0) } },
                                  uniquingKeysWith: { a, _ in a })
-        GeometryReader { geo in
-            let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets)
-            let moving = !reduceMotion && scene.pebbles.contains { $0.session.status.state == .working || $0.session.status.state == .needsYou }
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                Canvas { ctx, size in
-                    Self.draw(&ctx, size: size, scene: scene, camera: cam, context: context,
-                              time: moving ? t : nil)
+        let moving = !reduceMotion && scene.pebbles.contains { $0.session.status.state == .working || $0.session.status.state == .needsYou }
+        let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                Self.draw(&ctx, size: size, scene: scene, camera: cam, context: context,
+                          time: moving ? t : nil, selected: selected, spotlight: spotlight)
+            }
+        }
+        .background(AgentMapStyle.canvas)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2)
+            .onChanged { v in
+                let start = dragStart ?? cam.offset
+                dragStart = start
+                var next = cam
+                next.offset = CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height)
+                camera = next
+            }
+            .onEnded { _ in dragStart = nil })
+        .simultaneousGesture(MagnifyGesture()
+            .onChanged { v in
+                let start = pinchStart ?? cam.zoom
+                pinchStart = start
+                var next = cam
+                next.setZoom(start * v.magnification, around: v.startLocation)
+                camera = next
+            }
+            .onEnded { _ in pinchStart = nil })
+        .simultaneousGesture(SpatialTapGesture().onEnded { v in
+            focused = true
+            selected = Self.hit(v.location, scene: scene, camera: cam)?.session.id
+        })
+        .simultaneousGesture(TapGesture(count: 2).onEnded { if let selected { open(selected) } })
+        .onContinuousHover { phase in
+            switch phase {
+            case let .active(p):
+                panZoom.pointer = p
+                let h = Self.hit(p, scene: scene, camera: cam)?.session.id
+                if h != hovered { hovered = h }
+            case .ended:
+                panZoom.pointer = nil
+                hovered = nil
+            }
+        }
+        .onAppear {
+            focused = true
+            panZoom.install(pan: { dx, dy in
+                var next = fitted()
+                next.offset.x += dx
+                next.offset.y += dy
+                camera = next
+            }, zoomBy: { factor, at in
+                var next = fitted()
+                next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: f.size.width / 2, y: f.size.height / 2))
+                camera = next
+            })
+        }
+        .onDisappear { panZoom.remove() }
+        // The sidebar's Needs you list focuses the map (AppModel.focusAgentMap).
+        .onChange(of: model.agentMapFocusRequest, initial: true) { _, id in
+            guard let id else { return }
+            model.agentMapFocusRequest = nil
+            travel(id, f)
+        }
+    }
+
+    private func overlays(_ f: Frame, _ base: some View) -> some View {
+        base
+            .overlay(alignment: .top) {
+                VStack(alignment: .leading, spacing: 0) {
+                    header(f.map)
+                    if let s = selected, case let crumb = f.nav.crumb(s), !crumb.isEmpty { crumbView(crumb).padding(.leading, 16) }
                 }
             }
-            .background(AgentMapStyle.canvas)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 2)
-                .onChanged { v in
-                    let start = dragStart ?? cam.offset
-                    dragStart = start
-                    var next = cam
-                    next.offset = CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height)
-                    camera = next
-                }
-                .onEnded { _ in dragStart = nil })
-            .simultaneousGesture(MagnifyGesture()
-                .onChanged { v in
-                    let start = pinchStart ?? cam.zoom
-                    pinchStart = start
-                    var next = cam
-                    next.setZoom(start * v.magnification, around: v.startLocation)
-                    camera = next
-                }
-                .onEnded { _ in pinchStart = nil })
-            .onContinuousHover { phase in
-                switch phase {
-                case let .active(p): panZoom.pointer = p
-                case .ended: panZoom.pointer = nil
+            .overlay(alignment: .topLeading) {
+                if let h = hovered, h != selected, let p = f.byId[h], let at = f.screen(h) {
+                    hoverChip(p.session).offset(x: at.center.x + at.radius + 8, y: at.center.y - 18).allowsHitTesting(false)
                 }
             }
-            .onAppear {
-                panZoom.install(pan: { dx, dy in
-                    var next = camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets)
-                    next.offset.x += dx
-                    next.offset.y += dy
-                    camera = next
-                }, zoomBy: { factor, at in
-                    var next = camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets)
-                    next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: geo.size.width / 2, y: geo.size.height / 2))
-                    camera = next
-                })
+            .overlay(alignment: .topLeading) {
+                if let s = selected, let p = f.byId[s], p.session.status.state == .needsYou, let at = f.screen(s) {
+                    questionCard(p.session, chain: f.nav.chains[s]?.last)
+                        .offset(x: max(12, min(at.center.x + at.radius + 14, f.size.width - 332)),
+                                y: max(60, min(at.center.y - 40, f.size.height - 280)))
+                }
             }
-            .onDisappear { panZoom.remove() }
-            .overlay(alignment: .top) { header(map) }
-            .overlay(alignment: .bottomLeading) { AgentMapTally(tally: map.tally).padding(16) }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(MapAttention.offscreen(f.map, onScreen: f.onScreen)) { s in
+                        if let at = f.screen(s.id) {
+                            edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
+                        }
+                    }
+                    AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
+                }
+                .padding(16)
+            }
             .overlay(alignment: .bottomTrailing) {
-                zoomControls(cam, size: geo.size, fit: { camera = nil }).padding(16)
+                VStack(alignment: .trailing, spacing: 8) {
+                    if !f.scene.pebbles.isEmpty {
+                        AgentMapMinimap(scene: f.scene, camera: f.cam, viewSize: f.size) { world in
+                            camera = f.cam.centred(on: world, in: f.size)
+                        }
+                    }
+                    zoomControls(f.cam, size: f.size, fit: { camera = nil })
+                }
+                .padding(16)
             }
             .overlay {
-                if scene.pebbles.isEmpty {
+                if f.scene.pebbles.isEmpty {
                     Text("No agent sessions yet").font(.system(size: 13)).foregroundStyle(AgentMapStyle.labelDim)
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Agents at work map")
-        }
-        .environment(\.colorScheme, .dark)
-        .onExitCommand { model.showingAgentMap = false }
     }
+
+    /// The pebble under a screen point, if any; at least 12 pt to hit at small zooms.
+    static func hit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> AgentMapScene.Pebble? {
+        let w = cam.toWorld(point)
+        return scene.pebbles.min { hypot($0.center.x - w.x, $0.center.y - w.y) < hypot($1.center.x - w.x, $1.center.y - w.y) }
+            .flatMap { p in
+                let r = max(p.diameter * cam.pebbleScale / 2, 12) / cam.zoom
+                return hypot(p.center.x - w.x, p.center.y - w.y) <= r ? p : nil
+            }
+    }
+
+    private func open(_ id: String) { model.revealSession(id) }
 
     private func header(_ map: AgentMap) -> some View {
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
@@ -525,6 +686,114 @@ struct AgentMapView: View {
         }
         .padding(.horizontal, 20).padding(.vertical, 14)
         .background(AgentMapStyle.canvas.opacity(0.92))
+    }
+
+    private static let panelFill = Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.96)
+
+    /// Where the selection sits: chains, its dispatcher, itself.
+    private func crumbView(_ crumb: [String]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(Array(crumb.enumerated()), id: \.offset) { i, part in
+                if i > 0 { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim) }
+                Text(part).font(.system(size: 11.5, weight: i == crumb.count - 1 ? .semibold : .regular))
+                    .foregroundStyle(i == crumb.count - 1 ? AgentMapStyle.label : AgentMapStyle.labelDim).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.08)))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Names the hovered session and its state. No delay, no motion.
+    private func hoverChip(_ s: MapSession) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
+            Text([AgentMapStyle.name(s.status.state), s.role].compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+        }
+        .fixedSize()
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
+    }
+
+    /// A request outside the viewport: one click travels there, Esc comes back.
+    private func edgeChip(_ s: MapSession, toward p: CGPoint, in size: CGSize, chain: String?,
+                          travel: @escaping () -> Void) -> some View {
+        let arrows = ["arrow.right", "arrow.down.right", "arrow.down", "arrow.down.left",
+                      "arrow.left", "arrow.up.left", "arrow.up", "arrow.up.right"]
+        let i = Int((atan2(p.y - size.height / 2, p.x - size.width / 2) / (.pi / 4)).rounded())
+        let amber = AgentMapStyle.color(.needsYou)
+        return Button(action: travel) {
+            HStack(spacing: 7) {
+                Canvas { ctx, sz in
+                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 14, pulse: nil)
+                }
+                .frame(width: 16, height: 16)
+                Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(amber).lineLimit(1)
+                if let chain { Text(chain).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1) }
+                Image(systemName: arrows[(i % 8 + 8) % 8]).font(.system(size: 10, weight: .semibold)).foregroundStyle(amber)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(Capsule().fill(amber.opacity(0.14)))
+            .overlay(Capsule().strokeBorder(amber.opacity(0.7)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).clickCursor()
+        .help("Go to \(s.title) (Esc comes back)")
+        .accessibilityLabel("\(s.title) needs you\(chain.map { ", \($0)" } ?? ""). Go to it")
+    }
+
+    /// The open question on a needs-you session. Nothing is answered from here: the
+    /// question opens in the Questions window, the terminal in its pane.
+    private func questionCard(_ s: MapSession, chain: String?) -> some View {
+        let ids = [s.id] + s.predecessors
+        let q = model.assistantQuestions.first { ids.contains($0.source.sessionId ?? "") }
+        let prose = q == nil ? ids.lazy.compactMap { id in model.proseQuestions[id].map { (id: id, q: $0) } }.first : nil
+        let text = q?.questionText ?? prose?.q.questions.joined(separator: " ")
+            ?? (s.status.terminal ? "Waiting for your answer in the terminal." : "Waiting for you.")
+        let recommended = q?.summary.split(separator: "\n").first { $0.hasSuffix(" (recommended)") }
+            .map { $0.dropLast(" (recommended)".count).drop { $0.isNumber || $0 == "." || $0 == " " } }
+        let at = q?.createdAt ?? prose?.q.at
+        let amber = AgentMapStyle.color(.needsYou)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Canvas { ctx, sz in
+                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 20, pulse: nil)
+                }
+                .frame(width: 24, height: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(s.status.terminal && q == nil && prose == nil ? "\(s.title) waits in its terminal" : "\(s.title) asks")
+                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                    Text([chain, at.map { "waiting \(shortAge($0))" }].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11)).foregroundStyle(amber)
+                }
+            }
+            Text(text).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label.opacity(0.85))
+                .lineLimit(8).fixedSize(horizontal: false, vertical: true)
+            if let recommended {
+                Text("Recommended · \(String(recommended))").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(amber)
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.12)))
+            }
+            HStack(spacing: 8) {
+                if let q {
+                    Button("Open question") { model.questionsWindow.show(.needsYou, select: q.id, model: model) }
+                        .buttonStyle(.borderedProminent)
+                } else if let prose {
+                    Button("Open question") { model.questionsWindow.show(.needsYou, select: "prose:" + prose.id, model: model) }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("Open terminal") { open(s.id) }
+            }
+            .controlSize(.regular).clickCursor()
+        }
+        .padding(14)
+        .frame(width: 320, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.16, green: 0.13, blue: 0.11).opacity(0.97)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(amber.opacity(0.6)))
+        .accessibilityElement(children: .contain)
     }
 
     private func zoomControls(_ cam: AgentMapCamera, size: CGSize, fit: @escaping () -> Void) -> some View {
@@ -550,9 +819,9 @@ struct AgentMapView: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
     }
 
-    /// The whole map, back to front: grounds, hollows, labels, pebbles.
+    /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
-                     context: [String: Double], time: Double?) {
+                     context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         for g in scene.grounds {
@@ -593,46 +862,117 @@ struct AgentMapView: View {
                 let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
                 return (t / period + phase).truncatingRemainder(dividingBy: 1)
             }
-            PebbleArt.draw(&ctx, status: status, at: c, diameter: d,
+            var pctx = ctx
+            if MapAttention.faded(status.state, spotlight: spotlight) { pctx.opacity = 0.32 }
+            PebbleArt.draw(&pctx, status: status, at: c, diameter: d,
                            pulse: status.state == .working || status.state == .needsYou ? pulse : nil)
-            if p.session.isDispatcher { PebbleArt.forkBadge(&ctx, on: c, diameter: d) }
+            if p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
             // The context hairline under every live session; it turns warm at 90%.
             var below = c.y + d / 2 + 4 * s
             if !status.processGone, let f = context[p.session.id] {
                 let w = d * 0.55, x = c.x - w / 2, h = max(1, 2 * s)
-                ctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
-                ctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
-                         with: .color(f >= 0.9 ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
+                pctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
+                pctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
+                          with: .color(f >= 0.9 ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
                 below += h
             }
-            if labels || p.session.isDispatcher && cam.zoom >= 0.3 {
-                ctx.draw(Text(p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title)
-                            .font(.system(size: 10.5, weight: p.session.isDispatcher ? .semibold : .regular))
+            let isSelected = p.session.id == selected
+            if labels || isSelected || p.session.isDispatcher && cam.zoom >= 0.3 {
+                pctx.draw(Text(p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title)
+                            .font(.system(size: 10.5, weight: p.session.isDispatcher || isSelected ? .semibold : .regular))
                             .foregroundColor(AgentMapStyle.label),
-                         at: CGPoint(x: c.x, y: below + 3), anchor: .top)
+                          at: CGPoint(x: c.x, y: below + 3), anchor: .top)
             }
+            if isSelected { brackets(&ctx, around: c, diameter: d) }
         }
+    }
+
+    /// Corner brackets that snap onto the selected pebble.
+    static func brackets(_ ctx: inout GraphicsContext, around c: CGPoint, diameter d: Double) {
+        let h = d / 2 + 6, arm = max(5, d * 0.22)
+        var p = Path()
+        for (sx, sy) in [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)] {
+            let corner = CGPoint(x: c.x + sx * h, y: c.y + sy * h)
+            p.move(to: CGPoint(x: corner.x - sx * arm, y: corner.y))
+            p.addLine(to: corner)
+            p.addLine(to: CGPoint(x: corner.x, y: corner.y - sy * arm))
+        }
+        ctx.stroke(p, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
     }
 }
 
-/// The state tally: every state with its glyph, name and count.
+/// The whole map in miniature with the viewport outlined; click or drag to move there.
+struct AgentMapMinimap: View {
+    let scene: AgentMapScene
+    let camera: AgentMapCamera
+    let viewSize: CGSize
+    let moveTo: (CGPoint) -> Void
+
+    private static let size = CGSize(width: 168, height: 104)
+
+    /// World → minimap: the scene's bounds fitted with a small margin.
+    private var fit: (scale: Double, x: Double, y: Double) {
+        let b = scene.bounds, m = 6.0
+        let k = min((Self.size.width - 2 * m) / max(b.width, 1), (Self.size.height - 2 * m) / max(b.height, 1))
+        return (k, Self.size.width / 2 - b.midX * k, Self.size.height / 2 - b.midY * k)
+    }
+
+    var body: some View {
+        let f = fit
+        Canvas { ctx, _ in
+            let t = CGAffineTransform(a: f.scale, b: 0, c: 0, d: f.scale, tx: f.x, ty: f.y)
+            for g in scene.grounds { ctx.fill(g.path.applying(t), with: .color(.white.opacity(0.05))) }
+            for p in scene.pebbles {
+                let c = CGPoint(x: p.center.x * f.scale + f.x, y: p.center.y * f.scale + f.y)
+                let r = max(p.session.status.state == .needsYou ? 2.6 : 1.3, p.diameter / 2 * f.scale)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                         with: .color(AgentMapStyle.color(p.session.status.state)))
+            }
+            let a = camera.toWorld(.zero), b = camera.toWorld(CGPoint(x: viewSize.width, y: viewSize.height))
+            let rect = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).applying(t)
+                .intersection(CGRect(origin: .zero, size: Self.size).insetBy(dx: 1, dy: 1))
+            if !rect.isNull { ctx.stroke(Path(rect), with: .color(.white.opacity(0.85)), lineWidth: 1) }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+            moveTo(CGPoint(x: (v.location.x - f.x) / f.scale, y: (v.location.y - f.y) / f.scale))
+        })
+        .accessibilityLabel("Minimap")
+    }
+}
+
+/// The state tally: every state with its glyph, name and count. Clicking a state
+/// spotlights it; clicking it again clears.
 struct AgentMapTally: View {
     let tally: [MapState: Int]
+    var spotlight: Binding<MapState?> = .constant(nil)
 
     var body: some View {
         HStack(spacing: 14) {
             ForEach(MapState.allCases, id: \.self) { s in
-                HStack(spacing: 6) {
-                    Canvas { ctx, size in
-                        PebbleArt.draw(&ctx, status: MapStatus(state: s, processGone: s == .exited),
-                                       at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13, pulse: nil)
+                Button { spotlight.wrappedValue = spotlight.wrappedValue == s ? nil : s } label: {
+                    HStack(spacing: 6) {
+                        Canvas { ctx, size in
+                            PebbleArt.draw(&ctx, status: MapStatus(state: s, processGone: s == .exited),
+                                           at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13, pulse: nil)
+                        }
+                        .frame(width: 18, height: 18)
+                        Text(AgentMapStyle.name(s)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                        Text("\(tally[s] ?? 0)").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(AgentMapStyle.label)
                     }
-                    .frame(width: 18, height: 18)
-                    Text(AgentMapStyle.name(s)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                    Text("\(tally[s] ?? 0)").font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(AgentMapStyle.label)
+                    .padding(.horizontal, 4).padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(spotlight.wrappedValue == s ? Color.white.opacity(0.1) : .clear))
+                    .opacity(MapAttention.faded(s, spotlight: spotlight.wrappedValue) ? 0.32 : 1)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).clickCursor()
+                .help(spotlight.wrappedValue == s ? "Clear the spotlight" : "Spotlight \(AgentMapStyle.name(s))")
                 .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(spotlight.wrappedValue == s ? .isSelected : [])
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)

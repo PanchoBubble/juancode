@@ -6226,6 +6226,20 @@ final class AppModel {
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
     let mapSeats = MapSeatStore()
 
+    /// A session the open map should travel to and select (juancode-l4im.6); the map
+    /// consumes it. Set by `focusAgentMap`.
+    var agentMapFocusRequest: String?
+
+    /// Sends the open map to `sessionId`'s pebble (or the pebble its lineage docks on).
+    /// False when the map is closed or has no such pebble, so the caller routes as before.
+    func focusAgentMap(_ sessionId: String) -> Bool {
+        guard showingAgentMap,
+              let pebble = agentMap.sessions.first(where: { $0.id == sessionId || $0.predecessors.contains(sessionId) })
+        else { return false }
+        agentMapFocusRequest = pebble.id
+        return true
+    }
+
     func chainGraphLinks(_ chain: Chain) -> [ChainGraphLink] {
         // Nested dispatches: each session's recorded dispatcher (`parentSessionId`).
         let dispatched = chain.members.compactMap { member -> ChainGraphLink? in

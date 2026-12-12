@@ -1,0 +1,80 @@
+import Foundation
+
+/// Selection and navigation on the Agents at work map (juancode-l4im.6): who sits beside
+/// whom for ← →, who dispatched whom for ↑ ↓, the location crumb, and which owner
+/// requests the map must keep reachable. Pure, so selection and camera can never reorder
+/// anything: they only read this.
+///
+/// Design: designs/pebbles-v2-fable.fig ('Overview', 'Dispatch and handoff', 'States and
+/// motion' → Feedback).
+public struct MapNavigation: Sendable {
+    /// Session → the pebble it sits around (its recorded dispatcher, or its chain's lead).
+    public private(set) var parent: [String: String] = [:]
+    /// Pebble ("" for the origin) → the pebbles around it, in the layout's order.
+    public private(set) var children: [String: [String]] = [:]
+    /// Session → the names of the chains it sits in, outermost first.
+    public private(set) var chains: [String: [String]] = [:]
+    public private(set) var titles: [String: String] = [:]
+
+    public init(_ map: AgentMap) {
+        // Mirrors the layout's tree (AgentMapView `AgentMapScene.tree`): a chain whose lead
+        // dispatched anything is centred on the lead, so its other roots sit around the lead.
+        func session(_ s: MapSession, under p: String, in names: [String]) {
+            titles[s.id] = s.title
+            chains[s.id] = names
+            if !p.isEmpty { parent[s.id] = p }
+            children[p, default: []].append(s.id)
+            s.children.forEach { session($0, under: s.id, in: names) }
+            s.subchains.forEach { chain($0, under: s.id, in: names) }
+        }
+        func chain(_ c: MapChain, under p: String, in outer: [String]) {
+            let names = outer + [c.name]
+            guard let lead = c.roots.first, lead.isDispatcher else {
+                c.roots.forEach { session($0, under: p, in: names) }
+                c.subchains.forEach { chain($0, under: p, in: names) }
+                return
+            }
+            session(lead, under: p, in: names)
+            c.roots.dropFirst().forEach { session($0, under: lead.id, in: names) }
+            c.subchains.forEach { chain($0, under: lead.id, in: names) }
+        }
+        map.chains.forEach { chain($0, under: "", in: []) }
+        map.unchained.forEach { session($0, under: "", in: []) }
+    }
+
+    /// The next (`step` 1) or previous (-1) pebble around the same dispatcher, wrapping.
+    public func sibling(of id: String, step: Int) -> String? {
+        guard let row = children[parent[id] ?? ""], let i = row.firstIndex(of: id), row.count > 1 else { return nil }
+        return row[((i + step) % row.count + row.count) % row.count]
+    }
+
+    public func dispatcher(of id: String) -> String? { parent[id] }
+    public func firstChild(of id: String) -> String? { children[id]?.first }
+
+    /// "Relay recovery › Transport › Retry limit": chains, then the dispatcher, then the session.
+    public func crumb(_ id: String) -> [String] {
+        guard let title = titles[id] else { return [] }
+        return (chains[id] ?? []) + (parent[id].flatMap { titles[$0] }.map { [$0] } ?? []) + [title]
+    }
+}
+
+/// The owner priority: a session with an open request can never be hidden or unreachable
+/// on the map. A spotlight never fades it, and wherever the camera is, it is either on
+/// screen or behind an edge chip one click away.
+public enum MapAttention {
+    /// Every pebble that needs you, in map order.
+    public static func requests(_ map: AgentMap) -> [MapSession] {
+        map.sessions.filter { $0.status.state == .needsYou }
+    }
+
+    /// Whether the spotlight fades `state`: everything outside it, except Needs you.
+    public static func faded(_ state: MapState, spotlight: MapState?) -> Bool {
+        guard let spotlight else { return false }
+        return state != spotlight && state != .needsYou
+    }
+
+    /// The requests that get an edge chip: every one the viewport does not show.
+    public static func offscreen(_ map: AgentMap, onScreen: (String) -> Bool) -> [MapSession] {
+        requests(map).filter { !onScreen($0.id) }
+    }
+}

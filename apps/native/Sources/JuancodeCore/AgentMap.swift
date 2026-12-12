@@ -134,7 +134,8 @@ public struct AgentMap: Equatable, Sendable {
     }
 
     /// - sessions: the store's rows; archived and non-agent rows stay off the map.
-    /// - questionAskers: sessions the Needs you panel lists a question for (chain_ask or prose).
+    /// - questionAskers: sessions the Needs you panel lists a question for (chain_ask or prose);
+    ///   a question an earlier session of a lineage asked shows on the lineage's pebble.
     /// - stuck: sessions the daemon currently flags stuck.
     public static func build(sessions: [SessionMeta], activities: [String: SessionActivity],
                              chains book: ChainBook, handoffs: [ChainHandoff],
@@ -181,7 +182,7 @@ public struct AgentMap: Equatable, Sendable {
             let line = lineage(headId)
             let row = meta[headId]
             let status = MapStatus.of(row, activity: activities[headId],
-                                      openQuestion: questionAskers.contains(headId),
+                                      openQuestion: line.contains(where: questionAskers.contains),
                                       stalledHandoff: stalledOwners.contains(headId),
                                       stuck: stuck.contains(headId),
                                       memberDone: member[headId]?.done == true)
