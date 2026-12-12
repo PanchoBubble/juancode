@@ -267,6 +267,29 @@ export class SessionNotifications {
           `DELETE FROM subscriptions WHERE target_type = 'session' AND target_id = ? AND subscriber != ?`,
         )
         .run(from, to);
+      // What `from` itself followed (an orchestrator's dispatched children) is now `to`'s;
+      // a watch on `to` itself would be a cycle, so it goes (juancode-ghiq).
+      this.db
+        .prepare(
+          `UPDATE OR IGNORE subscriptions SET subscriber = ?1 WHERE subscriber = ?2
+           AND NOT (target_type = 'session' AND target_id = ?1)`,
+        )
+        .run(to, from);
+      this.db.prepare("DELETE FROM subscriptions WHERE subscriber = ?").run(from);
+      this.db
+        .prepare(
+          `UPDATE notifications SET subscriber = ?1, body = json_set(body, '$.subscriber', ?1)
+           WHERE subscriber = ?2 AND delivered = 0`,
+        )
+        .run(to, from);
+      // A dispatched child that hands off: its dispatcher now hears the successor, and the
+      // predecessor's exit (still tagged with the dispatch id) no longer finishes it.
+      this.db
+        .prepare(
+          `UPDATE subscriptions SET source_session_id = ?1, last_state = NULL
+           WHERE target_type = 'dispatch' AND source_session_id = ?2`,
+        )
+        .run(to, from);
       return moved;
     });
   }
@@ -320,6 +343,14 @@ export class SessionNotifications {
           row.targetType === "session"
             ? row.targetId !== event.sessionId
             : row.targetId !== event.dispatchId && row.sourceSessionId !== event.sessionId
+        )
+          continue;
+        // A dispatch bound to its (handoff successor) session ignores another session's events.
+        if (
+          row.targetType === "dispatch" &&
+          row.sourceSessionId &&
+          event.sessionId &&
+          row.sourceSessionId !== event.sessionId
         )
           continue;
         // Also check late-bound dispatch targets: unknown targets must not turn

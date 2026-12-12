@@ -469,15 +469,55 @@ describe("durable session notifications", () => {
     expect(await store.follow("old", "new")).toEqual(["waiter", "both"]);
     const rows = await store.list();
     expect(rows.filter((r) => r.targetId === "old")).toEqual([]);
-    expect(rows.filter((r) => r.targetId === "new").map((r) => r.subscriber).sort()).toEqual([
-      "both",
-      "waiter",
-    ]);
+    expect(
+      rows
+        .filter((r) => r.targetId === "new")
+        .map((r) => r.subscriber)
+        .sort(),
+    ).toEqual(["both", "waiter"]);
     // The slept predecessor's exit reaches nobody; the successor's settle does.
     await store.publish({ sessionId: "old", state: "exited", notify: true });
     expect(deliver).not.toHaveBeenCalled();
     await store.publish({ sessionId: "new", state: "idle", notify: true });
     expect(deliver.mock.calls.map((c) => c[0]).sort()).toEqual(["both", "waiter"]);
+  });
+
+  it("hands the predecessor's own subscriptions and pending results to its successor (juancode-ghiq)", async () => {
+    const { store, deliver } = make();
+    await store.subscribe({ subscriber: "old", targetType: "dispatch", targetId: "d1" });
+    await store.subscribe({ subscriber: "old", targetType: "session", targetId: "kid" });
+    await store.subscribe({ subscriber: "old", targetType: "session", targetId: "new" });
+    deliver.mockRejectedValueOnce(new Error("busy"));
+    await store.publish({ sessionId: "kid", state: "idle", notify: true });
+    await store.follow("old", "new");
+    expect(await store.list("old")).toEqual([]);
+    expect((await store.list("new")).map((r) => r.targetId).sort()).toEqual(["d1", "kid"]);
+    expect((await store.inbox("new")).map((n) => n.sessionId)).toEqual(["kid"]);
+    // The predecessor sleeping or being deleted leaves the moved rows alone.
+    await store.publish({ sessionId: "old", state: "exited", notify: true });
+    await store.forgetSession("old");
+    await store.publish({ sessionId: "c1", dispatchId: "d1", state: "idle", notify: true });
+    expect(deliver.mock.calls.map((c) => c[0])).toEqual(["old", "new", "new"]); // the failed first try, then the successor
+  });
+
+  it("a dispatcher hears its child's handoff successor, not the predecessor's exit (juancode-ghiq)", async () => {
+    const { store, output, deliver } = make();
+    await store.subscribe({
+      subscriber: "parent",
+      targetType: "dispatch",
+      targetId: "d1",
+      sourceSessionId: "child",
+    });
+    await store.follow("child", "heir");
+    await store.publish({ sessionId: "child", dispatchId: "d1", state: "exited", notify: true });
+    await store.forgetSession("child");
+    expect(deliver).not.toHaveBeenCalled();
+    output.mockResolvedValue("Done\n\nRESULT\nstatus: done");
+    await store.publish({ sessionId: "heir", state: "busy", notify: true });
+    await store.publish({ sessionId: "heir", state: "idle", notify: true });
+    expect((await store.inbox("parent"))[0]).toMatchObject({ sessionId: "heir" });
+    expect((await store.inbox("parent"))[0]!.output).toContain("status: done");
+    expect(await store.list("parent")).toEqual([]);
   });
 
   it("retains failure reasons for queued dispatches that never get a session", async () => {
@@ -790,7 +830,10 @@ describe("durable session notifications", () => {
       for (let i = 0; i < 50; i++)
         await store.subscribe({ subscriber: "parent", targetType: "session", targetId: `s${i}` });
       for (let i = 0; i < 50; i++)
-        await store.publish({ sessionId: `s${i}`, state: "exited", notify: true }, { flush: false });
+        await store.publish(
+          { sessionId: `s${i}`, state: "exited", notify: true },
+          { flush: false },
+        );
       expect(sessions).not.toHaveBeenCalled();
       expect(deliver).toHaveBeenCalledTimes(1);
       await store.retry();
