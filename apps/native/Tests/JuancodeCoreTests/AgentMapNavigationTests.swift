@@ -33,6 +33,17 @@ import Testing
         #expect(nav.crumb("new") == ["c", "sub", "new"])
         #expect(nav.dispatcher(of: "new") == "sub" && nav.sibling(of: "sub", step: 1) == "kid")
 
+        // Keyboard (juancode-l4im.15): Tab reaches every request before any other pebble,
+        // visits each pebble once, and leaves the map past either end.
+        let order = MapAttention.tabOrder(map)
+        #expect(Set(order.prefix(asks.count)) == Set(asks) && Set(order) == Set(map.sessions.map(\.id)) && order.count == Set(order).count)
+        var walked: [String] = []
+        var at = MapAttention.tab(from: nil, in: order, back: false)
+        while let id = at { walked.append(id); at = MapAttention.tab(from: id, in: order, back: false) }
+        #expect(walked == order)
+        #expect(MapAttention.tab(from: nil, in: order, back: true) == order.last)
+        #expect(MapAttention.tab(from: order.first, in: order, back: true) == nil)
+
         // Spotlight and zoom: every request is either on screen and unfaded, or has an edge chip.
         let ids = map.sessions.map(\.id)
         let viewports: [Set<String>] = [[], Set(ids), ["lead"], ["new"], ["solo", "kid"]]

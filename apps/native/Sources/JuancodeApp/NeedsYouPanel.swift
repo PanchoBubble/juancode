@@ -117,7 +117,15 @@ struct NeedsYouPanel: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange, lineWidth: onMap(entry) ? 1.5 : 0))
         .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(onMap(entry) ? .isSelected : [])
+    }
+
+    /// Whether the open map has this entry's pebble selected (juancode-l4im.15): selecting
+    /// either end focuses both.
+    private func onMap(_ entry: Entry) -> Bool {
+        model.showingAgentMap && Self.sessionId(entry).map(model.agentMapSelection.contains) == true
     }
 
     private func row(_ entry: Entry) -> some View {
@@ -129,8 +137,13 @@ struct NeedsYouPanel: View {
                 when(entry)
             }
             .contentShape(Rectangle())
+            .padding(.horizontal, 4).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(onMap(entry) ? 0.18 : 0)))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.orange, lineWidth: onMap(entry) ? 1 : 0))
+            .padding(.horizontal, -4).padding(.vertical, -2)
         }
         .buttonStyle(.plain).clickCursor().help(entry.why ?? entry.title)
+        .accessibilityAddTraits(onMap(entry) ? .isSelected : [])
     }
 
     private var footer: some View {

@@ -87,6 +87,19 @@ public enum MapAttention {
         return state != spotlight && state != .needsYou
     }
 
+    /// Tab and VoiceOver order (juancode-l4im.15): every request first, then the other pebbles, in map order.
+    public static func tabOrder(_ map: AgentMap) -> [String] {
+        (requests(map) + map.sessions.filter { $0.status.state != .needsYou }).map(\.id)
+    }
+
+    /// The pebble Tab (or ⇧Tab when `back`) moves to from `id`; nil past either end, so the
+    /// keyboard leaves the map instead of being trapped in it.
+    public static func tab(from id: String?, in order: [String], back: Bool) -> String? {
+        guard let id, let i = order.firstIndex(of: id) else { return back ? order.last : order.first }
+        let j = i + (back ? -1 : 1)
+        return order.indices.contains(j) ? order[j] : nil
+    }
+
     /// The requests that get an edge chip: every one the viewport does not show.
     public static func offscreen(_ map: AgentMap, onScreen: (String) -> Bool) -> [MapSession] {
         requests(map).filter { !onScreen($0.id) }

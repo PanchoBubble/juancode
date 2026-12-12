@@ -528,7 +528,9 @@ struct AgentMapView: View {
                                       cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets),
                                       size: geo.size)
                         overlays(f, canvas(f, watch: watch).focusable().focused($focused).focusEffectDisabled()
-                            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete]) { key($0.key, f) })
+                            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete, .tab, Self.backTab]) {
+                                key($0, f)
+                            })
                     }
                 }
                 if prsOpen {
@@ -555,6 +557,12 @@ struct AgentMapView: View {
             }
         }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .peek } }
+        // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
+        .onChange(of: selected, initial: true) { _, id in
+            let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
+            model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
+        }
+        .onDisappear { model.agentMapSelection = [] }
         // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
         .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
         .environment(\.colorScheme, .dark)
@@ -690,8 +698,21 @@ struct AgentMapView: View {
         if let id, !f.onScreen(id), let p = f.byId[id] { camera = f.cam.centred(on: p.center, in: f.size) }
     }
 
+    /// ⇧Tab arrives as backtab rather than tab with ⇧.
+    private static let backTab = KeyEquivalent("\u{19}")
+
+    /// Tab walks requests first, then the other pebbles, and leaves the map past either end;
     /// ← → siblings, ↑ the dispatcher, ↓ its first child, Return opens the session.
-    private func key(_ key: KeyEquivalent, _ f: Frame) -> KeyPress.Result {
+    private func key(_ press: KeyPress, _ f: Frame) -> KeyPress.Result {
+        let key = press.key
+        if key == .tab || key == Self.backTab {
+            let order = MapAttention.tabOrder(f.map).filter { f.byId[$0] != nil }
+            guard let next = MapAttention.tab(from: selected, in: order,
+                                              back: key == Self.backTab || press.modifiers.contains(.shift))
+            else { return .ignored }  // keeps the selection and its panel
+            select(next, f)
+            return .handled
+        }
         guard let s = selected, f.byId[s] != nil else {
             // Nothing selected: the first request, else the first pebble.
             select((MapAttention.requests(f.map).first ?? f.scene.pebbles.first?.session)?.id, f)
@@ -728,6 +749,7 @@ struct AgentMapView: View {
                           focus: chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) })
             }
         }
+        .accessibilityChildren { pebbleElements(f) }
         .background(AgentMapStyle.canvas)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 2)
@@ -809,6 +831,30 @@ struct AgentMapView: View {
             camera = f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size)
         }
         focused = true
+    }
+
+    /// The drawn pebbles as VoiceOver elements (juancode-l4im.15), requests first like Tab:
+    /// role, title and state; activating selects, the Open action reveals the session.
+    private func pebbleElements(_ f: Frame) -> some View {
+        let order = MapAttention.tabOrder(f.map)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(order.enumerated()), id: \.element) { i, id in
+                if let p = f.byId[id], let at = f.screen(id) {
+                    let s = p.session
+                    let d = max(2 * at.radius, 12)
+                    Color.clear.frame(width: d, height: d).position(at.center)
+                        .accessibilityElement()
+                        .accessibilityLabel([s.role, s.title].compactMap { $0 }.joined(separator: ", "))
+                        .accessibilityValue([AgentMapStyle.name(s.status.state) + (s.status.terminal ? " in the terminal" : ""),
+                                             f.nav.chains[id]?.last].compactMap { $0 }.joined(separator: ", "))
+                        .accessibilityAddTraits(id == selected ? [.isButton, .isSelected] : .isButton)
+                        .accessibilitySortPriority(Double(order.count - i))
+                        .accessibilityAction { select(id, f); focused = true }
+                        .accessibilityAction(named: "Open") { open(id) }
+                }
+            }
+        }
+        .frame(width: f.size.width, height: f.size.height, alignment: .topLeading)
     }
 
     private func overlays(_ f: Frame, _ base: some View) -> some View {

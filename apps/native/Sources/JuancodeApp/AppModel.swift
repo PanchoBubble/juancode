@@ -6319,6 +6319,10 @@ final class AppModel {
         return true
     }
 
+    /// The map's selected pebble and the sessions it took over from (juancode-l4im.15), so
+    /// the sidebar's Needs you row for it highlights too. Empty while the map is closed.
+    var agentMapSelection: Set<String> = []
+
     /// The session whose terminal the map's session panel hosts (juancode-l4im.7). Its
     /// pooled pane stays hidden meanwhile, so one session never has two live surfaces
     /// on its grid.
