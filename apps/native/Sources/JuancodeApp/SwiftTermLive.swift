@@ -434,6 +434,12 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             performShortcut(.openEditor, model: model, oracle: oracle)
             return true
         }
+        // The map's session panel keys, from its terminal or the map; a text field keeps them.
+        if model.showingAgentMap, let keys = model.agentMapPanelKeys, !(window.firstResponder is NSTextView),
+           let key = AgentMapPanelKey(event) {
+            keys.handle(key)
+            return true
+        }
         guard window.firstResponder is JuancodeTerminalResponder else { return false }
         // In the editor every ⌃-key is a vim motion; only ⌃Tab (back to the agent)
         // stays the app's. ⌘-shortcuts still work.

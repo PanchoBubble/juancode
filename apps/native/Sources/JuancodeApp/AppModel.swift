@@ -6328,6 +6328,11 @@ final class AppModel {
     /// on its grid.
     var agentMapTerminalHost: String?
 
+    /// The open session panel's ⌘[ ⌘] ⌘↑ ⌘\ (juancode-l4im.20), tagged with its session.
+    /// The window key monitor asks it first: a focused terminal swallows ⌘-keys before any
+    /// SwiftUI shortcut sees them.
+    @ObservationIgnored var agentMapPanelKeys: (session: String, handle: (AgentMapPanelKey) -> Void)?
+
     /// Sends the open map to `sessionId`'s pebble (or the pebble its lineage docks on).
     /// False when the map is closed or has no such pebble, so the caller routes as before.
     func focusAgentMap(_ sessionId: String) -> Bool {

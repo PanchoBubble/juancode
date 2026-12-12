@@ -746,7 +746,7 @@ struct AgentMapView: View {
         let mapSize = CGSize(width: total - AgentMapPanelWidth.work.width(in: total), height: height)
         let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
         return AgentMapSessionPanel(
-            session: s, crumb: nav.crumb(s.id), siblings: siblings,
+            session: s, crumb: nav.crumb(s.id), dispatcher: parent, siblings: siblings,
             siblingsTitle: "\(parent.flatMap { nav.titles[$0] } ?? "Unchained") · \(siblings.count)",
             width: $panelWidth,
             minimap: panelWidth == .focus && !scene.pebbles.isEmpty

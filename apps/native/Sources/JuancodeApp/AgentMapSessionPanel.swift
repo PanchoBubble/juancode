@@ -8,6 +8,10 @@ import JuancodeWire
 // frames 'Inspect terminal', 'Inspect transcript', 'Session work width', 'Session focus' and
 // 'Solo session'.
 //
+// juancode-l4im.20 added the design's ⌘[ ⌘] ⌘↑ ⌘\ keys (routed by the window key monitor, so a
+// focused terminal cannot swallow them), the Peek box that queues through `queuePrompt`, and
+// Hand off, which calls the sidecar's handoff through `handOffSession`.
+//
 // The terminal is the Sessions view's own `GhosttyLive` on the same live session, so every
 // keystroke takes the one input path the Sessions view uses. While the panel hosts it,
 // `AppModel.agentMapTerminalHost` hides that session's pooled pane underneath, so one
@@ -45,6 +49,53 @@ enum AgentMapPanelWidth: CaseIterable {
     static func snap(_ width: Double, in total: Double) -> AgentMapPanelWidth {
         allCases.min { abs($0.width(in: total) - width) < abs($1.width(in: total) - width) } ?? .peek
     }
+
+    /// ⌘\ steps Peek → Work → Focus → Peek.
+    var next: AgentMapPanelWidth {
+        switch self {
+        case .peek: .work
+        case .work: .focus
+        case .focus: .peek
+        }
+    }
+}
+
+/// The panel keys the design names (juancode-l4im.20): ⌘[ ⌘] siblings, ⌘↑ the dispatcher,
+/// ⌘\ the panel width. Nothing else is taken from the terminal.
+enum AgentMapPanelKey: Equatable {
+    case previousSibling, nextSibling, dispatcher, cycleWidth
+
+    init?(command: Bool, otherModifiers: Bool, key: String?, upArrow: Bool) {
+        guard command, !otherModifiers else { return nil }
+        if upArrow { self = .dispatcher; return }
+        switch key {
+        case "[": self = .previousSibling
+        case "]": self = .nextSibling
+        case "\\": self = .cycleWidth
+        default: return nil
+        }
+    }
+
+    init?(_ event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        self.init(command: mods.contains(.command), otherModifiers: mods != .command,
+                  key: event.charactersIgnoringModifiers, upArrow: event.keyCode == 126)
+    }
+}
+
+/// The Peek message box's draft: one queue write at a time, to the session it was typed
+/// for, cleared only once the core confirmed it.
+@MainActor @Observable final class AgentMapPeekDraft {
+    var text = ""
+    private(set) var sending = false
+
+    func send(to sessionId: String, via queue: (String, String) async -> Bool) async {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sending, !message.isEmpty else { return }
+        sending = true
+        defer { sending = false }
+        if await queue(sessionId, message), text.trimmingCharacters(in: .whitespacesAndNewlines) == message { text = "" }
+    }
 }
 
 struct AgentMapSessionPanel: View {
@@ -53,6 +104,8 @@ struct AgentMapSessionPanel: View {
     @Environment(AppModel.self) private var model
     let session: MapSession
     let crumb: [String]
+    /// The pebble that dispatched this one, for ⌘↑.
+    let dispatcher: String?
     /// Pebbles around the same dispatcher, this one included, for Focus's list.
     let siblings: [MapSession]
     let siblingsTitle: String
@@ -67,6 +120,9 @@ struct AgentMapSessionPanel: View {
     @State private var tab: Tab = .terminal
     /// Bumped to move the keyboard into the terminal (Peek → Work).
     @State private var focusTerminal = 0
+    @State private var draft = AgentMapPeekDraft()
+    @State private var confirmingHandoff = false
+    @State private var fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
 
     private var meta: SessionMeta? { model.sessions.first { $0.id == session.id } }
 
@@ -77,6 +133,7 @@ struct AgentMapSessionPanel: View {
                 header
                 tabs
                 content.padding(.horizontal, 16).padding(.bottom, 8)
+                    .overlay(alignment: .bottomTrailing) { if let meta { HandoffStatusCard(meta: meta) } }
                 footer
             }
         }
@@ -89,6 +146,22 @@ struct AgentMapSessionPanel: View {
         }
         .onChange(of: width) { old, new in
             if old == .peek, new != .peek { focusTerminal &+= 1 }
+        }
+        .onAppear { model.agentMapPanelKeys = (session.id, handle) }
+        .onDisappear { if model.agentMapPanelKeys?.session == session.id { model.agentMapPanelKeys = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: TerminalZoom.didChange)) { _ in
+            fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
+        }
+    }
+
+    private func handle(_ key: AgentMapPanelKey) {
+        switch key {
+        case .previousSibling, .nextSibling:
+            guard let i = siblings.firstIndex(where: { $0.id == session.id }), siblings.count > 1 else { return }
+            let step = key == .nextSibling ? 1 : -1
+            select(siblings[(i + step + siblings.count) % siblings.count].id)
+        case .dispatcher: dispatcher.map(select)
+        case .cycleWidth: width = width.next
         }
     }
 
@@ -264,6 +337,7 @@ struct AgentMapSessionPanel: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if width == .peek {
+                messageBox
                 HStack(spacing: 8) {
                     Button { model.revealSession(session.id) } label: {
                         Text("Open session  ↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.ink)
@@ -271,18 +345,50 @@ struct AgentMapSessionPanel: View {
                             .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.92)))
                     }
                     .buttonStyle(.plain).clickCursor().help("Open it in Sessions (Return on the map)")
+                    if meta?.kind == .agent, model.isLive(session.id) {
+                        Button { confirmingHandoff = true } label: {
+                            Text(model.handoffsInFlight.contains(session.id) ? "Handing off…" : "Hand off…")
+                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                                .padding(.horizontal, 18).padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+                        }
+                        .buttonStyle(.plain).clickCursor().disabled(model.handoffsInFlight.contains(session.id))
+                        .help("Start a fresh session with a short note from this one")
+                        .confirmationDialog("Hand off “\(session.title)” to a fresh session?",
+                                            isPresented: $confirmingHandoff, titleVisibility: .visible) {
+                            Button("Hand Off") { model.handOffSession(session.id) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("It writes a short note first, which can take up to 15 minutes. The new session "
+                                 + "starts in the same checkout with the note, then this one goes to sleep.")
+                        }
+                    }
                     Spacer()
                 }
             }
             HStack {
                 Text(width == .peek ? "← → siblings · ↑ dispatcher · ↩ open in Sessions"
-                     : "⌘. back to the map (esc stays with the CLI)")
+                     : "⌘[ ⌘] siblings · ⌘↑ dispatcher · ⌘+ ⌘− text size · ⌘\\ panel width · ⌘. back to the map (esc stays with the CLI)")
+                    .lineLimit(1).truncationMode(.tail)
                 Spacer()
-                if width == .peek { Text("esc back to map") }
+                Text(width == .peek ? "esc back to map" : "\(Int(fontPoints)) pt")
             }
             .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
+    }
+
+    /// Queues until the turn ends: the app's one queue path, never a write to the pty mid-turn.
+    private var messageBox: some View {
+        TextField("Message \(session.title)… queued until its turn ends", text: $draft.text)
+            .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+            .disabled(draft.sending)
+            .onSubmit {
+                let id = session.id
+                Task { await draft.send(to: id) { await model.queuePrompt(sessionId: $0, text: $1) } }
+            }
     }
 
     // MARK: Focus: siblings and minimap
