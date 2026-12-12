@@ -253,4 +253,29 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     closeAllDesignDocs(); // a fresh sidecar: nothing in memory but the files
     expect(await getChat(fig)).toEqual(before);
   });
+
+  it("Send moves a draft pin onto its frame rebuilt under a new id, found by name", async () => {
+    const draft = await saveDraft(fig, {
+      text: "",
+      pins: [{ key: "r", frameId: card, region: { x: 5, y: 5, width: 0, height: 0 }, text: "Here" }],
+    });
+    // An agent rebuilds the frame: same name, new id, the old one gone.
+    const { clones } = (await callDesignTool(fig, "clone_nodes", { ids: [card] })) as {
+      clones: { id: string }[];
+    };
+    const rebuilt = clones[0]!.id;
+    await callDesignTool(fig, "delete_nodes", { ids: [card] });
+
+    const sent = await sendTurn(fig, draft.id, "s-1");
+    expect(sent.entry.pins[0]!.frameId).toBe(rebuilt);
+    expect(await listFrameComments(fig, rebuilt)).toHaveLength(1);
+
+    // A frame gone for good fails with a message the owner can act on.
+    const orphan = await saveDraft(fig, {
+      text: "",
+      pins: [{ key: "o", frameId: rebuilt, region: { x: 0, y: 0, width: 0, height: 0 }, text: "?" }],
+    });
+    await callDesignTool(fig, "delete_nodes", { ids: [rebuilt] });
+    await expect(sendTurn(fig, orphan.id, "s-1")).rejects.toThrow(/drop it again/);
+  });
 });

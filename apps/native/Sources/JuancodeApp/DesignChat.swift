@@ -20,7 +20,9 @@ extension DesignsStore {
         do {
             let entries: [DesignChatEntry] = try await get(DesignRoutes.chat(base, path: path))
             chats[path] = entries
-            chatErrors[path] = nil
+            // Only a load error clears on a good load: a send error must outlive the reloads
+            // an agent's edits trigger, or Send looks like it did nothing.
+            if chatErrors[path]?.hasPrefix("Chat unavailable") == true { chatErrors[path] = nil }
             // A local draft being typed wins over the stored copy.
             if drafts[path] == nil, let d = entries.last(where: { $0.kind == "owner" && $0.state == "draft" }) {
                 drafts[path] = DesignDraft(id: d.id, text: d.text, pins: d.pins)
@@ -67,6 +69,7 @@ extension DesignsStore {
     /// returns the prompt, the pty gets it, and the outcome is reported back.
     func sendDraft(_ path: String, to session: any LiveSession) async {
         draftSaves[path]?.cancel()
+        chatErrors[path] = nil
         do {
             let id = try await saveDraft(path, to: session.id)
             let sent = try JSONDecoder().decode(DesignChatSent.self, from: try await post(
@@ -80,6 +83,7 @@ extension DesignsStore {
 
     /// Sends a sent message's same prompt again: no new comments.
     func retry(_ path: String, _ entry: DesignChatEntry, to session: any LiveSession) async {
+        chatErrors[path] = nil
         do {
             let sent = try JSONDecoder().decode(DesignChatSent.self, from: try await post(
                 DesignRoutes.chatAction(base, "send"), ["path": path, "draftId": entry.id, "to": session.id]))

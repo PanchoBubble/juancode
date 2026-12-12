@@ -17,6 +17,7 @@ import {
   frameName,
   layersInFrame,
   listDocComments,
+  listFrames,
   type Region,
 } from "./design.ts";
 
@@ -25,6 +26,9 @@ export type PinState = "draft" | "open" | "addressed" | "question";
 export type ChatPin = {
   key: string;
   frameId: string;
+  /** The frame's name when the pin was dropped: an agent that rebuilds the frame gives it
+   *  a new id, and Send finds it again by this name. */
+  frameName?: string;
   region: Region;
   nodeIds: string[];
   text: string;
@@ -187,7 +191,15 @@ export async function saveDraft(path: string, input: DraftInput): Promise<OwnerE
         prev.frameId === p.frameId &&
         JSON.stringify(prev.region) === JSON.stringify(p.region);
       const nodeIds = same ? prev.nodeIds : await layersInFrame(abs, p.frameId, p.region);
-      pins.push({ key: p.key, frameId: p.frameId, region: p.region, nodeIds, text: p.text });
+      const name = (same && prev.frameName) || (await frameName(abs, p.frameId));
+      pins.push({
+        key: p.key,
+        frameId: p.frameId,
+        ...(name && { frameName: name }),
+        region: p.region,
+        nodeIds,
+        text: p.text,
+      });
     }
     const entry: OwnerEntry = {
       kind: "owner",
@@ -225,7 +237,8 @@ export async function sendTurn(
       return { entry: retry, prompt: await turnPrompt(abs, retry) };
     }
     if (!e.text.trim() && e.pins.length === 0) throw new ChatError("nothing to send");
-    const fresh = e.pins.filter((p) => !p.quote);
+    const live = await reanchor(abs, e.pins);
+    const fresh = live.filter((p) => !p.quote);
     const made = fresh.length
       ? await addFrameComments(
           abs,
@@ -248,13 +261,37 @@ export async function sendTurn(
         })),
       );
     let i = 0;
-    const pins = e.pins.map((p) => (p.quote ? p : { ...p, commentId: made[i++]!.id }));
+    const pins = live.map((p) => (p.quote ? p : { ...p, commentId: made[i++]!.id }));
     const turn = Math.max(0, ...entries.map((x) => ("turn" in x && x.turn) || 0)) + 1;
     const sent: OwnerEntry = { ...e, pins, turn, to, state: "sending", at: Date.now() };
     await write(abs, sent);
     chatEvent(abs);
     return { entry: sent, prompt: await turnPrompt(abs, sent) };
   });
+}
+
+/** Draft pins whose frame an agent rebuilt (new id, same name) moved onto the rebuilt frame;
+ *  a pin whose frame is gone for good fails the send with a message the owner can act on. */
+async function reanchor(abs: string, pins: ChatPin[]): Promise<ChatPin[]> {
+  let byName: Map<string, string[]> | undefined;
+  const out: ChatPin[] = [];
+  for (const [i, p] of pins.entries()) {
+    if (p.quote || (await frameName(abs, p.frameId)) !== null) {
+      out.push(p);
+      continue;
+    }
+    byName ??= (await listFrames(abs))
+      .flatMap((pg) => pg.frames)
+      .reduce((m, f) => m.set(f.name, [...(m.get(f.name) ?? []), f.id]), new Map<string, string[]>());
+    const ids = p.frameName ? (byName.get(p.frameName) ?? []) : [];
+    if (ids.length !== 1)
+      throw new ChatError(
+        `pin ${i + 1}'s frame${p.frameName ? ` "${p.frameName}"` : ""} is no longer in the doc: remove the pin and drop it again`,
+      );
+    const frameId = ids[0]!;
+    out.push({ ...p, frameId, nodeIds: await layersInFrame(abs, frameId, p.region) });
+  }
+  return out;
 }
 
 /** The app's report of the pty delivery. A failure keeps the comments and the message. */
