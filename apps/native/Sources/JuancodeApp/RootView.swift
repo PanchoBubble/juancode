@@ -4288,7 +4288,9 @@ struct SessionContainer: View {
                     // passive: focus requests go to the selected one only, and a click
                     // into it makes it the selection.
                     let isPartner = partnerSession != nil && entry.session === partnerSession
-                    let visible = (entry.session === current && agentShown) || isPartner
+                    // The map's session panel hosting this session hides it here (juancode-l4im.7).
+                    let visible = ((entry.session === current && agentShown) || isPartner)
+                        && entry.sessionId != model.agentMapTerminalHost
                     let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
                     // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
                     if let session = entry.live {

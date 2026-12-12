@@ -458,6 +458,7 @@ struct AgentMapView: View {
     /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
+    @State private var panelWidth = AgentMapPanelWidth.peek
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -488,12 +489,41 @@ struct AgentMapView: View {
         let scene = cache.scene(for: map, store: model.mapSeats)
         let nav = MapNavigation(map)
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
-        GeometryReader { geo in
-            let f = Frame(map: map, scene: scene, nav: nav, byId: byId,
-                          cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets), size: geo.size)
-            overlays(f, canvas(f).focusable().focused($focused).focusEffectDisabled()
-                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete]) { key($0.key, f) })
+        GeometryReader { outer in
+            // The session panel (juancode-l4im.7) opens on selection, beside the map.
+            let pebble = selected.flatMap { byId[$0] }?.session
+            let total = outer.size.width
+            let pw = pebble == nil ? 0 : panelWidth.width(in: total)
+            HStack(spacing: 0) {
+                if pw < total {
+                    GeometryReader { geo in
+                        let f = Frame(map: map, scene: scene, nav: nav, byId: byId,
+                                      cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets),
+                                      size: geo.size)
+                        overlays(f, canvas(f).focusable().focused($focused).focusEffectDisabled()
+                            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete]) { key($0.key, f) })
+                    }
+                }
+                if let pebble {
+                    sessionPanel(pebble, nav: nav, scene: scene, byId: byId, total: total, height: outer.size.height)
+                        .frame(width: pw)
+                        .overlay(alignment: .leading) {
+                            DragResizeHandle(axis: .vertical,
+                                             value: Binding(get: { pw }, set: { panelWidth = .snap($0, in: total) }),
+                                             min: AgentMapPanelWidth.peek.width(in: total), max: total, previewOnly: true)
+                                .offset(x: -7)
+                        }
+                }
+            }
+            // The map keeps its zoom and position as the panel opens, snaps or closes:
+            // a fitted view is pinned at the width it had.
+            .onChange(of: pw) { old, _ in
+                guard camera == nil, old < total else { return }
+                camera = AgentMapCamera.fit(scene.bounds, in: CGSize(width: total - old, height: outer.size.height),
+                                            insets: Self.insets)
+            }
         }
+        .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .peek } }
         .environment(\.colorScheme, .dark)
         // Esc steps back: from a travelled-to request to the old view, then off the
         // selection, then off the map.
@@ -509,6 +539,30 @@ struct AgentMapView: View {
                 model.showingAgentMap = false
             }
         }
+    }
+
+    /// The selected session in the side panel (juancode-l4im.7).
+    private func sessionPanel(_ s: MapSession, nav: MapNavigation, scene: AgentMapScene,
+                              byId: [String: AgentMapScene.Pebble], total: Double, height: Double) -> some View {
+        let parent = nav.dispatcher(of: s.id)
+        let siblings = (nav.children[parent ?? ""] ?? [s.id]).compactMap { byId[$0]?.session }
+        // Focus has no map; its minimap stands for the map as Work shows it.
+        let mapSize = CGSize(width: total - AgentMapPanelWidth.work.width(in: total), height: height)
+        let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
+        return AgentMapSessionPanel(
+            session: s, crumb: nav.crumb(s.id), siblings: siblings,
+            siblingsTitle: "\(parent.flatMap { nav.titles[$0] } ?? "Unchained") · \(siblings.count)",
+            width: $panelWidth,
+            minimap: panelWidth == .focus && !scene.pebbles.isEmpty
+                ? AnyView(AgentMapMinimap(scene: scene, camera: cam, viewSize: mapSize) { camera = cam.centred(on: $0, in: mapSize) })
+                : nil,
+            select: { selected = $0 },
+            backToMap: {
+                panelWidth = .peek
+                focused = true
+            },
+            close: { selected = nil })
+            .id(s.id)
     }
 
     /// Travel to a request: remember the view to come back to, centre it, select it.

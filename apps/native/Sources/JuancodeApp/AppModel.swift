@@ -6292,6 +6292,11 @@ final class AppModel {
     /// consumes it. Set by `focusAgentMap`.
     var agentMapFocusRequest: String?
 
+    /// The session whose terminal the map's session panel hosts (juancode-l4im.7). Its
+    /// pooled pane stays hidden meanwhile, so one session never has two live surfaces
+    /// on its grid.
+    var agentMapTerminalHost: String?
+
     /// Sends the open map to `sessionId`'s pebble (or the pebble its lineage docks on).
     /// False when the map is closed or has no such pebble, so the caller routes as before.
     func focusAgentMap(_ sessionId: String) -> Bool {

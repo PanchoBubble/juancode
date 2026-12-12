@@ -1,0 +1,419 @@
+import SwiftUI
+import JuancodeCore
+import JuancodeClient
+import JuancodeWire
+
+// The session panel on the Agents at work map (juancode-l4im.7): selecting a pebble opens
+// its session at the right, at one of three snap widths. Design: designs/pebbles-v2-fable.fig,
+// frames 'Inspect terminal', 'Inspect transcript', 'Session work width', 'Session focus' and
+// 'Solo session'.
+//
+// The terminal is the Sessions view's own `GhosttyLive` on the same live session, so every
+// keystroke takes the one input path the Sessions view uses. While the panel hosts it,
+// `AppModel.agentMapTerminalHost` hides that session's pooled pane underneath, so one
+// session never has two live surfaces driving its grid.
+
+/// The panel's three snap widths. The map keeps its zoom and position; only its width changes.
+enum AgentMapPanelWidth: CaseIterable {
+    /// Read-only until clicked: the map keeps the keyboard.
+    case peek
+    /// Typing goes to the pty; the map keeps 521.
+    case work
+    /// Full width, with the sibling list and minimap in place of the map.
+    case focus
+
+    static let peekWidth = 521.0
+    static let mapAtWork = 521.0
+
+    func width(in total: Double) -> Double {
+        switch self {
+        case .peek: min(Self.peekWidth, total)
+        case .work: max(min(Self.peekWidth, total), total - Self.mapAtWork)
+        case .focus: total
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .peek: "Peek"
+        case .work: "Work"
+        case .focus: "Focus"
+        }
+    }
+
+    /// The width a drag released at `width` snaps to.
+    static func snap(_ width: Double, in total: Double) -> AgentMapPanelWidth {
+        allCases.min { abs($0.width(in: total) - width) < abs($1.width(in: total) - width) } ?? .peek
+    }
+}
+
+struct AgentMapSessionPanel: View {
+    enum Tab: CaseIterable { case terminal, transcript, details }
+
+    @Environment(AppModel.self) private var model
+    let session: MapSession
+    let crumb: [String]
+    /// Pebbles around the same dispatcher, this one included, for Focus's list.
+    let siblings: [MapSession]
+    let siblingsTitle: String
+    @Binding var width: AgentMapPanelWidth
+    /// Focus's minimap; nil elsewhere.
+    let minimap: AnyView?
+    let select: (String) -> Void
+    /// ⌘. and '‹ Map': hand the keyboard back to the map.
+    let backToMap: () -> Void
+    let close: () -> Void
+
+    @State private var tab: Tab = .terminal
+    /// Bumped to move the keyboard into the terminal (Peek → Work).
+    @State private var focusTerminal = 0
+
+    private var meta: SessionMeta? { model.sessions.first { $0.id == session.id } }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if width == .focus { siblingColumn.frame(width: 280) }
+            VStack(spacing: 0) {
+                header
+                tabs
+                content.padding(.horizontal, 16).padding(.bottom, 8)
+                footer
+            }
+        }
+        .background(AgentMapStyle.canvas)
+        .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
+        .background {
+            // ⌘. returns to the map; Esc stays with the CLI.
+            Button("Back to the map", action: backToMap).keyboardShortcut(".", modifiers: .command)
+                .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+        .onChange(of: width) { old, new in
+            if old == .peek, new != .peek { focusTerminal &+= 1 }
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        let compact = width == .peek
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Canvas { ctx, size in
+                    PebbleArt.draw(&ctx, status: session.status, at: CGPoint(x: size.width / 2, y: size.height / 2),
+                                   diameter: 26, pulse: nil)
+                }
+                .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                        .lineLimit(1)
+                    Text(facts).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+                    if !compact, !crumb.isEmpty {
+                        Text(crumb.joined(separator: " › ")).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if !compact { contextBar.frame(width: 140) }
+                widthPicker
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
+                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+                    .help("Close the panel (Esc on the map)")
+            }
+            if compact {
+                if !crumb.isEmpty {
+                    Text(crumb.joined(separator: "  ›  ")).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                        .lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).stroke(AgentMapStyle.groundEdge))
+                }
+                contextBar
+            }
+        }
+        .padding(16)
+    }
+
+    private var facts: String {
+        var parts = [session.role?.capitalized, AgentMapStyle.name(session.status.state)].compactMap { $0 }
+        if let meta {
+            parts.append(meta.provider.rawValue)
+            if let m = meta.usage?.model ?? meta.pinnedModel { parts.append(m) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var contextBar: some View {
+        if let usage = meta?.usage, let f = usage.contextFraction, let window = usage.contextWindow {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("CONTEXT").font(.system(size: 9, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim)
+                    Spacer()
+                    Text("\(Int((f * 100).rounded()))% · \(Self.k(usage.contextTokens ?? 0)) of \(Self.k(window))")
+                        .font(.system(size: 10).monospacedDigit()).foregroundStyle(AgentMapStyle.label)
+                }
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.1))
+                        Capsule().fill(Color.white.opacity(0.75)).frame(width: g.size.width * min(1, f))
+                    }
+                }
+                .frame(height: 3)
+            }
+        }
+    }
+
+    private static func k(_ n: Int) -> String { n >= 1000 ? "\(n / 1000)k" : "\(n)" }
+
+    private var widthPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(AgentMapPanelWidth.allCases, id: \.self) { w in
+                Button { width = w } label: {
+                    Text(w.name).font(.system(size: 11, weight: w == width ? .semibold : .regular))
+                        .foregroundStyle(w == width ? AgentMapStyle.label : AgentMapStyle.labelDim)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(w == width ? Color.white.opacity(0.12) : .clear))
+                }
+                .buttonStyle(.plain).clickCursor()
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+    }
+
+    // MARK: Tabs
+
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach(Tab.allCases, id: \.self) { t in
+                Button { tab = t } label: {
+                    Text(Self.tabName(t)).font(.system(size: 12, weight: t == tab ? .semibold : .regular))
+                        .foregroundStyle(t == tab ? AgentMapStyle.label : AgentMapStyle.labelDim)
+                        .padding(.horizontal, 11).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(t == tab ? Color.white.opacity(0.1) : .clear))
+                }
+                .buttonStyle(.plain).clickCursor()
+            }
+            Spacer()
+            if tab == .terminal, model.liveSession(session.id) != nil {
+                if width == .peek {
+                    Text("read-only until you click in").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                } else {
+                    HStack(spacing: 5) {
+                        Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
+                        Text("live · your typing goes to this terminal").font(.system(size: 11))
+                            .foregroundStyle(AgentMapStyle.labelDim)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+
+    private static func tabName(_ t: Tab) -> String {
+        switch t {
+        case .terminal: "Terminal"
+        case .transcript: "Transcript"
+        case .details: "Details"
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch tab {
+        case .terminal:
+            AgentMapTerminal(sessionId: session.id, interactive: width != .peek, focusToken: focusTerminal)
+                .overlay {
+                    // Peek is read-only: a click in moves to Work and hands the terminal the keyboard.
+                    if width == .peek {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { width = .work }.clickCursor()
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(width == .peek ? AgentMapStyle.groundEdge : Color.white.opacity(0.35)))
+        case .transcript:
+            AgentMapTranscript(sessionId: session.id)
+        case .details:
+            details
+        }
+    }
+
+    private var details: some View {
+        let rows: [(String, String?)] = [
+            ("Title", meta?.title), ("Role", session.role), ("State", AgentMapStyle.name(session.status.state)),
+            ("Provider", meta?.provider.rawValue), ("Model", meta?.usage?.model ?? meta?.pinnedModel),
+            ("Directory", meta?.effectiveCwd), ("Where", crumb.isEmpty ? "Unchained" : crumb.joined(separator: " › ")),
+            ("Dispatched by", meta?.parentSessionId.flatMap { p in model.sessions.first { $0.id == p }?.title ?? p }),
+            ("Earlier sessions", session.predecessors.isEmpty ? nil : "\(session.predecessors.count)"),
+            ("Session", session.id),
+        ]
+        return ScrollView {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                ForEach(rows.filter { $0.1 != nil }, id: \.0) { row in
+                    GridRow {
+                        Text(row.0).foregroundStyle(AgentMapStyle.labelDim)
+                        Text(row.1 ?? "").foregroundStyle(AgentMapStyle.label).textSelection(.enabled)
+                    }
+                }
+            }
+            .font(.system(size: 12))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if width == .peek {
+                HStack(spacing: 8) {
+                    Button { model.revealSession(session.id) } label: {
+                        Text("Open session  ↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.ink)
+                            .padding(.horizontal, 18).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.92)))
+                    }
+                    .buttonStyle(.plain).clickCursor().help("Open it in Sessions (Return on the map)")
+                    Spacer()
+                }
+            }
+            HStack {
+                Text(width == .peek ? "← → siblings · ↑ dispatcher · ↩ open in Sessions"
+                     : "⌘. back to the map (esc stays with the CLI)")
+                Spacer()
+                if width == .peek { Text("esc back to map") }
+            }
+            .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 12)
+    }
+
+    // MARK: Focus: siblings and minimap
+
+    private var siblingColumn: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button(action: backToMap) {
+                    Text("‹ Map").font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
+                }
+                .buttonStyle(.plain).clickCursor()
+                Spacer()
+                Text("⌘.").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+            .padding(.bottom, 12)
+            Text(siblingsTitle.uppercased()).font(.system(size: 9, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim)
+                .padding(.bottom, 6)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(siblings) { s in
+                        Button { select(s.id) } label: {
+                            HStack(spacing: 8) {
+                                Canvas { ctx, size in
+                                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: size.width / 2, y: size.height / 2),
+                                                   diameter: 14, pulse: nil)
+                                }
+                                .frame(width: 18, height: 18)
+                                Text(s.title).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
+                                Spacer()
+                                if let pct = model.sessions.first(where: { $0.id == s.id })?.usage?.contextPercent {
+                                    Text("\(pct)%").font(.system(size: 10).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
+                                }
+                            }
+                            .padding(.horizontal, 8).frame(height: 30).contentShape(Rectangle())
+                            .background(RoundedRectangle(cornerRadius: 6).fill(s.id == session.id ? Color.white.opacity(0.1) : .clear))
+                        }
+                        .buttonStyle(.plain).clickCursor()
+                    }
+                }
+            }
+            Text("The map stays one key away. Selection and camera are where you left them.")
+                .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).padding(.top, 8)
+            Spacer(minLength: 8)
+            if let minimap { minimap.frame(maxWidth: .infinity) }
+        }
+        .padding(16)
+        .overlay(alignment: .trailing) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
+    }
+}
+
+/// The session's live terminal: the Sessions view's `GhosttyLive` on the same session, so
+/// input takes the same path. Registers itself as the host so the pooled pane steps aside.
+private struct AgentMapTerminal: View {
+    @Environment(AppModel.self) private var model
+    let sessionId: String
+    let interactive: Bool
+    let focusToken: Int
+
+    var body: some View {
+        if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
+            // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
+            GhosttyLive(session: session, remembersSize: false, focusToken: focusToken, resyncToken: model.terminalResyncToken,
+                        autoFocusOnAppear: interactive && !model.suppressTerminalAutoFocus,
+                        onOpenRef: { model.openTerminalRef($0) })
+                .allowsHitTesting(interactive)
+                // A reactivation mints a new live session behind the same id: a new surface.
+                .id(ObjectIdentifier(session))
+                .onAppear { model.agentMapTerminalHost = sessionId }
+                .onDisappear { if model.agentMapTerminalHost == sessionId { model.agentMapTerminalHost = nil } }
+        } else {
+            VStack(spacing: 10) {
+                Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
+                    .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
+                Button("Open session") { model.revealSession(sessionId) }.controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.opacity(0.25))
+        }
+    }
+}
+
+/// A read-only chat projection of the session (`/messages`), re-read while shown.
+private struct AgentMapTranscript: View {
+    let sessionId: String
+    @State private var messages: [ChatTranscript.Message] = []
+    @State private var loaded = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(messages) { m in row(m) }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.vertical, 8)
+            }
+            .onChange(of: messages.last?.seq) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+        .overlay {
+            if loaded && messages.isEmpty {
+                Text("No transcript for this session").font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+        }
+        .task(id: sessionId) { await follow() }
+    }
+
+    @ViewBuilder private func row(_ m: ChatTranscript.Message) -> some View {
+        switch m.role {
+        case "user":
+            Text(m.text).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).textSelection(.enabled)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.07)))
+        case "assistant":
+            Text(m.text).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).textSelection(.enabled)
+        default:
+            Text([m.tool, m.text.split(separator: "\n").first.map(String.init)].compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+        }
+    }
+
+    private func follow() async {
+        messages = []; loaded = false
+        guard let url = URL(string: "\(Config.rustCoreBaseURL)/api/sessions/\(sessionId)/messages?limit=200") else { return }
+        while !Task.isCancelled {
+            if let (data, response) = try? await URLSession.shared.data(from: url),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let body = try? JSONDecoder().decode(ChatTranscript.Page.self, from: data) {
+                if body.messages != messages { messages = body.messages }
+                loaded = true
+            }
+            await Nap.duration(.seconds(3))
+        }
+    }
+}
