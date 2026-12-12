@@ -673,6 +673,8 @@ struct DesignFrameViewer: View {
     @State private var replyText = ""
     /// The pin selected on the canvas or in the chat ("<message id>|<key>").
     @State private var selectedPin: String?
+    /// The draft pin whose composer is open on the canvas, by key.
+    @State private var composing: String?
     @State private var status: String?
     @State private var reloads = 0
     @State private var confirming: ConfirmDelete?
@@ -689,7 +691,7 @@ struct DesignFrameViewer: View {
     private var store: DesignsStore { model.designs }
     private var chat: [DesignChatEntry] { store.chats[shown.path] ?? [] }
     private var pins: [DesignPinRef] {
-        DesignChatPins.onCanvas(chat, draft: store.drafts[shown.path], frame: shown.frame.id)
+        DesignChatPins.onCanvas(chat, draft: store.drafts[shown.path], frame: shown.frame.id, selected: selectedPin)
     }
     /// Comment ids the chat owns; the rest are drawn as plain threads.
     private var chatComments: Set<String> {
@@ -822,6 +824,7 @@ struct DesignFrameViewer: View {
             .overlay(alignment: .topLeading) {
                 if active { markers(k: k * zoom, at: CGPoint(x: o.x + pan.width, y: o.y + pan.height)) }
             }
+            .onChange(of: selectedPin) { _, id in if active { reveal(id, frame: frame, size: size, k: k) } }
             .overlay {
                 DesignZoomEvents(
                     pan: { d in pan.width += d.width; pan.height += d.height },
@@ -894,29 +897,11 @@ struct DesignFrameViewer: View {
                         .help(comparing ? "Back to the single view of this state"
                                         : "Show another state beside this one, zoomed together")
                 }
-                ForEach(states) { s in
-                    Button { store.shown?.frame = s } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: s == f ? "circle.inset.filled" : "circle")
-                                .font(.system(size: 9)).foregroundStyle(s == f ? Color.accentColor : .secondary)
-                            Text(shown.screen.stateName(s)).font(.system(size: 11)).lineLimit(1)
-                            Spacer(minLength: 0)
-                            if s == reference {
-                                Text("Reference").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 10).frame(height: 22).contentShape(Rectangle())
-                        .background(s == f ? Color.appSelection : .clear)
-                    }
-                    .buttonStyle(.plain).clickCursor()
-                    .accessibilityAddTraits(s == f ? .isSelected : [])
-                    .contextMenu {
-                        if s != f {
-                            Button("Compare with This State") { referenceId = s.id; comparing = true }
-                        }
-                    }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) { ForEach(states) { s in stateCard(s, current: s == f) } }
+                        .padding(.horizontal, 10).padding(.bottom, 8)
                 }
-                Divider().padding(.top, 4)
+                Divider()
             }
             DesignChatPanel(shown: shown, selected: $selectedPin)
             if let status {
@@ -924,6 +909,35 @@ struct DesignFrameViewer: View {
             }
         }
         .background(Color.appSurface)
+    }
+
+    /// A state as a small render over its name: what it looks like before opening it.
+    private func stateCard(_ s: DesignFrame, current: Bool) -> some View {
+        Button { store.shown?.frame = s } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: s.id,
+                                                       scale: DesignRoutes.scale(fitting: 160, width: s.width),
+                                                       version: store.frameVersion(shown.path, s.id)))
+                    .aspectRatio(max(s.width, 1) / max(s.height, 1), contentMode: .fit)
+                    .frame(width: 64, height: 72)
+                    .background(Color.black.opacity(0.2))
+                HStack(spacing: 2) {
+                    Text(shown.screen.stateName(s)).fontWeight(current ? .semibold : .regular).lineLimit(1)
+                    if s == reference { Text("· Ref").foregroundStyle(.secondary) }
+                }
+                .font(.system(size: 10.5)).frame(width: 64, alignment: .leading)
+            }
+            .padding(4).contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 6).fill(current ? Color.appSelection : Color.primary.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(current ? Color.accentColor : .clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain).clickCursor()
+        .help(s == reference ? "\(shown.screen.stateName(s)) (reference)" : shown.screen.stateName(s))
+        .accessibilityLabel(shown.screen.stateName(s))
+        .accessibilityAddTraits(current ? .isSelected : [])
+        .contextMenu {
+            if !current { Button("Compare with This State") { referenceId = s.id; comparing = true } }
+        }
     }
 
     /// "<session> is editing <frame>" for a few seconds after an agent's last edit.
@@ -961,6 +975,18 @@ struct DesignFrameViewer: View {
     /// Where `frame` at scale `k` sits, centered in `size`, before zoom and pan.
     private func origin(_ frame: DesignFrame, in size: CGSize, k: CGFloat) -> CGPoint {
         CGPoint(x: (size.width - frame.width * k) / 2, y: (size.height - frame.height * k) / 2)
+    }
+
+    /// Pans a selected pin lying outside the view (zoomed in) to its middle; zoom is kept.
+    private func reveal(_ id: String?, frame: DesignFrame, size: CGSize, k: CGFloat) {
+        guard let r = pins.first(where: { $0.id == id })?.pin.region else { return }
+        let o = origin(frame, in: size, k: k)
+        let (x, y) = (r.x * k * zoom, r.y * k * zoom)
+        let at = CGPoint(x: o.x + pan.width + x, y: o.y + pan.height + y)
+        if at.x >= 24, at.x <= size.width - 24, at.y >= 24, at.y <= size.height - 24 { return }
+        withAnimation(.easeOut(duration: 0.25)) {
+            pan = CGSize(width: size.width / 2 - o.x - x, height: size.height / 2 - o.y - y)
+        }
     }
 
     /// Zooms about `p` (container points), keeping the design point under it in place.
@@ -1035,11 +1061,19 @@ struct DesignFrameViewer: View {
         ZStack(alignment: .topLeading) {
             Color.clear.allowsHitTesting(false)
             ForEach(pins) { p in
-                Button { selectedPin = p.id } label: {
+                Button {
+                    selectedPin = p.id
+                    if p.entryId == nil { composing = p.pin.key }
+                } label: {
                     DesignPinBadge(number: p.number, state: p.state, selected: selectedPin == p.id)
                 }
                 .buttonStyle(.plain).clickCursor()
                 .help(p.pin.text)
+                .popover(isPresented: Binding(get: { p.entryId == nil && composing == p.pin.key },
+                                              set: { if !$0, composing == p.pin.key { composing = nil } }),
+                         arrowEdge: .trailing) {
+                    pinComposer(p)
+                }
                 .position(x: o.x + p.pin.region.x * k, y: o.y + p.pin.region.y * k)
             }
             ForEach(Array(otherComments.enumerated()), id: \.element.id) { i, c in
@@ -1133,13 +1167,56 @@ struct DesignFrameViewer: View {
         }
     }
 
-    /// A click or drag on the frame adds a pin to the draft; its note is typed in the chat.
+    /// A click or drag on the frame adds a pin to the draft; its note is typed on the pin.
     private func addPin(_ r: DesignRegion) {
         let key = String(UUID().uuidString.prefix(8))
         store.editDraft(shown.path) { d in
             d.pins.append(DesignChatPin(key: key, frameId: shown.frame.id, region: r, text: ""))
         }
         selectedPin = "draft|" + key
+        // Next turn: the badge must be on screen before its popover can present.
+        Task { @MainActor in composing = key }
+    }
+
+    /// The draft pin's composer at the pin: its note, Send (the whole draft, as the chat's
+    /// Send) and Cancel / Esc, which drops the pin. Clicking away keeps the draft pin.
+    private func pinComposer(_ p: DesignPinRef) -> some View {
+        let path = shown.path, key = p.pin.key
+        let target = model.designChatTarget(path)
+        let canSend = target != nil && !(store.drafts[path]?.isEmpty ?? true)
+        let cancel = {
+            composing = nil
+            if selectedPin == p.id { selectedPin = nil }
+            store.editDraft(path) { $0.pins.removeAll { $0.key == key } }
+        }
+        let send = {
+            guard canSend, let target else { return }
+            composing = nil
+            Task { await store.sendDraft(path, to: target) }
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Comment on \(shown.screen.states.count > 1 ? "\(shown.screen.name) / \(shown.screen.stateName(shown.frame))" : shown.frame.name)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            TextField("Note for pin \(p.number)…", text: Binding(
+                get: { store.drafts[path]?.pins.first { $0.key == key }?.text ?? "" },
+                set: { v in store.editDraft(path) { d in
+                    if let i = d.pins.firstIndex(where: { $0.key == key }) { d.pins[i].text = v }
+                } }), axis: .vertical)
+                .textFieldStyle(.roundedBorder).font(.system(size: 12)).lineLimit(2...6)
+                .onSubmit(send)
+                .onExitCommand(perform: cancel)
+            HStack(spacing: 8) {
+                Button("Send", action: send).buttonStyle(.borderedProminent).disabled(!canSend)
+                    .help(target == nil ? "Link a session in the chat first" : "Send the draft's pins and message as one turn")
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                    .help("Remove this pin (Esc)")
+                Spacer(minLength: 0)
+                Text(target == nil ? "Link a session in the chat" : "↵ send · esc cancel")
+                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+            .controlSize(.small)
+        }
+        .padding(12).frame(width: 300)
     }
 
     private func update(_ id: String, reply: String? = nil, resolved: Bool? = nil) {

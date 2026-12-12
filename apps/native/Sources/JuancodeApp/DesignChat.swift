@@ -15,6 +15,16 @@ struct DesignDraft: Equatable {
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pins.isEmpty }
 }
 
+extension AppModel {
+    /// Where Send goes, from the chat or a pin: the session the owner picked, else the last
+    /// turn's, else the design's own, while it runs. Never the sidebar selection (juancode-khpn.1).
+    func designChatTarget(_ path: String) -> (any LiveSession)? {
+        let lastTo = (designs.chats[path] ?? []).last { $0.kind == "owner" && $0.to != nil }?.to
+        return [designs.recipients[path], lastTo, designs.doc(path)?.sessionId].compactMap { $0 }
+            .lazy.compactMap { self.liveSession($0) }.first { $0.isRunning }
+    }
+}
+
 extension DesignsStore {
     func loadChat(_ path: String) async {
         do {
@@ -174,13 +184,14 @@ enum DesignChatPins {
 
     /// What the canvas marks on `frame`: the draft's pins, the latest turn's, and any older
     /// pin still open or asked about.
-    static func onCanvas(_ entries: [DesignChatEntry], draft: DesignDraft?, frame: String) -> [DesignPinRef] {
+    /// `selected` is drawn whatever its state, so a pin clicked in the chat shows where it is.
+    static func onCanvas(_ entries: [DesignChatEntry], draft: DesignDraft?, frame: String, selected: String? = nil) -> [DesignPinRef] {
         let latest = entries.last { $0.kind == "owner" && $0.state != "draft" }?.id
         var out: [DesignPinRef] = []
         for e in entries where e.kind == "owner" && e.state != "draft" {
             for (i, p) in e.pins.enumerated() where p.frameId == frame && p.quote != true {
                 let state = p.state ?? "open"
-                if e.id == latest || state != "addressed" {
+                if e.id == latest || state != "addressed" || selected == e.id + "|" + p.key {
                     out.append(DesignPinRef(id: e.id + "|" + p.key, entryId: e.id, number: i + 1, pin: p, state: state))
                 }
             }
@@ -210,13 +221,7 @@ struct DesignChatPanel: View {
     private var docSession: SessionMeta? {
         store.doc(path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
     }
-    /// Where Send goes: the session the owner picked, else the last turn's, else the
-    /// design's own, while it runs. Never the sidebar selection (juancode-khpn.1).
-    private var target: (any LiveSession)? {
-        let lastTo = entries.last { $0.kind == "owner" && $0.to != nil }?.to
-        return [store.recipients[path], lastTo, docSession?.id].compactMap { $0 }
-            .lazy.compactMap { model.liveSession($0) }.first { $0.isRunning }
-    }
+    private var target: (any LiveSession)? { model.designChatTarget(path) }
     /// Who the To menu offers: the design's session, then the project's other running ones.
     private var candidates: [SessionMeta] {
         let running = { (id: String) in model.liveSession(id)?.isRunning == true }
@@ -591,7 +596,6 @@ struct DesignChatPanel: View {
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : Color.primary.opacity(0.04)))
-        .onAppear { if p.text.isEmpty { focus = p.key } }
     }
 
     /// The visible choice of who gets the turn; the design's own session comes first.
