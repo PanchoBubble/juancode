@@ -48,6 +48,20 @@ public struct MapNavigation: Sendable {
         return row[((i + step) % row.count + row.count) % row.count]
     }
 
+    /// Every session in the chain `slug`, nested chains included (the sidebar's chain click, juancode-l4im.12).
+    public static func members(ofChain slug: String, in map: AgentMap) -> Set<String> {
+        func ids(_ s: MapSession) -> [String] { [s.id] + s.children.flatMap(ids) + s.subchains.flatMap(ids) }
+        func ids(_ c: MapChain) -> [String] { c.roots.flatMap(ids) + c.subchains.flatMap(ids) }
+        func find(_ c: MapChain) -> MapChain? {
+            if c.slug == slug { return c }
+            func inSession(_ s: MapSession) -> MapChain? {
+                s.subchains.lazy.compactMap(find).first ?? s.children.lazy.compactMap(inSession).first
+            }
+            return c.subchains.lazy.compactMap(find).first ?? c.roots.lazy.compactMap(inSession).first
+        }
+        return map.chains.lazy.compactMap(find).first.map { Set(ids($0)) } ?? []
+    }
+
     public func dispatcher(of id: String) -> String? { parent[id] }
     public func firstChild(of id: String) -> String? { children[id]?.first }
 

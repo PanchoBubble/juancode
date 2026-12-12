@@ -12,6 +12,13 @@ import JuancodeClient
 // `AgentMapScene` keeps each pebble's world centre and diameter: hit-testing is a
 // lookup through `camera.toWorld`.
 
+/// A sidebar click the open map follows (juancode-l4im.12): a session row selects its pebble, a
+/// chain card (by slug) flies to the chain and fades the rest. Neither changes zoom or seats.
+enum AgentMapSidebarPick: Equatable {
+    case session(String)
+    case chain(String)
+}
+
 /// The sidebar entry: opens the map over the detail area.
 struct AgentMapSidebarRow: View {
     @Environment(AppModel.self) private var model
@@ -465,6 +472,8 @@ struct AgentMapView: View {
     @State private var spotlight: MapState?
     /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
     @State private var travelledFrom: AgentMapCamera?
+    /// The chain a sidebar click flew to (slug): everything outside it fades, Esc undoes it (juancode-l4im.12).
+    @State private var chainFocus: String?
     /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
@@ -557,6 +566,7 @@ struct AgentMapView: View {
             } else if let back = travelledFrom {
                 camera = back
                 travelledFrom = nil
+                chainFocus = nil
             } else if selectedPr != nil {
                 selectedPr = nil
             } else if prsOpen {
@@ -714,7 +724,8 @@ struct AgentMapView: View {
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 Self.draw(&ctx, size: size, scene: scene, camera: cam, context: context,
-                          time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch)
+                          time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch,
+                          focus: chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) })
             }
         }
         .background(AgentMapStyle.canvas)
@@ -773,6 +784,31 @@ struct AgentMapView: View {
             model.agentMapFocusRequest = nil
             travel(id, f)
         }
+        .onChange(of: model.agentMapSidebarRequest, initial: true) { _, pick in
+            guard let pick else { return }
+            model.agentMapSidebarRequest = nil
+            follow(pick, f)
+        }
+    }
+
+    /// A sidebar click: the same selection and camera as the map's own, at the zoom it already has.
+    private func follow(_ pick: AgentMapSidebarPick, _ f: Frame) {
+        switch pick {
+        case let .session(id):
+            chainFocus = nil
+            // Esc comes back only if the camera moves.
+            if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
+            select(id, f)
+        case let .chain(slug):
+            let ids = MapNavigation.members(ofChain: slug, in: f.map)
+            let box = f.scene.pebbles.filter { ids.contains($0.session.id) }
+                .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
+            guard !box.isNull else { return }
+            if travelledFrom == nil { travelledFrom = f.cam }
+            chainFocus = slug
+            camera = f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size)
+        }
+        focused = true
     }
 
     private func overlays(_ f: Frame, _ base: some View) -> some View {
@@ -811,6 +847,14 @@ struct AgentMapView: View {
                         if let at = f.screen(s.id) {
                             edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
                         }
+                    }
+                    if chainFocus != nil {
+                        HStack(spacing: 8) {
+                            Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
+                            Text("back to the whole map").font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.label)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
                     }
                     AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
                 }
@@ -1029,7 +1073,7 @@ struct AgentMapView: View {
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
                      context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
-                     watch: (session: String, prKey: String)? = nil) {
+                     watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         for g in scene.grounds {
@@ -1083,7 +1127,8 @@ struct AgentMapView: View {
                 return (t / period + phase).truncatingRemainder(dividingBy: 1)
             }
             var pctx = ctx
-            if MapAttention.faded(status.state, spotlight: spotlight) { pctx.opacity = 0.32 }
+            if MapAttention.faded(status.state, spotlight: spotlight)
+                || focus.map({ !$0.contains(p.session.id) && status.state != .needsYou }) == true { pctx.opacity = 0.32 }
             PebbleArt.draw(&pctx, status: status, at: c, diameter: d,
                            pulse: status.state == .working || status.state == .needsYou ? pulse : nil)
             if p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }

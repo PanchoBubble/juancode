@@ -1879,6 +1879,10 @@ struct SidebarView: View {
                     if NSEvent.modifierFlags.contains(.shift) { toggleMultiSelected(newValue); return }
                     multiSelected = []
                     if model.showingGitHub { model.showingGitHub = false }
+                    // With the map open a click selects the pebble; double-click opens the session
+                    // (juancode-l4im.12). A key-driven selection has no click count.
+                    let doubled = NSApp.currentEvent.map { $0.type == .leftMouseDown && $0.clickCount >= 2 } ?? false
+                    if !doubled, model.pickOnAgentMap(.session(newValue)) { return }
                     model.selectSidebarSession(newValue)
                 }
             )) {
@@ -1948,6 +1952,12 @@ struct SidebarView: View {
             .onKeyPress(.escape) {
                 guard !multiSelected.isEmpty else { return .ignored }
                 multiSelected = []
+                return .handled
+            }
+            // Return opens the session whose pebble a click just selected on the map (juancode-l4im.12).
+            .onKeyPress(.return) {
+                guard model.showingAgentMap, let id = model.agentMapSidebarSession else { return .ignored }
+                model.selectSidebarSession(id)
                 return .handled
             }
             // Minimize projects by default: collapse each folder the first time it

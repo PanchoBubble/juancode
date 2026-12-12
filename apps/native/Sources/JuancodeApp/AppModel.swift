@@ -6296,6 +6296,29 @@ final class AppModel {
     /// consumes it. Set by `focusAgentMap`.
     var agentMapFocusRequest: String?
 
+    /// A sidebar click on a chain card or session row the open map should follow
+    /// (juancode-l4im.12); the map consumes it through its own selection and camera.
+    var agentMapSidebarRequest: AgentMapSidebarPick?
+    /// The session row last clicked while the map was open: Return in the sidebar opens it.
+    var agentMapSidebarSession: String?
+
+    /// Hands a sidebar click to the open map. False when the map is closed or does not show
+    /// it, so the click routes as before.
+    func pickOnAgentMap(_ pick: AgentMapSidebarPick) -> Bool {
+        guard showingAgentMap else { return false }
+        let map = agentMap
+        switch pick {
+        case let .session(id):
+            guard let pebble = map.sessions.first(where: { $0.id == id || $0.predecessors.contains(id) }) else { return false }
+            agentMapSidebarSession = id
+            agentMapSidebarRequest = .session(pebble.id)
+        case let .chain(slug):
+            guard !MapNavigation.members(ofChain: slug, in: map).isEmpty else { return false }
+            agentMapSidebarRequest = pick
+        }
+        return true
+    }
+
     /// The session whose terminal the map's session panel hosts (juancode-l4im.7). Its
     /// pooled pane stays hidden meanwhile, so one session never has two live surfaces
     /// on its grid.

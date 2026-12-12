@@ -27,12 +27,25 @@ struct SidebarChainRow: View {
         return true
     }
 
+    /// Fold or open as ever; with the map open a click flies it to this chain instead (never
+    /// folding the card away), and a double-click opens the chain overview (juancode-l4im.12).
+    private func click() {
+        if model.showingAgentMap {
+            if (NSApp.currentEvent?.clickCount ?? 1) >= 2 { model.openChain(slug: chain.slug); return }
+            if model.pickOnAgentMap(.chain(chain.slug)) {
+                if !open { toggle() }
+                return
+            }
+        }
+        if node.fold != .forced { toggle() }
+    }
+
     var body: some View {
         let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
         let name = displayName ?? chain.name
         // Not `.disabled` when held open: that would grey the name.
         HStack(spacing: 0) {
-        Button { if node.fold != .forced { toggle() } } label: {
+        Button(action: click) {
             HStack(spacing: 6) {
                 Image(systemName: "link")
                     .font(.system(size: 9, weight: .semibold))
