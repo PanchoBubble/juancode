@@ -49,13 +49,17 @@ public enum PebbleLayout {
     /// and settled distance already in `seats`. New children take the next free seat in the
     /// order given; removed ones keep theirs. Groups that already settled are placed first and
     /// stay put; newcomers settle after them at the first clear distance, so an addition moves
-    /// nobody. A settled group moves out along its bearing only if a neighbouring hollow grew
+    /// nobody. A new chain settles as one piece, laid out alone and then slid out along its
+    /// bearing, so its groups never land beyond another chain's hollows. A settled group moves out along its bearing only if a neighbouring hollow grew
     /// (a Fibonacci step) into it.
     public static func layout(_ tree: [PebbleNode], seats: PebbleSeats = PebbleSeats()) -> PebbleLayoutResult {
         var b = Builder(seats: seats)
         b.visit(id: origin, children: tree, center: .zero, stem: nil, path: [], fixedOnly: true)
         // Newcomers settle with every settled group already in place; this pass defers nothing.
-        for d in b.deferred { b.settle(d, fixedOnly: false) }
+        // A new chain settles whole, so it never reaches past another chain's hollows.
+        for d in b.deferred {
+            if d.parent == origin { b.settleChain(d) } else { b.settle(d, fixedOnly: false) }
+        }
         return b.finish()
     }
 }
@@ -217,8 +221,8 @@ private struct Builder {
         // Its hollow, from the seats it will hold once its new leaves sit down.
         let newLeaves = p.node.children.filter { $0.children.isEmpty && seats.seats[p.node.id]?[$0.id] == nil }
         let radius = hollowRadius(leafSeats: (seats.seats[p.node.id]?.count ?? 0) + newLeaves.count, origin: false)
-        let t = firstClear(from: p.parentCenter, along: u, lo: seats.groupDistance[p.node.id] ?? 0,
-                           radius: radius, path: path)
+        let t = firstClear(forbidden(from: p.parentCenter, along: u, radius: radius, path: path),
+                           lo: seats.groupDistance[p.node.id] ?? 0)
         seats.groupDistance[p.node.id] = t
         let center = CGPoint(x: p.parentCenter.x + u.x * t, y: p.parentCenter.y + u.y * t)
         out.pebbles.append(PebblePlacement(id: p.node.id, center: center, diameter: PebbleLayout.dispatcher,
@@ -228,10 +232,29 @@ private struct Builder {
               path: path, fixedOnly: fixedOnly)
     }
 
-    /// The smallest `t ≥ lo` at which a hollow of `radius` at `origin + t·u` clears every placed
-    /// hollow: by the sibling gap inside one chain, by the chain gap between two chains' grounds.
-    /// Exact: each placed hollow forbids one open interval of `t`.
-    private func firstClear(from origin: CGPoint, along u: CGPoint, lo: Double, radius: Double, path: [String]) -> Double {
+    /// A new chain as one piece: laid out alone with its lead at `p.parentCenter`, then slid out
+    /// along its bearing to the first distance where every one of its hollows clears every
+    /// placed hollow. Its groups keep the distances they settled at alone.
+    mutating func settleChain(_ p: Pending) {
+        var unit = Builder(seats: seats)
+        unit.settle(p, fixedOnly: false)
+        let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
+        var intervals: [(Double, Double)] = []
+        for (c, path) in unit.placed {
+            // A hair of slack: each hollow is later re-checked along its own bearing, where an
+            // exact touch can read as a small overlap and push it out.
+            intervals += forbidden(from: c.center, along: u, radius: c.radius + 1e-3, path: path)
+        }
+        // Then placed for real from the stored distances, exactly as every later layout will.
+        seats = unit.seats
+        seats.groupDistance[p.node.id] = firstClear(intervals, lo: 0)
+        settle(p, fixedOnly: false)
+    }
+
+    /// The `t` at which a hollow of `radius` at `origin + t·u` would come too close to a placed
+    /// hollow: within the sibling gap inside one chain, the chain gap between two chains'
+    /// grounds. Exact: each placed hollow forbids one open interval of `t`.
+    private func forbidden(from origin: CGPoint, along u: CGPoint, radius: Double, path: [String]) -> [(Double, Double)] {
         var forbidden: [(Double, Double)] = []
         for (a, aPath) in placed {
             let sameChain = !aPath.isEmpty && aPath[0] == path[0]
@@ -246,6 +269,11 @@ private struct Builder {
             // Shrunk a hair so a stored distance that touched exactly still counts as clear.
             forbidden.append((-uw - s + 1e-6, -uw + s - 1e-6))
         }
+        return forbidden
+    }
+
+    /// The smallest `t ≥ lo` outside every forbidden interval.
+    private func firstClear(_ forbidden: [(Double, Double)], lo: Double) -> Double {
         // Sorted by start, one sweep is exact: once an interval starts at or past t, so do the rest.
         var t = lo
         for (a, b) in forbidden.sorted(by: { $0.0 < $1.0 }) where a < t && t < b {
