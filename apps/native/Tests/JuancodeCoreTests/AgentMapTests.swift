@@ -29,6 +29,22 @@ import Testing
         #expect(prompt == MapStatus(state: .needsYou, processGone: false, terminal: true))
     }
 
+    @Test func aDaemonStuckFlagIsStalledEvenWhileBusyAndClearsOnProgress() {
+        // "Busy" is what a stuck session claims, so the flag has to outrank it...
+        #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: false, stuck: true).state == .stalled)
+        // ...but never a question, and never a session that is not running.
+        #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: true, stuck: true).state == .needsYou)
+        #expect(MapStatus.of(meta("a", .exited, exit: 0), activity: nil, openQuestion: false, stuck: true).state == .exited)
+        // Progress drops the flag from the set the map is given, and the pebble is working again.
+        let rows = [meta("a")]
+        let flagged = AgentMap.build(sessions: rows, activities: ["a": .busy], chains: ChainBook(), handoffs: [],
+                                     trackedPrs: [], questionAskers: [], stuck: ["a"])
+        #expect(flagged.sessions.first?.status.state == .stalled)
+        let cleared = AgentMap.build(sessions: rows, activities: ["a": .busy], chains: ChainBook(), handoffs: [],
+                                     trackedPrs: [], questionAskers: [], stuck: [])
+        #expect(cleared.sessions.first?.status.state == .working)
+    }
+
     @Test func failedIsARefusedPromptOrAnAbnormalExitNotSleep() {
         #expect(MapStatus.of(meta("a", .exited, exit: 137), activity: nil, openQuestion: false)
             == MapStatus(state: .failed, processGone: true))

@@ -167,6 +167,11 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     var handoffListeners: [Int: @Sendable (ChainHandoffBook) -> Void] = [:]
     /// Whether `subscribeHandoffs` has gone out on THIS socket.
     var handoffSubscribed = false
+    /// Sessions the daemon has flagged stuck (a `stuck` advisory), until they make
+    /// progress (an `activity` or `exit` frame) or the socket drops. Transient: the
+    /// daemon sends no "recovered", so a stale flag is worse than a missed one.
+    var stuckSessions: Set<String> = []
+    var stuckListeners: [Int: @Sendable (Set<String>) -> Void] = [:]
 
     /// Each session's steering queue as the daemon last sent it, keyed by session id.
     /// A missing key and an empty array are different answers: the daemon answers
@@ -1476,10 +1481,16 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             if ephemeral.programStatus(id, records: records) { return }
             programStatus(id)?.replace(records)
 
+        case "stuck":
+            if let advisory = StuckAdvisory(frame: body), advisory.agentIsStuck {
+                publishStuck { $0.insert(advisory.sessionId) }
+            }
+
         case "activity":
             guard let id = sessionId,
                   let raw = body["state"] as? String,
                   let state = SessionActivity(rawValue: raw) else { return }
+            publishStuck { $0.remove(id) }
             let notify = body["notify"] as? Bool ?? false
             if let handle = handleFor(id) {
                 handle.apply(activity: state, notify: notify)
@@ -1492,6 +1503,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
 
         case "exit":
             guard let id = sessionId else { return }
+            publishStuck { $0.remove(id) }
             let code = body["exitCode"] as? Int
             if ephemeral.exited(id, code: code) { return }
             // Nothing more will be said about a seed for a session that is gone: the
@@ -1843,6 +1855,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                 return true
             }
             if handoffsAgain { ensureHandoffSubscription() }
+            publishStuck { $0.removeAll() }
         } else if let reason {
             publishAttention(nil)
             lock.withLock { attentionSubscribed = false }

@@ -300,6 +300,11 @@ public protocol CoreClient: AnyObject, Sendable {
     func closeHandoff(_ id: String, reason: String) async throws
     func acknowledgeHandoff(_ id: String) async throws
 
+    /// Watch the sessions the daemon flags stuck (wire `stuck`, advisory). Each call is
+    /// the whole current set; a session leaves it on its next activity change, exit, or a
+    /// reconnect. Returns a cancel handle.
+    func subscribeStuck(_ onChange: @escaping @Sendable (Set<String>) -> Void) -> @Sendable () -> Void
+
     // MARK: - The GitHub surface (capability: github)
 
     /// The core's HTTP root, for the GitHub reads that are requests rather than
@@ -457,6 +462,12 @@ public extension CoreClient {
     func subscribeHandoffs(
         _ onBook: @escaping @Sendable (ChainHandoffBook) -> Void) -> @Sendable () -> Void {
         onBook(ChainHandoffBook())
+        return {}
+    }
+
+    /// A core that never hears the daemon's `stuck` frames flags nothing.
+    func subscribeStuck(_ onChange: @escaping @Sendable (Set<String>) -> Void) -> @Sendable () -> Void {
+        onChange([])
         return {}
     }
 

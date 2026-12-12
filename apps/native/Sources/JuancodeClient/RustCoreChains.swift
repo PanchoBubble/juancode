@@ -258,4 +258,31 @@ extension RustCoreClient {
         }
         for l in listeners { l(book) }
     }
+
+    public func subscribeStuck(_ onChange: @escaping @Sendable (Set<String>) -> Void) -> @Sendable () -> Void {
+        let (token, known) = lock.withLock { () -> (Int, Set<String>) in
+            let t = nextListenerToken
+            nextListenerToken += 1
+            stuckListeners[t] = onChange
+            return (t, stuckSessions)
+        }
+        onChange(known)
+        return { [weak self] in
+            guard let self else { return }
+            lock.withLock { _ = stuckListeners.removeValue(forKey: token) }
+        }
+    }
+
+    /// Edit the stuck set and tell listeners, only when it actually changed: this runs
+    /// on every `activity` frame, which is the typing path.
+    func publishStuck(_ apply: (inout Set<String>) -> Void) {
+        let (next, listeners) = lock.withLock { () -> (Set<String>?, [@Sendable (Set<String>) -> Void]) in
+            var set = stuckSessions
+            apply(&set)
+            guard set != stuckSessions else { return (nil, []) }
+            stuckSessions = set
+            return (set, Array(stuckListeners.values))
+        }
+        if let next { for l in listeners { l(next) } }
+    }
 }

@@ -35,9 +35,11 @@ public struct MapStatus: Equatable, Sendable {
     /// - meta: the session's row, nil when the store no longer has it.
     /// - openQuestion: the Needs you panel lists a question from this session.
     /// - stalledHandoff: it owns an open handoff whose standing is stalled.
+    /// - stuck: the daemon flagged it stuck (repeating one call, or quiet while claiming to
+    ///   work); it outranks busy, which is the very state it is wrong about.
     /// - memberDone: its chain marked it done.
     public static func of(_ meta: SessionMeta?, activity: SessionActivity?, openQuestion: Bool,
-                          stalledHandoff: Bool = false, memberDone: Bool = false) -> MapStatus {
+                          stalledHandoff: Bool = false, stuck: Bool = false, memberDone: Bool = false) -> MapStatus {
         let gone = meta == nil || meta?.status == .exited
         if openQuestion { return MapStatus(state: .needsYou, processGone: gone) }
         guard let meta else { return MapStatus(state: .exited, processGone: true) }
@@ -51,6 +53,7 @@ public struct MapStatus: Equatable, Sendable {
         if running, activity == .waitingInput {
             return MapStatus(state: .needsYou, processGone: false, terminal: true)
         }
+        if running, stuck { return MapStatus(state: .stalled, processGone: false) }
         if running, activity == .busy { return MapStatus(state: .working, processGone: false) }
         if running, stalledHandoff { return MapStatus(state: .stalled, processGone: false) }
         if running, activity == nil || delivery == "pending" {
@@ -132,9 +135,11 @@ public struct AgentMap: Equatable, Sendable {
 
     /// - sessions: the store's rows; archived and non-agent rows stay off the map.
     /// - questionAskers: sessions the Needs you panel lists a question for (chain_ask or prose).
+    /// - stuck: sessions the daemon currently flags stuck.
     public static func build(sessions: [SessionMeta], activities: [String: SessionActivity],
                              chains book: ChainBook, handoffs: [ChainHandoff],
-                             trackedPrs: [TrackedPr], questionAskers: Set<String>) -> AgentMap {
+                             trackedPrs: [TrackedPr], questionAskers: Set<String>,
+                             stuck: Set<String> = []) -> AgentMap {
         let rows = sessions.filter { $0.kind == .agent && !$0.archived }
         let meta = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -178,6 +183,7 @@ public struct AgentMap: Equatable, Sendable {
             let status = MapStatus.of(row, activity: activities[headId],
                                       openQuestion: questionAskers.contains(headId),
                                       stalledHandoff: stalledOwners.contains(headId),
+                                      stuck: stuck.contains(headId),
                                       memberDone: member[headId]?.done == true)
             var kids: [MapSession] = []
             for kid in childrenOf[headId] ?? [] where !placed.contains(kid) {

@@ -6058,6 +6058,9 @@ final class AppModel {
     /// `supportsChainHandoffs` to tell "no handoffs" from "this core cannot say".
     private(set) var chainHandoffs = ChainHandoffBook()
     @ObservationIgnored private var handoffsCancel: (@Sendable () -> Void)?
+    /// Sessions the daemon flags stuck, for the map's Stalled state (juancode-sb15).
+    var stuckSessions: Set<String> = []
+    @ObservationIgnored private var stuckCancel: (@Sendable () -> Void)?
 
     var supportsChainHandoffs: Bool { core.supports(.chainHandoffs) }
 
@@ -6162,6 +6165,11 @@ final class AppModel {
     }
 
     private func subscribeHandoffsMirror() {
+        if stuckCancel == nil {
+            stuckCancel = core.subscribeStuck { [weak self] set in
+                Task { @MainActor in self?.stuckSessions = set }
+            }
+        }
         guard handoffsCancel == nil else { return }
         handoffsCancel = core.subscribeHandoffs { [weak self] book in
             Task { @MainActor in self?.chainHandoffs = book }
@@ -6191,7 +6199,7 @@ final class AppModel {
         let askers = Set(assistantQuestions.compactMap(\.source.sessionId)).union(proseQuestions.keys)
         return AgentMap.build(sessions: sessions, activities: activities, chains: chains,
                               handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
-                              questionAskers: askers)
+                              questionAskers: askers, stuck: stuckSessions)
     }
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
