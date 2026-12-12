@@ -685,6 +685,9 @@ struct DesignFrameViewer: View {
     /// frame on the right, sharing zoom and pan.
     @State private var comparing = false
     @State private var referenceId: String?
+    /// Over the agents map (juancode-l4im.24): the whole-doc canvas's camera; nil fits the doc.
+    @State private var docCamera: AgentMapCamera?
+    @State private var docDragStart: CGPoint?
 
     private enum ConfirmDelete { case doc, screen }
 
@@ -713,7 +716,9 @@ struct DesignFrameViewer: View {
         let version = store.version(shown.path) ?? 0
         HStack(spacing: 0) {
             GeometryReader { geo in
-                if let ref = reference {
+                if model.showingAgentMap {
+                    docCanvas(geo.size)
+                } else if let ref = reference {
                     // Both fitted at one scale, so a spacing change reads at its true size.
                     let pane = CGSize(width: max((geo.size.width - 1) / 2, 1), height: max(geo.size.height - Self.labelHeight, 1))
                     let k = min(fitScale(ref, in: pane), fitScale(f, in: pane))
@@ -750,7 +755,7 @@ struct DesignFrameViewer: View {
             .background(Color.black.opacity(0.25))
             // ⌘0 fits even while the pill is hidden.
             .background {
-                Button("Fit") { zoom = 1; pan = .zero }
+                Button("Fit") { zoom = 1; pan = .zero; docCamera = nil }
                     .keyboardShortcut("0", modifiers: .command)
                     .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
@@ -894,10 +899,13 @@ struct DesignFrameViewer: View {
             if states.count > 1 {
                 sectionHeader("STATES") {
                     Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)")
-                    Button(comparing ? "End compare" : "Compare") { comparing.toggle() }
-                        .controlSize(.small).clickCursor()
-                        .help(comparing ? "Back to the single view of this state"
-                                        : "Show another state beside this one, zoomed together")
+                    // The whole-doc canvas already lays the states side by side.
+                    if !model.showingAgentMap {
+                        Button(comparing ? "End compare" : "Compare") { comparing.toggle() }
+                            .controlSize(.small).clickCursor()
+                            .help(comparing ? "Back to the single view of this state"
+                                            : "Show another state beside this one, zoomed together")
+                    }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) { ForEach(states) { s in stateCard(s, current: s == f) } }
@@ -983,6 +991,147 @@ struct DesignFrameViewer: View {
         .background(Capsule().fill(.regularMaterial))
         .overlay(Capsule().stroke(.quaternary))
         .accessibilityHidden(true)
+    }
+
+    // MARK: Whole-doc canvas (juancode-l4im.24, frame 'Designs open')
+
+    /// Every screen of the doc on one canvas, its states side by side under its name, with the
+    /// map's zoom pill and a minimap of frames. The shown frame is the active tile: it takes
+    /// pins and comments as the single view does; a click on another tile makes it active.
+    private func docCanvas(_ size: CGSize) -> some View {
+        let screens = (store.pages[shown.path] ?? []).flatMap { DesignScreen.group($0.frames) }
+        let layout = DesignDocLayout(screens.isEmpty ? [shown.screen] : screens)
+        // Clear of the Map bar above and the zoom pill and minimap below.
+        let insets = EdgeInsets(top: 56, leading: 24, bottom: 136, trailing: 24)
+        let cam = docCamera ?? AgentMapCamera.fit(layout.bounds, in: size, insets: insets)
+        let view = CGRect(origin: .zero, size: size)
+        let active = layout.tiles.first { $0.frame.id == shown.frame.id }
+        func onScreen(_ t: DesignDocLayout.Tile) -> CGRect {
+            CGRect(origin: cam.toScreen(t.rect.origin), size: CGSize(width: t.rect.width * cam.zoom, height: t.rect.height * cam.zoom))
+        }
+        /// Centres `world` unless it is already well inside the view; zoom is kept.
+        func reveal(_ world: CGPoint) {
+            let p = cam.toScreen(world)
+            if view.insetBy(dx: 48, dy: 48).contains(p) { return }
+            withAnimation(.easeOut(duration: 0.25)) { docCamera = cam.centred(on: world, in: size) }
+        }
+        /// Opens on the active screen's row, or on the active state alone when the row would be
+        /// smaller than 62%, readable at once; Fit shows the whole doc.
+        func focusActive() {
+            guard let active else { docCamera = nil; return }
+            func fit(_ r: CGRect) -> AgentMapCamera {
+                AgentMapCamera.fit(CGRect(x: r.minX, y: r.minY - DesignDocLayout.header, width: r.width,
+                                          height: r.height + DesignDocLayout.header), in: size, insets: insets)
+            }
+            let row = fit(layout.tiles.filter { $0.screen.id == active.screen.id && $0.rect.minY == active.rect.minY }
+                .reduce(CGRect.null) { $0.union($1.rect) })
+            docCamera = row.zoom >= 0.61 ? row : fit(active.rect)
+        }
+        let labels = DesignDocLayout.header * cam.zoom >= 40
+        return ZStack(alignment: .topLeading) {
+            Color.clear.contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { v in
+                        let start = docDragStart ?? cam.offset
+                        docDragStart = start
+                        var next = cam
+                        next.offset = CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height)
+                        docCamera = next
+                    }
+                    .onEnded { _ in docDragStart = nil })
+            ForEach(layout.tiles.filter { onScreen($0).intersects(view.insetBy(dx: -200, dy: -200)) }) { t in
+                let r = onScreen(t), isActive = t.frame.id == shown.frame.id
+                // shortcut: two render sizes, not tiles; zoomed past 162% a frame softens.
+                let longest = max(t.frame.width, t.frame.height, 1)
+                docLabel(t, active: isActive, labels: labels)
+                    .offset(x: r.minX, y: r.minY - (labels && t.first ? 42 : 22))
+                DesignFrameImage(url: DesignRoutes.png(store.base, path: shown.path, frame: t.frame.id,
+                                                       scale: min(cam.zoom < 0.5 ? 1 : 2, 4096 / longest),
+                                                       version: store.frameVersion(shown.path, t.frame.id)))
+                    .background(Color.black.opacity(0.2))
+                    .overlay { if isActive { GeometryReader { inner in canvas(inner.size) } } }
+                    .overlay {
+                        if !isActive {
+                            Button {
+                                store.shown = ShownDesignFrame(project: shown.project, path: shown.path, docName: shown.docName,
+                                                               frame: t.frame, screen: t.screen)
+                            } label: { Color.clear.contentShape(Rectangle()) }
+                            .buttonStyle(.plain).clickCursor()
+                            .help("Comment on \(t.screen.name) / \(t.screen.stateName(t.frame))")
+                            .accessibilityLabel("\(t.screen.name), \(t.screen.stateName(t.frame))")
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 3)
+                        .stroke(isActive ? Color.accentColor : Color.white.opacity(0.1), lineWidth: isActive ? 1.5 : 1))
+                    .frame(width: max(r.width, 1), height: max(r.height, 1))
+                    .offset(x: r.minX, y: r.minY)
+            }
+            if let active { markers(k: cam.zoom, at: cam.toScreen(active.rect.origin)) }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .clipped()
+        .overlay {
+            DesignZoomEvents(
+                pan: { d in
+                    var next = cam
+                    next.offset = CGPoint(x: cam.offset.x + d.width, y: cam.offset.y + d.height)
+                    docCamera = next
+                },
+                zoom: { factor, p in
+                    var next = cam
+                    next.setZoom(cam.zoom * factor, around: p)
+                    docCamera = next
+                })
+        }
+        .overlay(alignment: .bottomTrailing) {
+            HStack(alignment: .bottom, spacing: 8) {
+                AgentMapZoomPill(camera: cam, size: size, set: { docCamera = $0 }, fitHelp: "Show every frame (⌘0)") { docCamera = nil }
+                AgentMapMinimap(bounds: layout.bounds, camera: cam, viewSize: size,
+                                moveTo: { docCamera = cam.centred(on: $0, in: size) }) { ctx, t in
+                    for tile in layout.tiles {
+                        let r = tile.rect.applying(t)
+                        ctx.fill(Path(r), with: .color(.white.opacity(0.16)))
+                        if tile.frame.id == active?.frame.id {
+                            ctx.stroke(Path(r.insetBy(dx: -1, dy: -1)), with: .color(.accentColor), lineWidth: 1.5)
+                        }
+                    }
+                }
+            }
+            .padding(12)
+        }
+        .onAppear(perform: focusActive)
+        // A state switched from the inspector, the chat or ← →: travel to it.
+        .onChange(of: shown.frame.id) { if let active { reveal(CGPoint(x: active.rect.midX, y: active.rect.midY)) } }
+        .onChange(of: selectedPin) { _, id in
+            if let active, let r = pins.first(where: { $0.id == id })?.pin.region {
+                reveal(CGPoint(x: active.rect.minX + r.x, y: active.rect.minY + r.y))
+            }
+        }
+        .onChange(of: shown.path) { focusActive() }
+    }
+
+    /// A tile's caption, in screen points so it reads at any zoom: the screen's name and size
+    /// over its first state, then the state's name. Zoomed far out only screen names show.
+    private func docLabel(_ t: DesignDocLayout.Tile, active: Bool, labels: Bool) -> some View {
+        let multi = t.screen.states.count > 1
+        return VStack(alignment: .leading, spacing: 4) {
+            if t.first {
+                HStack(spacing: 6) {
+                    Text(t.screen.name).font(.system(size: 13, weight: .semibold))
+                    if labels {
+                        Text(multi ? "\(t.screen.states.count) states · \(Int(t.frame.width)) × \(Int(t.frame.height))"
+                                   : "\(Int(t.frame.width)) × \(Int(t.frame.height))")
+                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            if labels, multi {
+                Text("\(t.screen.name) / \(t.screen.stateName(t.frame))").font(.system(size: 10.5))
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
+            }
+        }
+        .lineLimit(1).fixedSize()
+        .allowsHitTesting(false)
     }
 
     /// "<session> is editing <frame>" for a few seconds after an agent's last edit.
@@ -1279,6 +1428,46 @@ struct DesignFrameViewer: View {
         }
     }
 
+}
+
+/// The whole doc laid out in design points (juancode-l4im.24): screens stacked in page
+/// order, each one's states side by side under a header band.
+struct DesignDocLayout {
+    struct Tile: Identifiable {
+        let frame: DesignFrame
+        let screen: DesignScreen
+        let rect: CGRect
+        /// The screen's first state, which carries its name.
+        let first: Bool
+        var id: String { frame.id }
+    }
+
+    static let gap: CGFloat = 96
+    static let header: CGFloat = 72
+    /// shortcut: a fixed wrap of four states per row; size it by width if docs mix very wide frames.
+    static let perRow = 4
+
+    private(set) var tiles: [Tile] = []
+    private(set) var bounds: CGRect = .zero
+
+    init(_ screens: [DesignScreen]) {
+        var y: CGFloat = 0
+        for sc in screens {
+            for start in stride(from: 0, to: sc.states.count, by: Self.perRow) {
+                y += Self.header
+                var x: CGFloat = 0, h: CGFloat = 0
+                for f in sc.states[start..<min(start + Self.perRow, sc.states.count)] {
+                    tiles.append(Tile(frame: f, screen: sc, rect: CGRect(x: x, y: y, width: f.width, height: f.height), first: f == sc.states.first))
+                    x += f.width + Self.gap
+                    h = max(h, f.height)
+                }
+                y += h + Self.gap
+            }
+        }
+        let union = tiles.reduce(CGRect.null) { $0.union($1.rect) }
+        bounds = union.isNull ? .zero : CGRect(x: union.minX, y: union.minY - Self.header,
+                                               width: union.width, height: union.height + Self.header)
+    }
 }
 
 /// A frame render. Keeps the last image up while a newer version loads, so an

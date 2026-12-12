@@ -956,7 +956,7 @@ struct AgentMapView: View {
                             camera = f.cam.centred(on: world, in: f.size)
                         }
                     }
-                    zoomControls(f.cam, size: f.size, fit: { camera = nil })
+                    AgentMapZoomPill(camera: f.cam, size: f.size, set: { camera = $0 }, fit: { camera = nil })
                 }
                 .padding(16)
             }
@@ -1151,29 +1151,6 @@ struct AgentMapView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func zoomControls(_ cam: AgentMapCamera, size: CGSize, fit: @escaping () -> Void) -> some View {
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        func step(_ up: Bool) {
-            let z = up ? AgentMapCamera.steps.first { $0 > cam.zoom * 1.001 } : AgentMapCamera.steps.last { $0 < cam.zoom / 1.001 }
-            guard let z else { return }
-            var next = cam
-            next.setZoom(z, around: center)
-            camera = next
-        }
-        return HStack(spacing: 12) {
-            Button { step(false) } label: { Image(systemName: "minus") }.help("Zoom out")
-            Text("\(Int((cam.zoom * 100).rounded()))%").font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(AgentMapStyle.label).frame(minWidth: 40)
-            Button { step(true) } label: { Image(systemName: "plus") }.help("Zoom in")
-            Divider().frame(height: 14)
-            Button("Fit", action: fit).help("Show every session")
-        }
-        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
-    }
-
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
                      context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
@@ -1273,18 +1250,71 @@ struct AgentMapView: View {
     }
 }
 
+/// Zoom out, the level, zoom in, Fit: steps by √φ. The designs canvas over the map
+/// (juancode-l4im.24) uses it too.
+struct AgentMapZoomPill: View {
+    let camera: AgentMapCamera
+    let size: CGSize
+    let set: (AgentMapCamera) -> Void
+    var fitHelp = "Show every session"
+    let fit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { step(false) } label: { Image(systemName: "minus") }.help("Zoom out").accessibilityLabel("Zoom out")
+            Text("\(Int((camera.zoom * 100).rounded()))%").font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(AgentMapStyle.label).frame(minWidth: 40)
+            Button { step(true) } label: { Image(systemName: "plus") }.help("Zoom in").accessibilityLabel("Zoom in")
+            Divider().frame(height: 14)
+            Button("Fit", action: fit).help(fitHelp)
+        }
+        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
+    }
+
+    private func step(_ up: Bool) {
+        let z = up ? AgentMapCamera.steps.first { $0 > camera.zoom * 1.001 } : AgentMapCamera.steps.last { $0 < camera.zoom / 1.001 }
+        guard let z else { return }
+        var next = camera
+        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2))
+        set(next)
+    }
+}
+
 /// The whole map in miniature with the viewport outlined; click or drag to move there.
+/// `draw` paints the marks under the world → minimap transform; the designs canvas passes
+/// its frames (juancode-l4im.24).
 struct AgentMapMinimap: View {
-    let scene: AgentMapScene
+    let bounds: CGRect
     let camera: AgentMapCamera
     let viewSize: CGSize
     let moveTo: (CGPoint) -> Void
+    let draw: (inout GraphicsContext, CGAffineTransform) -> Void
+
+    init(bounds: CGRect, camera: AgentMapCamera, viewSize: CGSize, moveTo: @escaping (CGPoint) -> Void,
+         draw: @escaping (inout GraphicsContext, CGAffineTransform) -> Void) {
+        (self.bounds, self.camera, self.viewSize, self.moveTo, self.draw) = (bounds, camera, viewSize, moveTo, draw)
+    }
+
+    init(scene: AgentMapScene, camera: AgentMapCamera, viewSize: CGSize, moveTo: @escaping (CGPoint) -> Void) {
+        self.init(bounds: scene.bounds, camera: camera, viewSize: viewSize, moveTo: moveTo) { ctx, t in
+            for g in scene.grounds { ctx.fill(g.path.applying(t), with: .color(.white.opacity(0.05))) }
+            for p in scene.pebbles {
+                let c = p.center.applying(t)
+                let r = max(p.session.status.state == .needsYou ? 2.6 : 1.3, p.diameter / 2 * t.a)
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                         with: .color(AgentMapStyle.color(p.session.status.state)))
+            }
+        }
+    }
 
     private static let size = CGSize(width: 168, height: 104)
 
-    /// World → minimap: the scene's bounds fitted with a small margin.
+    /// World → minimap: the bounds fitted with a small margin.
     private var fit: (scale: Double, x: Double, y: Double) {
-        let b = scene.bounds, m = 6.0
+        let b = bounds, m = 6.0
         let k = min((Self.size.width - 2 * m) / max(b.width, 1), (Self.size.height - 2 * m) / max(b.height, 1))
         return (k, Self.size.width / 2 - b.midX * k, Self.size.height / 2 - b.midY * k)
     }
@@ -1293,13 +1323,7 @@ struct AgentMapMinimap: View {
         let f = fit
         Canvas { ctx, _ in
             let t = CGAffineTransform(a: f.scale, b: 0, c: 0, d: f.scale, tx: f.x, ty: f.y)
-            for g in scene.grounds { ctx.fill(g.path.applying(t), with: .color(.white.opacity(0.05))) }
-            for p in scene.pebbles {
-                let c = CGPoint(x: p.center.x * f.scale + f.x, y: p.center.y * f.scale + f.y)
-                let r = max(p.session.status.state == .needsYou ? 2.6 : 1.3, p.diameter / 2 * f.scale)
-                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                         with: .color(AgentMapStyle.color(p.session.status.state)))
-            }
+            draw(&ctx, t)
             let a = camera.toWorld(.zero), b = camera.toWorld(CGPoint(x: viewSize.width, y: viewSize.height))
             let rect = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).applying(t)
                 .intersection(CGRect(origin: .zero, size: Self.size).insetBy(dx: 1, dy: 1))
