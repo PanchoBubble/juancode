@@ -1,0 +1,271 @@
+import Foundation
+
+/// The Agents at work map layout (juancode-l4im.2): the φ rule of
+/// `designs/pebbles-v2-fable.fig` (frame `Fable Pebbles v2 / Phi rule`, constants in
+/// docs/design/agents-at-work/README.md). Pure: a tree plus the seats handed out so far in,
+/// positions plus the updated seats out. No SwiftUI, no state.
+///
+/// One rule at three scales: every child takes the next golden angle around whoever
+/// dispatched it. A leaf session sits in its dispatcher's hollow at seat `k`; a child that
+/// dispatched others is a group, placed outside at the first clear distance along the
+/// bearing of its seat. The origin is "you": chains are its groups, unchained sessions its
+/// leaves (bare pebbles, no hollow).
+///
+/// Angles are degrees, clockwise from +x in a y-down plane; the renderer may rotate.
+/// With no stem (the origin) seat `k` sits at `(k - 1) × 137.5°`, so the first child is at 0°.
+/// Inside a group the stem to its own dispatcher holds 0° and seat `k` sits at `k × 137.5°`.
+public enum PebbleLayout {
+    public static let phi = (1 + 5.0.squareRoot()) / 2
+    public static let goldenAngle = 137.5
+    /// Pebble diameter `d`.
+    public static let pebble = 42.0
+    /// A group's dispatcher, `d × √φ`.
+    public static let dispatcher = pebble * phi.squareRoot()
+    /// `d / φ²`: how far a hollow reaches past its outermost pebble edge, and a group ground's pad.
+    public static let rim = pebble / (phi * phi)
+    /// `d / φ`: the gap between sibling hollows.
+    public static let siblingGap = pebble / phi
+    /// `d × φ`: the gap between two chains' grounds.
+    public static let chainGap = pebble * phi
+    /// `d`: how far a chain's ground reaches past its hollows.
+    public static let chainGround = pebble
+    /// The seat key for the origin ("you").
+    public static let origin = ""
+
+    /// Seat `k` (1-based) radius: `0.85 × d × √(k + φ)`.
+    public static func seatRadius(_ k: Int) -> Double { 0.85 * pebble * (Double(k) + phi).squareRoot() }
+
+    /// Hollows only come in Fibonacci sizes: the smallest of 5, 8, 13, 21, 34… holding `seats`.
+    public static func hollowSize(_ seats: Int) -> Int {
+        var (a, b) = (5, 8)
+        while a < seats { (a, b) = (b, a + b) }
+        return a
+    }
+
+    /// 5 → 129, 8 → 148, 13 → 174, 21 → 207: the outermost seat's pebble edge plus the rim.
+    public static func hollowRadius(size: Int) -> Double { seatRadius(size) + pebble / 2 + rim }
+
+    /// The layout for `tree` (the origin's children, in dispatch order), keeping every seat
+    /// and settled distance already in `seats`. New children take the next free seat in the
+    /// order given; removed ones keep theirs. Groups that already settled are placed first and
+    /// stay put; newcomers settle after them at the first clear distance, so an addition moves
+    /// nobody. A settled group moves out along its bearing only if a neighbouring hollow grew
+    /// (a Fibonacci step) into it.
+    public static func layout(_ tree: [PebbleNode], seats: PebbleSeats = PebbleSeats()) -> PebbleLayoutResult {
+        var b = Builder(seats: seats)
+        b.visit(id: origin, children: tree, center: .zero, stem: nil, path: [], fixedOnly: true)
+        // Newcomers settle with every settled group already in place; this pass defers nothing.
+        for d in b.deferred { b.settle(d, fixedOnly: false) }
+        return b.finish()
+    }
+}
+
+/// One session in the dispatch tree. A node with children is a group (its dispatcher sits at
+/// the centre of its own hollow); a node without is a pebble in its dispatcher's hollow.
+public struct PebbleNode: Equatable, Sendable {
+    public var id: String
+    public var children: [PebbleNode]
+    public init(id: String, children: [PebbleNode] = []) {
+        self.id = id
+        self.children = children
+    }
+}
+
+/// What the map persists so positions survive: per dispatcher (or `PebbleLayout.origin`), the
+/// seat each child holds for good, and the distance each group settled at. Entries for removed
+/// sessions stay: that is the reservation, and why a hollow never shrinks. A leaf that starts
+/// dispatching keeps its leaf seat reserved and takes a group seat.
+public struct PebbleSeats: Equatable, Codable, Sendable {
+    /// Dispatcher → leaf → seat in its hollow.
+    public var seats: [String: [String: Int]]
+    /// Dispatcher → group → seat outside its hollow (a separate sequence on the same bearings).
+    public var groupSeats: [String: [String: Int]]
+    /// Group → distance from its dispatcher along its bearing.
+    public var groupDistance: [String: Double]
+    public init(seats: [String: [String: Int]] = [:], groupSeats: [String: [String: Int]] = [:],
+                groupDistance: [String: Double] = [:]) {
+        self.seats = seats
+        self.groupSeats = groupSeats
+        self.groupDistance = groupDistance
+    }
+}
+
+public struct PebbleCircle: Equatable, Sendable {
+    public var center: CGPoint
+    public var radius: Double
+}
+
+public struct PebblePlacement: Equatable, Sendable {
+    public var id: String
+    public var center: CGPoint
+    public var diameter: Double
+    /// The dispatcher it hangs off (`PebbleLayout.origin` for chains and unchained sessions).
+    public var parent: String
+    public var seat: Int
+    public var isGroup: Bool
+}
+
+public struct PebbleHollow: Equatable, Sendable {
+    /// The dispatcher at its centre, or `PebbleLayout.origin`.
+    public var id: String
+    public var circle: PebbleCircle
+    /// Fibonacci size (5, 8, 13…); 0 for a dispatcher with no leaf seats yet.
+    public var size: Int
+    /// False for the origin: unchained sessions are bare pebbles with no hollow drawn.
+    public var visible: Bool
+}
+
+/// A group's ground: the convex hull of `hollows` grown by `pad` (rim inside a chain, `d`
+/// for a chain). The hull itself is the renderer's.
+public struct PebbleGround: Equatable, Sendable {
+    public var id: String
+    public var hollows: [PebbleCircle]
+    public var pad: Double
+    public var isChain: Bool
+}
+
+public struct PebbleLayoutResult: Equatable, Sendable {
+    public var pebbles: [PebblePlacement] = []
+    public var hollows: [PebbleHollow] = []
+    /// Outermost first, so drawing in order nests inner grounds on top.
+    public var grounds: [PebbleGround] = []
+    /// The updated seats to persist.
+    public var seats: PebbleSeats
+}
+
+// MARK: - Engine
+
+private struct Pending {
+    var node: PebbleNode
+    var parent: String
+    var parentCenter: CGPoint
+    var bearing: Double
+    var seat: Int
+    /// Group ancestors, outermost (the chain) first, not counting the node itself.
+    var path: [String]
+}
+
+private struct Builder {
+    var seats: PebbleSeats
+    var out = PebbleLayoutResult(seats: PebbleSeats())
+    /// Every hollow placed so far, with the group path it belongs to (empty for the origin).
+    var placed: [(circle: PebbleCircle, path: [String])] = []
+    var deferred: [Pending] = []
+
+    init(seats: PebbleSeats) { self.seats = seats }
+
+    private static func seat(_ ids: [String], in table: inout [String: [String: Int]], of id: String) -> [String: Int] {
+        var mine = table[id] ?? [:]
+        var next = (mine.values.max() ?? 0) + 1
+        for c in ids where mine[c] == nil {
+            mine[c] = next
+            next += 1
+        }
+        table[id] = mine
+        return mine
+    }
+
+    /// Seats are handed out 1, 2, 3… and never freed, so the count held is the highest seat.
+    /// Reserved seats count: a hollow only ever grows, and only at a Fibonacci step.
+    private func hollowRadius(leafSeats: Int, origin: Bool) -> Double {
+        if leafSeats > 0 { return PebbleLayout.hollowRadius(size: PebbleLayout.hollowSize(leafSeats)) }
+        return origin ? 0 : PebbleLayout.dispatcher / 2 + PebbleLayout.rim
+    }
+
+    /// Lays out one dispatcher whose centre is known: its hollow, its leaves, and its groups
+    /// (now, or later when `fixedOnly` and the group has not settled before).
+    mutating func visit(id: String, children: [PebbleNode], center: CGPoint, stem: Double?, path: [String],
+                        fixedOnly: Bool) {
+        let leaves = children.filter { $0.children.isEmpty }
+        let groups = children.filter { !$0.children.isEmpty }
+        let leafSeats = Self.seat(leaves.map(\.id), in: &seats.seats, of: id)
+        let groupSeats = Self.seat(groups.map(\.id), in: &seats.groupSeats, of: id)
+
+        func bearing(_ k: Int) -> Double {
+            let deg = stem.map { $0 + Double(k) * PebbleLayout.goldenAngle } ?? Double(k - 1) * PebbleLayout.goldenAngle
+            return deg * .pi / 180
+        }
+
+        let size = leafSeats.isEmpty ? 0 : PebbleLayout.hollowSize(leafSeats.count)
+        let radius = hollowRadius(leafSeats: leafSeats.count, origin: path.isEmpty)
+        let circle = PebbleCircle(center: center, radius: radius)
+        out.hollows.append(PebbleHollow(id: id, circle: circle, size: size, visible: !path.isEmpty))
+        placed.append((circle, path))
+
+        for c in leaves {
+            let k = leafSeats[c.id]!
+            let a = bearing(k), r = PebbleLayout.seatRadius(k)
+            out.pebbles.append(PebblePlacement(id: c.id, center: CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r),
+                                               diameter: PebbleLayout.pebble, parent: id, seat: k, isGroup: false))
+        }
+        for c in groups {
+            let k = groupSeats[c.id]!
+            let p = Pending(node: c, parent: id, parentCenter: center, bearing: bearing(k), seat: k, path: path)
+            if fixedOnly && seats.groupDistance[c.id] == nil {
+                deferred.append(p)
+            } else {
+                settle(p, fixedOnly: fixedOnly)
+            }
+        }
+    }
+
+    /// Places a group at the first clear distance along its bearing (from where it settled
+    /// before, if it did), then lays out its own dispatcher.
+    mutating func settle(_ p: Pending, fixedOnly: Bool) {
+        let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
+        let path = p.path + [p.node.id]
+        // Its hollow, from the seats it will hold once its new leaves sit down.
+        let newLeaves = p.node.children.filter { $0.children.isEmpty && seats.seats[p.node.id]?[$0.id] == nil }
+        let radius = hollowRadius(leafSeats: (seats.seats[p.node.id]?.count ?? 0) + newLeaves.count, origin: false)
+        let t = firstClear(from: p.parentCenter, along: u, lo: seats.groupDistance[p.node.id] ?? 0,
+                           radius: radius, path: path)
+        seats.groupDistance[p.node.id] = t
+        let center = CGPoint(x: p.parentCenter.x + u.x * t, y: p.parentCenter.y + u.y * t)
+        out.pebbles.append(PebblePlacement(id: p.node.id, center: center, diameter: PebbleLayout.dispatcher,
+                                           parent: p.parent, seat: p.seat, isGroup: true))
+        // The stem back to its dispatcher holds 0° for the group's own children.
+        visit(id: p.node.id, children: p.node.children, center: center, stem: p.bearing * 180 / .pi + 180,
+              path: path, fixedOnly: fixedOnly)
+    }
+
+    /// The smallest `t ≥ lo` at which a hollow of `radius` at `origin + t·u` clears every placed
+    /// hollow: by the sibling gap inside one chain, by the chain gap between two chains' grounds.
+    /// Exact: each placed hollow forbids one open interval of `t`.
+    private func firstClear(from origin: CGPoint, along u: CGPoint, lo: Double, radius: Double, path: [String]) -> Double {
+        var forbidden: [(Double, Double)] = []
+        for (a, aPath) in placed {
+            let sameChain = !aPath.isEmpty && aPath[0] == path[0]
+            let need = a.radius + radius + (sameChain
+                ? PebbleLayout.siblingGap
+                : PebbleLayout.chainGap + PebbleLayout.chainGround + (aPath.isEmpty ? 0 : PebbleLayout.chainGround))
+            let w = CGPoint(x: origin.x - a.center.x, y: origin.y - a.center.y)
+            let uw = u.x * w.x + u.y * w.y
+            let disc = uw * uw - (w.x * w.x + w.y * w.y) + need * need
+            guard disc > 0 else { continue }
+            let s = disc.squareRoot()
+            // Shrunk a hair so a stored distance that touched exactly still counts as clear.
+            forbidden.append((-uw - s + 1e-6, -uw + s - 1e-6))
+        }
+        // Sorted by start, one sweep is exact: once an interval starts at or past t, so do the rest.
+        var t = lo
+        for (a, b) in forbidden.sorted(by: { $0.0 < $1.0 }) where a < t && t < b {
+            t = b
+        }
+        return t
+    }
+
+    mutating func finish() -> PebbleLayoutResult {
+        out.seats = seats
+        // A group's ground holds every hollow in its subtree; outermost first.
+        var paths: [String: [String]] = [:]
+        for (_, path) in placed where !path.isEmpty { paths[path.last!] = path }
+        let groups = paths.sorted { ($0.value.count, $0.key) < ($1.value.count, $1.key) }
+        out.grounds = groups.map { id, path in
+            PebbleGround(id: id, hollows: placed.filter { $0.path.starts(with: path) }.map(\.circle),
+                         pad: path.count == 1 ? PebbleLayout.chainGround : PebbleLayout.rim,
+                         isChain: path.count == 1)
+        }
+        return out
+    }
+}
+

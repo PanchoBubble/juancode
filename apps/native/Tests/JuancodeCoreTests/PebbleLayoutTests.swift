@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+@testable import JuancodeCore
+
+/// The Agents at work map layout (juancode-l4im.2): same order, same map; additions and
+/// removals move nobody; hollows grow only at Fibonacci steps; 96 sessions never overlap.
+@Suite struct PebbleLayoutTests {
+    private func leaves(_ prefix: String, _ n: Int) -> [PebbleNode] {
+        (1...n).map { PebbleNode(id: "\(prefix)\($0)") }
+    }
+
+    /// Roughly the Overview: three chains (one with a nested chain), groups inside them,
+    /// unchained sessions at the origin. 96 sessions in all.
+    private func overview() -> [PebbleNode] {
+        let prWatch = PebbleNode(id: "pr-lead", children: leaves("pr", 9))
+        let relay = PebbleNode(id: "relay", children:
+            leaves("relay-", 12)
+            + [PebbleNode(id: "transport", children: leaves("tr", 8)),
+               PebbleNode(id: "storage", children: leaves("st", 5)),
+               prWatch,
+               PebbleNode(id: "frames", children: leaves("fr", 13))])
+        let search = PebbleNode(id: "search", children:
+            leaves("se", 4) + [PebbleNode(id: "index", children: leaves("ix", 12))])
+        let runtime = PebbleNode(id: "runtime", children: leaves("rt", 21))
+        let tree = [relay, search, runtime] + leaves("solo", 4)
+        return tree
+    }
+
+    private func count(_ nodes: [PebbleNode]) -> Int { nodes.reduce(0) { $0 + 1 + count($1.children) } }
+
+    private func positions(_ r: PebbleLayoutResult) -> [String: CGPoint] {
+        Dictionary(uniqueKeysWithValues: r.pebbles.map { ($0.id, $0.center) })
+    }
+
+    private func dist(_ a: CGPoint, _ b: CGPoint) -> Double { hypot(a.x - b.x, a.y - b.y) }
+
+    @Test func designConstants() {
+        #expect(abs(PebbleLayout.seatRadius(1) - 58) < 0.5)
+        #expect(abs(PebbleLayout.seatRadius(8) - 111) < 0.5)
+        for (size, r) in [(5, 129.0), (8, 148), (13, 174), (21, 207)] {
+            #expect(abs(PebbleLayout.hollowRadius(size: size) - r) < 0.6)
+        }
+        #expect(abs(PebbleLayout.dispatcher - 53) < 0.5)
+    }
+
+    @Test func sameOrderSameMap() {
+        let tree = overview()
+        let a = PebbleLayout.layout(tree)
+        let b = PebbleLayout.layout(tree)
+        #expect(a == b)
+        // Feeding the persisted seats back is a fixed point.
+        #expect(PebbleLayout.layout(tree, seats: a.seats) == a)
+    }
+
+    @Test func firstChildSitsAtZeroDegreesAroundTheOrigin() {
+        let r = PebbleLayout.layout([PebbleNode(id: "a"), PebbleNode(id: "b")])
+        let p = positions(r)
+        #expect(abs(p["a"]!.y) < 1e-9 && abs(p["a"]!.x - PebbleLayout.seatRadius(1)) < 1e-9)
+        #expect(r.hollows.first { $0.id == PebbleLayout.origin }?.visible == false)
+    }
+
+    @Test func addingASessionOrAGroupMovesNobody() {
+        var tree = overview()
+        let before = PebbleLayout.layout(tree)
+
+        // A session into PR watch's 13-hollow (9 → 10 seats: no Fibonacci step).
+        let pr = tree[0].children.firstIndex { $0.id == "pr-lead" }!
+        tree[0].children[pr].children.append(PebbleNode(id: "pr10"))
+        // A new group under Search, a new chain, a new unchained session.
+        tree[1].children.append(PebbleNode(id: "ranking", children: leaves("rk", 3)))
+        tree.insert(PebbleNode(id: "docs", children: leaves("dc", 2)), at: 3)
+        tree.append(PebbleNode(id: "solo5"))
+
+        let after = PebbleLayout.layout(tree, seats: before.seats)
+        let old = positions(before), new = positions(after)
+        for (id, p) in old { #expect(dist(p, new[id]!) < 1e-6, "\(id) moved") }
+        #expect(new["pr10"] != nil && new["docs"] != nil && new["solo5"] != nil)
+    }
+
+    @Test func aRemovedSessionKeepsItsSeatAndNobodyMoves() {
+        var tree = overview()
+        let before = PebbleLayout.layout(tree)
+        let seat = before.seats.seats["runtime"]!["rt3"]!
+
+        tree[2].children.remove(at: 2) // rt3 exits and is archived
+        tree[0].children.removeAll { $0.id == "storage" } // a whole group goes
+        let gone = PebbleLayout.layout(tree, seats: before.seats)
+        let old = positions(before)
+        for p in gone.pebbles { #expect(dist(p.center, old[p.id]!) < 1e-6, "\(p.id) moved") }
+
+        // The next session takes a fresh seat, never rt3's.
+        tree[2].children.append(PebbleNode(id: "rt22"))
+        let added = PebbleLayout.layout(tree, seats: gone.seats)
+        #expect(added.seats.seats["runtime"]!["rt3"] == seat)
+        #expect(added.seats.seats["runtime"]!["rt22"] == 22)
+        #expect(added.seats.groupSeats["relay"]!["storage"] != nil)
+    }
+
+    @Test func aHollowOnlyGrowsAtAFibonacciStep() {
+        var last = 0.0
+        var grewAt: [Int] = []
+        var seats = PebbleSeats()
+        for n in 1...22 {
+            let r = PebbleLayout.layout([PebbleNode(id: "lead", children: leaves("s", n))], seats: seats)
+            seats = r.seats
+            let radius = r.hollows.first { $0.id == "lead" }!.circle.radius
+            if radius > last { grewAt.append(n) }
+            #expect(radius >= last)
+            last = radius
+        }
+        #expect(grewAt == [1, 6, 9, 14, 22])
+        // Removing sessions never shrinks it.
+        let shrunk = PebbleLayout.layout([PebbleNode(id: "lead", children: leaves("s", 2))], seats: seats)
+        #expect(shrunk.hollows.first { $0.id == "lead" }!.circle.radius == last)
+    }
+
+    @Test func ninetySixSessionsNeverOverlap() {
+        let tree = overview()
+        #expect(count(tree) == 96)
+        let r = PebbleLayout.layout(tree)
+        #expect(r.pebbles.count == 96)
+
+        let ps = r.pebbles
+        for i in ps.indices {
+            for j in ps.indices where j > i {
+                let gap = dist(ps[i].center, ps[j].center) - (ps[i].diameter + ps[j].diameter) / 2
+                #expect(gap > 0, "\(ps[i].id) overlaps \(ps[j].id)")
+            }
+        }
+        // Visible hollows clear each other by at least the sibling gap.
+        let hs = r.hollows.filter(\.visible)
+        for i in hs.indices {
+            for j in hs.indices where j > i {
+                let gap = dist(hs[i].circle.center, hs[j].circle.center) - hs[i].circle.radius - hs[j].circle.radius
+                #expect(gap >= PebbleLayout.siblingGap - 1e-4, "\(hs[i].id) and \(hs[j].id)")
+            }
+        }
+        // Two chains' grounds stay a chain gap apart.
+        let chains = r.grounds.filter(\.isChain)
+        #expect(chains.count == 3)
+        for i in chains.indices {
+            for j in chains.indices where j > i {
+                for a in chains[i].hollows {
+                    for b in chains[j].hollows {
+                        let gap = dist(a.center, b.center) - a.radius - b.radius - 2 * PebbleLayout.chainGround
+                        #expect(gap >= PebbleLayout.chainGap - 1e-4, "\(chains[i].id) and \(chains[j].id)")
+                    }
+                }
+            }
+        }
+        // Every leaf sits inside its dispatcher's hollow.
+        let hollow = Dictionary(uniqueKeysWithValues: r.hollows.map { ($0.id, $0) })
+        for p in ps where !p.isGroup && p.parent != PebbleLayout.origin {
+            let h = hollow[p.parent]!.circle
+            #expect(dist(p.center, h.center) + p.diameter / 2 <= h.radius)
+        }
+    }
+}
