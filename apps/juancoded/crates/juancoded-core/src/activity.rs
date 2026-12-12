@@ -479,12 +479,15 @@ impl ActivityDetector {
         contains(scan, INTERRUPT_GATE)
             || (self.provider == Some(ProviderId::Kimi)
                 && KIMI_GATES.iter().any(|gate| contains(scan, gate)))
+            || (self.provider == Some(ProviderId::Cursor) && contains(scan, CURSOR_GATE))
     }
 
     /// Whether the settled screen shows the agent mid-turn.
     fn working(&self, screen: &ScreenText) -> bool {
         working_footer(&collapse(&screen.full))
             || (self.provider == Some(ProviderId::Kimi) && kimi_working(&collapse(&screen.bottom)))
+            || (self.provider == Some(ProviderId::Cursor)
+                && cursor_working(&collapse(&screen.bottom)))
     }
 
     fn match_prompt(&mut self, screen: &ScreenText) -> Option<&'static str> {
@@ -511,6 +514,8 @@ const INTERRUPT_GATE: &[u8] = b"interrupt";
 /// the verb of `⠙ Working…` / `⠹ thinking…`, and the first three bytes of any moon
 /// phase emoji (`🌑`..`🌘`, all `F0 9F 8C ..`).
 const KIMI_GATES: &[&[u8]] = &[b"orking", b"hinking", &[0xF0, 0x9F, 0x8C]];
+/// The tail of cursor-agent's working composer line, gating the same re-read.
+const CURSOR_GATE: &[u8] = b"to stop";
 /// One byte short of the longest gate token, which is all it takes to catch a token
 /// split across two pty reads.
 const CARRY_BYTES: usize = 14;
@@ -674,6 +679,16 @@ fn kimi_working(bottom: &str) -> bool {
             _ => false,
         }
     })
+}
+
+/// cursor-agent paints `→ Add a follow-up … ctrl+c to stop` as its composer line for
+/// the whole turn (the `⠰⠳ Running 78k tokens` / `Thinking` spinner above it varies);
+/// an idle composer has no `ctrl+c to stop`. Read off the bottom band, so a transcript
+/// quoting the words never reads as work.
+fn cursor_working(bottom: &str) -> bool {
+    bottom
+        .lines()
+        .any(|line| line.to_lowercase().trim_end().ends_with("ctrl+c to stop"))
 }
 
 /// Collapse runs of intra-line whitespace. The grid renders a cursor-positioned
@@ -887,6 +902,58 @@ mod tests {
         let step = claude.on_output(frame.as_bytes(), || kimi_screen(frame));
         assert_eq!(step.transition, None);
         assert_eq!(claude.state(), SessionActivity::Idle);
+    }
+
+    #[test]
+    fn a_cursor_turn_is_busy_on_its_stop_hint_and_idle_and_notifying_when_it_goes() {
+        // Captured from cursor-agent 2026.12.10: the working and idle composer lines,
+        // and its shell approval menu.
+        let screen = |composer: &str| {
+            let s = format!(
+                "  Ran sleep 20\n  hi\n\n ⠠⠛ Running  22 tokens\n{composer}\n  1 task\n  Gemini 4 Neon 300K High · 5.7%\n  ~/juancode · main"
+            );
+            ScreenText::new(s.clone(), s)
+        };
+        let working =
+            screen("  → Add a follow-up                                       ctrl+c to stop");
+        let idle = screen("  → Add a follow-up");
+        let approval = " $  sleep 20 && echo hi in .\n Run this command?\n Not in allowlist: echo, sleep\n  → Run (once) (y)\n    Add Shell(sleep), Shell(echo) to allowlist? (tab)\n    Skip & tell the agent what to do instead (esc or n)";
+        let approval = ScreenText::new(approval, approval);
+
+        let mut det = ActivityDetector::for_provider(ProviderId::Cursor);
+        let step = det.on_output(b"ctrl+c to stop", || working.clone());
+        assert_eq!(
+            step.transition.map(|t| t.state),
+            Some(SessionActivity::Busy)
+        );
+        let generation = step.armed.expect("armed").generation;
+        assert_eq!(
+            det.settle(generation, false, &idle).transition,
+            Some(Transition {
+                state: SessionActivity::Idle,
+                notify: true,
+                ended_turn: true
+            })
+        );
+
+        // The same turn ending on the approval menu waits for the human instead.
+        let step = det.on_output(b"ctrl+c to stop", || working.clone());
+        let generation = step.armed.expect("armed").generation;
+        assert_eq!(
+            det.settle(generation, false, &approval)
+                .transition
+                .map(|t| t.state),
+            Some(SessionActivity::WaitingInput)
+        );
+
+        // Nobody else paints that hint, so another provider's screen is not read this way.
+        let mut claude = ActivityDetector::for_provider(ProviderId::Claude);
+        assert_eq!(
+            claude
+                .on_output(b"ctrl+c to stop", || working.clone())
+                .transition,
+            None
+        );
     }
 
     #[test]
