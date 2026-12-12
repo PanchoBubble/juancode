@@ -6185,6 +6185,18 @@ final class AppModel {
         if next != autoHandoffPercent { autoHandoffPercent = next }
     }
 
+    /// The Agents at work map's tree (juancode-l4im.3), rebuilt from live state on each read;
+    /// seats live apart in `mapSeats`, so activity never moves a pebble.
+    var agentMap: AgentMap {
+        let askers = Set(assistantQuestions.compactMap(\.source.sessionId)).union(proseQuestions.keys)
+        return AgentMap.build(sessions: sessions, activities: activities, chains: chains,
+                              handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
+                              questionAskers: askers)
+    }
+
+    /// Each map member's seat, kept across relaunches (juancode-l4im.3).
+    let mapSeats = MapSeatStore()
+
     func chainGraphLinks(_ chain: Chain) -> [ChainGraphLink] {
         // Nested dispatches: each session's recorded dispatcher (`parentSessionId`).
         let dispatched = chain.members.compactMap { member -> ChainGraphLink? in

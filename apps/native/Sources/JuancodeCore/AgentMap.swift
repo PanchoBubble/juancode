@@ -1,0 +1,309 @@
+import Foundation
+
+/// The Agents at work map's model (juancode-l4im.3): the tree the pebble layout places,
+/// built from what the app already holds. Chains with their nested chains, each
+/// session under the session that dispatched it, a context successor in its
+/// predecessor's seat, unchained sessions on their own, plus the task handoffs and PR
+/// watches drawn between them. Pure, so it is rebuilt on every activity change while
+/// seats (`MapSeats`) live apart and never move.
+///
+/// Design: designs/pebbles-v2-fable.fig ('States and motion', 'Overview', 'Phi rule');
+/// rules in docs/design/agents-at-work/README.md.
+
+/// The eight map states. Colour means state and nothing else.
+public enum MapState: String, Sendable, CaseIterable {
+    case working, starting, needsYou, stalled, failed, done, idle, exited
+}
+
+/// A session's state on the map, with "process gone" kept apart: the design draws
+/// needs you and failed hollow, done and exited as a shell, when the process is gone.
+public struct MapStatus: Equatable, Sendable {
+    public var state: MapState
+    public var processGone: Bool
+    /// Needs you in its terminal form (a prompt answered in the terminal), not a question.
+    public var terminal: Bool
+
+    public init(state: MapState, processGone: Bool, terminal: Bool = false) {
+        self.state = state
+        self.processGone = processGone
+        self.terminal = terminal
+    }
+
+    /// The first state the evidence supports, in the README's order, except that an
+    /// open question wins over everything: it can outlive its process (and a failure),
+    /// and the map must never hide an owner request.
+    /// - meta: the session's row, nil when the store no longer has it.
+    /// - openQuestion: the Needs you panel lists a question from this session.
+    /// - stalledHandoff: it owns an open handoff whose standing is stalled.
+    /// - memberDone: its chain marked it done.
+    public static func of(_ meta: SessionMeta?, activity: SessionActivity?, openQuestion: Bool,
+                          stalledHandoff: Bool = false, memberDone: Bool = false) -> MapStatus {
+        let gone = meta == nil || meta?.status == .exited
+        if openQuestion { return MapStatus(state: .needsYou, processGone: gone) }
+        guard let meta else { return MapStatus(state: .exited, processGone: true) }
+        let running = meta.status == .running && !meta.dormant
+        let delivery = meta.promptDelivery?.state
+        if delivery == "refused" || delivery == "failed" { return MapStatus(state: .failed, processGone: gone) }
+        // A reaped (dormant) session was put to sleep on purpose; only a real crash is a failure.
+        if !running, !meta.dormant, let code = meta.exitCode, code != 0 {
+            return MapStatus(state: .failed, processGone: true)
+        }
+        if running, activity == .waitingInput {
+            return MapStatus(state: .needsYou, processGone: false, terminal: true)
+        }
+        if running, activity == .busy { return MapStatus(state: .working, processGone: false) }
+        if running, stalledHandoff { return MapStatus(state: .stalled, processGone: false) }
+        if running, activity == nil || delivery == "pending" {
+            return MapStatus(state: .starting, processGone: false)
+        }
+        if memberDone { return MapStatus(state: .done, processGone: gone) }
+        return MapStatus(state: running ? .idle : .exited, processGone: !running)
+    }
+}
+
+/// One pebble: a session, or the head of a context-succession lineage.
+public struct MapSession: Equatable, Sendable, Identifiable {
+    /// The live session this pebble stands for: the lineage's latest successor.
+    public var id: String
+    /// The stable seat key: the lineage's first session. A successor takes its
+    /// predecessor's seat, so seats are keyed by this, never by `id`.
+    public var seatKey: String
+    public var title: String
+    public var role: String?
+    public var status: MapStatus
+    /// Earlier sessions of the lineage, oldest first; they dock as shells beside the pebble.
+    public var predecessors: [String]
+    /// Sessions this one (or an earlier session of its lineage) dispatched, in dispatch order.
+    public var children: [MapSession]
+    /// Chains whose orchestrator this session dispatched.
+    public var subchains: [MapChain]
+
+    public var isDispatcher: Bool { !children.isEmpty || !subchains.isEmpty }
+}
+
+public struct MapChain: Equatable, Sendable, Identifiable {
+    public var slug: String
+    public var name: String
+    /// Top-level sessions: the lead and any member with no recorded dispatcher in the
+    /// chain. A loose member never gets a manufactured dispatcher.
+    public var roots: [MapSession]
+    /// Nested chains with no recorded dispatcher among this chain's sessions.
+    public var subchains: [MapChain]
+
+    public var id: String { slug }
+}
+
+public enum MapLinkKind: Equatable, Sendable {
+    /// A session → session task handoff (open or historical; the record says which).
+    case handoff(ChainHandoff)
+    /// predecessor → successor context handover.
+    case successor
+    /// An explicit PR watch: watcher session → tracked PR key.
+    case prWatch(prKey: String)
+}
+
+/// A link drawn between pebbles. Dispatch is the tree itself and is not repeated here.
+public struct MapLink: Equatable, Sendable {
+    public var from: String
+    public var to: String
+    public var kind: MapLinkKind
+}
+
+public struct AgentMap: Equatable, Sendable {
+    public var chains: [MapChain]
+    /// Sessions in no active chain, each under its unchained dispatcher if it has one.
+    public var unchained: [MapSession]
+    public var links: [MapLink]
+
+    /// Every pebble, depth first.
+    public var sessions: [MapSession] {
+        var out: [MapSession] = []
+        func walk(_ s: MapSession) { out.append(s); s.children.forEach(walk); s.subchains.forEach(walkChain) }
+        func walkChain(_ c: MapChain) { c.roots.forEach(walk); c.subchains.forEach(walkChain) }
+        chains.forEach(walkChain)
+        unchained.forEach(walk)
+        return out
+    }
+
+    /// Pebbles per state, for the tally.
+    public var tally: [MapState: Int] {
+        sessions.reduce(into: [:]) { $0[$1.status.state, default: 0] += 1 }
+    }
+
+    /// - sessions: the store's rows; archived and non-agent rows stay off the map.
+    /// - questionAskers: sessions the Needs you panel lists a question for (chain_ask or prose).
+    public static func build(sessions: [SessionMeta], activities: [String: SessionActivity],
+                             chains book: ChainBook, handoffs: [ChainHandoff],
+                             trackedPrs: [TrackedPr], questionAskers: Set<String>) -> AgentMap {
+        let rows = sessions.filter { $0.kind == .agent && !$0.archived }
+        let meta = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+
+        // Context succession: fold each lineage onto its latest session.
+        var successor: [String: String] = [:]
+        for r in rows.sorted(by: { $0.createdAt < $1.createdAt }) {
+            if let old = r.successorOf, old != r.id { successor[old] = r.id }
+        }
+        func head(_ id: String) -> String {
+            var at = id, seen: Set<String> = [id]
+            while let n = successor[at], seen.insert(n).inserted { at = n }
+            return at
+        }
+        func lineage(_ headId: String) -> [String] {  // oldest first, ending at headId
+            var out = [headId], seen: Set<String> = [headId]
+            while let old = meta[out[0]]?.successorOf, seen.insert(old).inserted { out.insert(old, at: 0) }
+            return out
+        }
+
+        let stalledOwners = Set(handoffs.filter { h in
+            guard h.isOpen, let t = h.target.sessionId else { return false }
+            return h.standing(owner: meta[t], activity: activities[t]) == .stalled
+        }.compactMap(\.target.sessionId))
+
+        let chains = book.active
+        let chained = Set(chains.flatMap { $0.members.filter { $0.kind == .session }.map { head($0.ref) } })
+
+        // A dispatched chain hangs under the session that dispatched its orchestrator.
+        func dispatcher(of chain: Chain) -> String? {
+            let s = chain.members.filter { $0.kind == .session }
+            let lead = s.first { $0.role == "orchestrator" } ?? s.first
+            return lead.flatMap { meta[$0.ref]?.parentSessionId }.map(head)
+        }
+
+        var placed = Set<String>()
+        func pebble(_ headId: String, member: [String: ChainMember], childrenOf: [String: [String]],
+                    chainsUnder: [String: [Chain]]) -> MapSession {
+            placed.insert(headId)
+            let line = lineage(headId)
+            let row = meta[headId]
+            let status = MapStatus.of(row, activity: activities[headId],
+                                      openQuestion: questionAskers.contains(headId),
+                                      stalledHandoff: stalledOwners.contains(headId),
+                                      memberDone: member[headId]?.done == true)
+            var kids: [MapSession] = []
+            for kid in childrenOf[headId] ?? [] where !placed.contains(kid) {
+                kids.append(pebble(kid, member: member, childrenOf: childrenOf, chainsUnder: chainsUnder))
+            }
+            return MapSession(
+                id: headId, seatKey: line[0],
+                title: row?.title ?? member[headId]?.title ?? headId,
+                role: member[headId]?.role, status: status,
+                predecessors: Array(line.dropLast()), children: kids,
+                subchains: (chainsUnder[headId] ?? []).map(mapChain))
+        }
+
+        // `order`'s sessions (folded to lineage heads), each under its dispatcher when that
+        // is one of them, children in dispatch order. A session already on the map (in an
+        // earlier chain) is not drawn twice.
+        func tree(_ order: [String], member: [String: ChainMember],
+                  chainsUnder: [String: [Chain]]) -> [MapSession] {
+            var heads: [String] = [], seen = placed
+            for h in order.map(head) where seen.insert(h).inserted { heads.append(h) }
+            let members = Set(heads)
+            var childrenOf: [String: [String]] = [:]
+            var roots: [String] = []
+            for h in heads.sorted(by: { (meta[$0]?.createdAt ?? 0, $0) < (meta[$1]?.createdAt ?? 0, $1) }) {
+                if let p = meta[h]?.parentSessionId.map(head), p != h, members.contains(p) {
+                    childrenOf[p, default: []].append(h)
+                } else {
+                    roots.append(h)
+                }
+            }
+            var out: [MapSession] = []
+            for r in heads where roots.contains(r) && !placed.contains(r) {
+                out.append(pebble(r, member: member, childrenOf: childrenOf, chainsUnder: chainsUnder))
+            }
+            // A dispatch cycle leaves no root; surface its sessions flat rather than drop them.
+            for h in heads where !placed.contains(h) {
+                out.append(pebble(h, member: member, childrenOf: [:], chainsUnder: chainsUnder))
+            }
+            return out
+        }
+
+        var chainSeen = Set<String>()
+        func mapChain(_ chain: Chain) -> MapChain {
+            chainSeen.insert(chain.slug)
+            let sessionMembers = chain.members.filter { $0.kind == .session }
+            let member = Dictionary(sessionMembers.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })
+            // A predecessor that left the chain still folds into its successor's seat.
+            let members = Set(sessionMembers.map { head($0.ref) }).subtracting(placed)
+            var under: [String: [Chain]] = [:]
+            var loose: [Chain] = []
+            for child in chains where child.parent == chain.slug && !chainSeen.contains(child.slug) {
+                if let d = dispatcher(of: child), members.contains(d) { under[d, default: []].append(child) }
+                else { loose.append(child) }
+            }
+            let roots = tree(sessionMembers.map(\.ref), member: member, chainsUnder: under)
+            return MapChain(slug: chain.slug, name: chain.name, roots: roots,
+                            subchains: loose.filter { !chainSeen.contains($0.slug) }.map(mapChain))
+        }
+
+        let roots = chains.filter { c in c.parent.flatMap { book[$0] }?.isActive != true }
+        let mapped = roots.map(mapChain)
+        let free = rows.filter { !chained.contains(head($0.id)) }
+        let unchained = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
+
+        // Links between pebbles on the map. Successors draw from the shell they replaced.
+        var links: [MapLink] = []
+        for r in rows {
+            if let old = r.successorOf { links.append(MapLink(from: old, to: r.id, kind: .successor)) }
+        }
+        let lineagePairs = Set(links.map { "\($0.from)->\($0.to)" })
+        for h in handoffs.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
+            guard let s = h.source.sessionId, let t = h.target.sessionId, s != t,
+                  !lineagePairs.contains("\(s)->\(t)"), placed.contains(head(s)), placed.contains(head(t))
+            else { continue }
+            links.append(MapLink(from: head(s), to: head(t), kind: .handoff(h)))
+        }
+        for pr in trackedPrs where placed.contains(head(pr.sessionId)) {
+            links.append(MapLink(from: head(pr.sessionId), to: pr.id, kind: .prWatch(prKey: pr.id)))
+        }
+        return AgentMap(chains: mapped, unchained: unchained, links: links)
+    }
+}
+
+// MARK: - Seats
+
+/// Who holds which seat, per scope: scope key (a dispatcher's seat key, a chain
+/// slug, or `MapSeats.origin`) → member key (a session's seat key, or a chain's
+/// slug) → seat index. The layout engine (juancode-l4im.2) takes it and returns the
+/// updated one; a seat belongs to one member for good, so this store only ever adds.
+public typealias MapSeats = [String: [String: Int]]
+
+public extension MapSeats {
+    /// The scope for chains and unchained sessions around the map's origin.
+    static let origin = "origin"
+}
+
+/// Persists `MapSeats` so every session keeps its seat across a relaunch.
+public final class MapSeatStore: @unchecked Sendable {
+    public static let defaultsKey = "agentMap.seats"
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var cache: MapSeats?
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public var seats: MapSeats {
+        lock.lock(); defer { lock.unlock() }
+        if let cache { return cache }
+        let read = defaults.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode(MapSeats.self, from: $0) } ?? [:]
+        cache = read
+        return read
+    }
+
+    /// Store the engine's output. An existing seat is never moved or dropped here, so a
+    /// stale or buggy input cannot reshuffle the map; only new assignments are added.
+    public func save(_ next: MapSeats) {
+        var merged = seats
+        for (scope, members) in next {
+            merged[scope, default: [:]].merge(members) { kept, _ in kept }
+        }
+        lock.lock(); defer { lock.unlock() }
+        guard merged != cache else { return }
+        cache = merged
+        if let data = try? JSONEncoder().encode(merged) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+}
