@@ -613,15 +613,27 @@ struct AgentMapView: View {
             return (key, l.from)
         }, uniquingKeysWith: { a, _ in a })
         let decisions = model.viewerPrDecisionIDs
-        return model.viewerPrs.rows.map { r in
-            let cwd = model.folder(forRepo: r.repo)
-            let t = cwd.flatMap { model.trackedPr(cwd: $0, number: r.pr.number) }
+        func place(_ r: ViewerPr, cwd: String?, tracked t: TrackedPr?, needsYou: Bool) -> MapPrRow {
             let w = t.flatMap { watchers[$0.id] }
             return MapPrRow(row: r, cwd: cwd, tracked: t, watcher: w,
                             watcherTitle: w.flatMap { nav.titles[$0] }
                                 ?? t.flatMap { t in model.sessions.first { $0.id == t.sessionId }?.title },
-                            chains: w.flatMap { nav.chains[$0] } ?? [], needsYou: decisions.contains(r.id))
+                            chains: w.flatMap { nav.chains[$0] } ?? [], needsYou: needsYou)
         }
+        var rows = model.viewerPrs.rows.map { r in
+            let cwd = model.folder(forRepo: r.repo)
+            return place(r, cwd: cwd, tracked: cwd.flatMap { model.trackedPr(cwd: $0, number: r.pr.number) },
+                         needsYou: decisions.contains(r.id))
+        }
+        // Watched PRs outside the viewer queue (someone else's PR an agent watches) get a row too (juancode-l4im.22).
+        var seen = Set(rows.map { $0.id.lowercased() })
+        for t in model.trackedList {
+            let r = t.asViewerPr
+            guard seen.insert(r.id.lowercased()).inserted else { continue }
+            rows.append(place(r, cwd: t.cwd, tracked: t,
+                              needsYou: t.state == .needsDecision || model.activity(t.sessionId) == .waitingInput))
+        }
+        return rows
     }
 
     /// The PRs panel (juancode-l4im.9): Review opens the existing diff review over the map,

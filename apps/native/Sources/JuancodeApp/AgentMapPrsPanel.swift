@@ -35,6 +35,18 @@ enum MapPrScope: Hashable {
     }
 }
 
+extension TrackedPr {
+    /// A queue row for a watched PR the viewer queue does not list, from what the watch holds
+    /// (no author, age or check counts: the poller does not keep them).
+    var asViewerPr: ViewerPr {
+        let nwo = repoNwo ?? repoSlug(fromPrUrl: url).map { "\($0.owner)/\($0.name)" }
+            ?? (cwd as NSString).lastPathComponent
+        let pr = PullRequest(number: number, title: title, url: url, branch: branch, draft: false,
+                             checks: snapshot.checks, author: "")
+        return ViewerPr(pr: pr, repo: nwo, reason: .mine)
+    }
+}
+
 struct AgentMapPrsPanel: View {
     let rows: [MapPrRow]
     /// The selected session's outermost chain, when it has one: the first scope chip.
@@ -170,6 +182,8 @@ struct AgentMapPrsPanel: View {
 
     private func ci(_ pr: PullRequest) -> (String, Color)? {
         switch pr.checks {
+        case .failing where pr.checkCount == 0: ("CI failed", AgentMapStyle.color(.needsYou))
+        case .passing where pr.checkCount == 0: ("checks passing", AgentMapStyle.labelDim)
         case .failing: ("CI failed \(pr.checkCount - pr.passedCount)/\(pr.checkCount)", AgentMapStyle.color(.needsYou))
         case .pending: ("checks running", AgentMapStyle.labelDim)
         case .passing: ("checks \(pr.passedCount)/\(pr.checkCount)", AgentMapStyle.labelDim)
