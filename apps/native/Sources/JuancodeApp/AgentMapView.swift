@@ -452,6 +452,15 @@ struct AgentMapCamera: Equatable {
 
 extension AgentMapCamera {
     /// The same zoom with `world` at the centre of a view of `size`.
+    /// One √φ zoom step in or out around the view's centre; nil at either end.
+    func stepped(_ up: Bool, in size: CGSize) -> AgentMapCamera? {
+        let z = up ? Self.steps.first { $0 > zoom * 1.001 } : Self.steps.last { $0 < zoom / 1.001 }
+        guard let z else { return nil }
+        var next = self
+        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2))
+        return next
+    }
+
     func centred(on world: CGPoint, in size: CGSize) -> AgentMapCamera {
         AgentMapCamera(zoom: zoom, offset: CGPoint(x: size.width / 2 - world.x * zoom, y: size.height / 2 - world.y * zoom))
     }
@@ -461,6 +470,10 @@ struct AgentMapView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cache = AgentMapLayoutCache()
+    /// One-shot transitions: settle, cross-fade, shrink to shell (AgentMapMotion.swift).
+    @State private var motion = PebbleMotion()
+    /// Bumped when the last transition ends, so the timeline pauses again.
+    @State private var motionTick = 0
     @State private var camera: AgentMapCamera?
     @State private var dragStart: CGPoint?
     @State private var pinchStart: Double?
@@ -535,7 +548,8 @@ struct AgentMapView: View {
                                       cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets),
                                       size: geo.size)
                         overlays(f, canvas(f, watch: watch).focusable().focused($focused).focusEffectDisabled()
-                            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete, .tab, Self.backTab]) {
+                            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete, .tab, Self.backTab,
+                                               "=", "+", "-", "0"]) {
                                 key($0, f)
                             })
                     }
@@ -779,6 +793,16 @@ struct AgentMapView: View {
             select(next, f)
             return .handled
         }
+        // The zoom pill from the keyboard: = or + in, - out, 0 fits.
+        switch key {
+        case "=", "+", "-":
+            f.cam.stepped(key != "-", in: f.size).map { camera = $0 }
+            return .handled
+        case "0":
+            camera = nil
+            return .handled
+        default: break
+        }
         guard let s = selected, f.byId[s] != nil else {
             // Nothing selected: the first request, else the first pebble.
             select((MapAttention.requests(f.map).first ?? f.scene.pebbles.first?.session)?.id, f)
@@ -804,16 +828,25 @@ struct AgentMapView: View {
         let cam = f.cam, scene = f.scene
         let context = Dictionary(model.sessions.compactMap { m in m.usage?.contextFraction.map { (m.id, $0) } },
                                  uniquingKeysWith: { a, _ in a })
+        _ = motionTick
+        let motionEnds = motion.update(scene.pebbles, now: Date(), animate: !reduceMotion)
+        let changes = motion.changes
         let moving = !reduceMotion && (scene.pebbles.contains { $0.session.status.state == .working || $0.session.status.state == .needsYou }
-            || scene.handoffInFlight(at: Date()))
+            || scene.handoffInFlight(at: Date()) || motionEnds != nil)
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
         return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 Self.draw(&ctx, size: size, scene: scene, camera: cam, context: context,
                           time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch,
-                          focus: chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) })
+                          focus: chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) },
+                          motion: changes, now: timeline.date)
             }
+        }
+        .task(id: motionEnds) {
+            guard let motionEnds else { return }
+            await Nap.ms(Int(motionEnds.timeIntervalSinceNow * 1000) + 20)
+            if !Task.isCancelled { motionTick &+= 1 }
         }
         .accessibilityChildren { pebbleElements(f) }
         .background(AgentMapStyle.canvas)
@@ -1223,7 +1256,8 @@ struct AgentMapView: View {
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
                      context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
-                     watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil) {
+                     watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil,
+                     motion: [String: PebbleMotion.Change] = [:], now: Date = Date()) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         for g in scene.grounds {
@@ -1269,8 +1303,10 @@ struct AgentMapView: View {
             let c = cam.toScreen(p.center)
             guard view.contains(c) else { continue }
             let status = p.session.status
-            let shell = status.processGone && (status.state == .done || status.state == .exited)
-            let d = (shell ? PebbleLayout.pebble / PebbleLayout.phi : p.diameter) * s
+            let shellD = PebbleLayout.pebble / PebbleLayout.phi * s
+            var d = PebbleMotion.isShell(status) ? shellD : p.diameter * s
+            let change = motion[p.session.id]
+            let k = change?.progress(at: now)
             let pulse: Double? = time.map { t in
                 let period = status.state == .needsYou ? 3.2 : 2.4
                 let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
@@ -1279,7 +1315,21 @@ struct AgentMapView: View {
             var pctx = ctx
             if MapAttention.faded(status.state, spotlight: spotlight)
                 || focus.map({ !$0.contains(p.session.id) && status.state != .needsYou }) == true { pctx.opacity = 0.32 }
-            PebbleArt.draw(&pctx, status: status, at: c, diameter: d,
+            var art = pctx
+            if let change, let k {
+                switch change.kind {
+                case .settle:
+                    d *= 1.18 - 0.18 * k
+                    art.opacity *= k
+                case .shrink, .fade:
+                    if change.kind == .shrink { d = p.diameter * s + (shellD - p.diameter * s) * k }
+                    var old = pctx
+                    old.opacity *= 1 - k
+                    PebbleArt.draw(&old, status: change.from, at: c, diameter: d, pulse: nil)
+                    art.opacity *= k
+                }
+            }
+            PebbleArt.draw(&art, status: status, at: c, diameter: d,
                            pulse: status.state == .working || status.state == .needsYou ? pulse : nil)
             if p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
             // The context hairline under every live session; it turns warm at 90%.
@@ -1344,11 +1394,7 @@ struct AgentMapZoomPill: View {
     }
 
     private func step(_ up: Bool) {
-        let z = up ? AgentMapCamera.steps.first { $0 > camera.zoom * 1.001 } : AgentMapCamera.steps.last { $0 < camera.zoom / 1.001 }
-        guard let z else { return }
-        var next = camera
-        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2))
-        set(next)
+        camera.stepped(up, in: size).map(set)
     }
 }
 
