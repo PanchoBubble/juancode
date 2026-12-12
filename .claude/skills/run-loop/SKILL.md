@@ -1,13 +1,13 @@
 ---
 name: run-loop
-description: Orchestrate a plan -> implement -> test loop over a beads epic through juancode dispatches. Use when asked to "run a loop", "drive this epic", or take a goal from plan to closed tickets with implementer sessions (a separate tester only when the human asks). The session following it is the orchestrator; it never implements or tests itself.
+description: Orchestrate a plan -> implement loop over a beads epic through juancode dispatches. Use when asked to "run a loop", "drive this epic", or take a goal from plan to closed tickets with implementer sessions (a wrap-up tester only when warranted or requested). The session following it is the orchestrator; it never implements or tests itself.
 ---
 
 # run-loop
 
 You are the **orchestrator**. You turn a goal (or an existing epic) into closed bd
 tickets by dispatching child sessions — a planner, then one implementer per ticket
-(plus a tester only when the human asks for one) — and reacting to their RESULT blocks. There is no workflow engine: this
+(plus a wrap-up tester only when warranted or requested) — and reacting to their RESULT blocks. There is no workflow engine: this
 skill is the loop, and your message queue is its clock.
 
 Dispatch mechanics (preflight, provider, model-by-role table, response states) are the
@@ -76,10 +76,11 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    - `status: done` → check its commit is on `origin/main`
      (`git fetch -q && git branch -r --contains <sha>`) and that the ticket is closed
      (close it if not), retire the implementer, update the summary, back to step 2.
-     **No tester per ticket**: the implementer's gates are the verification. Testing
-     happens once, at wrap-up (step 7). A mid-chain tester only when the human asks for
-     one on this ticket; dispatch refuses a second tester from the same orchestrator
-     unless `force: true`.
+     **No tester per ticket.** The implementer runs typecheck and lint when cheap, plus
+     only tests covering the change. Skip tests for docs, copy, config, and trivial
+     edits; run the full suite per ticket only for cross-cutting or risky changes. A
+     mid-chain tester only when the human asks for one on this ticket; dispatch refuses
+     a second tester from the same orchestrator unless `force: true`.
    - `status: question` / `blocked` → it already raised `chain_ask` or says why it
      stopped. Leave it running (it is waiting for the answer); note it and move on.
    - No RESULT → now read its screen
@@ -106,8 +107,9 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    Keep other tickets moving; the answer arrives as your next input.
 
 7. **Finish.** When `bd ready --parent <epic>` is empty and nothing is in flight, list
-   the epic's children (`bd list --parent <epic> --all`). If the loop needs a test pass
-   (the human asked for testing, or tickets were left open for one), dispatch ONE tester
+   the epic's children (`bd list --parent <epic> --all`). If the chain changed behavior
+   that implementers' targeted tests did not cover, or the human asked for testing,
+   dispatch ONE tester
    now: `role:"tester"`, `worktree:true`, prompt "Verify bd tickets <id1> <id2> … against
    their acceptance criteria; the implementations are on main. Test each once, in this one
    session, within <N> credits / <M> minutes; do not re-test other tickets. Close each
