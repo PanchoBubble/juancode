@@ -326,11 +326,11 @@ pub const ANTIGRAVITY: ProviderSpec = ProviderSpec {
 };
 
 fn cursor_args(opts: &SpawnOptions) -> Vec<String> {
-    let mut args = if opts.skip_permissions {
-        vec!["--force".into(), "--sandbox".into(), "disabled".into()]
-    } else {
-        vec![]
-    };
+    // Always trust: a fresh worktree otherwise stops at the Workspace Trust dialog and eats the prompt.
+    let mut args: Vec<String> = vec!["--trust".into()];
+    if opts.skip_permissions {
+        args.extend(["--force", "--sandbox", "disabled"].map(String::from));
+    }
     args.extend(model_args(&opts.model));
     args
 }
@@ -980,7 +980,10 @@ mod tests {
         assert_eq!(bin_command("cursor"), "cursor-agent");
         assert_eq!(bin_override_key("cursor"), Some("JUANCODE_CURSOR_BIN"));
         assert!(!spec.pins_session_id());
-        assert!((spec.start_args)("not-a-cursor-id", &SpawnOptions::default()).is_empty());
+        assert_eq!(
+            (spec.start_args)("not-a-cursor-id", &SpawnOptions::default()),
+            ["--trust"]
+        );
         let opts = SpawnOptions {
             skip_permissions: true,
             model: Some("chosen-model".into()),
@@ -989,6 +992,7 @@ mod tests {
         assert_eq!(
             (spec.start_args)("ours", &opts),
             [
+                "--trust",
                 "--force",
                 "--sandbox",
                 "disabled",
@@ -1001,6 +1005,7 @@ mod tests {
             [
                 "--resume",
                 "chat-id",
+                "--trust",
                 "--force",
                 "--sandbox",
                 "disabled",
