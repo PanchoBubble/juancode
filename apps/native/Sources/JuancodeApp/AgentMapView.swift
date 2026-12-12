@@ -599,6 +599,7 @@ struct AgentMapView: View {
                 selectedPr = nil
             } else if prsOpen {
                 prsOpen = false
+                focused = true
             } else if assistantOpen {
                 assistantOpen = false
                 focused = true
@@ -683,6 +684,12 @@ struct AgentMapView: View {
                 let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
                 camera = cam.centred(on: p.center, in: mapSize)
                 focused = true
+            },
+            track: { text in
+                guard let address = PrAddress(parsing: text) else {
+                    return "Paste a GitHub PR URL: https://github.com/owner/repo/pull/123"
+                }
+                return await model.trackPr(at: address)
             },
             close: {
                 prsOpen = false
@@ -917,11 +924,14 @@ struct AgentMapView: View {
     }
 
     private func overlays(_ f: Frame, _ base: some View) -> some View {
-        base
+        // The PR picked in the PRs panel ends the breadcrumb and gets a chip by its watcher (juancode-l4im.21).
+        let pr = selectedPr.flatMap { id in prRows(scene: f.scene, nav: f.nav).first { $0.id == id } }
+        return base
             .overlay(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
                     header(f.map)
-                    if let s = selected, case let crumb = f.nav.crumb(s), !crumb.isEmpty {
+                    if let s = selected ?? pr?.watcher,
+                       case let crumb = f.nav.crumb(s) + (pr.map { ["#\($0.pr.number) \($0.pr.title)"] } ?? []), !crumb.isEmpty {
                         HStack(spacing: 8) {
                             crumbView(crumb)
                             Button("History") { historyHollow = hollow(of: s, f) }
@@ -932,6 +942,12 @@ struct AgentMapView: View {
                         }
                         .padding(.leading, 16)
                     }
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let pr, pr.tracked != nil, let w = pr.watcher, let at = f.screen(w) {
+                    selectedPrChip(pr)
+                        .offset(x: at.center.x + at.radius + 8 + AgentMapView.prChipGap, y: at.center.y - 11)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -1094,6 +1110,20 @@ struct AgentMapView: View {
     /// The latest tool for `id`, only once its own read has answered.
     private func actionLabel(_ id: String) -> String? {
         action.flatMap { $0.id == id ? $0.value?.label() : nil }
+    }
+
+    /// The picked PR beside its watcher: #N, title and an x that drops the pick.
+    private func selectedPrChip(_ r: MapPrRow) -> some View {
+        HStack(spacing: 6) {
+            Text("#\(r.pr.number) \(r.pr.title)").font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                .foregroundStyle(AgentMapStyle.label).frame(maxWidth: 220)
+            Button { selectedPr = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+                .help("Drop the PR pick").accessibilityLabel("Drop the PR pick")
+        }
+        .padding(.horizontal, 8).frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 6).fill(AgentMapStyle.canvas))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.45)))
     }
 
     /// Names the hovered session, its state and its latest tool. No delay, no motion.

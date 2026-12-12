@@ -57,7 +57,15 @@ struct AgentMapPrsPanel: View {
     let review: (MapPrRow) -> Void
     let openTerminal: (MapPrRow) -> Void
     let showOnMap: (MapPrRow) -> Void
+    /// Track a PR by its URL (juancode-l4im.21): nil on success, else why not.
+    let track: (String) async -> String?
     let close: () -> Void
+
+    @FocusState private var focused: Bool
+    @State private var tracking = false
+    @State private var trackText = ""
+    @State private var trackError: String?
+    @State private var trackBusy = false
 
     var body: some View {
         let inScope = rows.filter(scope.contains)
@@ -76,6 +84,7 @@ struct AgentMapPrsPanel: View {
             .padding(16)
             chips.padding(.horizontal, 16).padding(.bottom, 14)
             Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline) {
@@ -84,11 +93,16 @@ struct AgentMapPrsPanel: View {
                             Text(summary(inScope.count, needs.count)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                         }
                         Spacer()
-                        if let fetchedAt, let age = prAgeLabel(ISO8601DateFormatter().string(from: fetchedAt)) {
-                            Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            if let fetchedAt, let age = prAgeLabel(ISO8601DateFormatter().string(from: fetchedAt)) {
+                                Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                            }
+                            Button("+ Track a PR URL") { tracking.toggle() }
+                                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
                         }
                     }
                     .padding(.bottom, 6)
+                    if tracking { trackField }
                     if !needs.isEmpty {
                         sectionTitle("Needs you", needs.count)
                         ForEach(needs) { card($0) }
@@ -120,12 +134,59 @@ struct AgentMapPrsPanel: View {
                 }
                 .padding(16)
             }
+            .onChange(of: selectedPr) { _, id in if let id { proxy.scrollTo(id) } }
+            }
             Spacer(minLength: 0)
-            Text("Approvals happen in the watcher's terminal · esc back to map")
+            Text("↑ ↓ rows · ↩ open agent · R review · G show on map · esc back to map")
                 .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).padding(16)
+        }
+        .focusable().focused($focused).focusEffectDisabled()
+        .task { focused = true }
+        .onKeyPress(keys: [.upArrow, .downArrow, .return, "r", "g"]) { press in
+            // Typing a URL into the Track field must not move rows or open reviews.
+            guard !tracking, press.modifiers.isEmpty else { return .ignored }
+            let order = needs + waiting + fyi
+            let at = order.firstIndex { $0.id == selectedPr }
+            switch press.key {
+            case .upArrow, .downArrow:
+                let step = press.key == .upArrow ? -1 : 1
+                guard !order.isEmpty else { return .ignored }
+                selectedPr = order[at.map { max(0, min(order.count - 1, $0 + step)) } ?? (step > 0 ? 0 : order.count - 1)].id
+            case .return: if let at { openTerminal(order[at]) } else { return .ignored }
+            case "r": if let at { review(order[at]) } else { return .ignored }
+            default: if let at { showOnMap(order[at]) } else { return .ignored }
+            }
+            return .handled
         }
         .background(AgentMapStyle.canvas)
         .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
+    }
+
+    private var trackField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField("https://github.com/owner/repo/pull/123", text: $trackText)
+                    .textFieldStyle(.roundedBorder).font(.system(size: 11)).disabled(trackBusy)
+                    .onSubmit(submitTrack).onChange(of: trackText) { _, _ in trackError = nil }
+                Button("Track", action: submitTrack).controlSize(.small).disabled(trackBusy || trackText.isEmpty)
+            }
+            if let trackError {
+                Text(trackError).font(.system(size: 10)).foregroundStyle(AgentMapStyle.color(.needsYou))
+            }
+        }
+    }
+
+    private func submitTrack() {
+        trackBusy = true
+        Task {
+            trackError = await track(trackText)
+            trackBusy = false
+            if trackError == nil {
+                trackText = ""
+                tracking = false
+                focused = true
+            }
+        }
     }
 
     private func summary(_ n: Int, _ needs: Int) -> String {
@@ -220,6 +281,7 @@ struct AgentMapPrsPanel: View {
         .onTapGesture { selectedPr = r.id }
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(selected ? 0.06 : 0.03)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(selected ? 0.35 : 0.12)))
+        .id(r.id)
     }
 
     private func waitingRow(_ r: MapPrRow) -> some View {
@@ -244,6 +306,7 @@ struct AgentMapPrsPanel: View {
         .padding(.horizontal, 12).padding(.vertical, 9)
         .contentShape(Rectangle())
         .background(selected ? Color.white.opacity(0.06) : .clear)
+        .id(r.id)
         .onTapGesture { selectedPr = r.id }
         .contextMenu {
             Button("Review") { review(r) }
@@ -261,6 +324,8 @@ struct AgentMapPrsPanel: View {
                 .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
         }
         .padding(.vertical, 2)
+        .background(r.id == selectedPr ? Color.white.opacity(0.06) : .clear)
+        .id(r.id)
         .contentShape(Rectangle())
         .onTapGesture { selectedPr = r.id }
         .contextMenu { Button("Review") { review(r) } }

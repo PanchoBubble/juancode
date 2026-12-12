@@ -24,6 +24,30 @@ extension AppModel {
     }
 }
 
+extension AppModel {
+    /// Track a PR by its URL (juancode-l4im.21): the queue's Track path, in the local checkout of
+    /// its repo, since the watching agent works there. Returns why it could not, or nil.
+    func trackPr(at address: PrAddress) async -> String? {
+        let nwo = "\(address.owner)/\(address.repo)"
+        guard let cwd = folder(forRepo: nwo) else {
+            return "No local checkout of \(nwo) here. Open that project first."
+        }
+        guard let reads = core.github else {
+            return core.unavailableReason(.github) ?? "This core cannot read GitHub."
+        }
+        do {
+            let pr = try await reads.pr(at: address)
+            if trackedPr(cwd: cwd, number: pr.number) != nil { return "Already tracking #\(pr.number)." }
+            trackPr(pr, cwd: cwd)
+            return nil
+        } catch let e as GitHubError {
+            return e.message
+        } catch {
+            return error.localizedDescription
+        }
+    }
+}
+
 /// "Review PR": paste a GitHub pull-request URL, get its diff review.
 struct ReviewPrSheet: View {
     @Environment(AppModel.self) private var model

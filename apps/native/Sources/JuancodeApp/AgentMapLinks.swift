@@ -127,6 +127,9 @@ extension AgentMapView {
                  at: CGPoint(x: sc.x - shell * 0.15, y: c.y - d * 0.2), anchor: .center)
     }
 
+    /// From the watcher's ring to a PR chip.
+    static let prChipGap = 44.0
+
     /// Dotted PR watch links, only while the watcher is selected: one chip per tracked PR.
     static func drawPrWatch(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, selected: String?,
                             only: String? = nil) {
@@ -139,11 +142,13 @@ extension AgentMapView {
         let c = cam.toScreen(p.center), r = p.diameter * cam.pebbleScale / 2 + 8
         for (i, n) in prs.enumerated() {
             let y = c.y + (Double(i) - Double(prs.count - 1) / 2) * 28
-            let chip = CGRect(x: c.x + r + 44, y: y - 11, width: 52, height: 22)
+            let chip = CGRect(x: c.x + r + prChipGap, y: y - 11, width: 52, height: 22)
             var line = Path()
             line.move(to: toward(c, CGPoint(x: chip.minX, y: y), by: r))
             line.addLine(to: CGPoint(x: chip.minX - 4, y: y))
             ctx.stroke(line, with: .color(linkInk), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.1, 4]))
+            // A picked PR's chip is a SwiftUI view with its title and x (`selectedPrChip`).
+            if only != nil { continue }
             let shape = Path(roundedRect: chip, cornerRadius: 6)
             ctx.fill(shape, with: .color(AgentMapStyle.canvas))
             ctx.stroke(shape, with: .color(.white.opacity(0.45)), lineWidth: 1)
