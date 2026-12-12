@@ -113,6 +113,13 @@ public extension RustCoreClient {
             .map(\.text).joined(separator: "\n\n")
     }
 
+    /// The same bounded read, for the map's current action (juancode-l4im.23): the text
+    /// is never decoded, so no arguments or output leave this call.
+    func recentToolRecords(sessionId: String) async throws -> [MapCurrentAction.Record] {
+        try await gitGet("/api/sessions/\(sessionId)/messages", [("limit", "12")],
+                         as: ToolRecordsWire.self).messages
+    }
+
     // MARK: - Writes (wire)
 
     func commitAll(sessionId: String, cwd: String?, message: String) async throws -> CommitResult {
@@ -417,6 +424,10 @@ public extension RustCoreClient {
                            ?? error.localizedDescription)
         }
     }
+}
+
+private struct ToolRecordsWire: Decodable {
+    var messages: [MapCurrentAction.Record]
 }
 
 private struct SessionMessagesWire: Decodable {

@@ -121,6 +121,11 @@ public extension CoreClient {
         throw changesUnsupported
     }
 
+    /// The session's last dozen transcript rows, names and times only (juancode-l4im.23).
+    func recentToolRecords(sessionId: String) async throws -> [MapCurrentAction.Record] {
+        throw changesUnsupported
+    }
+
     /// One spelling of "this core has no working tree to answer about", so a greyed
     /// button and the Settings capability list cannot disagree.
     private var changesUnsupported: any Error {

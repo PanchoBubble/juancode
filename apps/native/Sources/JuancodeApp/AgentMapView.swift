@@ -468,6 +468,8 @@ struct AgentMapView: View {
     // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
     @State private var selected: String?
     @State private var hovered: String?
+    /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
+    @State private var action: (id: String, value: MapCurrentAction?)?
     /// A state picked in the tally: the others fade to 32%, except Needs you.
     @State private var spotlight: MapState?
     /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
@@ -577,6 +579,8 @@ struct AgentMapView: View {
             model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
         }
         .onDisappear { model.agentMapSelection = [] }
+        // One bounded read per hovered or selected session; a hover that moves on cancels it.
+        .task(id: actionKey) { await readAction(actionKey) }
         // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
         .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
         // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
@@ -901,7 +905,7 @@ struct AgentMapView: View {
                         .accessibilityElement()
                         .accessibilityLabel([s.role, s.title].compactMap { $0 }.joined(separator: ", "))
                         .accessibilityValue([AgentMapStyle.name(s.status.state) + (s.status.terminal ? " in the terminal" : ""),
-                                             f.nav.chains[id]?.last].compactMap { $0 }.joined(separator: ", "))
+                                             f.nav.chains[id]?.last, actionLabel(id)].compactMap { $0 }.joined(separator: ", "))
                         .accessibilityAddTraits(id == selected ? [.isButton, .isSelected] : .isButton)
                         .accessibilitySortPriority(Double(order.count - i))
                         .accessibilityAction { select(id, f); focused = true }
@@ -1072,12 +1076,35 @@ struct AgentMapView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Names the hovered session and its state. No delay, no motion.
+    /// The session the current action is read for, and whether it is live: a state change rereads.
+    private var actionKey: String? {
+        guard let id = hovered ?? selected else { return nil }
+        let live = model.activities[id] == .busy
+        return "\(id)\n\(live)"
+    }
+
+    private func readAction(_ key: String?) async {
+        action = nil
+        guard let key, case let parts = key.split(separator: "\n"), parts.count == 2 else { return }
+        let id = String(parts[0])
+        guard let records = try? await model.core.recentToolRecords(sessionId: id), !Task.isCancelled else { return }
+        action = (id, MapCurrentAction.from(records, live: parts[1] == "true"))
+    }
+
+    /// The latest tool for `id`, only once its own read has answered.
+    private func actionLabel(_ id: String) -> String? {
+        action.flatMap { $0.id == id ? $0.value?.label() : nil }
+    }
+
+    /// Names the hovered session, its state and its latest tool. No delay, no motion.
     private func hoverChip(_ s: MapSession) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
             Text([AgentMapStyle.name(s.status.state), s.role].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+            if let tool = actionLabel(s.id) {
+                Text(tool).font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+            }
         }
         .fixedSize()
         .padding(.horizontal, 9).padding(.vertical, 6)
