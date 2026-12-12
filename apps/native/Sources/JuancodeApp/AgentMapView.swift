@@ -449,6 +449,8 @@ struct AgentMapView: View {
     @State private var spotlight: MapState?
     /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
     @State private var travelledFrom: AgentMapCamera?
+    /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
+    @State private var historyHollow: String?
     @FocusState private var focused: Bool
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
@@ -484,13 +486,15 @@ struct AgentMapView: View {
             let f = Frame(map: map, scene: scene, nav: nav, byId: byId,
                           cam: camera ?? AgentMapCamera.fit(scene.bounds, in: geo.size, insets: Self.insets), size: geo.size)
             overlays(f, canvas(f).focusable().focused($focused).focusEffectDisabled()
-                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { key($0.key, f) })
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete]) { key($0.key, f) })
         }
         .environment(\.colorScheme, .dark)
         // Esc steps back: from a travelled-to request to the old view, then off the
         // selection, then off the map.
         .onExitCommand {
-            if let back = travelledFrom {
+            if historyHollow != nil {
+                historyHollow = nil
+            } else if let back = travelledFrom {
                 camera = back
                 travelledFrom = nil
             } else if selected != nil {
@@ -531,6 +535,11 @@ struct AgentMapView: View {
         case .rightArrow: f.nav.sibling(of: s, step: 1).map { select($0, f) }
         case .upArrow: f.nav.dispatcher(of: s).map { select($0, f) }
         case .downArrow: f.nav.firstChild(of: s).map { select($0, f) }
+        // ⌫ archives a settled session; the model refuses anything still needing you.
+        case .delete:
+            guard let p = f.byId[s], MapExit.settled(p.session.status) else { return .ignored }
+            model.archiveFromMap(s)
+            selected = nil
         default: return .ignored
         }
         return .handled
@@ -612,7 +621,17 @@ struct AgentMapView: View {
             .overlay(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
                     header(f.map)
-                    if let s = selected, case let crumb = f.nav.crumb(s), !crumb.isEmpty { crumbView(crumb).padding(.leading, 16) }
+                    if let s = selected, case let crumb = f.nav.crumb(s), !crumb.isEmpty {
+                        HStack(spacing: 8) {
+                            crumbView(crumb)
+                            Button("History") { historyHollow = hollow(of: s, f) }
+                                .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.label)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+                                .clickCursor().help("Everything that ever sat in this hollow")
+                        }
+                        .padding(.leading, 16)
+                    }
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -649,6 +668,18 @@ struct AgentMapView: View {
                 }
                 .padding(16)
             }
+            .overlay(alignment: .topTrailing) {
+                if let h = historyHollow {
+                    AgentMapHistoryPanel(
+                        title: h.isEmpty ? "Unchained" : f.nav.titles[h] ?? h,
+                        history: MapHistory(hollow: h, map: f.map, nav: f.nav, sessions: model.sessions, chains: model.chains),
+                        selected: selected,
+                        select: { id in select(id, f); focused = true },
+                        close: { historyHollow = nil })
+                    .padding(.top, 56).padding(.trailing, 16)
+                }
+            }
+            .overlay(alignment: .bottom) { AgentMapUndoToast().padding(.bottom, 16) }
             .overlay {
                 if f.scene.pebbles.isEmpty {
                     Text("No agent sessions yet").font(.system(size: 13)).foregroundStyle(AgentMapStyle.labelDim)
@@ -669,6 +700,11 @@ struct AgentMapView: View {
     }
 
     private func open(_ id: String) { model.revealSession(id) }
+
+    /// The hollow a pebble sits in, or its own when it dispatched others.
+    private func hollow(of id: String, _ f: Frame) -> String {
+        f.byId[id]?.session.isDispatcher == true ? id : f.nav.dispatcher(of: id) ?? ""
+    }
 
     private func header(_ map: AgentMap) -> some View {
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }

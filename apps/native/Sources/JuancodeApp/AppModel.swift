@@ -127,7 +127,13 @@ final class AppModel {
     /// stop, and a frozen terminal that explains nothing is the worst outcome.
     var coreConnectionDown: String?
 
-    var sessions: [SessionMeta] = []
+    var sessions: [SessionMeta] = [] {
+        // A failure acknowledgement lasts only while that failure does (juancode-l4im.8).
+        didSet {
+            let standing = MapExit.standingAcknowledgements(acknowledgedFailures, sessions: sessions)
+            if standing != acknowledgedFailures { acknowledgedFailures = standing }
+        }
+    }
     /// Every SessionMeta seen this run, keyed by id and NOT purged by the retention
     /// cap. Lets `reactivate` revive a session whose db row the cap deleted out from
     /// under an open pane — re-inserting from the last-known meta instead of failing
@@ -1095,8 +1101,11 @@ final class AppModel {
             metas, keep: Self.launchKeepPerProject,
             projectKey: { repoRoots[$0] ?? projectCwd(for: $0) },
             protected: protected)
-        guard !overflow.isEmpty else { return }
-        for id in overflow { core.setArchived(id, archived: true) }
+        // Launch hygiene is not an owner action: it never hides an open question or an
+        // unacknowledged failure (juancode-l4im.8).
+        let hideable = overflow.filter { archiveRefusal($0) == nil }
+        guard !hideable.isEmpty else { return }
+        for id in hideable { core.setArchived(id, archived: true) }
         refresh()
     }
 
@@ -4606,8 +4615,16 @@ final class AppModel {
     }
 
     /// Archive or unarchive a session. Persists the flag (via the live session
-    /// when running) and clears the selection when hiding the selected one.
-    func setArchived(_ id: String, _ archived: Bool) {
+    /// when running) and clears the selection when hiding the selected one. Archiving is
+    /// refused, on every path, while the session has an open question or an unacknowledged
+    /// failure (`MapExit.archiveRefusal`, juancode-l4im.8); false when it was.
+    @discardableResult
+    func setArchived(_ id: String, _ archived: Bool) -> Bool {
+        if archived, let refusal = archiveRefusal(id) {
+            let title = sessions.first { $0.id == id }?.title ?? id
+            errorMessage = "\(title) stays visible. \(refusal.reason)."
+            return false
+        }
         if let s = core.liveSession(id) {
             s.setArchived(archived)
         } else {
@@ -4615,6 +4632,51 @@ final class AppModel {
         }
         if archived, selection == id { selection = nil }
         refresh()
+        return true
+    }
+
+    // MARK: - Exit lifecycle on the map (juancode-l4im.8)
+
+    /// Failures the owner acknowledged: they settle into a shell and may be archived.
+    /// Persisted, and pruned once a failure clears (`sessions.didSet`).
+    var acknowledgedFailures: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "agentMap.acknowledgedFailures") ?? []) {
+        didSet { UserDefaults.standard.set(acknowledgedFailures.sorted(), forKey: "agentMap.acknowledgedFailures") }
+    }
+
+    /// Sessions the Needs you panel lists a question from (chain_ask or prose).
+    var openQuestionAskers: Set<String> {
+        Set(assistantQuestions.compactMap(\.source.sessionId)).union(proseQuestions.keys)
+    }
+
+    /// Why `id` may not be archived now, nil when it may. The one rule every archive path asks.
+    func archiveRefusal(_ id: String) -> MapExit.Refusal? {
+        MapExit.archiveRefusal(sessions.first { $0.id == id }, openQuestion: openQuestionAskers.contains(id),
+                               failureAcknowledged: acknowledgedFailures.contains(id))
+    }
+
+    func acknowledgeFailure(_ id: String) {
+        guard MapExit.failed(sessions.first { $0.id == id }) else { return }
+        acknowledgedFailures.insert(id)
+    }
+
+    /// The last archive done from the map, offered back for 8 seconds.
+    var mapArchiveUndo: (id: String, title: String)?
+
+    /// Archive from the map or its History panel: an owner action, with Undo.
+    func archiveFromMap(_ id: String) {
+        guard setArchived(id, true) else { return }
+        let title = sessions.first { $0.id == id }?.title ?? id
+        mapArchiveUndo = (id, title)
+        Task { [weak self] in
+            await Nap.ms(8000)
+            if self?.mapArchiveUndo?.id == id { self?.mapArchiveUndo = nil }
+        }
+    }
+
+    func undoMapArchive() {
+        guard let undo = mapArchiveUndo else { return }
+        mapArchiveUndo = nil
+        setArchived(undo.id, false)
     }
 
     /// Stop the agent (if running) and hide the row; scrollback and worktree are kept.
@@ -6217,10 +6279,10 @@ final class AppModel {
     /// The Agents at work map's tree (juancode-l4im.3), rebuilt from live state on each read;
     /// seats live apart in `mapSeats`, so activity never moves a pebble.
     var agentMap: AgentMap {
-        let askers = Set(assistantQuestions.compactMap(\.source.sessionId)).union(proseQuestions.keys)
-        return AgentMap.build(sessions: sessions, activities: activities, chains: chains,
-                              handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
-                              questionAskers: askers, stuck: stuckSessions)
+        AgentMap.build(sessions: sessions, activities: activities, chains: chains,
+                       handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
+                       questionAskers: openQuestionAskers, stuck: stuckSessions,
+                       acknowledgedFailures: acknowledgedFailures)
     }
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).

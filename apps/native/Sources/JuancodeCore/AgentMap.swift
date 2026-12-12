@@ -137,10 +137,12 @@ public struct AgentMap: Equatable, Sendable {
     /// - questionAskers: sessions the Needs you panel lists a question for (chain_ask or prose);
     ///   a question an earlier session of a lineage asked shows on the lineage's pebble.
     /// - stuck: sessions the daemon currently flags stuck.
+    /// - acknowledgedFailures: failures the owner acknowledged (`MapExit`); they settle into a
+    ///   shell instead of staying full size and red.
     public static func build(sessions: [SessionMeta], activities: [String: SessionActivity],
                              chains book: ChainBook, handoffs: [ChainHandoff],
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
-                             stuck: Set<String> = []) -> AgentMap {
+                             stuck: Set<String> = [], acknowledgedFailures: Set<String> = []) -> AgentMap {
         let rows = sessions.filter { $0.kind == .agent && !$0.archived }
         let meta = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -181,11 +183,14 @@ public struct AgentMap: Equatable, Sendable {
             placed.insert(headId)
             let line = lineage(headId)
             let row = meta[headId]
-            let status = MapStatus.of(row, activity: activities[headId],
+            var status = MapStatus.of(row, activity: activities[headId],
                                       openQuestion: line.contains(where: questionAskers.contains),
                                       stalledHandoff: stalledOwners.contains(headId),
                                       stuck: stuck.contains(headId),
                                       memberDone: member[headId]?.done == true)
+            if status.state == .failed, acknowledgedFailures.contains(headId) {
+                status = MapStatus(state: status.processGone ? .exited : .idle, processGone: status.processGone)
+            }
             var kids: [MapSession] = []
             for kid in childrenOf[headId] ?? [] where !placed.contains(kid) {
                 kids.append(pebble(kid, member: member, childrenOf: childrenOf, chainsUnder: chainsUnder))
