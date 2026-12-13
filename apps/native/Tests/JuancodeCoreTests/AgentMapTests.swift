@@ -111,4 +111,44 @@ import Testing
         relaunched.replace([MapSeats.origin: ["chain-a": 1]])
         #expect(MapSeatStore(defaults: defaults).seats == [MapSeats.origin: ["chain-a": 1]])
     }
+
+    @Test func theDefaultFieldIsLiveWorkAndHistoryKeepsTheRest() {
+        // juancode-l4im.28: a finished chain and finished loose sessions leave the field; a live
+        // chain keeps its finished members; an open question on an exited session never leaves.
+        let rows = [meta("old", .exited, exit: 0), meta("crash", .exited, exit: 1), meta("asks", .exited, exit: 0),
+                    meta("run"), meta("done1", .exited, exit: 0), meta("done2", .exited, exit: 0, dormant: true),
+                    meta("liveLead"), meta("liveDone", .exited, exit: 0), meta("pin", .exited, exit: 0)]
+        let finished = Chain(slug: "f", name: "juancode",
+                             members: ["done1", "done2"].map { ChainMember(kind: .session, ref: $0) })
+        let live = Chain(slug: "l", members: ["liveLead", "liveDone"].map { ChainMember(kind: .session, ref: $0) })
+        let map = AgentMap.build(sessions: rows, activities: ["run": .busy, "liveLead": .idle],
+                                 chains: ChainBook([finished, live]), handoffs: [], trackedPrs: [],
+                                 questionAskers: ["asks"], pinned: ["pin"])
+        #expect(Set(map.sessions.map(\.id)) == ["asks", "run", "liveLead", "liveDone", "pin"])
+        #expect(map.chains.map(\.slug) == ["l"])
+        #expect(Set(map.hidden.map(\.id)) == ["old", "crash", "done1", "done2"])
+        #expect(map.tally[.exited] == 2)
+    }
+
+    @Test func aChainNamedAfterAnIdShowsItsLeadsTitle() {
+        let rows = [meta("lead"), meta("kid", parent: "lead")]
+        let chain = Chain(slug: "c", name: "239316c0-4b57-4239-a587-84b103a87cca",
+                          members: ["lead", "kid"].map { ChainMember(kind: .session, ref: $0) })
+        let map = AgentMap.build(sessions: rows, activities: ["lead": .busy], chains: ChainBook([chain]),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        #expect(map.chains.first?.name == "lead")
+    }
+
+    @Test func labelsNeverOverlapEachOtherOrPebbles() {
+        var placer = MapLabelPlacer(obstacles: [CGRect(x: 0, y: 20, width: 40, height: 40)])
+        let size = CGSize(width: 80, height: 14)
+        var placed: [CGRect] = []
+        for _ in 0..<5 { if let r = placer.place(size, at: CGPoint(x: 20, y: 10), ax: 0.5, ay: 1) { placed.append(r) } }
+        #expect(placed.count >= 3)
+        for (i, a) in placed.enumerated() {
+            #expect(!a.intersects(CGRect(x: 0, y: 20, width: 40, height: 40)))
+            for b in placed[(i + 1)...] { #expect(!a.intersects(b)) }
+        }
+        #expect(MapLabelPlacer.shorter("Sp-masters Luma rate limits").allSatisfy { $0.hasSuffix("…") && $0.count < 27 })
+    }
 }

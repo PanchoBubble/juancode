@@ -29,7 +29,7 @@ struct AgentMapHistoryPanel: View {
             }
             .padding(14)
             ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     section("Live", history.live.count, amber: false) { ForEach(history.live) { row($0) } }
                     section("Needs you", history.needsYou.count, amber: true) { ForEach(history.needsYou) { row($0) } }
                     section("Settled", history.settled.count, amber: false) { ForEach(history.settled) { row($0) } }
@@ -101,6 +101,12 @@ struct AgentMapHistoryPanel: View {
                     Button("Archive") { model.archiveFromMap(s.id) }.disabled(refusal != nil)
                 } else {
                     Button("Open") { model.revealSession(s.id) }
+                }
+                // Finished work kept off the field comes back in its own seat, and can go again.
+                if history.offMap.contains(s.id) {
+                    Button("Show on map") { model.mapPinned.insert(s.id) }
+                } else if model.mapPinned.contains(s.id) {
+                    Button("Off the map") { model.mapPinned.remove(s.id) }
                 }
             }
             .controlSize(.small).clickCursor()

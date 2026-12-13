@@ -117,6 +117,9 @@ public struct AgentMap: Equatable, Sendable {
     /// Sessions in no active chain, each under its unchained dispatcher if it has one.
     public var unchained: [MapSession]
     public var links: [MapLink]
+    /// Sessions kept off the default field (juancode-l4im.28): unchained trees and root chains
+    /// with nothing running, nothing asking the owner and nothing pinned back. History lists them.
+    public var hidden: [MapSession] = []
 
     /// Every pebble, depth first.
     public var sessions: [MapSession] {
@@ -142,7 +145,8 @@ public struct AgentMap: Equatable, Sendable {
     public static func build(sessions: [SessionMeta], activities: [String: SessionActivity],
                              chains book: ChainBook, handoffs: [ChainHandoff],
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
-                             stuck: Set<String> = [], acknowledgedFailures: Set<String> = []) -> AgentMap {
+                             stuck: Set<String> = [], acknowledgedFailures: Set<String> = [],
+                             pinned: Set<String> = []) -> AgentMap {
         let rows = sessions.filter { $0.kind == .agent && !$0.archived }
         let meta = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -251,19 +255,46 @@ public struct AgentMap: Equatable, Sendable {
                 else { loose.append(child) }
             }
             let roots = tree(sessionMembers.map(\.ref), member: member, chainsUnder: under)
-            return MapChain(slug: chain.slug, name: chain.name, roots: roots,
+            // A chain named after its project, a hash or a uuid says nothing: show its lead's title.
+            let lead = roots.first
+            let project = lead.flatMap { meta[$0.id] }.map { URL(fileURLWithPath: $0.cwd).lastPathComponent } ?? ""
+            let name = ChainFold.displayName(chain.name, project: project, firstMemberTitle: lead?.title)
+            return MapChain(slug: chain.slug, name: name, roots: roots,
                             subchains: loose.filter { !chainSeen.contains($0.slug) }.map(mapChain))
         }
 
         let roots = chains.filter { c in c.parent.flatMap { book[$0] }?.isActive != true }
-        let mapped = roots.map(mapChain)
+        var mapped = roots.map(mapChain)
         let free = rows.filter { !chained.contains(head($0.id)) }
-        let unchained = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
+        var unchained = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
+
+        // The default field is live work (juancode-l4im.28): a root chain or unchained tree stays
+        // whole while anything in it runs, asks the owner or was pinned back; finished members
+        // stay in a live group. Pruning only whole top-level entries moves no seat that stays.
+        func live(_ s: [MapSession]) -> Bool {
+            s.contains { $0.status.state == .needsYou || !$0.status.processGone || pinned.contains($0.id) }
+        }
+        func flat(_ c: MapChain) -> [MapSession] { AgentMap(chains: [c], unchained: [], links: []).sessions }
+        func flat(_ s: MapSession) -> [MapSession] { AgentMap(chains: [], unchained: [s], links: []).sessions }
+        var hidden: [MapSession] = []
+        mapped = mapped.filter { c in
+            let all = flat(c)
+            if live(all) { return true }
+            hidden += all
+            return false
+        }
+        unchained = unchained.filter { s in
+            let all = flat(s)
+            if live(all) { return true }
+            hidden += all
+            return false
+        }
+        placed.subtract(hidden.map(\.id))
 
         // Links between pebbles on the map. Successors draw from the shell they replaced.
         var links: [MapLink] = []
         for r in rows {
-            if let old = r.successorOf { links.append(MapLink(from: old, to: r.id, kind: .successor)) }
+            if let old = r.successorOf, placed.contains(head(r.id)) { links.append(MapLink(from: old, to: r.id, kind: .successor)) }
         }
         let lineagePairs = Set(links.map { "\($0.from)->\($0.to)" })
         for h in handoffs.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
@@ -275,7 +306,9 @@ public struct AgentMap: Equatable, Sendable {
         for pr in trackedPrs where placed.contains(head(pr.sessionId)) {
             links.append(MapLink(from: head(pr.sessionId), to: pr.id, kind: .prWatch(prKey: pr.id, number: pr.number)))
         }
-        return AgentMap(chains: mapped, unchained: unchained, links: links)
+        var map = AgentMap(chains: mapped, unchained: unchained, links: links)
+        map.hidden = hidden
+        return map
     }
 }
 

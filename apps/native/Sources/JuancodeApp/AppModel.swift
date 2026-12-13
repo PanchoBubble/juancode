@@ -4626,6 +4626,11 @@ final class AppModel {
                                failureAcknowledged: acknowledgedFailures.contains(id))
     }
 
+    /// Finished sessions the owner brought back onto the map from History (juancode-l4im.28).
+    var mapPinned: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "agentMap.pinned") ?? []) {
+        didSet { UserDefaults.standard.set(mapPinned.sorted(), forKey: "agentMap.pinned") }
+    }
+
     func acknowledgeFailure(_ id: String) {
         guard MapExit.failed(sessions.first { $0.id == id }) else { return }
         acknowledgedFailures.insert(id)
@@ -6256,7 +6261,7 @@ final class AppModel {
         AgentMap.build(sessions: sessions, activities: activities, chains: chains,
                        handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
                        questionAskers: openQuestionAskers, stuck: stuckSessions,
-                       acknowledgedFailures: acknowledgedFailures)
+                       acknowledgedFailures: acknowledgedFailures, pinned: mapPinned)
     }
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).

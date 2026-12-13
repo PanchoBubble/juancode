@@ -61,6 +61,9 @@ public struct MapHistory: Equatable, Sendable {
     public var settled: [MapSession] = []
     /// Archived rows that sat in this hollow, newest first.
     public var archived: [SessionMeta] = []
+    /// The origin's finished work kept off the field (juancode-l4im.28), also listed in
+    /// `needsYou` or `settled`; Show on map brings one back.
+    public var offMap: Set<String> = []
 
     /// - hollow: the dispatcher's id, or "" for the origin (chains' leads and unchained sessions).
     /// - sessions: the store's rows, for the archived ones the map no longer draws.
@@ -73,6 +76,12 @@ public struct MapHistory: Equatable, Sendable {
             default:
                 if MapExit.settled(s.status) { settled.append(s) } else { live.append(s) }
             }
+        }
+        if hollow.isEmpty {
+            for s in map.hidden {
+                if s.status.state == .failed { needsYou.append(s) } else { settled.append(s) }
+            }
+            offMap = Set(map.hidden.map(\.id))
         }
         // An archived row sat here if it was dispatched from the hollow's session, was a member
         // of a chain led by it, or (for the origin) had neither dispatcher nor chain.

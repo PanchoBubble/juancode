@@ -39,19 +39,21 @@ import Testing
         let h = MapHistory(hollow: "", map: m, nav: MapNavigation(m), sessions: rows, chains: ChainBook())
         #expect(Set(h.needsYou.map(\.id)) == ["q", "f"])
         #expect(h.settled.map(\.id) == ["ok"])
-        #expect(m.sessions.filter { MapExit.settled($0.status) }.map(\.id) == ["ok"])
+        // Finished loose work leaves the field for History (juancode-l4im.28); the question stays.
+        #expect((m.sessions + m.hidden).filter { MapExit.settled($0.status) }.map(\.id) == ["ok"])
+        #expect(m.sessions.map(\.id) == ["q"])
     }
 
     @Test func anAcknowledgementLastsOnlyWhileItsFailureDoes() {
         let acked = map([meta("f", exit: 1)], acks: ["f"])
-        #expect(acked.sessions.first?.status == MapStatus(state: .exited, processGone: true))
+        #expect(acked.hidden.first?.status == MapStatus(state: .exited, processGone: true))
         // Still failed, or not loaded: kept. Retried and healthy: dropped, so a new failure needs a new one.
         #expect(MapExit.standingAcknowledgements(["f", "gone"], sessions: [meta("f", exit: 1)]) == ["f", "gone"])
         #expect(MapExit.standingAcknowledgements(["f"], sessions: [meta("f", .running, exit: nil)]).isEmpty)
     }
 
     @Test func archiveThenRestoreKeepsTheSeatAndTheRecord() {
-        let rows = [meta("a", at: 1), meta("b", at: 2), meta("c", at: 3)]
+        let rows = ["a", "b", "c"].enumerated().map { meta($1, .running, exit: nil, at: $0 + 1) }
         func seats(_ m: AgentMap, _ prior: PebbleSeats) -> PebbleLayoutResult {
             PebbleLayout.layout(m.unchained.map { PebbleNode(id: $0.seatKey) }, seats: prior)
         }
@@ -80,8 +82,8 @@ import Testing
         // Exit, time and acknowledgement settle a session; none of them archives it.
         let rows = [meta("clean"), meta("crashed", exit: 1), meta("long-gone", at: 0)]
         let m = map(rows, acks: ["crashed"])
-        #expect(Set(m.sessions.map(\.id)) == ["clean", "crashed", "long-gone"])
-        #expect(m.sessions.allSatisfy { MapExit.settled($0.status) })
+        #expect(Set(m.hidden.map(\.id)) == ["clean", "crashed", "long-gone"])
+        #expect(m.hidden.allSatisfy { MapExit.settled($0.status) })
         let h = MapHistory(hollow: "", map: m, nav: MapNavigation(m), sessions: rows, chains: ChainBook())
         #expect(h.archived.isEmpty)
         #expect(h.settled.count == 3)

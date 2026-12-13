@@ -189,11 +189,11 @@ public enum ChainFold {
     /// equal to the project folder name) or after a commit hash (7-40 hex chars) says
     /// nothing, so it shows its first member's title instead. The caller passes the
     /// first member in nest order (`DispatchTree.nest`'s first row: the chain's
-    /// earliest root). No usable title: the stored name.
+    /// earliest root). A uuid name says nothing either. No usable title: the stored name.
     public static func displayName(_ name: String, project: String, firstMemberTitle: String?) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         let isHash = (7...40).contains(trimmed.count) && trimmed.allSatisfy(\.isHexDigit)
-        guard trimmed.caseInsensitiveCompare(project) == .orderedSame || isHash,
+        guard trimmed.caseInsensitiveCompare(project) == .orderedSame || isHash || UUID(uuidString: trimmed) != nil,
               let first = firstMemberTitle?.trimmingCharacters(in: .whitespaces), !first.isEmpty
         else { return name }
         return first

@@ -214,6 +214,8 @@ struct AgentMapScene {
         var at: CGPoint
         var anchor: UnitPoint
         var bold: Bool
+        /// A group's name outside its hollow; it gives way to the dispatcher's own label up close.
+        var hollow = false
     }
 
     var pebbles: [Pebble] = []
@@ -284,7 +286,7 @@ struct AgentMapScene {
                 labels.append(Label(text: s.title,
                                     at: CGPoint(x: h.circle.center.x + cos(a) * (h.circle.radius + 6),
                                                 y: h.circle.center.y + sin(a) * (h.circle.radius + 6)),
-                                    anchor: .bottomTrailing, bold: false))
+                                    anchor: .bottomTrailing, bold: false, hollow: true))
             }
         }
         // A ground follows its dispatch tree: the hull of each group's hollow with its
@@ -306,9 +308,8 @@ struct AgentMapScene {
             box = box.union(r)
             if let c = chains[g.id] {
                 let n = Self.count(c)
-                // Over the chain's own centre: its ground can reach far along its stems.
-                let top = hollowById[g.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - g.pad - 6) }
-                    ?? CGPoint(x: r.midX, y: r.minY - 6)
+                // Above the chain's ground, as in the Overview frame, so it never sits on a hollow.
+                let top = CGPoint(x: hollowById[g.id]?.center.x ?? r.midX, y: r.minY - 6)
                 labels.append(Label(text: c.name, detail: "\(n) session\(n == 1 ? "" : "s")",
                                     at: top, anchor: .bottom, bold: true))
             }
@@ -1020,6 +1021,16 @@ struct AgentMapView: View {
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
                     }
+                    if !f.map.hidden.isEmpty {
+                        // Finished work kept off the field (juancode-l4im.28), one click away.
+                        Button { historyHollow = "" } label: {
+                            Text("\(f.map.hidden.count) finished off the map · History")
+                                .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
+                        }
+                        .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+                        .clickCursor().help("Exited and failed sessions with nothing live; Show on map brings one back")
+                    }
                     // Names drop before the row squeezes (the owner saw letters stacked one per line).
                     ViewThatFits(in: .horizontal) {
                         AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
@@ -1044,7 +1055,7 @@ struct AgentMapView: View {
             .overlay(alignment: .topTrailing) {
                 if let h = historyHollow {
                     AgentMapHistoryPanel(
-                        title: h.isEmpty ? "Unchained" : f.nav.titles[h] ?? h,
+                        title: h.isEmpty ? "Map" : f.nav.titles[h] ?? h,
                         history: MapHistory(hollow: h, map: f.map, nav: f.nav, sessions: model.sessions, chains: model.chains),
                         selected: selected,
                         select: { id in select(id, f); focused = true },
@@ -1417,24 +1428,12 @@ struct AgentMapView: View {
             guard view.intersects(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) else { continue }
             ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.hollow))
         }
-        // Chain names show at every zoom; hollow names once there is room for them.
-        for l in scene.labels where l.bold || cam.zoom >= 0.3 {
-            do {
-                let at = cam.toScreen(l.at)
-                guard view.contains(at) else { continue }
-                var top = at
-                if let d = l.detail {
-                    ctx.draw(Text(d).font(.system(size: 10)).foregroundColor(AgentMapStyle.labelDim), at: at, anchor: l.anchor)
-                    top.y -= 14
-                }
-                ctx.draw(Text(l.text).font(.system(size: l.bold ? 13 : 10.5, weight: l.bold ? .semibold : .regular))
-                            .foregroundColor(l.bold ? AgentMapStyle.label : AgentMapStyle.labelDim),
-                         at: top, anchor: l.anchor)
-            }
-        }
         drawLinks(&ctx, scene: scene, camera: cam, time: time, selected: selected)
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
+        // Session labels wait until every pebble is drawn, so the placer knows them all.
+        var pebbleLabels: [(text: String, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
+        var pebbleRects: [CGRect] = []
         // An archived session's seat stays reserved; a small ring says so until Tidy.
         for k in scene.kept {
             let c = cam.toScreen(k), r = max(2.5, 4 * s)
@@ -1489,17 +1488,60 @@ struct AgentMapView: View {
                 below += h
             }
             let isSelected = p.session.id == selected
-            if labels || isSelected || p.session.isDispatcher && cam.zoom >= 0.3 {
-                pctx.draw(Text(p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title)
-                            .font(.system(size: 10.5, weight: p.session.isDispatcher || isSelected ? .semibold : .regular))
-                            .foregroundColor(AgentMapStyle.label),
-                          at: CGPoint(x: c.x, y: below + 3), anchor: .top)
+            pebbleRects.append(CGRect(x: c.x - d * 0.42, y: c.y - d * 0.42, width: d * 0.84, height: d * 0.84))
+            // A dispatcher's group is named outside its hollow until session labels show.
+            if labels || isSelected {
+                pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title,
+                                     CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, pctx.opacity, isSelected))
             }
             if !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
             if isSelected || p.session.id == watch?.session { brackets(&ctx, around: c, diameter: d) }
         }
+        drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects,
+                   pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.
         drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
+    }
+
+    /// Every label, placed so none crosses another or a pebble (juancode-l4im.29): chain names
+    /// first, then "Unchained", group names, and session labels; one that fits nowhere is
+    /// truncated, and one that still fits nowhere is left out (its pebble's hover shows it).
+    static func drawLabels(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
+                           pebbleRects: [CGRect],
+                           pebbleLabels: [(text: String, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
+        var placer = MapLabelPlacer(obstacles: pebbleRects)
+        let sessionLabels = cam.zoom >= AgentMapCamera.labelZoom
+        func put(_ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
+                 opacity: Double = 1) {
+            let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(AgentMapStyle.labelDim)) }
+            let subSize = sub?.measure(in: CGSize(width: 1000, height: 100)) ?? .zero
+            for t in [text] + MapLabelPlacer.shorter(text) {
+                let main = ctx.resolve(Text(t).font(font).foregroundColor(color))
+                let m = main.measure(in: CGSize(width: 1000, height: 100))
+                let size = CGSize(width: max(m.width, subSize.width), height: m.height + subSize.height)
+                guard let r = placer.place(size, at: at, ax: anchor.x, ay: anchor.y) else { continue }
+                var c = ctx
+                c.opacity = opacity
+                c.draw(main, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY), anchor: UnitPoint(x: anchor.x, y: 0))
+                if let sub { c.draw(sub, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY + m.height), anchor: UnitPoint(x: anchor.x, y: 0)) }
+                return
+            }
+        }
+        let ordered = scene.labels.filter(\.bold) + scene.labels.filter { !$0.bold && !$0.hollow }
+            + scene.labels.filter(\.hollow)
+        for l in ordered {
+            // Chain names show at every zoom; group names once there is room, until session labels take over.
+            guard l.bold || cam.zoom >= 0.3, !(l.hollow && sessionLabels) else { continue }
+            let at = cam.toScreen(l.at)
+            guard view.contains(at) else { continue }
+            put(l.text, detail: l.detail, at: at, anchor: l.anchor,
+                font: .system(size: l.bold ? 13 : 10.5, weight: l.bold ? .semibold : .regular),
+                color: l.bold ? AgentMapStyle.label : AgentMapStyle.labelDim)
+        }
+        for l in pebbleLabels {
+            put(l.text, detail: nil, at: l.at, anchor: .top,
+                font: .system(size: 10.5, weight: l.bold ? .semibold : .regular), color: AgentMapStyle.label, opacity: l.opacity)
+        }
     }
 
     /// Corner brackets that snap onto the selected pebble.
