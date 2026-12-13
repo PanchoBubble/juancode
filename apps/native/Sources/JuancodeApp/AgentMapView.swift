@@ -676,12 +676,17 @@ struct AgentMapView: View {
     // session panel holds PTY resize until the slide finishes.
     @State private var settledPanelMotion: AgentMapPanelMotion?
     @State private var panelResizeSettling = false
+    /// Live pebbles' latest tools for the LIVE NOW strip and the on-map cues (AgentMapLiveActivity.swift).
+    @State private var live = AgentMapLiveActions()
+    @AppStorage("agentMap.liveOnly") private var liveOnly = false
 
-    private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
+    /// Under the top bar and the LIVE NOW strip.
+    private static let barsHeight = 52 + AgentMapLiveStrip.height
+    private static let insets = EdgeInsets(top: barsHeight + 4, leading: 24, bottom: 64, trailing: 24)
 
     /// Where a pebble counts as on screen: below the header, above the bottom controls.
     fileprivate static func viewport(_ size: CGSize) -> CGRect {
-        CGRect(x: 12, y: 52, width: max(0, size.width - 24), height: max(0, size.height - 52 - 56))
+        CGRect(x: 12, y: barsHeight, width: max(0, size.width - 24), height: max(0, size.height - barsHeight - 56))
     }
 
     /// One render's worth of map: what every helper below reads.
@@ -715,9 +720,11 @@ struct AgentMapView: View {
         let shown = MapProjects.showing(map, groups: groups, project: project, origin: origin)
         // Whose project each pebble is (juancode-l4im.60), only on All projects: a filter already says it.
         let attribution = project == nil ? MapProjects.attribution(groups) : [:]
-        let filtering = project != nil || origin != nil
+        let filtering = project != nil || origin != nil || liveOnly
+        let states = liveOnly ? Dictionary(map.sessions.map { ($0.id, $0.status.state) }, uniquingKeysWith: { a, _ in a }) : [:]
         let scene = cache.scene(for: map, store: model.mapSeats,
-                                keep: filtering ? { groups[$0].matches(project: project, origin: origin) } : nil,
+                                keep: filtering ? { groups[$0].matches(project: project, origin: origin)
+                                    && (!liveOnly || MapLiveCue.keeps(groups[$0].sessions, states: states)) } : nil,
                                 attribution: attribution, groups: groups,
                                 expanded: expandedShelves, onMap: selected.map { [$0] } ?? [])
         let nav = MapNavigation(map)
@@ -1593,6 +1600,19 @@ struct AgentMapView: View {
                     )
                 }
             }
+            .overlay(alignment: .topLeading) {
+                AgentMapLiveCues(pebbles: f.scene.pebbles, camera: f.cam, viewport: Self.viewport(f.size), size: f.size,
+                                 selected: selected, live: live) { select($0, f); focused = true }
+            }
+            .overlay(alignment: .top) {
+                AgentMapLiveStrip(map: f.map, live: live) { travel($0, f) }
+                    .padding(.top, 52)
+                    .task(id: AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)) {
+                        await live.poll(AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)) {
+                            try await model.core.recentToolRecords(sessionId: $0)
+                        }
+                    }
+            }
             .overlay(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let s = selected ?? pr?.watcher,
@@ -1608,7 +1628,7 @@ struct AgentMapView: View {
                         .padding(.leading, 16)
                     }
                 }
-                .padding(.top, 52)
+                .padding(.top, Self.barsHeight)
             }
             .overlay(alignment: .topLeading) {
                 if let pr, pr.tracked != nil, let w = pr.watcher, let at = f.screen(w) {
@@ -1733,7 +1753,7 @@ struct AgentMapView: View {
                             AgentMapLayoutCache.tidy(f.map, store: model.mapSeats)
                             cache = AgentMapLayoutCache()
                         })
-                    .padding(.top, 56).padding(.trailing, 16)
+                    .padding(.top, Self.barsHeight + 4).padding(.trailing, 16)
                 }
             }
             .overlay(alignment: .bottom) { AgentMapUndoToast().padding(.bottom, 16) }
@@ -1796,6 +1816,7 @@ struct AgentMapView: View {
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                 .padding(.leading, 2)
             Spacer(minLength: 12)
+            AgentMapLiveOnlyToggle(liveOnly: $liveOnly)
             searchButton
             Button { run(.needsYou, f) } label: {
                 HStack(spacing: 6) {

@@ -113,8 +113,8 @@ public extension RustCoreClient {
             .map(\.text).joined(separator: "\n\n")
     }
 
-    /// The same bounded read, for the map's current action (juancode-l4im.23): the text
-    /// is never decoded, so no arguments or output leave this call.
+    /// The same bounded read, for the map's current action (juancode-l4im.23): a tool call's
+    /// text is cut to its short target as it decodes, so no full arguments or output leave this call.
     func recentToolRecords(sessionId: String) async throws -> [MapCurrentAction.Record] {
         try await gitGet("/api/sessions/\(sessionId)/messages", [("limit", "12")],
                          as: ToolRecordsWire.self).messages

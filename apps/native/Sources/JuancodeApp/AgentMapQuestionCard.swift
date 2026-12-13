@@ -198,11 +198,15 @@ struct AgentMapQuestionCard: View {
     @FocusState private var draftFocused: Bool
 
     private var amber: Color { AgentMapStyle.color(.needsYou) }
+    /// Fable v3: #2D2119 card, #FFE7D8 question body.
+    static let cardFill = Color(red: 0.1765, green: 0.1294, blue: 0.0980)
+    static let bodyText = Color(red: 1.0, green: 0.9059, blue: 0.8471)
 
     /// Clamps the card inside the map viewport below the top bar.
     static func offset(pebbleCenter: CGPoint, pebbleRadius: CGFloat, cardSize: CGSize, in mapSize: CGSize) -> CGPoint {
         let x = max(12, min(pebbleCenter.x + pebbleRadius + 14, max(12, mapSize.width - cardSize.width - 12)))
-        let y = max(60, min(pebbleCenter.y - 40, max(60, mapSize.height - cardSize.height - 16)))
+        let top = 60 + AgentMapLiveStrip.height
+        let y = max(top, min(pebbleCenter.y - 40, max(top, mapSize.height - cardSize.height - 16)))
         return CGPoint(x: x, y: y)
     }
 
@@ -275,6 +279,7 @@ struct AgentMapQuestionCard: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(amber).foregroundStyle(AgentMapStyle.badgeInk)
                 .controlSize(.regular)
                 .keyboardShortcut(draftFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .disabled(!draft.canSend)
@@ -283,8 +288,8 @@ struct AgentMapQuestionCard: View {
         }
         .padding(14)
         .frame(width: min(360, max(260, maxWidth)), alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.16, green: 0.13, blue: 0.11).opacity(0.97)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(amber.opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Self.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(amber, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(session.title) asks a question")
@@ -304,14 +309,15 @@ struct AgentMapQuestionCard: View {
             HStack(spacing: 8) {
                 Button("Open terminal", action: openTerminal)
                     .buttonStyle(.borderedProminent)
+                    .tint(amber).foregroundStyle(AgentMapStyle.badgeInk)
                     .controlSize(.regular)
                     .clickCursor()
             }
         }
         .padding(14)
         .frame(width: min(320, max(260, maxWidth)), alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.16, green: 0.13, blue: 0.11).opacity(0.97)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(amber.opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Self.cardFill))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(amber, lineWidth: 1))
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(session.title) waits in its terminal")
@@ -371,7 +377,7 @@ struct AgentMapQuestionCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(question.text)
                 .font(.system(size: 12))
-                .foregroundStyle(AgentMapStyle.label.opacity(0.9))
+                .foregroundStyle(Self.bodyText)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
 
