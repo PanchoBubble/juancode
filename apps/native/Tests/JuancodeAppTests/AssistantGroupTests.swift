@@ -67,6 +67,48 @@ import JuancodeWire
         #expect(idleActions == [.rename, .togglePin, .activity, .close, .delete])
     }
 
+    /// Frame E: compacting swaps the % slot for the fold glyph while `.running`, leaves the
+    /// slot empty after `.done` until a later turn clears it, and ignores stale sidecar state
+    /// once a chat is no longer live.
+    @Test func contextSlotFollowsCompactionLifecycle() {
+        #expect(AssistantRowContextSlot.resolve(live: true, compaction: .running, usagePercent: 84) == .compacting)
+        #expect(AssistantRowContextSlot.resolve(live: true, compaction: .done, usagePercent: 84) == .empty)
+        #expect(AssistantRowContextSlot.resolve(live: true, compaction: .queued, usagePercent: 82) == .percent(82))
+        #expect(AssistantRowContextSlot.resolve(live: true, compaction: .failed, usagePercent: 91) == .percent(91))
+        #expect(AssistantRowContextSlot.resolve(live: true, compaction: nil, usagePercent: 45) == .percent(45))
+        #expect(AssistantRowContextSlot.resolve(live: true, compaction: nil, usagePercent: nil) == .empty)
+        // A chat that exited mid-compact keeps its last real % rather than spinning forever.
+        #expect(AssistantRowContextSlot.resolve(live: false, compaction: .running, usagePercent: 84) == .percent(84))
+        #expect(AssistantRowContextSlot.resolve(live: false, compaction: .done, usagePercent: 84) == .percent(84))
+    }
+
+    /// Tooltip reflects compacting status while `.running` and hides the stale pre-compact %
+    /// once `.done`, matching the empty slot.
+    @MainActor @Test func rowHelpReflectsCompactionState() {
+        let usage = SessionUsage(
+            inputTokens: 168_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 0,
+            totalTokens: 169_000, costUsd: nil,
+            contextTokens: 168_000, contextWindow: 200_000, model: "claude-opus-5-5")
+        let chat = SessionMeta(
+            id: "o1", provider: .claude, cwd: "/p", title: "Chat", status: .running,
+            exitCode: nil, createdAt: 0, updatedAt: Int(Date().timeIntervalSince1970 * 1000),
+            cliSessionId: nil, skipPermissions: true, worktreePath: nil, usage: usage)
+
+        let running = AssistantGroup.rowHelp(chat, live: true, activity: .idle, failed: false,
+                                             unread: false, chain: nil, asks: 0, compaction: .running)
+        #expect(running.hasPrefix("Compacting context · "))
+
+        let done = AssistantGroup.rowHelp(chat, live: true, activity: .idle, failed: false,
+                                          unread: false, chain: nil, asks: 0, compaction: .done)
+        #expect(done.contains("Context compacted"))
+        #expect(!done.contains("Context 84%"))
+
+        let deadRunning = AssistantGroup.rowHelp(chat, live: false, activity: nil, failed: false,
+                                                 unread: false, chain: nil, asks: 0, compaction: .running)
+        #expect(!deadRunning.hasPrefix("Compacting context"))
+        #expect(deadRunning.contains("Context 84%"))
+    }
+
     @MainActor @Test func deleteOracleRepointsActiveChatAndTearsDownSession() {
         _ = NSApplication.shared
         let controlDir = OraclePaths.controlDir

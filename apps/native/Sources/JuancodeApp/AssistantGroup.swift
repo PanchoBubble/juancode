@@ -289,8 +289,9 @@ struct AssistantGroup: View {
         // Frame E: compacting keeps the ring and swaps the % for a fold glyph; once done the
         // slot stays empty until a later turn reports a real % (the sidecar clears `.done` then).
         let compaction = live ? oracle.compaction[chat.id]?.state : nil
-        let compacting = compaction == .running
-        let pct = compaction == .done ? nil : chat.usage?.contextPercent
+        let contextSlot = AssistantRowContextSlot.resolve(
+            live: live, compaction: compaction, usagePercent: chat.usage?.contextPercent)
+        let compacting = contextSlot == .compacting
         let activeHover = hoveredChat == chat.id || menuChat == chat.id
         let menuEntries = AssistantChatMenuEntry.entries(live: live, pinned: pinned)
         return Button { oracle.openAssistantChat(chat.id) } label: {
@@ -314,13 +315,16 @@ struct AssistantGroup: View {
                 Spacer(minLength: 4)
                 if activeHover {
                     // The exact context figure, labelled by colour; the tooltip explains it.
-                    if compacting {
+                    switch contextSlot {
+                    case .compacting:
                         compactingGlyph
-                    } else if let pct {
+                    case let .percent(pct):
                         Text("\(pct)%")
                             .font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundStyle(SidebarStyle.contextColor(pct, live: live))
                             .lineLimit(1)
+                    case .empty:
+                        EmptyView()
                     }
                     rowButton(pinned ? "pin.slash" : "pin", pinned ? "Unpin chat" : "Pin chat") {
                         model.togglePinned(chat.id)
@@ -361,16 +365,16 @@ struct AssistantGroup: View {
                     .help("Chain \(chain.name)" + (running > 0 ? " · \(running) running" : "") + " — click to open it")
                 } else if running > 0 {
                     Text("\(running) running").font(.system(size: 9)).foregroundStyle(.secondary)
-                } else if compacting {
+                } else if case .compacting = contextSlot {
                     compactingGlyph
-                } else if let pct, pct >= 60 {
+                } else if case let .percent(pct) = contextSlot, pct >= 60 {
                     // Below 60% the slot stays empty: a number never appears without meaning.
                     ContextRing(pct: pct, live: live)
                         .padding(.trailing, 2)
                 }
             }
-            .help(rowHelp(chat, live: live, activity: activity, failed: failed, unread: unread,
-                          chain: chain, asks: asks))
+            .help(Self.rowHelp(chat, live: live, activity: activity, failed: failed, unread: unread,
+                               chain: chain, asks: asks, compaction: compaction))
             .padding(.horizontal, 8)
             .frame(height: Self.rowHeight)
             .background(RoundedRectangle(cornerRadius: 5)
@@ -455,6 +459,7 @@ struct AssistantGroup: View {
         Image(systemName: "arrow.down.right.and.arrow.up.left")
             .font(.system(size: 10, weight: .semibold)).foregroundStyle(SidebarStyle.warn)
             .help("Compacting this chat's context")
+            .accessibilityLabel("Compacting context")
     }
 
     private func rowButton(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
@@ -466,10 +471,14 @@ struct AssistantGroup: View {
     }
 
     /// Status · last message age, then chain and open questions, then context (design pki4 E).
-    private func rowHelp(_ chat: SessionMeta, live: Bool, activity: SessionActivity?, failed: Bool,
-                         unread: Bool, chain: Chain?, asks: Int) -> String {
+    static func rowHelp(_ chat: SessionMeta, live: Bool, activity: SessionActivity?, failed: Bool,
+                        unread: Bool, chain: Chain?, asks: Int,
+                        compaction: ChatCompaction.State? = nil) -> String {
+        let effectiveCompaction = live ? compaction : nil
         let status = failed
             ? "Exited with code \(chat.exitCode ?? 0)"
+            : effectiveCompaction == .running
+            ? "Compacting context"
             : SessionStatusAppearance.help(live: live, activity: activity, unread: unread, unseenDone: false)
         let age = shortAge(chat.updatedAt)
         let when = age == "now" ? "just now" : age == "yest." ? "yesterday" : "\(age) ago"
@@ -478,7 +487,9 @@ struct AssistantGroup: View {
         if let chain { work.append("Chain \(chain.name)") }
         if asks > 0 { work.append("\(asks) open question\(asks == 1 ? "" : "s")") }
         if !work.isEmpty { lines.append(work.joined(separator: " · ")) }
-        if let u = chat.usage, let pct = u.contextPercent {
+        if effectiveCompaction == .done {
+            lines.append("Context compacted")
+        } else if let u = chat.usage, let pct = u.contextPercent {
             var ctx = "Context \(pct)%"
             if let t = u.contextTokens, let w = u.contextWindow {
                 ctx += " · \(SessionUsageFormat.tokens(t)) of \(SessionUsageFormat.tokens(w))"
@@ -488,6 +499,21 @@ struct AssistantGroup: View {
             lines.append("Ring: shown from 60% · orange to 85% · red above")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// What a sidebar Assistant chat row shows in its context % slot (pki4 frame E).
+enum AssistantRowContextSlot: Equatable {
+    case compacting
+    case percent(Int)
+    case empty
+
+    static func resolve(live: Bool, compaction: ChatCompaction.State?, usagePercent: Int?) -> Self {
+        switch live ? compaction : nil {
+        case .running: .compacting
+        case .done: .empty
+        case .queued, .failed, nil: usagePercent.map(Self.percent) ?? .empty
+        }
     }
 }
 
