@@ -145,6 +145,8 @@ struct SidebarChainRow: View {
                 RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius).strokeBorder(AgentMapStyle.leadRing.opacity(0.85), lineWidth: 1)
             }
         }
+        // Open into its members, it fills the List's row so the card has no gap below it.
+        .frame(maxHeight: open && cardPart != .whole ? .infinity : nil)
         .chainCard(cardPart)
         // A nested card keeps a little air above it inside its parent's.
         .padding(.top, outer == nil ? 0 : 3)

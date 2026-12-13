@@ -105,7 +105,8 @@ private struct WindowContent: View {
         } detail: {
             DetailView()
                 .titlebarBand(Color(nsColor: .appWindow))
-                .overlay { GlobalToolbarHost() }
+                // Zero-size: a full-pane overlay sat over the terminal and ate file drops.
+                .overlay(alignment: .topTrailing) { GlobalToolbarHost().frame(width: 0, height: 0) }
         }
         // The right rail is the split view's inspector, not a view beside it: only then
         // does the titlebar split at the rail's edge, so the session's toolbar items sit
@@ -2363,7 +2364,9 @@ struct SidebarView: View {
         ForEach(group.sessions, id: \.id) { meta in
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
         }
-        let folded = group.idle.count + group.done.count
+        // Sessions past the load limit (juancode-bknf) count here too, and opening the
+        // fold loads them: one "N more", not a second "N older" row under it.
+        let folded = group.idle.count + group.done.count + group.olderCount
         if folded > 0 {
             let opened = expandedFolders.contains(group.cwd)
             VStack(spacing: 0) {
@@ -2376,6 +2379,7 @@ struct SidebarView: View {
                             foldQuery[group.cwd] = nil
                         } else {
                             expandedFolders.insert(group.cwd)
+                            model.showOlderSessions(cwds: group.allSessions.map(\.cwd))
                         }
                     }
                 }
@@ -2394,17 +2398,6 @@ struct SidebarView: View {
             // What splits the fold into IDLE and DONE: the project's merged branches
             // and each folded session's branch.
             .onAppear { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
-        }
-        // Sessions past the load limit (juancode-bknf): loaded, never deleted, on ask.
-        if group.olderCount > 0 {
-            SidebarFoldToggle(count: group.olderCount, opened: false, label: "older") {
-                model.showOlderSessions(cwds: group.allSessions.map(\.cwd))
-            }
-            .padding(.horizontal, SidebarStyle.margin)
-            .bodyRail()
-            .id("older:" + group.cwd)
-            .modifier(SidebarListRow())
-            .selectionDisabled()
         }
     }
 
@@ -3022,8 +3015,9 @@ private struct SidebarRowChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, card == nil ? SidebarStyle.rowPadX : 0)
+            // A card segment fills the List's row (taller than the line) so the tint runs unbroken.
             .frame(maxWidth: .infinity, minHeight: card == nil ? SidebarStyle.rowHeight : SidebarStyle.memberRowHeight,
-                   alignment: .leading)
+                   maxHeight: card == nil ? nil : .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
