@@ -192,6 +192,28 @@ import JuancodeWire
         #expect(still.moves.isEmpty)
     }
 
+    /// Below the identity zoom the drawn centres differ from the world seats; a move keeps its
+    /// world offset on them, so it lands on the compacted seat instead of snapping (juancode-9xzp).
+    @Test func movesCarryTheirWorldOffsetOntoCompactedCentres() {
+        let motion = PebbleMotion()
+        let t0 = Date(timeIntervalSince1970: 500)
+        let before = AgentMapScene.Pebble(session: pebble("w1", .working), center: CGPoint(x: 180, y: 50), diameter: 42)
+        let after = AgentMapScene.Pebble(session: pebble("w1", .working), center: CGPoint(x: 260, y: 130), diameter: 42)
+        motion.update([before], now: t0, animate: true)
+        motion.update([after], now: t0, animate: true)
+
+        let drawn = AgentMapScene.Pebble(session: pebble("w1", .working), center: CGPoint(x: 70, y: 20), diameter: 42)
+        let carried = motion.moves(carriedOnto: [drawn], from: [after])["w1"]!
+        #expect(carried.from == CGPoint(x: -10, y: -60))
+        #expect(carried.position(at: t0, to: drawn.center) == carried.from)
+        let tHalf = t0.addingTimeInterval(PebbleMotion.Move.duration / 2)
+        let world = motion.moves["w1"]!.position(at: tHalf, to: after.center)
+        let mid = carried.position(at: tHalf, to: drawn.center)
+        #expect(abs((mid.x - drawn.center.x) - (world.x - after.center.x)) < 1e-9)
+        #expect(carried.position(at: t0.addingTimeInterval(PebbleMotion.Move.duration), to: drawn.center) == drawn.center)
+        #expect(motion.moves(carriedOnto: [], from: [after]).isEmpty)
+    }
+
     /// Finishing a working pebble triggers a bounded recently-finished window that expires cleanly.
     @Test func recentlyFinishedWindowExpires() {
         let motion = PebbleMotion()

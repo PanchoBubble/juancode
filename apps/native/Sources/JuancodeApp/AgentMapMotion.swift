@@ -84,6 +84,17 @@ final class PebbleMotion {
 
     static func isShell(_ s: MapStatus) -> Bool { s.processGone && (s.state == .done || s.state == .exited) }
 
+    /// `moves` re-based onto the compacted scene's centres: each keeps its world offset from the
+    /// world seat, so a seat shift or a new dispatch below the identity zoom eases instead of snapping.
+    func moves(carriedOnto compacted: [AgentMapScene.Pebble], from world: [AgentMapScene.Pebble]) -> [String: Move] {
+        let seat = Dictionary(world.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(compacted.compactMap { p -> (String, Move)? in
+            guard var m = moves[p.session.id], let at = seat[p.session.id] else { return nil }
+            m.from = CGPoint(x: p.center.x + m.from.x - at.x, y: p.center.y + m.from.y - at.y)
+            return (p.session.id, m)
+        }, uniquingKeysWith: { a, _ in a })
+    }
+
     func recentlyFinished(at now: Date) -> Set<String> {
         Set(finishedAt.compactMap { now.timeIntervalSince($0.value) < Self.recentFinishDuration ? $0.key : nil })
     }

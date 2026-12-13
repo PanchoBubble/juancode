@@ -1396,9 +1396,9 @@ struct AgentMapView: View {
         // Zoom reshapes the compacted scene; only a seat shift in the world one is a move.
         let motionEnds = motion.update(f.world.pebbles, now: now, animate: !reduceMotion)
         let changes = motion.changes
-        // shortcut: a seat shift below MapCompaction.identityZoom snaps instead of easing; carry the
-        // move's world offset onto compacted centres if that reads as a jump.
-        let moves = cam.zoom < MapCompaction.identityZoom ? [:] : motion.moves
+        // Below the identity zoom the compacted centres carry each move's world offset.
+        let moves = cam.zoom < MapCompaction.identityZoom
+            ? motion.moves(carriedOnto: scene.pebbles, from: f.world.pebbles) : motion.moves
         let recentlyFinished = reduceMotion ? Set<String>() : motion.recentlyFinished(at: now)
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
         let activeCam = flying?.camera(at: now, to: cam, in: f.size) ?? cam
