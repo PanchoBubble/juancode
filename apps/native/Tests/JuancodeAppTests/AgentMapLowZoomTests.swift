@@ -81,15 +81,61 @@ import JuancodeWire
 
     @Test func zoomingAboutAHollowKeepsItUnderThePointer() {
         let cache = Self.cache()
-        var cam = AgentMapCamera.fit(cache.compacted(0.18).bounds, in: Self.size, insets: Self.insets, zoom: 0.18)
+        // From below `compactZoom`, where the scene only scales, up through the blend to today's.
+        var z = 0.05
+        var cam = AgentMapCamera.fit(cache.compacted(z).bounds, in: Self.size, insets: Self.insets, zoom: z)
         let lead = { (c: AgentMapCamera) in c.toScreen(cache.compacted(c.zoom).pebbles.first { $0.session.id == "epic" }!.center) }
         let anchor = lead(cam)
-        var z = 0.18
         while z < 1 {
             z *= 1.07
-            cam.setZoom(z, around: anchor, ratio: cache.ratio)
+            cam.setZoom(z, around: anchor, carry: cache.carry)
             let at = lead(cam)
             #expect(hypot(at.x - anchor.x, at.y - anchor.y) < 0.5, "drifted at \(z)")
+        }
+    }
+
+    /// juancode-map-lowzoom-fix: Fit frames a big map whole, however far out that takes it.
+    @Test func fitFramesABigMapWhole() {
+        let chains = (1...14).map { Self.chain("c\($0)", "Chain \($0)", workers: 5,
+                                                subchains: $0 % 3 == 0 ? [Self.chain("s\($0)", "Sub \($0)", workers: 3)] : []) }
+        let big = AgentMap(chains: chains, unchained: (1...6).map { Self.session("solo\($0)", .working) }, links: [])
+        let cache = AgentMapLayoutCache()
+        _ = cache.scene(for: big, store: MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-big-\(UUID())")!))
+        let size = CGSize(width: 900, height: 600)
+        let cam = cache.fit(in: size, insets: Self.insets)
+        let b = cache.compacted(cam.zoom).bounds
+        let a = cam.toScreen(CGPoint(x: b.minX, y: b.minY)), c = cam.toScreen(CGPoint(x: b.maxX, y: b.maxY))
+        let room = CGRect(x: Self.insets.leading, y: Self.insets.top, width: size.width - 48, height: size.height - 154)
+            .insetBy(dx: -1, dy: -1)
+        #expect(room.contains(a) && room.contains(c), "\(cam.zoom): \(a) \(c)")
+        // Zooming out from there still shrinks the map: no floor.
+        let out = cache.compacted(cam.zoom * 0.8).bounds
+        #expect(out.width * cam.zoom * 0.8 < b.width * cam.zoom)
+    }
+
+    /// juancode-map-lowzoom-fix: every origin tether lands on a drawn top rim (a chain's ground
+    /// over its hollow, or a bare pebble), at every zoom; never in empty air above a ground.
+    @Test func originTethersLandOnDrawnRims() {
+        let origin = MapAssistantOrigin(id: "astra", title: "Astra")
+        var chains = Self.map.chains
+        for i in [0, 2] { chains[i].origin = origin }
+        var solo = Self.session("solo3", .working)
+        solo.origin = origin
+        let map = AgentMap(chains: chains, unchained: Self.map.unchained + [solo], links: [])
+        let cache = AgentMapLayoutCache()
+        _ = cache.scene(for: map, store: MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-origin-\(UUID())")!))
+        for z in [0.1, 0.18, 0.4, 1.0] {
+            let scene = cache.compacted(z)
+            let anchor = try! #require(scene.originAnchors.first)
+            #expect(anchor.targets.count == 3, "at \(z)")
+            for t in anchor.targets {
+                let onGround = scene.rimTabs.contains { $0.rim.map { abs($0.center.x - t.x) < 1e-6 && abs($0.center.y - $0.radius - t.y) < 1e-6 } ?? false }
+                let onPebble = scene.pebbles.contains { p in
+                    let d = p.compacted ?? p.diameter
+                    return abs(p.center.x - t.x) < 1e-6 && abs(p.center.y - d / 2 - t.y) < 1e-6
+                }
+                #expect(onGround || onPebble, "\(t) at \(z)")
+            }
         }
     }
 

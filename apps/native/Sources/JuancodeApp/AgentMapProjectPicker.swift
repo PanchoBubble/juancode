@@ -404,7 +404,7 @@ enum AgentMapOriginTethers {
         view: CGRect
     ) {
         for anchor in anchors {
-            let pillPt = cam.toScreen(anchor.position)
+            let pillPt = anchor.pill(cam)
             let start = CGPoint(x: pillPt.x, y: pillPt.y + 12)
             let isHighlighted = highlightedOrigins?.contains(anchor.id) == true
             let isDimmed = highlightedOrigins != nil && !isHighlighted
@@ -457,7 +457,7 @@ struct AgentMapOriginPillOverlay: View {
         let clipRect = CGRect(x: -140, y: 54, width: viewSize.width + 280, height: max(0, viewSize.height - 54))
         ZStack(alignment: .topLeading) {
             ForEach(anchors) { anchor in
-                let pt = camera.toScreen(anchor.position)
+                let pt = anchor.pill(camera)
                 if clipRect.contains(pt) {
                     OriginPillView(
                         anchor: anchor,

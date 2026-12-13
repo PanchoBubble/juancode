@@ -149,9 +149,13 @@ struct AgentMapScene {
     }
     struct OriginAnchor: Equatable, Identifiable {
         var origin: MapAssistantOrigin
-        /// World position of the purple Assistant origin pill.
+        /// World point the purple Assistant origin pill stands over: above its highest target.
         var position: CGPoint
-        /// World positions on spawned chain/group rims the dotted tether threads connect to.
+        /// How far above `position` the pill sits, in screen points, so it keeps its distance
+        /// from the rims at any zoom and on a compacted scene alike.
+        var lift: Double = 56
+        /// World positions on the drawn top rims (a chain's ground over its hollow, or a bare
+        /// pebble) of what it spawned, where the dotted tethers land.
         var targets: [CGPoint]
         /// Every session id spawned by this origin (for click-to-highlight focus).
         var sessions: Set<String>
@@ -159,6 +163,12 @@ struct AgentMapScene {
         var spawnedCount: Int
 
         var id: String { origin.id }
+
+        /// The pill's centre on screen.
+        func pill(_ cam: AgentMapCamera) -> CGPoint {
+            let p = cam.toScreen(position)
+            return CGPoint(x: p.x, y: p.y - lift)
+        }
     }
 
     var pebbles: [Pebble] = []
@@ -321,9 +331,10 @@ struct AgentMapScene {
                                       needsYou: members.filter { $0 == .needsYou }.count,
                                       detail: group?.multiRepoSummary,
                                       rim: hollowById[g.id].map { PebbleCircle(center: $0.center, radius: $0.radius + g.pad) }))
-                if let origin = c.origin {
+                // Only onto a drawn hollow's rim: a chain with none has no tether.
+                if let origin = c.origin, withHollow.contains(g.id) {
                     let members = group.map { Set($0.sessions) } ?? MapNavigation.members(ofChain: c.slug, in: map)
-                    recordOrigin(origin, target: CGPoint(x: top.x, y: r.minY), members: members)
+                    recordOrigin(origin, target: top, members: members)
                 }
             }
         }
@@ -335,9 +346,13 @@ struct AgentMapScene {
         }
         for p in layout.pebbles where p.parent == PebbleLayout.origin && chains[p.id] == nil {
             guard let s = sessions[p.id], let origin = s.origin else { continue }
-            let r = groundRectById[p.id] ?? CGRect(x: p.center.x - p.diameter / 2, y: p.center.y - p.diameter / 2,
-                                                   width: p.diameter, height: p.diameter)
-            recordOrigin(origin, target: CGPoint(x: r.midX, y: r.minY), members: sessionIds(s))
+            // Its drawn top rim: its ground over its hollow, else the pebble's own.
+            let pad = layout.grounds.first { $0.id == p.id }?.pad ?? 0
+            let top = withHollow.contains(p.id)
+                ? hollowById[p.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - pad) }
+                : CGPoint(x: p.center.x, y: p.center.y - (compacted[p.id] ?? p.diameter) / 2)
+            guard let top else { continue }
+            recordOrigin(origin, target: top, members: sessionIds(s))
         }
         var placedAnchors: [OriginAnchor] = []
         for id in originOrder {
@@ -345,13 +360,17 @@ struct AgentMapScene {
             let minX = bucket.targets.map(\.x).min() ?? 0
             let maxX = bucket.targets.map(\.x).max() ?? 0
             let minY = bucket.targets.map(\.y).min() ?? 0
-            var pos = CGPoint(x: (minX + maxX) / 2, y: minY - (bucket.targets.count > 1 ? 66 : 56))
-            while placedAnchors.contains(where: { abs($0.position.x - pos.x) < 160 && abs($0.position.y - pos.y) < 30 }) {
-                pos.y -= 34
+            let pos = CGPoint(x: (minX + maxX) / 2, y: minY)
+            var lift: Double = bucket.targets.count > 1 ? 66 : 56
+            // shortcut: pills stack when their world points are close; at a far zoom-out two
+            // further apart can still touch on screen.
+            while placedAnchors.contains(where: { abs($0.position.x - pos.x) < 160 && abs($0.position.y - pos.y) < 30 && $0.lift == lift }) {
+                lift += 34
             }
             placedAnchors.append(OriginAnchor(
                 origin: bucket.origin,
                 position: pos,
+                lift: lift,
                 targets: bucket.targets,
                 sessions: bucket.sessions,
                 spawnedCount: bucket.targets.count
@@ -480,9 +499,8 @@ final class AgentMapLayoutCache {
     /// What the last scene was built from, to rebuild it compacted at another zoom (juancode-tsoj.10).
     private var inputs: (map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
                          numbers: [String: Int], attribution: [String: String], groups: [MapProjects.Group],
-                         shelves: [MapShelf.Host: MapShelf], necks: [(String, String)])?
+                         shelves: [MapShelf.Host: MapShelf], necks: [(String, String)], headers: [String: ClosedRange<Double>])?
     private var compactedScenes: [Double: AgentMapScene] = [:]
-    private var ratios: [Double: Double] = [:]
     private var fits: [String: AgentMapCamera] = [:]
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
@@ -515,9 +533,13 @@ final class AgentMapLayoutCache {
         // A sub-chain's neck keeps room for its ↳ tab.
         let necks = shown.pebbles.filter { $0.isGroup && $0.parent != PebbleLayout.origin && chains[$0.id] != nil }
             .map { ($0.id, $0.parent) }
-        inputs = (map, shown, sessions, chains, numbers, attribution, groups, shelves, necks)
+        // Grounds keep off each chain header while packed (`MapCompaction.Hollow.header`).
+        let hollowOf = Dictionary(chains.map { ($0.value.slug, $0.key) }, uniquingKeysWith: { a, _ in a })
+        let headers = Dictionary(scene.rimTabs.compactMap { t in
+            t.kind == .hollow ? nil : t.chain.flatMap { hollowOf[$0] }.map { ($0, AgentMapChrome.headerExtent(t)) }
+        }, uniquingKeysWith: { a, _ in a })
+        inputs = (map, shown, sessions, chains, numbers, attribution, groups, shelves, necks, headers)
         compactedScenes = [:]
-        ratios = [:]
         fits = [:]
         return scene
     }
@@ -538,20 +560,37 @@ final class AgentMapLayoutCache {
 
     private func build(_ zoom: Double) -> AgentMapScene {
         guard let i = inputs else { return last?.scene ?? AgentMapScene() }
-        let c = MapCompaction.layout(i.layout, drawn: Set(i.sessions.keys), necks: i.necks, zoom: zoom)
+        let c = MapCompaction.layout(i.layout, drawn: Set(i.sessions.keys), necks: i.necks, headers: i.headers, zoom: zoom)
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves, compacted: c.diameters)
     }
 
-    /// How far the compacted map at `zoom` is spread past today's (`MapCompaction.ratio`): the
-    /// camera divides a point by it before a zoom and multiplies after, so it stays put.
+    /// A point of the map at zoom `from` (in that zoom's compacted world units) carried to zoom
+    /// `to`: kept where it sits relative to the nearest hollow or pebble, grown as that grew. The
+    /// camera carries the point under the pointer through it, so a zoom never jumps.
+    func carry(_ p: CGPoint, from: Double, to: Double) -> CGPoint {
+        guard min(from, to) < MapCompaction.identityZoom, last != nil else { return p }
+        let a = compacted(from), b = compacted(to)
+        // The landmarks are the same in both: compaction moves geometry, never adds or drops it.
+        func marks(_ s: AgentMapScene, _ z: Double) -> [(CGPoint, Double)] {
+            s.hollows.map { ($0.center, $0.radius) }
+                + s.pebbles.map { ($0.center, $0.screenDiameter(AgentMapCamera(zoom: z)) / 2 / z) }
+        }
+        let ma = marks(a, from), mb = marks(b, to)
+        guard ma.count == mb.count,
+              let i = ma.indices.min(by: { hypot(ma[$0].0.x - p.x, ma[$0].0.y - p.y) < hypot(ma[$1].0.x - p.x, ma[$1].0.y - p.y) })
+        else { return p }
+        let u = ma[i].1 > 0 ? mb[i].1 / ma[i].1 : 1
+        return CGPoint(x: mb[i].0.x + (p.x - ma[i].0.x) * u, y: mb[i].0.y + (p.y - ma[i].0.y) * u)
+    }
+
+    /// About how much wider the compacted map at `zoom` is than today's, for the minimap's
+    /// world-scene viewport. 1 from `identityZoom` on.
+    /// shortcut: one scale for the whole map; the compaction moves chains unevenly, so the
+    /// minimap's viewport is approximate below 80%.
     func ratio(_ zoom: Double) -> Double {
-        guard let i = inputs, zoom < MapCompaction.identityZoom else { return 1 }
-        if let r = ratios[zoom] { return r }
-        let r = MapCompaction.ratio(i.layout, drawn: Set(i.sessions.keys), necks: i.necks, zoom: zoom)
-        if ratios.count > 64 { ratios = [:] }
-        ratios[zoom] = r
-        return r
+        guard let w = last?.scene.bounds, zoom < MapCompaction.identityZoom, w.width > 0 else { return 1 }
+        return compacted(zoom).bounds.width / w.width
     }
 
     /// Fit for the compacted map: its on-screen size grows with zoom, so the largest zoom whose
@@ -566,7 +605,7 @@ final class AgentMapLayoutCache {
             let b = build(z).bounds
             return b.width * z <= w + 0.5 && b.height * z <= h + 0.5
         }
-        var lo = AgentMapCamera.range.lowerBound, hi = world.zoom
+        var lo = MapCompaction.compactZoom, hi = max(world.zoom, lo)
         if inside(hi) {
             lo = hi
         } else if inside(lo) {
@@ -574,6 +613,10 @@ final class AgentMapLayoutCache {
                 let mid = (lo + hi) / 2
                 if inside(mid) { lo = mid } else { hi = mid }
             }
+        } else {
+            // Below `compactZoom` the compacted map only scales, so its Fit is the plain one.
+            let b = build(lo).bounds
+            lo = max(AgentMapCamera.fitFloor, min(w / b.width, h / b.height))
         }
         let f = AgentMapCamera.fit(compacted(lo).bounds, in: size, insets: insets, zoom: lo)
         if fits.count > 16 { fits = [:] }
@@ -618,15 +661,20 @@ final class AgentMapLayoutCache {
 
 // MARK: - Camera
 
+/// A map point carried from one zoom's coordinates to another's: (point, from, to).
+typealias MapCarry = (CGPoint, Double, Double) -> CGPoint
+
 /// World → screen: positions scale with zoom; pebbles stop growing past 100%.
 struct AgentMapCamera: Equatable {
     var zoom: Double = 1
     /// Where the world origin sits on screen.
     var offset: CGPoint = .zero
 
-    /// Zoom steps by √φ: … 62 · 79 · 100 · 127 · 162 % …
-    static let steps: [Double] = (-8...4).map { pow(PebbleLayout.phi, Double($0) / 2) }
+    /// Zoom steps by √φ: … 62 · 79 · 100 · 127 · 162 % …, down to about 6%.
+    static let steps: [Double] = (-12...4).map { pow(PebbleLayout.phi, Double($0) / 2) }
     static let range = steps.first!...steps.last!
+    /// Fit goes below `range` if that is what frames the whole map.
+    static let fitFloor = 0.01
     /// Session labels from about 125%.
     static let labelZoom = 1.25
 
@@ -634,12 +682,12 @@ struct AgentMapCamera: Equatable {
     func toWorld(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - offset.x) / zoom, y: (p.y - offset.y) / zoom) }
     var pebbleScale: Double { min(zoom, 1) }
 
-    /// `ratio` is the map's spread at a zoom (`AgentMapLayoutCache.ratio`): the point under
-    /// `anchor` is carried from the old zoom's compacted coordinates into the new one's.
-    mutating func setZoom(_ z: Double, around anchor: CGPoint, ratio: (Double) -> Double = { _ in 1 }) {
-        let next = min(max(z, Self.range.lowerBound), Self.range.upperBound)
-        let k = ratio(next) / ratio(zoom), a = toWorld(anchor)
-        let w = CGPoint(x: a.x * k, y: a.y * k)
+    /// `carry` moves a point from one zoom's compacted coordinates into another's
+    /// (`AgentMapLayoutCache.carry`), so the point under `anchor` stays under it. A camera Fit
+    /// put below `range` may stay there.
+    mutating func setZoom(_ z: Double, around anchor: CGPoint, carry: MapCarry = { p, _, _ in p }) {
+        let next = min(max(z, min(Self.range.lowerBound, zoom)), Self.range.upperBound)
+        let w = carry(toWorld(anchor), zoom, next)
         zoom = next
         offset = CGPoint(x: anchor.x - w.x * next, y: anchor.y - w.y * next)
     }
@@ -651,7 +699,7 @@ struct AgentMapCamera: Equatable {
         guard bounds.width > 0, bounds.height > 0 else {
             return AgentMapCamera(zoom: 1, offset: CGPoint(x: insets.leading + w / 2, y: insets.top + h / 2))
         }
-        let z = zoom ?? min(max(min(w / bounds.width, h / bounds.height), range.lowerBound), 1)
+        let z = zoom ?? min(max(min(w / bounds.width, h / bounds.height), fitFloor), 1)
         return AgentMapCamera(zoom: z, offset: CGPoint(x: insets.leading + w / 2 - bounds.midX * z,
                                                        y: insets.top + h / 2 - bounds.midY * z))
     }
@@ -662,11 +710,11 @@ struct AgentMapCamera: Equatable {
 extension AgentMapCamera {
     /// The same zoom with `world` at the centre of a view of `size`.
     /// One √φ zoom step in or out around the view's centre; nil at either end.
-    func stepped(_ up: Bool, in size: CGSize, ratio: (Double) -> Double = { _ in 1 }) -> AgentMapCamera? {
+    func stepped(_ up: Bool, in size: CGSize, carry: MapCarry = { p, _, _ in p }) -> AgentMapCamera? {
         let z = up ? Self.steps.first { $0 > zoom * 1.001 } : Self.steps.last { $0 < zoom / 1.001 }
         guard let z else { return nil }
         var next = self
-        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2), ratio: ratio)
+        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2), carry: carry)
         return next
     }
 
@@ -734,7 +782,7 @@ struct AgentMapView: View {
     /// The link key strip (juancode-l4im.38); L toggles it.
     @AppStorage("agentMap.linkKey") private var linkKey = true
     /// Purple Assistant origin pills and dotted tether threads on the canvas.
-    @AppStorage("agentMap.originTethers") private var showOriginTethers = true
+    @AppStorage("agentMap.originTethers.v2") private var showOriginTethers = false
     /// Follow the repo of the session selected in the sidebar.
     @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
@@ -1351,7 +1399,7 @@ struct AgentMapView: View {
         // The zoom pill from the keyboard: = or + in, - out, 0 fits.
         switch key {
         case "=", "+", "-":
-            f.cam.stepped(key != "-", in: f.size, ratio: cache.ratio).map {
+            f.cam.stepped(key != "-", in: f.size, carry: cache.carry).map {
                 fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration)
             }
             return .handled
@@ -1501,7 +1549,7 @@ struct AgentMapView: View {
                     if camera == nil { camera = current }
                 }
                 var next = camera ?? cam
-                next.setZoom(start * v.magnification, around: v.startLocation, ratio: cache.ratio)
+                next.setZoom(start * v.magnification, around: v.startLocation, carry: cache.carry)
                 camera = next
             }
             .onEnded { _ in pinchStart = nil })
@@ -1594,7 +1642,7 @@ struct AgentMapView: View {
                 var next = activeCamera(at: Date(), target: fitted(), in: f.size)
                 flight = nil
                 next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: f.size.width / 2, y: f.size.height / 2),
-                             ratio: cache.ratio)
+                             carry: cache.carry)
                 camera = next
             })
         }
@@ -1732,9 +1780,10 @@ struct AgentMapView: View {
         let pr = selectedPr.flatMap { id in prRows(scene: f.scene, nav: f.nav).first { $0.id == id } }
         return base
             .overlay(alignment: .topLeading) {
-                if showOriginTethers, !f.scene.originAnchors.isEmpty {
+                let origins = f.scene.originAnchors.filter { showOriginTethers || f.lens?.origins.contains($0.id) == true }
+                if !origins.isEmpty {
                     AgentMapOriginPillOverlay(
-                        anchors: f.scene.originAnchors,
+                        anchors: origins,
                         camera: f.cam,
                         viewSize: f.size,
                         highlightedOrigins: f.lens?.origins,
@@ -1893,7 +1942,7 @@ struct AgentMapView: View {
                     AgentMapZoomPill(
                         camera: f.cam, size: f.size,
                         set: { fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration) },
-                        ratio: cache.ratio,
+                        carry: cache.carry,
                         fit: { flyToFit(f) }
                     )
                 }
@@ -2320,8 +2369,9 @@ struct AgentMapView: View {
                 ctx.stroke(p, with: .color(AgentMapStyle.leadRing.opacity(0.2 * (1 - t))), lineWidth: 1.5 + 8 * t)
             }
         }
-        if back, showOriginTethers, !scene.originAnchors.isEmpty {
-            AgentMapOriginTethers.draw(&ctx, anchors: scene.originAnchors, camera: cam,
+        let origins = scene.originAnchors.filter { showOriginTethers || originFocus?.contains($0.id) == true }
+        if back, !origins.isEmpty {
+            AgentMapOriginTethers.draw(&ctx, anchors: origins, camera: cam,
                                        highlightedOrigins: originFocus, view: view)
         }
         for h in scene.hollows where back {
@@ -2363,8 +2413,10 @@ struct AgentMapView: View {
             let paint = layer == .all || layer == .moving || layer == .field && !isMoving
             var pctx = ctx
             let status = p.session.status
-            let shellD = PebbleLayout.pebble / PebbleLayout.phi * s
             let full = p.screenDiameter(cam)
+            // On a compacted scene a shell keeps to its packed seat's size, so it shrinks with its hollow.
+            let shellD = p.compacted == nil ? PebbleLayout.pebble / PebbleLayout.phi * s
+                : max(PebbleLayout.pebble / PebbleLayout.phi * s, full / PebbleLayout.phi * (1 - MapCompaction.weight(cam.zoom)))
             var d = PebbleMotion.isShell(status) ? shellD : full
             let change = motion[p.session.id]
             let k = change?.progress(at: now)
@@ -2555,8 +2607,8 @@ struct AgentMapZoomPill: View {
     let size: CGSize
     let set: (AgentMapCamera) -> Void
     var fitHelp = "Show every session"
-    /// The map's spread at a zoom (`AgentMapLayoutCache.ratio`); 1 for an uncompacted canvas.
-    var ratio: (Double) -> Double = { _ in 1 }
+    /// Carries a point between zooms (`AgentMapLayoutCache.carry`); unchanged on an uncompacted canvas.
+    var carry: MapCarry = { p, _, _ in p }
     let fit: () -> Void
 
     var body: some View {
@@ -2575,7 +2627,7 @@ struct AgentMapZoomPill: View {
     }
 
     private func step(_ up: Bool) {
-        camera.stepped(up, in: size, ratio: ratio).map(set)
+        camera.stepped(up, in: size, carry: carry).map(set)
     }
 }
 

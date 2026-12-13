@@ -26,7 +26,7 @@ import Testing
     struct Dot { var id: String; var at: CGPoint; var d: Double; var lead: Bool }
     static func dots(_ zoom: Double) -> [Dot] {
         let lead = Dictionary(hollows.flatMap(\.members).map { ($0.id, $0.lead) }, uniquingKeysWith: { a, _ in a })
-        return MapCompaction.compact(hollows, necks: necks, zoom: zoom).hollows.flatMap { h in
+        return MapCompaction.compact(hollows, necks: necks, zoom: zoom).flatMap { h in
             h.seats.map { Dot(id: $0.id, at: CGPoint(x: h.center.x + $0.offset.x, y: h.center.y + $0.offset.y),
                               d: $0.diameter, lead: lead[$0.id]!) }
         }
@@ -53,13 +53,15 @@ import Testing
 
     @Test func unrelatedHollowsKeepTheirGroundGapAndNecksTheirTab() {
         for z in Self.zooms {
-            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z).hollows
+            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
+            // Below `compactZoom` the scene, gaps included, scales down whole.
+            let k = min(1, z / MapCompaction.compactZoom), zc = max(z, MapCompaction.compactZoom)
             for (i, a) in placed.enumerated() {
                 for (j, b) in placed.enumerated() where j > i {
                     let ha = Self.hollows[i], hb = Self.hollows[j]
                     let room = hypot(a.center.x - b.center.x, a.center.y - b.center.y) - a.radius - b.radius
                     if ha.chain != hb.chain {
-                        #expect(room >= MapCompaction.groundGap + (ha.pad + hb.pad) * z - 1e-6, "\(a.id)/\(b.id) at \(z)")
+                        #expect(room >= (MapCompaction.groundGap + (ha.pad + hb.pad) * zc) * k - 1e-6, "\(a.id)/\(b.id) at \(z)")
                     } else {
                         #expect(room >= -1e-6, "\(a.id)/\(b.id) overlap at \(z)")
                     }
@@ -67,15 +69,14 @@ import Testing
             }
             let fable = placed.first { $0.id == "fable" }!, mapfix = placed.first { $0.id == "mapfix" }!
             let neck = hypot(fable.center.x - mapfix.center.x, fable.center.y - mapfix.center.y) - fable.radius - mapfix.radius
-            if z <= MapCompaction.compactZoom { #expect(neck >= MapCompaction.neckGap - 1e-6) }
+            if z <= MapCompaction.compactZoom { #expect(neck >= MapCompaction.neckGap * k - 1e-6) }
         }
     }
 
     @Test func fromPoint8OnItIsTodaysGeometryAndItGetsThereContinuously() {
         for z in [0.8, 0.9, 1, 1.5, 3] {
             let r = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
-            #expect(r.spread == z)
-            for (h, p) in zip(Self.hollows, r.hollows) {
+            for (h, p) in zip(Self.hollows, r) {
                 #expect(p.center == CGPoint(x: h.circle.center.x * z, y: h.circle.center.y * z))
                 #expect(p.radius == h.circle.radius * z)
                 for (m, s) in zip(h.members, p.seats) {
@@ -90,22 +91,13 @@ import Testing
         }
     }
 
-    @Test func spreadAndDiametersRiseWithZoom() {
-        var spread = 0.0
-        for z in Self.zooms {
-            let s = MapCompaction.spread(Self.hollows, necks: Self.necks, zoom: z)
-            #expect(s >= spread - 1e-9, "spread fell at \(z)")
-            #expect(s >= z)
-            spread = s
-        }
-        // About ×3 at 18%, per the spec.
-        #expect(MapCompaction.spread(Self.hollows, necks: Self.necks, zoom: 0.18) / 0.18 > 1.5)
+    @Test func diametersRiseWithZoomFromCompactZoom() {
         for m in Self.hollows.flatMap(\.members) {
             let today08 = MapShelf.cellDiameter(base: m.diameter, fill: m.fill, zoom: 0.8, lead: m.lead)
             // Where today's size at 0.8 falls short of the floor, it may ease down by that much.
             let slack = max(0, (m.lead ? MapCompaction.leadFloor : MapCompaction.workerFloor) - today08)
             var last = 0.0, peak = 0.0
-            for z in Self.zooms {
+            for z in Self.zooms where z >= MapCompaction.compactZoom {
                 let d = MapCompaction.diameter(m, zoom: z)
                 #expect(d >= MapShelf.cellDiameter(base: m.diameter, fill: m.fill, zoom: z, lead: m.lead))
                 #expect(d >= peak - slack - 1e-9, "\(m.id) fell at \(z)")
@@ -118,7 +110,7 @@ import Testing
 
     @Test func seatsKeepTheirBearings() {
         for z in [0.1, 0.18, 0.25, 0.5, 0.7] {
-            for (h, p) in zip(Self.hollows, MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z).hollows) {
+            for (h, p) in zip(Self.hollows, MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)) {
                 for (m, s) in zip(h.members, p.seats) where !m.lead {
                     let world = atan2(m.center.y - h.circle.center.y, m.center.x - h.circle.center.x)
                     #expect(abs(remainder(atan2(s.offset.y, s.offset.x) - world, 2 * .pi)) < 1e-9)
@@ -129,7 +121,7 @@ import Testing
 
     @Test func aCrowdedHollowTakesASecondRingWithoutOverlap() {
         let hollows = MapCompaction.hollows(from: PebbleLayout.layout([Self.chain("big", workers: 13)]))
-        let seats = MapCompaction.compact(hollows, zoom: 0.18).hollows[0].seats
+        let seats = MapCompaction.compact(hollows, zoom: 0.18)[0].seats
         let rings = Set(seats.dropFirst().map { (hypot($0.offset.x, $0.offset.y) * 1000).rounded() })
         #expect(rings.count > 1)
         for (i, a) in seats.enumerated() {
@@ -151,7 +143,7 @@ import Testing
                 #expect(abs(p.x * z - d.at.x) < 1e-6 && abs(p.y * z - d.at.y) < 1e-6, "\(d.id) at \(z)")
                 #expect(abs(c.diameters[d.id]! * z - d.d) < 1e-6)
             }
-            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z).hollows
+            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
             for h in c.layout.hollows where h.id != PebbleLayout.origin {
                 let p = placed.first { $0.id == h.id }!
                 #expect(abs(h.circle.radius * z - p.radius) < 1e-6)
@@ -159,11 +151,71 @@ import Testing
             // Grounds hug the moved hollows.
             let circles = c.layout.hollows.map(\.circle)
             for g in c.layout.grounds { for h in g.hollows { #expect(circles.contains(h)) } }
-            #expect(abs(MapCompaction.ratio(layout, necks: Self.necks, zoom: z)
-                - MapCompaction.spread(Self.hollows, necks: Self.necks, zoom: z) / z) < 1e-9)
         }
         let same = MapCompaction.layout(layout, necks: Self.necks, zoom: 0.8)
         #expect(same.layout == layout && same.diameters.isEmpty)
-        #expect(MapCompaction.ratio(layout, zoom: 0.8) == 1)
+    }
+
+    /// juancode-map-lowzoom-fix: below 18% the compacted scene only scales, so every hollow and
+    /// pebble shrinks with zoom, in step, with no floor; and the compacted world stays put.
+    @Test func belowCompactZoomHollowsAndPebblesShrinkTogether() {
+        let at = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: MapCompaction.compactZoom)
+        var last = at
+        for z in stride(from: 0.17, through: 0.02, by: -0.01) {
+            let now = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
+            let k = z / MapCompaction.compactZoom
+            for (a, (b, c)) in zip(at, zip(now, last)) {
+                #expect(b.radius < c.radius && abs(b.radius - a.radius * k) < 1e-9)
+                #expect(abs(b.center.x - a.center.x * k) < 1e-9 && abs(b.center.y - a.center.y * k) < 1e-9)
+                for (s, (t, u)) in zip(a.seats, zip(b.seats, c.seats)) {
+                    #expect(t.diameter < u.diameter && abs(t.diameter - s.diameter * k) < 1e-9)
+                }
+            }
+            last = now
+        }
+        for m in Self.hollows.flatMap(\.members) {
+            #expect(MapCompaction.diameter(m, zoom: 0.09) < MapCompaction.diameter(m, zoom: 0.18))
+        }
+    }
+
+    /// juancode-map-lowzoom-fix: two solos almost on top of each other part locally; a chain far
+    /// from them stays exactly where today's map has it.
+    @Test func aTightPairDoesNotSpreadDistantChains() {
+        let far = MapCompaction.hollows(from: PebbleLayout.layout([Self.chain("far", workers: 3)]))
+            .map { h -> MapCompaction.Hollow in
+                var h = h
+                let shift = CGPoint(x: 20_000, y: 0)
+                h.circle.center.x += shift.x
+                h.members = h.members.map { var m = $0; m.center.x += shift.x; return m }
+                return h
+            }
+        func solo(_ id: String, x: Double) -> MapCompaction.Hollow {
+            let m = MapCompaction.Member(id: id, center: CGPoint(x: x, y: 0), diameter: PebbleLayout.pebble, lead: false)
+            return MapCompaction.Hollow(id: id, circle: PebbleCircle(center: m.center, radius: m.diameter / 2), chain: id,
+                                        pad: 0, members: [m])
+        }
+        let hollows = [solo("a", x: 0), solo("b", x: 1)] + far
+        for z in [0.18, 0.3, 0.5] {
+            let placed = MapCompaction.compact(hollows, zoom: z)
+            let a = placed[0], b = placed[1]
+            #expect(hypot(a.center.x - b.center.x, a.center.y - b.center.y) >= a.radius + b.radius + MapCompaction.groundGap - 1e-6)
+            for (h, p) in zip(far, placed.dropFirst(2)) {
+                #expect(abs(p.center.x - h.circle.center.x * z) < 1e-6 && abs(p.center.y - h.circle.center.y * z) < 1e-6,
+                        "\(h.id) moved at \(z)")
+            }
+        }
+    }
+
+    /// juancode-map-lowzoom-fix: a hollow whose drawn pebbles sit far out past folded seats is
+    /// sized to them below 80%, not pinned to today's empty room.
+    @Test func aHollowShrinksToWhatItDraws() {
+        let lead = MapCompaction.Member(id: "lead", center: .zero, diameter: 60, lead: true)
+        let far = MapCompaction.Member(id: "w9", center: CGPoint(x: 0, y: 540), diameter: PebbleLayout.pebble, lead: false)
+        let h = MapCompaction.Hollow(id: "lead", circle: PebbleCircle(center: .zero, radius: 600), chain: "lead",
+                                     pad: PebbleLayout.chainGround, members: [lead, far])
+        let p = MapCompaction.compact([h], zoom: 0.25)[0]
+        #expect(p.radius < 600 * 0.25 * 0.6, "\(p.radius)")
+        for s in p.seats { #expect(hypot(s.offset.x, s.offset.y) + s.diameter / 2 <= p.radius + 1e-6) }
+        #expect(MapCompaction.compact([h], zoom: 0.8)[0].radius == 600 * 0.8)
     }
 }

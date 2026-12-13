@@ -217,7 +217,8 @@ struct AgentMapLiveCues: View {
                     if s.status.state == .needsYou {
                         if s.id != selected { questionPill(s).offset(x: c.x + r + 8, y: c.y - 11) }
                     } else if s.status.state != .idle || close,
-                              let cue = MapLiveCue.text(s, action: live.actions[s.id], updatedAtMs: metas[s.id]?.updatedAt, now: now) {
+                              let cue = MapLiveCue.text(s, action: live.actions[s.id], updatedAtMs: metas[s.id]?.updatedAt, now: now),
+                              Self.roomForCue(cue, under: p, among: pebbles, camera: camera, labelled: labelled) {
                         VStack(spacing: 2) {
                             cuePill(cue, state: s.status.state)
                             if close, s.status.state == .working || s.status.state == .starting,
@@ -235,6 +236,22 @@ struct AgentMapLiveCues: View {
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    /// A cue pill under `p` only where it would not sit over another pebble: in a packed
+    /// hollow at low zoom the neighbours are too close for one.
+    static func roomForCue(_ cue: String, under p: AgentMapScene.Pebble, among pebbles: [AgentMapScene.Pebble],
+                           camera: AgentMapCamera, labelled: Bool) -> Bool {
+        let c = camera.toScreen(p.center), r = p.screenDiameter(camera) / 2
+        // shortcut: the pill's width is estimated from its text (about 6 pt a character at 10 pt).
+        let w = min(200, Double(cue.count) * 6 + 24), y = c.y + r + (labelled ? 30 : 12)
+        let pill = CGRect(x: c.x - w / 2, y: y - 8.5, width: w, height: 17)
+        return !pebbles.contains { o in
+            guard o.session.id != p.session.id else { return false }
+            let oc = camera.toScreen(o.center), or = o.screenDiameter(camera) / 2
+            return pill.insetBy(dx: -or, dy: -or).contains(oc)
+                && hypot(min(max(oc.x, pill.minX), pill.maxX) - oc.x, min(max(oc.y, pill.minY), pill.maxY) - oc.y) < or
+        }
     }
 
     /// "opus-4 · 42% · slot-39": model, context use and the checkout it works in.

@@ -127,6 +127,19 @@ enum AgentMapChrome {
         }
     }
 
+    /// About where a docked header spans, in screen points from its rim's top: its pill, centred,
+    /// then "+ Task". For the compaction to keep grounds off it; `drawDocked` measures exactly.
+    static func headerExtent(_ tab: AgentMapScene.RimTab) -> ClosedRange<Double> {
+        func width(_ text: String, _ size: Double) -> Double {
+            (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width
+        }
+        let name = tab.text.count > 34 ? String(tab.text.prefix(33)) + "…" : tab.text
+        let counts = Double((tab.working > 0 ? 1 : 0) + (tab.needsYou > 0 ? 1 : 0)) * 24
+        let w = 16 + width((tab.kind == .subchain ? "↳ " : "") + name, tab.kind == .chain ? 12 : 11) + counts
+        let plus = tab.kind == .chain && tab.chain != nil ? 6 + 16 + width("+ Task", 11) : 0
+        return -w / 2...(w / 2 + plus)
+    }
+
     /// A pill's width, as `pill` would draw it.
     static func pillWidth(_ ctx: GraphicsContext, _ pieces: [Piece], height h: Double) -> Double {
         resolve(ctx, pieces, height: h).reduce(16) { $0 + $1.2 }
