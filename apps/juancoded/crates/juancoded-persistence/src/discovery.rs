@@ -12,6 +12,7 @@
 //! holding the WAL is never disturbed. We are a reader of other tools' data, never a
 //! second writer.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,35 +36,72 @@ pub fn window(source: IdSource) -> (Duration, Duration) {
         IdSource::CodexRollout => Duration::from_secs(15 * 60),
         IdSource::OpencodeDb => Duration::from_secs(15 * 60),
         IdSource::KimiIndex => Duration::from_secs(15 * 60),
+        IdSource::CursorStore => Duration::from_secs(15 * 60),
         // Nothing scans agy's store yet, so there is nothing to wait for.
-        IdSource::AntigravityStore | IdSource::CursorStore => Duration::ZERO,
+        IdSource::AntigravityStore => Duration::ZERO,
     };
     (timeout, Duration::from_millis(1_500))
 }
 
 /// One pass for the id of a conversation started in `cwd` at or after `since_ms`.
 pub fn scan_once(source: IdSource, cwd: &str, since_ms: i64) -> Option<String> {
+    scan_once_excluding(source, cwd, since_ms, &HashSet::new())
+}
+
+/// One pass for an unclaimed conversation started in `cwd` at or after `since_ms`,
+/// skipping any id already held by another session or forgotten by the user.
+pub fn scan_once_excluding(
+    source: IdSource,
+    cwd: &str,
+    since_ms: i64,
+    excluded: &HashSet<String>,
+) -> Option<String> {
     match source {
         // Nothing to find: we named it.
         IdSource::Pinned => None,
-        IdSource::CodexRollout => codex_scan_once(cwd, since_ms, &codex_root()),
-        IdSource::OpencodeDb => opencode_scan_once(cwd, since_ms, &opencode_db_path()),
-        IdSource::KimiIndex => kimi_scan_once(cwd, since_ms, &kimi_home()),
-        IdSource::AntigravityStore | IdSource::CursorStore => None,
+        IdSource::CodexRollout => codex_scan_once_excluding(cwd, since_ms, &codex_root(), excluded),
+        IdSource::OpencodeDb => {
+            opencode_scan_once_excluding(cwd, since_ms, &opencode_db_path(), excluded)
+        }
+        IdSource::KimiIndex => kimi_scan_once_excluding(cwd, since_ms, &kimi_home(), excluded),
+        IdSource::CursorStore => {
+            cursor_scan_once_excluding(cwd, since_ms, &cursor_chats_root(), excluded)
+        }
+        IdSource::AntigravityStore => None,
+    }
+}
+
+fn trim_trailing_slash(path: &str) -> &str {
+    if path.len() > 1 {
+        path.trim_end_matches('/')
+    } else {
+        path
     }
 }
 
 /// A directory and its symlink-resolved self. A CLI records whichever it was given,
 /// and on a Mac `/tmp` and `/private/tmp` are the same place under two names.
 fn directory_variants(cwd: &str) -> Vec<String> {
-    let mut dirs = vec![cwd.to_string()];
+    let normalized = trim_trailing_slash(cwd).to_string();
+    let mut dirs = vec![normalized.clone()];
     if let Ok(resolved) = std::fs::canonicalize(cwd) {
-        let resolved = resolved.to_string_lossy().to_string();
-        if resolved != cwd {
+        let resolved = trim_trailing_slash(&resolved.to_string_lossy()).to_string();
+        if resolved != normalized {
             dirs.push(resolved);
         }
     }
     dirs
+}
+
+fn cwd_matches(dirs: &[String], candidate: &str) -> bool {
+    let candidate = trim_trailing_slash(candidate);
+    if dirs.iter().any(|d| d == candidate) {
+        return true;
+    }
+    std::fs::canonicalize(candidate)
+        .ok()
+        .map(|p| trim_trailing_slash(&p.to_string_lossy()).to_string())
+        .is_some_and(|resolved| dirs.iter().any(|d| d == &resolved))
 }
 
 // MARK: - codex
@@ -78,6 +116,15 @@ pub fn codex_root() -> PathBuf {
 /// mtime: an older conversation in the same directory may still be receiving writes.
 /// The file can land minutes later, but its header still records when Codex started.
 pub fn codex_scan_once(cwd: &str, since_ms: i64, root: &Path) -> Option<String> {
+    codex_scan_once_excluding(cwd, since_ms, root, &HashSet::new())
+}
+
+pub fn codex_scan_once_excluding(
+    cwd: &str,
+    since_ms: i64,
+    root: &Path,
+    excluded: &HashSet<String>,
+) -> Option<String> {
     let dirs = directory_variants(cwd);
     let floor = since_ms - CLOCK_SKEW_GRACE_MS;
     let mut best: Option<(String, i64)> = None;
@@ -86,6 +133,9 @@ pub fn codex_scan_once(cwd: &str, since_ms: i64, root: &Path) -> Option<String> 
             continue;
         }
         if let Some((id, header_cwd, started_ms)) = codex_header(&path) {
+            if excluded.contains(&id) {
+                continue;
+            }
             // Bound the startup interval so a later session cannot be adopted while
             // this one's rollout is still buffered. Prefer the closest start.
             let distance = (started_ms - since_ms).abs();
@@ -215,6 +265,15 @@ fn newest_opencode_db(dir: &Path) -> Option<PathBuf> {
 /// mistaken for the session's own. opencode 2.x writes `session_v2` instead of
 /// `session`, so both are asked, a missing table counting as no rows.
 pub fn opencode_scan_once(cwd: &str, since_ms: i64, db: &Path) -> Option<String> {
+    opencode_scan_once_excluding(cwd, since_ms, db, &HashSet::new())
+}
+
+pub fn opencode_scan_once_excluding(
+    cwd: &str,
+    since_ms: i64,
+    db: &Path,
+    excluded: &HashSet<String>,
+) -> Option<String> {
     if !db.exists() {
         return None;
     }
@@ -240,15 +299,20 @@ pub fn opencode_scan_once(cwd: &str, since_ms: i64, db: &Path) -> Option<String>
             let sql = format!(
                 "SELECT id, time_created FROM {table} \
                  WHERE directory IN ({placeholders}) AND parent_id IS NULL AND time_created >= ?{} \
-                 ORDER BY time_created DESC LIMIT 1",
+                 ORDER BY time_created DESC",
                 dirs.len() + 1
             );
-            conn.prepare(&sql)
-                .ok()?
-                .query_row(refs.as_slice(), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
-                .ok()
+            let mut stmt = conn.prepare(&sql).ok()?;
+            let mut rows = stmt.query(refs.as_slice()).ok()?;
+            while let Ok(Some(row)) = rows.next() {
+                let id: String = row.get(0).ok()?;
+                if excluded.contains(&id) {
+                    continue;
+                }
+                let at: i64 = row.get(1).ok()?;
+                return Some((id, at));
+            }
+            None
         })
         .max_by_key(|(_, at)| *at)
         .map(|(id, _)| id)
@@ -382,6 +446,15 @@ fn kimi_index_lines(root: &Path) -> Vec<KimiIndexLine> {
 /// are opened. Either way the decision is the session's own `createdAt` versus the
 /// spawn clock, never an mtime alone.
 pub fn kimi_scan_once(cwd: &str, since_ms: i64, root: &Path) -> Option<String> {
+    kimi_scan_once_excluding(cwd, since_ms, root, &HashSet::new())
+}
+
+pub fn kimi_scan_once_excluding(
+    cwd: &str,
+    since_ms: i64,
+    root: &Path,
+    excluded: &HashSet<String>,
+) -> Option<String> {
     let dirs = directory_variants(cwd);
     let floor = since_ms - CLOCK_SKEW_GRACE_MS;
     // Kimi can create its state on the first turn, not at process boot. Use the
@@ -391,7 +464,7 @@ pub fn kimi_scan_once(cwd: &str, since_ms: i64, root: &Path) -> Option<String> {
     let mut candidates: Vec<(String, i64)> = Vec::new();
 
     for line in kimi_index_lines(root) {
-        if !dirs.iter().any(|d| *d == line.work_dir) {
+        if excluded.contains(&line.session_id) || !dirs.iter().any(|d| *d == line.work_dir) {
             continue;
         }
         let Some(state) = kimi_state(root, &line.session_dir) else {
@@ -406,7 +479,7 @@ pub fn kimi_scan_once(cwd: &str, since_ms: i64, root: &Path) -> Option<String> {
     }
     if candidates.is_empty() {
         for found in kimi_session_files(root) {
-            if found.mtime_ms < floor {
+            if excluded.contains(&found.session_id) || found.mtime_ms < floor {
                 continue;
             }
             let Ok(raw) = std::fs::read_to_string(&found.path) else {
@@ -485,6 +558,88 @@ fn kimi_session_files(root: &Path) -> Vec<KimiSessionFile> {
         }
     }
     found
+}
+
+// MARK: - cursor
+
+/// Where `cursor-agent` keeps its chats: `$CURSOR_CONFIG_DIR/chats`, else
+/// `$XDG_CONFIG_HOME/cursor/chats`, else `~/.cursor/chats` — matching cursor-agent's
+/// own `cursor-config/dist/paths.js` resolution.
+pub fn cursor_chats_root() -> PathBuf {
+    let base = match std::env::var("CURSOR_CONFIG_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => match std::env::var("XDG_CONFIG_HOME") {
+            Ok(xdg) if !xdg.trim().is_empty() => PathBuf::from(xdg).join("cursor"),
+            _ => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cursor"),
+        },
+    };
+    base.join("chats")
+}
+
+/// The top-level Cursor chat created closest to `since_ms` in `cwd`.
+pub fn cursor_scan_once(cwd: &str, since_ms: i64, root: &Path) -> Option<String> {
+    cursor_scan_once_excluding(cwd, since_ms, root, &HashSet::new())
+}
+
+/// Cursor writes `<chats>/<md5(cwd)>/<chatId>/meta.json` at startup with `cwd`,
+/// `createdAtMs`, and `isSubagent` (even before the first prompt creates `store.db`).
+/// Match on `meta.json`'s own `cwd` and `createdAtMs`, skipping subagents and any id
+/// already claimed or forgotten.
+pub fn cursor_scan_once_excluding(
+    cwd: &str,
+    since_ms: i64,
+    root: &Path,
+    excluded: &HashSet<String>,
+) -> Option<String> {
+    let Ok(workspaces) = std::fs::read_dir(root) else {
+        return None;
+    };
+    let dirs = directory_variants(cwd);
+    let floor = since_ms - CLOCK_SKEW_GRACE_MS;
+    let ceiling = since_ms + 15 * 60_000;
+    let mut best: Option<(String, i64)> = None;
+
+    for workspace in workspaces.flatten().filter(|e| e.path().is_dir()) {
+        let Ok(chats) = std::fs::read_dir(workspace.path()) else {
+            continue;
+        };
+        for chat in chats.flatten().filter(|e| e.path().is_dir()) {
+            let chat_id = chat.file_name().to_string_lossy().to_string();
+            if excluded.contains(&chat_id) {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(chat.path().join("meta.json")) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            if value.get("isSubagent").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            let Some(chat_cwd) = value.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !cwd_matches(&dirs, chat_cwd) {
+                continue;
+            }
+            let created_ms = match value.get("createdAtMs") {
+                Some(serde_json::Value::Number(n)) => {
+                    n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            if created_ms < floor || created_ms > ceiling {
+                continue;
+            }
+            let distance = (created_ms - since_ms).abs();
+            if best.as_ref().is_none_or(|(_, d)| distance < *d) {
+                best = Some((chat_id, distance));
+            }
+        }
+    }
+    best.map(|(id, _)| id)
 }
 
 #[cfg(test)]
@@ -669,10 +824,10 @@ mod tests {
     fn a_pinned_provider_has_nothing_to_discover() {
         assert_eq!(scan_once(IdSource::Pinned, "/tmp", 0), None);
         assert_eq!(window(IdSource::Pinned).0, Duration::ZERO);
-        // All three unpinned providers may defer their first durable write until a
-        // turn, so each gets the same generous window.
+        // Unpinned providers with readers all get the same generous 15-minute window.
         assert!(window(IdSource::CodexRollout).0 >= Duration::from_secs(15 * 60));
         assert!(window(IdSource::KimiIndex).0 >= Duration::from_secs(15 * 60));
+        assert!(window(IdSource::CursorStore).0 >= Duration::from_secs(15 * 60));
     }
 
     // MARK: kimi fixtures
@@ -816,5 +971,98 @@ mod tests {
             Some("ses_1")
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    // MARK: cursor fixtures
+
+    fn write_cursor_meta(root: &Path, ws: &str, chat_id: &str, body: &str) {
+        let dir = root.join(ws).join(chat_id);
+        std::fs::create_dir_all(&dir).expect("cursor chat dir");
+        std::fs::write(dir.join("meta.json"), body).expect("cursor meta.json");
+    }
+
+    #[test]
+    fn a_cursor_chat_is_matched_on_cwd_and_closest_creation_time() {
+        let root = scratch("cursor-match");
+        write_cursor_meta(
+            &root,
+            "ws-a",
+            "chat-ours",
+            r#"{"schemaVersion":1,"createdAtMs":100500,"hasConversation":false,"cwd":"/tmp/mine"}"#,
+        );
+        write_cursor_meta(
+            &root,
+            "ws-a",
+            "chat-later",
+            r#"{"schemaVersion":1,"createdAtMs":150000,"hasConversation":true,"cwd":"/tmp/mine"}"#,
+        );
+        write_cursor_meta(
+            &root,
+            "ws-b",
+            "chat-other",
+            r#"{"schemaVersion":1,"createdAtMs":100100,"hasConversation":true,"cwd":"/tmp/elsewhere"}"#,
+        );
+
+        assert_eq!(
+            cursor_scan_once("/tmp/mine", 100_000, &root).as_deref(),
+            Some("chat-ours")
+        );
+        // Trailing slash still matches.
+        assert_eq!(
+            cursor_scan_once("/tmp/mine/", 100_000, &root).as_deref(),
+            Some("chat-ours")
+        );
+        // Unrelated cwd is rejected.
+        assert_eq!(cursor_scan_once("/tmp/nobody", 100_000, &root), None);
+        // Before spawn floor or past 15-minute ceiling is rejected.
+        assert_eq!(cursor_scan_once("/tmp/mine", 200_000, &root), None);
+        assert_eq!(
+            cursor_scan_once("/tmp/mine", 100_000 - 15 * 60_000 - 600, &root),
+            None
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_cursor_subagent_and_already_claimed_ids_are_skipped() {
+        let root = scratch("cursor-exclude");
+        write_cursor_meta(
+            &root,
+            "ws-a",
+            "chat-subagent",
+            r#"{"schemaVersion":1,"createdAtMs":100100,"hasConversation":true,"isSubagent":true,"cwd":"/tmp/mine"}"#,
+        );
+        write_cursor_meta(
+            &root,
+            "ws-a",
+            "chat-claimed",
+            r#"{"schemaVersion":1,"createdAtMs":100200,"hasConversation":true,"cwd":"/tmp/mine"}"#,
+        );
+        write_cursor_meta(
+            &root,
+            "ws-a",
+            "chat-second",
+            r#"{"schemaVersion":1,"createdAtMs":100800,"hasConversation":true,"cwd":"/tmp/mine"}"#,
+        );
+
+        let excluded: HashSet<String> = ["chat-claimed".to_string()].into_iter().collect();
+        assert_eq!(
+            cursor_scan_once_excluding("/tmp/mine", 100_000, &root, &excluded).as_deref(),
+            Some("chat-second")
+        );
+        // Without exclusion, subagent is still skipped and chat-claimed wins.
+        assert_eq!(
+            cursor_scan_once("/tmp/mine", 100_000, &root).as_deref(),
+            Some("chat-claimed")
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_missing_cursor_chats_root_is_no_answer() {
+        assert_eq!(
+            cursor_scan_once("/tmp", 0, Path::new("/nope/no/cursor/chats")),
+            None
+        );
     }
 }

@@ -40,7 +40,7 @@ fn rig(program: &str, args: &[&str], answer: Option<&'static str>) -> Rig {
     let store: Arc<dyn SessionStore> = Arc::new(SqliteStore::in_memory().expect("store"));
     let asked: Asked = Arc::new(Mutex::new(Vec::new()));
     let recorder = Arc::clone(&asked);
-    let scanner: IdScanner = Arc::new(move |source, cwd, _since_ms| {
+    let scanner: IdScanner = Arc::new(move |source, cwd, _since_ms, _excluded| {
         recorder
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -330,7 +330,7 @@ async fn a_restart_retries_a_missing_kimi_conversation_id() {
     meta.status = SessionStatus::Exited;
     store.upsert(&meta).unwrap();
     let config = RegistryConfig {
-        discover_id: Some(Arc::new(|source, cwd, since_ms| {
+        discover_id: Some(Arc::new(|source, cwd, since_ms, _excluded| {
             assert_eq!(source, IdSource::KimiIndex);
             assert_eq!(cwd, "/tmp/missed");
             assert_eq!(since_ms, 1_000);
@@ -511,7 +511,7 @@ async fn a_restart_recovers_a_codex_identity_missed_before_exit() {
     meta.status = SessionStatus::Exited;
     store.upsert(&meta).unwrap();
     let config = RegistryConfig {
-        discover_id: Some(Arc::new(|source, cwd, since_ms| {
+        discover_id: Some(Arc::new(|source, cwd, since_ms, _excluded| {
             assert_eq!(source, IdSource::CodexRollout);
             assert_eq!(cwd, "/tmp/missed");
             assert_eq!(since_ms, 1_000, "recovery must use original creation time");
@@ -535,5 +535,113 @@ async fn a_restart_recovers_a_codex_identity_missed_before_exit() {
     assert_eq!(
         store.all().unwrap()[0].cli_session_id.as_deref(),
         Some("recovered-conversation")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cursor_session_discovers_its_chat_id_and_excludes_claimed_ids() {
+    let store: Arc<dyn SessionStore> = Arc::new(SqliteStore::in_memory().expect("store"));
+    let scanner: IdScanner = Arc::new(|source, _cwd, _since_ms, excluded| {
+        assert_eq!(source, IdSource::CursorStore);
+        ["chat-1", "chat-2"]
+            .into_iter()
+            .find(|id| !excluded.contains(*id))
+            .map(str::to_string)
+    });
+    let registry = SessionRegistry::new(
+        Arc::new(PtyHost::new(1_024)),
+        Arc::new(VtTerminals::new(200)),
+        Arc::clone(&store),
+        Bus::new(),
+        RegistryConfig {
+            program_override: Some((
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), ECHO_LOOP.to_string()],
+            )),
+            discover_id: Some(scanner),
+            discovery_window: |_| (Duration::from_secs(5), Duration::from_millis(20)),
+            ..Default::default()
+        },
+    );
+
+    let first = registry
+        .create(request(ProviderId::Cursor, "/tmp"))
+        .expect("create first");
+    assert!(first.cli_session_id.is_none());
+    let first_id = wait_until(5, || {
+        registry.meta(&first.id).and_then(|m| m.cli_session_id)
+    })
+    .await;
+    assert_eq!(first_id, "chat-1");
+
+    let second = registry
+        .create(request(ProviderId::Cursor, "/tmp"))
+        .expect("create second");
+    let second_id = wait_until(5, || {
+        registry.meta(&second.id).and_then(|m| m.cli_session_id)
+    })
+    .await;
+    assert_eq!(second_id, "chat-2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reactivate_recovers_a_missing_cursor_id_on_demand() {
+    use juancoded_core::SessionMeta;
+    let store: Arc<dyn SessionStore> = Arc::new(SqliteStore::in_memory().expect("store"));
+    let mut meta = SessionMeta::new(
+        "cursor-exited".into(),
+        ProviderId::Cursor,
+        "/tmp".into(),
+        "Cursor".into(),
+        1_000,
+        false,
+    );
+    meta.status = SessionStatus::Exited;
+    store.upsert(&meta).unwrap();
+
+    // Use a scanner that only yields on the reactivate call (simulating a client
+    // calling reactivate before background hydration has finished).
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = Arc::clone(&calls);
+    let registry = SessionRegistry::new(
+        Arc::new(PtyHost::new(1_024)),
+        Arc::new(VtTerminals::new(200)),
+        Arc::clone(&store),
+        Bus::new(),
+        RegistryConfig {
+            program_override: Some((
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), ECHO_LOOP.to_string()],
+            )),
+            discover_id: Some(Arc::new(move |source, cwd, since_ms, _excluded| {
+                assert_eq!(source, IdSource::CursorStore);
+                assert_eq!(cwd, "/tmp");
+                assert_eq!(since_ms, 1_000);
+                // First pass (hydrate) returns None; reactivate recovers it.
+                if c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    None
+                } else {
+                    Some("cursor-recovered".into())
+                }
+            })),
+            discovery_window: |_| (Duration::ZERO, Duration::from_millis(20)),
+            ..Default::default()
+        },
+    );
+
+    // Wait for hydrate's single pass to finish with None.
+    wait_until(5, || {
+        (calls.load(std::sync::atomic::Ordering::SeqCst) >= 1).then_some(())
+    })
+    .await;
+    assert!(registry.meta("cursor-exited").unwrap().cli_session_id.is_none());
+
+    let attached = registry
+        .reactivate("cursor-exited", 1, 80, 24)
+        .expect("reactivate should recover and resume")
+        .expect("was exited");
+    assert_eq!(
+        attached.meta.cli_session_id.as_deref(),
+        Some("cursor-recovered")
     );
 }

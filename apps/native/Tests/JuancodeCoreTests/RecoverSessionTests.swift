@@ -185,4 +185,37 @@ final class RecoverSessionTests: XCTestCase {
         let m = meta(provider: .codex, cliSessionId: "rollout-1")
         XCTAssertFalse(resumeNeedsFreshStart(m, roots: RecoverRoots(claudeProjects: root, opencodeDb: NO_OPENCODE_DB)))
     }
+
+    // MARK: - Cursor recovery
+
+    private func writeCursorChat(_ root: String, ws: String, id: String, body: String) {
+        let dir = ((root as NSString).appendingPathComponent(ws) as NSString).appendingPathComponent(id)
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        FileManager.default.createFile(
+            atPath: (dir as NSString).appendingPathComponent("meta.json"),
+            contents: Data(body.utf8)
+        )
+    }
+
+    func testRecoversCursorChatByCwdAndTimeSkippingSubagentsAndExcluded() async {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("juancode-recover-cursor-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+
+        writeCursorChat(root, ws: "ws1", id: "subagent-chat",
+                        body: #"{"schemaVersion":1,"createdAtMs":\#(T0 + 100),"isSubagent":true,"cwd":"\#(CWD)"}"#)
+        writeCursorChat(root, ws: "ws1", id: "claimed-chat",
+                        body: #"{"schemaVersion":1,"createdAtMs":\#(T0 + 200),"hasConversation":true,"cwd":"\#(CWD)"}"#)
+        writeCursorChat(root, ws: "ws1", id: "our-chat",
+                        body: #"{"schemaVersion":1,"createdAtMs":\#(T0 + 900),"hasConversation":false,"cwd":"\#(CWD)"}"#)
+        writeCursorChat(root, ws: "ws2", id: "other-cwd",
+                        body: #"{"schemaVersion":1,"createdAtMs":\#(T0 + 50),"hasConversation":true,"cwd":"\#(OTHER)"}"#)
+
+        let roots = RecoverRoots(opencodeDb: NO_OPENCODE_DB, cursorChats: root)
+        let first = await recoverCliSessionId(.cursor, cwd: CWD, createdAtMs: T0, excludeIds: [], roots: roots)
+        XCTAssertEqual(first, "claimed-chat")
+
+        let second = await recoverCliSessionId(.cursor, cwd: CWD, createdAtMs: T0, excludeIds: ["claimed-chat"], roots: roots)
+        XCTAssertEqual(second, "our-chat")
+    }
 }

@@ -51,7 +51,8 @@ pub enum IdSource {
     /// directory per conversation plus a SQLite index). Nothing reads that store yet,
     /// so an agy session starts and stays unresumable by id after a restart.
     AntigravityStore,
-    /// Cursor session discovery is not implemented; never resume an unrelated chat.
+    /// Cursor writes `~/.cursor/chats/<md5(cwd)>/<id>/meta.json` (with `cwd`,
+    /// `createdAtMs`, `isSubagent`) when a chat starts, and resumes with `--resume <id>`.
     CursorStore,
 }
 

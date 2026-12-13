@@ -162,7 +162,7 @@ const ECHO_LOOP: &str =
 /// the test needs it to be.
 fn unresumable_rig() -> SessionRegistry {
     let store: Arc<dyn SessionStore> = Arc::new(SqliteStore::in_memory().expect("store"));
-    let scanner: IdScanner = Arc::new(|_source, _cwd, _since_ms| None);
+    let scanner: IdScanner = Arc::new(|_source, _cwd, _since_ms, _excluded| None);
     SessionRegistry::new(
         Arc::new(PtyHost::new(1_024)),
         Arc::new(VtTerminals::new(200)),

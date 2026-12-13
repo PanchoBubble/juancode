@@ -27,6 +27,22 @@ private let RECOVER_CODEX_SESSIONS = FileManager.default.homeDirectoryForCurrent
 private let RECOVER_KIMI_HOME = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent(".kimi-code").path
 
+/// Where `cursor-agent` stores chats (`$CURSOR_CONFIG_DIR/chats`, else
+/// `$XDG_CONFIG_HOME/cursor/chats`, else `~/.cursor/chats`).
+private func defaultCursorChatsRoot() -> String {
+    let env = ProcessInfo.processInfo.environment
+    let base: String
+    if let dir = env["CURSOR_CONFIG_DIR"]?.trimmingCharacters(in: .whitespaces), !dir.isEmpty {
+        base = dir
+    } else if let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespaces), !xdg.isEmpty {
+        base = (xdg as NSString).appendingPathComponent("cursor")
+    } else {
+        base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cursor").path
+    }
+    return (base as NSString).appendingPathComponent("chats")
+}
+
 /// A transcript can't start before we spawned it; allow small clock skew.
 private let GRACE_BEFORE_MS = 5_000
 /// Beyond this gap a cwd match is untrustworthy (likely a later session).
@@ -42,13 +58,18 @@ public struct RecoverRoots {
     /// kimi's data home (it records conversations under `sessions/<key>/<id>/` plus
     /// a mirror index, not per-session transcripts); nil uses `KimiStore.home`.
     public var kimiHome: String?
+    /// Cursor's chats root (`<config>/chats/<hash>/<id>/meta.json`); nil resolves
+    /// `CURSOR_CONFIG_DIR` / `XDG_CONFIG_HOME/cursor` / `~/.cursor/chats`.
+    public var cursorChats: String?
 
     public init(claudeProjects: String? = nil, codexSessions: String? = nil,
-                opencodeDb: String? = nil, kimiHome: String? = nil) {
+                opencodeDb: String? = nil, kimiHome: String? = nil,
+                cursorChats: String? = nil) {
         self.claudeProjects = claudeProjects
         self.codexSessions = codexSessions
         self.opencodeDb = opencodeDb
         self.kimiHome = kimiHome
+        self.cursorChats = cursorChats
     }
 }
 
@@ -211,6 +232,50 @@ private func kimiCandidates(_ homeDir: String, _ cwd: String) -> [Candidate] {
         .map { Candidate(id: $0.id, startMs: $0.createdMs) }
 }
 
+private func trimTrailingSlash(_ path: String) -> String {
+    guard path.count > 1 else { return path }
+    var out = path
+    while out.count > 1 && out.hasSuffix("/") { out.removeLast() }
+    return out
+}
+
+/// Cursor chats under `<root>/<workspaceHash>/<chatId>/meta.json`, matched on
+/// `meta.json`'s own `cwd` and `createdAtMs`, skipping subagent chats.
+private func cursorCandidates(_ root: String, _ cwd: String) -> [Candidate] {
+    let fm = FileManager.default
+    guard let workspaces = try? fm.contentsOfDirectory(atPath: root) else { return [] }
+    let dirs = Set(OpencodeStore.directoryVariants(cwd).map(trimTrailingSlash))
+    var candidates: [Candidate] = []
+    for ws in workspaces {
+        let wsDir = (root as NSString).appendingPathComponent(ws)
+        guard let chatIds = try? fm.contentsOfDirectory(atPath: wsDir) else { continue }
+        for chatId in chatIds {
+            let metaPath = ((wsDir as NSString).appendingPathComponent(chatId) as NSString)
+                .appendingPathComponent("meta.json")
+            guard let data = fm.contents(atPath: metaPath),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            if (obj["isSubagent"] as? Bool) == true { continue }
+            guard let rawCwd = obj["cwd"] as? String, !rawCwd.isEmpty else { continue }
+            let chatCwd = trimTrailingSlash(rawCwd)
+            let resolved = trimTrailingSlash(URL(fileURLWithPath: chatCwd).resolvingSymlinksInPath().path)
+            guard dirs.contains(chatCwd) || dirs.contains(resolved) else { continue }
+            let startMs: Int
+            if let n = obj["createdAtMs"] as? Int {
+                startMs = n
+            } else if let d = obj["createdAtMs"] as? Double {
+                startMs = Int(d)
+            } else {
+                continue
+            }
+            if startMs > 0 {
+                candidates.append(Candidate(id: chatId, startMs: startMs))
+            }
+        }
+    }
+    return candidates
+}
+
 /// Pick the candidate that began nearest to (and not well before) `createdAtMs`.
 private func chooseNearest(_ cands: [Candidate], _ createdAtMs: Int, _ exclude: Set<String>) -> String? {
     var best: (id: String, gap: Int)?
@@ -244,8 +309,10 @@ public func recoverCliSessionId(
         cands = opencodeCandidates(roots.opencodeDb ?? OpencodeStore.defaultPath, cwd)
     case .kimi:
         cands = kimiCandidates(roots.kimiHome ?? RECOVER_KIMI_HOME, cwd)
-    case .antigravity, .cursor:
-        cands = []  // these providers' stores are not read yet
+    case .cursor:
+        cands = cursorCandidates(roots.cursorChats ?? defaultCursorChatsRoot(), cwd)
+    case .antigravity:
+        cands = []  // antigravity's store is not read yet
     }
     return chooseNearest(cands, createdAtMs, excludeIds)
 }

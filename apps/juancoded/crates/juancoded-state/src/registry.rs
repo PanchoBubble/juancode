@@ -259,11 +259,14 @@ impl std::error::Error for StateError {}
 pub const UNRESUMABLE_REASON: &str =
     "No prior CLI conversation could be found to resume this session.";
 
-/// One pass of post-spawn conversation-id discovery: `(source, cwd, since_ms)`.
+/// One pass of post-spawn conversation-id discovery: `(source, cwd, since_ms, excluded)`.
 ///
+/// `excluded` is every conversation id already claimed by another session or forgotten
+/// by the user, so two concurrent spawns in one folder never adopt the same chat.
 /// A function rather than a service key because it is a pure lookup into somebody
 /// else's files, with no state and nothing to unmount.
-pub type IdScanner = Arc<dyn Fn(IdSource, &str, i64) -> Option<String> + Send + Sync>;
+pub type IdScanner =
+    Arc<dyn Fn(IdSource, &str, i64, &HashSet<String>) -> Option<String> + Send + Sync>;
 
 /// Knobs the daemon sets once at boot.
 pub struct RegistryConfig {
@@ -298,7 +301,7 @@ impl Default for RegistryConfig {
             retention: juancoded_persistence::sessions_per_project(),
             default_grid: (120, 40),
             program_override: None,
-            discover_id: Some(Arc::new(discovery::scan_once)),
+            discover_id: Some(Arc::new(discovery::scan_once_excluding)),
             discovery_window: discovery::window,
             worktree_pool_config: worktree::pool::config_path(),
         }
@@ -1262,15 +1265,31 @@ impl SessionRegistry {
         if live.pty.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return Ok(None);
         }
-        let (provider, cwd, cli_session_id, parked_branch) = {
+        let (provider, cwd, created_at, mut cli_session_id, parked_branch) = {
             let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner());
             (
                 meta.provider,
                 meta.cwd.clone(),
+                meta.created_at,
                 meta.cli_session_id.clone(),
                 meta.parked_branch.clone(),
             )
         };
+        // On-demand recovery when a client reactivates a session before background
+        // hydration/discovery has landed its id (e.g. right after a daemon restart).
+        if cli_session_id.is_none() {
+            let source = Providers::spec(provider).id_source;
+            if source != IdSource::Pinned {
+                if let Some(scan) = &self.inner.config.discover_id {
+                    let excluded = self.excluded_cli_session_ids();
+                    if let Some(found) = scan(source, &cwd, created_at, &excluded) {
+                        if self.adopt_discovered_id(id, &live, found.clone()) {
+                            cli_session_id = Some(found);
+                        }
+                    }
+                }
+            }
+        }
         let Some(cli_session_id) = cli_session_id else {
             return Err(StateError::Unresumable(UNRESUMABLE_REASON.to_string()));
         };
@@ -2075,12 +2094,13 @@ impl SessionRegistry {
                         return;
                     }
                 }
+                let excluded = registry.excluded_cli_session_ids();
                 let pass = {
                     let (scan, cwd) = (Arc::clone(&scan), cwd.clone());
                     // A directory walk and a SQLite read are blocking work; keeping
                     // them off the runtime's worker threads is the difference between
                     // a slow scan and a stalled pty pump.
-                    tokio::task::spawn_blocking(move || scan(source, &cwd, since_ms))
+                    tokio::task::spawn_blocking(move || scan(source, &cwd, since_ms, &excluded))
                         .await
                         .unwrap_or(None)
                 };
@@ -2088,8 +2108,9 @@ impl SessionRegistry {
                     return;
                 }
                 if let Some(cli_session_id) = pass {
-                    registry.adopt_discovered_id(&id, &live, cli_session_id);
-                    return;
+                    if registry.adopt_discovered_id(&id, &live, cli_session_id) {
+                        return;
+                    }
                 }
                 if live.meta.lock().unwrap_or_else(|e| e.into_inner()).status
                     != SessionStatus::Running
@@ -2103,16 +2124,75 @@ impl SessionRegistry {
         });
     }
 
-    /// Record a discovered conversation id. Only ever fills a blank: an id we pinned
-    /// or already learned is what `--resume` will be given, so it does not move.
-    fn adopt_discovered_id(&self, id: &str, live: &Arc<LiveSession>, cli_session_id: String) {
-        self.edit_meta(id, live, |meta| {
+    /// Conversation ids already owned by another session or forgotten by the user.
+    fn excluded_cli_session_ids(&self) -> HashSet<String> {
+        let mut excluded: HashSet<String> = self
+            .lock_sessions()
+            .values()
+            .filter_map(|live| {
+                live.meta
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cli_session_id
+                    .clone()
+            })
+            .collect();
+        if let Ok(forgotten) = self.inner.store.forgotten_cli_session_ids() {
+            excluded.extend(forgotten);
+        }
+        excluded
+    }
+
+    /// Record a discovered conversation id. Only ever fills a blank, and refuses any
+    /// id already owned by another session or forgotten so concurrent spawns in one
+    /// directory never alias onto the same CLI chat.
+    fn adopt_discovered_id(
+        &self,
+        id: &str,
+        live: &Arc<LiveSession>,
+        cli_session_id: String,
+    ) -> bool {
+        if self
+            .inner
+            .store
+            .forgotten_cli_session_ids()
+            .is_ok_and(|f| f.iter().any(|x| x == &cli_session_id))
+        {
+            return false;
+        }
+        let updated = {
+            let sessions = self.lock_sessions();
+            let claimed = sessions.iter().any(|(other_id, other)| {
+                other_id != id
+                    && other
+                        .meta
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .cli_session_id
+                        .as_deref()
+                        == Some(cli_session_id.as_str())
+            });
+            if claimed {
+                return false;
+            }
+            let mut meta = live.meta.lock().unwrap_or_else(|e| e.into_inner());
             if meta.cli_session_id.is_some() {
                 return false;
             }
             meta.cli_session_id = Some(cli_session_id);
-            true
+            meta.updated_at = now_ms();
+            meta.clone()
+        };
+        match self.inner.store.update(&updated) {
+            Ok(false) => return false,
+            Ok(true) => {}
+            Err(e) => warn!(session = id, error = %e, "could not persist a discovered id"),
+        }
+        let _ = self.inner.events.send(SessionEvent::Meta {
+            session_id: id.to_string(),
+            meta: updated,
         });
+        true
     }
 
     /// Adopt the OSC 0/2 window title a CLI set for itself. A CLI that names its own
