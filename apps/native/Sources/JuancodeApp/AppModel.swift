@@ -1082,37 +1082,6 @@ final class AppModel {
         )
     }
 
-    /// Persisted sessions a project keeps in the sidebar across a relaunch.
-    private static let launchKeepPerProject = 10
-    private var launchOverflowArchived = false
-
-    /// Once per launch, archive each project's persisted sessions past the newest
-    /// `launchKeepPerProject`. Archive, not delete: they stay one toggle away. Runs
-    /// after the first worktree scan so worktree sessions count toward their repo.
-    private func archiveOverflowAtLaunch() {
-        guard !launchOverflowArchived else { return }
-        launchOverflowArchived = true
-        var protected = Set(core.liveSessions().map(\.id))
-            .union(pinnedSessions)
-            .union(activatingSessions)
-            .union(restorePlan.reopen)
-            .union(pendingCrashOrphans)
-        if let focus = restorePlan.focus { protected.insert(focus) }
-        if let sel = selection { protected.insert(sel) }
-        let repoRoots = worktreeRepoRoots
-        let metas = core.sessions().filter { $0.cwd != OraclePaths.controlDir }
-        let overflow = launchArchiveOverflow(
-            metas, keep: Self.launchKeepPerProject,
-            projectKey: { repoRoots[$0] ?? projectCwd(for: $0) },
-            protected: protected)
-        // Launch hygiene is not an owner action: it never hides an open question or an
-        // unacknowledged failure (juancode-l4im.8).
-        let hideable = overflow.filter { archiveRefusal($0) == nil }
-        guard !hideable.isEmpty else { return }
-        for id in hideable { core.setArchived(id, archived: true) }
-        refresh()
-    }
-
     // MARK: - Worktree → repo grouping
 
     /// Authoritative map from any git worktree path to its repo's main worktree
@@ -1139,7 +1108,6 @@ final class AppModel {
             for (main, trees) in listed.byRepo { for t in trees { worktreeRepoRoots[t.path] = main } }
             scannedWorktreeCwds.formUnion(cwds)
             worktreeScanInFlight = false
-            archiveOverflowAtLaunch()
             // New sessions may have arrived mid-scan; pick them up (no-op if none).
             refreshWorktreeMap()
         }
