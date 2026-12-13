@@ -77,7 +77,8 @@ public enum ChainFold {
     /// a descendant is `waiting` and folded otherwise; a `choices` entry for its key
     /// overrides that default; a `selected` descendant always holds it open (`.forced`).
     /// Only rows whose ancestors are all open come back in `rows`. `chainOpens` sets
-    /// the chain row's default only; member rows keep the waiting rule.
+    /// the chain row's default and, when `.live`, every member row's: a dispatcher with a
+    /// running descendant starts open so its live children are visible.
     public static func fold<T>(chainKey: String, _ nested: [(item: T, depth: Int)],
                                id: (T) -> String, choices: [String: Choice],
                                running: (T) -> Bool, waiting: (T) -> Bool,
@@ -88,7 +89,8 @@ public enum ChainFold {
                          opensWhileLive: chainOpens == .live)
         if case .folded = chain.fold { return (chain, []) }
         return (chain, rows(nested, base: 1, id: id, choices: choices,
-                            running: running, waiting: waiting, selected: selected))
+                            running: running, waiting: waiting, selected: selected,
+                            opensWhileLive: chainOpens == .live))
     }
 
     /// The shown rows of `nested` with the same folds, caps and guides as a chain's
@@ -97,7 +99,7 @@ public enum ChainFold {
     public static func rows<T>(_ nested: [(item: T, depth: Int)], base: Int,
                                id: (T) -> String, choices: [String: Choice],
                                running: (T) -> Bool, waiting: (T) -> Bool,
-                               selected: (T) -> Bool) -> [Row<T>] {
+                               selected: (T) -> Bool, opensWhileLive: Bool = false) -> [Row<T>] {
         var rows: [Row<T>] = []
         var i = 0
         while i < nested.count {
@@ -110,7 +112,8 @@ public enum ChainFold {
                 row.cappedUnder = nested[p].item
             }
             row.node = node(key: id(item), below: below, choices: choices,
-                            running: running, waiting: waiting, selected: selected)
+                            running: running, waiting: waiting, selected: selected,
+                            opensWhileLive: opensWhileLive)
             rows.append(row)
             if case .folded = row.node.fold { i = end } else { i += 1 }
         }

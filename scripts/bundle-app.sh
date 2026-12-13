@@ -29,8 +29,10 @@ cp "$BIN" "$APP/Contents/MacOS/juancode"
 # Dependency resource bundles travel next to the binary. The main target's bundle
 # goes in Contents/Resources, where the packaged app looks it up.
 for b in "$BUILD"/*.bundle; do
-  [[ -e $b ]] && cp -R "$b" "$APP/Contents/MacOS/" || true
+  [[ -e $b ]] && { rm -rf "$APP/Contents/MacOS/$(basename "$b")"; cp -R "$b" "$APP/Contents/MacOS/"; } || true
 done
+# Replace, never merge: a stale Contents/Resources inside an older bundle hides new root assets.
+rm -rf "$APP/Contents/Resources/Juancode_JuancodeApp.bundle"
 cp -R "$BUILD/Juancode_JuancodeApp.bundle" "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

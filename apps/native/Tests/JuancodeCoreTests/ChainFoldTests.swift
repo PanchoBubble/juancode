@@ -161,6 +161,25 @@ import Testing
         #expect(fold(sidebarPass).chain.fold == .folded(7))
     }
 
+    /// juancode-dd07: in a live chain card the orchestrator row keeps its running children visible.
+    @Test func liveChainKeepsRunningChildrenUnderMembersOpen() {
+        func rows(_ items: [S], choices: [String: ChainFold.Choice] = [:], chainOpens: ChainFold.DefaultOpen = .live)
+            -> [ChainFold.Row<S>] {
+            ChainFold.fold(chainKey: "chain", nest(items), id: \.id, choices: choices,
+                           running: \.live, waiting: \.waiting, selected: { _ in false },
+                           chainOpens: chainOpens).rows
+        }
+        let ids = { (r: [ChainFold.Row<S>]) in r.map(\.item.id) }
+        #expect(ids(rows(sidebarPass)).contains("impl"))
+        #expect(ids(rows(sidebarPass)).contains("tests"))
+        // A user's fold choice still wins.
+        #expect(!ids(rows(sidebarPass, choices: ["orch": .folded])).contains("impl"))
+        // A stopped branch stays folded; the default rule is unchanged.
+        #expect(ids(rows(sidebarPass)).contains("impl2"))
+        #expect(!ids(rows(sidebarPass)).contains("tests2"))
+        #expect(ids(rows(sidebarPass, chainOpens: .waiting)).isEmpty)
+    }
+
     @Test func labelSplitsTheRoleChipFromTheTitle() {
         #expect(ChainFold.label("Floor of 3 rows", role: "implementer", depth: 0, chainName: "x")
             == ("impl", "Floor of 3 rows"))

@@ -76,6 +76,8 @@ cp "$BIN" "$APP/Contents/MacOS/juancode.new"
 mv -f "$APP/Contents/MacOS/juancode.new" "$APP/Contents/MacOS/juancode"
 # App icon (AppIcon.icns, checked in; iOS uses Assets.xcassets/AppIcon).
 [ -f "$NATIVE/AppIcon.icns" ] && cp -f "$NATIVE/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# Replace, never merge: a stale Contents/Resources inside an older bundle hides new root assets.
+rm -rf "$APP/Contents/Resources/Juancode_JuancodeApp.bundle"
 cp -R "$NATIVE/.build/$CONFIG/Juancode_JuancodeApp.bundle" "$APP/Contents/Resources/"
 
 # The source identity of this bundle, so the app can notice later that the checkout
