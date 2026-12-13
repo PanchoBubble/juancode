@@ -60,7 +60,8 @@ struct AgentMapPrsPanel: View {
     let showOnMap: (MapPrRow) -> Void
     /// Track a PR by its URL (juancode-l4im.21): nil on success, else why not.
     let track: (String) async -> String?
-    let close: () -> Void
+    /// The right panel's tab strip (juancode-l4im.41).
+    let tabs: AgentMapPanelTabs
 
     @FocusState private var focused: Bool
     @State private var tracking = false
@@ -75,17 +76,8 @@ struct AgentMapPrsPanel: View {
         let needs = inScope.filter(\.needsYou), waiting = inScope.filter { !$0.needsYou }
         let fyi = rows.filter { !scope.contains($0) }
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("PRs \(rows.count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                    .padding(.horizontal, 11).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.1)))
-                Spacer()
-                Text("esc").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
-                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Close PRs (Esc)")
-            }
-            .padding(16)
-            chips.padding(.horizontal, 16).padding(.bottom, 14)
+            tabs
+            chips.padding(.horizontal, 16).padding(.vertical, 12)
             Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
             ScrollViewReader { proxy in
             ScrollView {

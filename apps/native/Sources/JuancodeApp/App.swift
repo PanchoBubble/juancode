@@ -455,6 +455,7 @@ struct JuancodeApp: App {
                     Button("Next Request") { model.agentMap(.needsYou) }
                     Button("PRs") { model.agentMap(.prs) }
                     Button("Designs") { model.agentMap(.designs) }.keyboardShortcut("d", modifiers: .command)
+                    Button("Tickets") { model.agentMap(.tickets) }.keyboardShortcut("t", modifiers: [.command, .shift])
                     Button("Assistant") { model.agentMap(.assistant) }.keyboardShortcut("j", modifiers: .command)
                 }
                 Button(ShortcutAction.toggleRightPanelCollapsed.title) {

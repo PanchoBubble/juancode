@@ -672,7 +672,15 @@ struct DesignFrameViewer: View {
     @State private var openThread: String?
     @State private var replyText = ""
     /// The pin selected on the canvas or in the chat ("<message id>|<key>").
-    @State private var selectedPin: String?
+    @State private var ownPin: String?
+    /// Over the agents map the chat lives in the map's Designs panel (juancode-l4im.42), which
+    /// shares the selected pin through this binding; the inspector is the map's then.
+    var pin: Binding<String?>? = nil
+    var inspectorShown = true
+    private var selectedPin: String? {
+        get { pin?.wrappedValue ?? ownPin }
+        nonmutating set { if let pin { pin.wrappedValue = newValue } else { ownPin = newValue } }
+    }
     /// The draft pin whose composer is open on the canvas, by key.
     @State private var composing: String?
     @State private var status: String?
@@ -759,8 +767,15 @@ struct DesignFrameViewer: View {
                     .keyboardShortcut("0", modifiers: .command)
                     .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
-            Divider()
-            inspector.frame(width: 300)
+            if inspectorShown {
+                Divider()
+                inspector.frame(width: 300)
+            } else {
+                // The inspector's Esc, which the map's panel does not carry: back to the map.
+                Button("Close") { store.shown = nil }
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            }
         }
         .background(Color.appSurface)
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -913,7 +928,7 @@ struct DesignFrameViewer: View {
                 }
                 Divider()
             }
-            DesignChatPanel(shown: shown, selected: $selectedPin)
+            DesignChatPanel(shown: shown, selected: Binding(get: { selectedPin }, set: { selectedPin = $0 }))
             if let status {
                 Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6)
             }

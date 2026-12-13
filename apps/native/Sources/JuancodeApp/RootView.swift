@@ -3830,7 +3830,8 @@ struct DetailView: View {
                 AgentMapView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let shown = model.designs.shown {
+            // Over the map, the map draws it under its own top bar (juancode-l4im.46).
+            if let shown = model.designs.shown, !model.showingAgentMap {
                 DesignFrameViewer(shown: shown)
                     .id("\(shown.path)|\(shown.screen.id)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

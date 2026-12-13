@@ -23,21 +23,13 @@ struct AgentMapAssistantPanel: View {
     let chips: [(scope: MapAssistantScope, title: String)]
     @Binding var scope: MapAssistantScope
     let hooks: AssistantMapHooks
-    let close: () -> Void
+    /// The right panel's tab strip (juancode-l4im.41).
+    let tabs: AgentMapPanelTabs
     @Environment(OracleModel.self) private var oracle
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Assistant").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                    .padding(.horizontal, 11).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.1)))
-                Spacer()
-                Text("esc").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
-                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Close the Assistant (Esc)")
-            }
-            .padding(16)
+            tabs
             VStack(alignment: .trailing, spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -47,7 +39,7 @@ struct AgentMapAssistantPanel: View {
                 }
                 Text("scope follows your selection").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
             }
-            .padding(.horizontal, 16).padding(.bottom, 10)
+            .padding(.horizontal, 16).padding(.vertical, 10)
             Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
             if let id = oracle.oracleSessionId {
                 AssistantChatView(sessionId: id, map: hooks)
