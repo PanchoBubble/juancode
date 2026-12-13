@@ -502,6 +502,8 @@ private final class SidebarGroupsCache {
     /// The current meta of every row by id: a reused `content` may hold an older copy
     /// from before a row-only patch, so rows draw from here.
     var rowMetas: [String: SessionMeta] = [:]
+    /// Owned sessions by id, reused across activity ticks when computing chain progress.
+    var sessionsById: [String: SessionMeta] = [:]
     var structureKey = 0
     /// `Config.isUnderWorkspaceRoot` per cwd; the root is fixed for the process.
     var inWorkspace: [String: Bool] = [:]
@@ -1334,8 +1336,12 @@ struct SidebarView: View {
     private func syncSessionInputs() {
         let c = groupsCache
         let titled = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        guard c.rawSessions != model.sessions || c.rawExternals != model.externalSessions
+        let sessionsChanged = c.rawSessions != model.sessions
+        guard sessionsChanged || c.rawExternals != model.externalSessions
                 || c.rawTitled != titled else { return }
+        if sessionsChanged {
+            c.sessionsById = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
         c.rawSessions = model.sessions
         c.rawExternals = model.externalSessions
         c.rawTitled = titled
@@ -1827,6 +1833,24 @@ struct SidebarView: View {
         }
     }
 
+    /// Progress for every visible chain row, computed once per sidebar body pass from a
+    /// single `RightPanelLive` instead of rebuilding live state per `SidebarChainRow`.
+    static func chainProgresses(
+        for chains: [Chain],
+        makeLive: () -> RightPanelLive
+    ) -> [String: ChainProgress] {
+        guard !chains.isEmpty else { return [:] }
+        var live = makeLive()
+        // Narrow to open questions once, not once per chain (matches `chainsPanel`).
+        live.handoffs = live.handoffs.filter { $0.isOpen && $0.isQuestion }
+        var out: [String: ChainProgress] = [:]
+        out.reserveCapacity(chains.count)
+        for chain in chains where out[chain.slug] == nil {
+            out[chain.slug] = chainPanelRow(chain, live: live).progress
+        }
+        return out
+    }
+
     var body: some View {
         @Bindable var model = model
         // Derive the grouped/sorted list once per body eval and thread it through
@@ -1836,6 +1860,13 @@ struct SidebarView: View {
         let groups = content.groups
         let projects = shownProjects(groups)
         let visibleIDs = visibleOrderedIDs(from: groups, pinned: content.pinned)
+        let visibleChains = content.pinned.map(\.section.chain)
+            + projects.lazy.filter { !isCollapsed($0.cwd) }.flatMap { $0.chainSections.map(\.chain) }
+        let chainProgress = Self.chainProgresses(for: visibleChains) {
+            RightPanelLive(handoffs: model.chainHandoffs.handoffs,
+                           sessions: groupsCache.sessionsById,
+                           activity: model.activities)
+        }
         return VStack(spacing: 0) {
             let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
             if showingSearch {
@@ -1969,7 +2000,7 @@ struct SidebarView: View {
                     .modifier(SidebarListRow())
                     .selectionDisabled()
                     .background(NativeListSelectionSuppressor())
-                pinnedSection(content.pinned)
+                pinnedSection(content.pinned, chainProgress: chainProgress)
                 if !groups.isEmpty {
                     Text("PROJECTS")
                         .font(.system(size: 10, weight: .semibold))
@@ -1986,7 +2017,8 @@ struct SidebarView: View {
                 // above every section header.
                 // A hairline divides open projects; idle ones list as plain dim rows.
                 ForEach(projects) { group in
-                    projectRows(group, divided: group.isOpen && group.cwd != projects.first?.cwd)
+                    projectRows(group, divided: group.isOpen && group.cwd != projects.first?.cwd,
+                                chainProgress: chainProgress)
                 }
                 if groups.isEmpty {
                     Text(query.isEmpty ? "No sessions yet." : "No matching sessions.")
@@ -2172,7 +2204,8 @@ struct SidebarView: View {
 
     /// A project's header, its pending creates and (open) its rows.
     @ViewBuilder
-    private func projectRows(_ group: FolderGroup, divided: Bool) -> some View {
+    private func projectRows(_ group: FolderGroup, divided: Bool,
+                             chainProgress: [String: ChainProgress]) -> some View {
         // The hairline between one project and the next.
         if divided {
             ProjectDivider()
@@ -2225,7 +2258,7 @@ struct SidebarView: View {
                 .tag(p.id)
         }
         if !isCollapsed(group.cwd) {
-            sessionList(group, railTop: pending.isEmpty)
+            sessionList(group, railTop: pending.isEmpty, chainProgress: chainProgress)
         }
     }
 
@@ -2239,7 +2272,8 @@ struct SidebarView: View {
     /// Pinned chains above the projects (juancode-lrb3.4), each with its rows; drag a
     /// chain row onto another to reorder.
     @ViewBuilder
-    private func pinnedSection(_ pinned: [PinnedChain]) -> some View {
+    private func pinnedSection(_ pinned: [PinnedChain],
+                               chainProgress: [String: ChainProgress]) -> some View {
         if !pinned.isEmpty {
             Text("PINNED")
                 .font(.system(size: 10, weight: .semibold))
@@ -2255,6 +2289,7 @@ struct SidebarView: View {
                 let fold = chainFold(p.section)
                 let dragID = "chain:" + p.id
                 SidebarChainRow(chain: p.section.chain, node: fold.chain,
+                                progress: chainProgress[p.section.chain.slug],
                                 toggle: { toggleChainFold(p.section) }, project: p.group.name,
                                 displayName: chainName(p.section, project: p.group.name),
                                 cardPart: fold.rows.isEmpty ? .whole : .top)
@@ -2290,7 +2325,8 @@ struct SidebarView: View {
     /// them under IDLE and DONE headers, in a box that caps at `foldCap` rows, scrolls,
     /// and gets a filter field and "Close N done" past it.
     @ViewBuilder
-    private func sessionList(_ group: FolderGroup, railTop: Bool) -> some View {
+    private func sessionList(_ group: FolderGroup, railTop: Bool,
+                             chainProgress: [String: ChainProgress]) -> some View {
         // Chains first, no header (juancode-v68m); a chain is always a group, even with
         // one listed member (juancode-iuvf).
         let lines = chainLines(group.chainSections)
@@ -2298,7 +2334,9 @@ struct SidebarView: View {
             let section = line.section
             switch line.kind {
             case .header(let node):
-                SidebarChainRow(chain: section.chain, node: node, toggle: { toggleChainFold(section) },
+                SidebarChainRow(chain: section.chain, node: node,
+                                progress: chainProgress[section.chain.slug],
+                                toggle: { toggleChainFold(section) },
                                 displayName: chainName(section, project: group.name),
                                 cardPart: line.part, outer: line.outer)
                     .padding(.bottom, line.gap)

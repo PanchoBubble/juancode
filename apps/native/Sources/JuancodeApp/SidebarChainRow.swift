@@ -13,6 +13,8 @@ struct SidebarChainRow: View {
     let chain: Chain
     /// The chain row's fold, bold and strip (`ChainFold.fold`).
     let node: ChainFold.Node<SessionMeta>
+    /// Precomputed once per sidebar render pass so row bodies never rebuild `rightPanelLive`.
+    let progress: ChainProgress?
     let toggle: () -> Void
     /// Set in the Pinned section, where chains from every project meet.
     var project: String? = nil
@@ -52,7 +54,6 @@ struct SidebarChainRow: View {
     }
 
     var body: some View {
-        let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
         let name = displayName ?? chain.name
         let asks = needsYouCount
         // Not `.disabled` when held open: that would grey the name.
@@ -77,7 +78,7 @@ struct SidebarChainRow: View {
                 Spacer(minLength: 0)
                 if !open { FoldStrip(strip: node.strip) }
                 if asks > 0 { NeedsYouCount(count: asks) }
-                if progress.total > 0 {
+                if let progress, progress.total > 0 {
                     if open { ChainCardProgress(done: progress.done, total: progress.total) }
                     Text("\(progress.done)/\(progress.total)")
                         .font(.system(size: 10).monospacedDigit())
