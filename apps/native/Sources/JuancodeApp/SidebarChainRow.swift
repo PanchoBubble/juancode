@@ -20,6 +20,8 @@ struct SidebarChainRow: View {
     var displayName: String? = nil
     /// Which segment of the card this header row is; `.whole` when members are drawn elsewhere.
     var cardPart: ChainCardPart = .whole
+    /// A nested chain's card: the parent card's segment around this row (juancode-l4im.53).
+    var outer: ChainCardPart? = nil
     @State private var hovering = false
 
     private var open: Bool {
@@ -109,7 +111,10 @@ struct SidebarChainRow: View {
         }
         .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
             .fill(hovering ? SidebarStyle.hover : .clear))
-        .chainCard(open ? cardPart : .whole)
+        .chainCard(cardPart)
+        // A nested card keeps a little air above it inside its parent's.
+        .padding(.top, outer == nil ? 0 : 3)
+        .nestedCard(outer)
         .padding(.horizontal, SidebarStyle.margin)
         .onHover { hovering = $0 }
         .contextMenu {

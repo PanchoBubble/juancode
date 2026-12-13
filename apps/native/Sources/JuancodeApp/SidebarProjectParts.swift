@@ -90,6 +90,12 @@ struct ChainCardSegment: ViewModifier {
 
 extension View {
     func chainCard(_ part: ChainCardPart) -> some View { modifier(ChainCardSegment(part: part)) }
+
+    /// A nested chain's card inside its parent's (juancode-l4im.53): inset, wrapped in the
+    /// parent card's `outer` segment. Nil leaves the row as it is.
+    @ViewBuilder func nestedCard(_ outer: ChainCardPart?) -> some View {
+        if let outer { padding(.horizontal, 5).chainCard(outer) } else { self }
+    }
 }
 
 /// The border of one card segment: sides always, the top edge on `.top`/`.whole`, the bottom on `.bottom`/`.whole`.

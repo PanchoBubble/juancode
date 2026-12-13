@@ -35,6 +35,16 @@ public enum MapProjects {
         return Set(groups.filter { $0.project != project }.flatMap(\.sessions))
     }
 
+    /// The map as `project` shows it (juancode-l4im.52): only that project's groups, so the
+    /// header and the state tally count what is drawn. `groups` is `groups(map)`; nil is the whole map.
+    public static func showing(_ map: AgentMap, groups: [Group], project: String?) -> AgentMap {
+        guard let project, groups.count == map.chains.count + map.unchained.count else { return map }
+        var out = map
+        out.chains = zip(map.chains, groups).filter { $1.project == project }.map(\.0)
+        out.unchained = zip(map.unchained, groups.dropFirst(map.chains.count)).filter { $1.project == project }.map(\.0)
+        return out
+    }
+
     public static func name(_ project: String) -> String {
         let last = (project as NSString).lastPathComponent
         return last.isEmpty ? project : last

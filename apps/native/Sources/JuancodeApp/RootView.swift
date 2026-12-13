@@ -536,6 +536,22 @@ private struct FolderGroup: Identifiable {
 }
 
 /// One chain's row in a project and the kept sessions that hang under it.
+/// A chain card's place in its project (`placeChains`): a nested one sits inside its
+/// parent's card, which closes with its last nested chain.
+private struct PlacedChain: Identifiable {
+    let section: ChainSection
+    var hasNested = false
+    var nested = false
+    /// The last nested chain in its parent's card.
+    var closes = false
+    var id: String { section.id }
+
+    /// The parent card's segment around one of this chain's rows; nil outside any parent.
+    func outer(last: Bool) -> ChainCardPart? {
+        nested ? (closes && last ? .bottom : .middle) : nil
+    }
+}
+
 private struct ChainSection: Identifiable {
     let chain: Chain
     /// The members that list under the chain row before any fold (`DispatchTree.nest`
@@ -2239,17 +2255,20 @@ struct SidebarView: View {
     private func sessionList(_ group: FolderGroup, railTop: Bool) -> some View {
         // Chains first, no header (juancode-v68m); a chain is always a group, even with
         // one listed member (juancode-iuvf).
-        ForEach(group.chainSections) { section in
+        let placed = placeChains(group.chainSections)
+        ForEach(placed) { p in
+            let section = p.section
             let fold = chainFold(section)
+            let outer = p.outer(last: fold.rows.isEmpty)
             SidebarChainRow(chain: section.chain, node: fold.chain, toggle: { toggleChainFold(section) },
                             displayName: chainName(section, project: group.name),
-                            cardPart: fold.rows.isEmpty ? .whole : .top)
-                .padding(.bottom, fold.rows.isEmpty ? SidebarStyle.railGap : 0)
+                            cardPart: fold.rows.isEmpty && !p.hasNested ? .whole : .top, outer: outer)
+                .padding(.bottom, fold.rows.isEmpty && !p.hasNested && outer != .middle ? SidebarStyle.railGap : 0)
                 .id("chain:" + section.chain.slug).panelRowFocus(.sessions, id: "chain:" + section.chain.slug)
-                .bodyRail(top: railTop && section.id == group.chainSections.first?.id)
+                .bodyRail(top: railTop && section.id == placed.first?.id)
                 .modifier(SidebarListRow())
                 .selectionDisabled()
-            chainMembers(fold.rows, of: section, in: group, railed: true)
+            chainMembers(fold.rows, of: section, in: group, railed: true, placed: p)
         }
         if group.sessionsCount > 0 {
             SessionsLabel(count: group.sessionsCount)
@@ -2313,8 +2332,10 @@ struct SidebarView: View {
     /// finished sessions tucked away until opened. Empty when the chain is folded.
     @ViewBuilder
     private func chainMembers(_ rows: [ChainFold.Row<SessionMeta>], of section: ChainSection,
-                              in group: FolderGroup, railed: Bool = false) -> some View {
+                              in group: FolderGroup, railed: Bool = false,
+                              placed: PlacedChain? = nil) -> some View {
         if !rows.isEmpty {
+            let hasNested = placed?.hasNested ?? false
             let lastID = section.closed > 0 ? nil : rows.last?.item.id
             ForEach(rows, id: \.item.id) { row in
                 let label = ChainFold.label(row.item.title, role: role(row.item, in: section.chain),
@@ -2323,10 +2344,34 @@ struct SidebarView: View {
                           onToggleFold: { toggleChainFold(row.item.id, row.node.fold) }, railed: railed,
                           title: label.title,
                           member: ChainMemberLook(chip: label.chip, depth: row.depth,
-                                                  part: row.item.id == lastID ? .bottom : .middle))
+                                                  part: row.item.id == lastID && !hasNested ? .bottom : .middle,
+                                                  outer: placed?.outer(last: row.item.id == lastID)))
             }
-            closedToggle(section, railed: railed)
+            closedToggle(section, railed: railed, placed: placed)
         }
+    }
+
+    /// A project's chain cards in draw order (juancode-l4im.53, frame 'Chains in sidebar'):
+    /// a nested chain follows its outermost ancestor listed here, as a card inside that card.
+    /// shortcut: every depth nests one level visually (inside the outermost card); draw deeper
+    /// cards inside each other if chains nested three deep become common.
+    private func placeChains(_ sections: [ChainSection]) -> [PlacedChain] {
+        let here = Set(sections.map(\.id))
+        let tops = sections.map { s -> String in
+            var at = s.id, top = s.id, seen: Set<String> = [s.id]
+            while let parent = model.chains[at]?.parent, seen.insert(parent).inserted {
+                if here.contains(parent) { top = parent }
+                at = parent
+            }
+            return top
+        }
+        var out: [PlacedChain] = []
+        for (i, s) in sections.enumerated() where tops[i] == s.id {
+            let nested = sections.indices.filter { $0 != i && tops[$0] == s.id }.map { sections[$0] }
+            out.append(PlacedChain(section: s, hasNested: !nested.isEmpty))
+            out += nested.enumerated().map { PlacedChain(section: $1, nested: true, closes: $0 == nested.count - 1) }
+        }
+        return out
     }
 
     /// A session's stored dispatch role in `chain` (or its own chain when nil).
@@ -2342,7 +2387,7 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func closedToggle(_ section: ChainSection, railed: Bool) -> some View {
+    private func closedToggle(_ section: ChainSection, railed: Bool, placed: PlacedChain? = nil) -> some View {
         if section.closed > 0 {
             let key = "closed:" + section.chain.slug
             let opened = openFolds.contains(key)
@@ -2352,9 +2397,10 @@ struct SidebarView: View {
                     if opened { openFolds.remove(key) } else { openFolds.insert(key) }
                 }
             }
-            .chainCard(.bottom)
+            .chainCard(placed?.hasNested == true ? .middle : .bottom)
+            .nestedCard(placed?.outer(last: true))
             .padding(.horizontal, SidebarStyle.margin)
-            .padding(.bottom, SidebarStyle.railGap)
+            .padding(.bottom, placed?.hasNested == true || placed?.outer(last: true) == .middle ? 0 : SidebarStyle.railGap)
             .id("closed:" + section.chain.slug)
             .bodyRail(on: railed)
             .modifier(SidebarListRow())
@@ -2473,7 +2519,8 @@ struct SidebarView: View {
                    fold: fold ?? group.folds[meta.id], onToggleFold: onToggleFold,
                    title: title ?? looseTitle(meta, in: group), member: member)
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
-            .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id), card: member?.part))
+            .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id), card: member?.part,
+                                       outer: member?.outer))
             .bodyRail(on: railed)
             .modifier(SidebarListRow())
             .pointerCursor(enabled: !external)
@@ -2842,6 +2889,8 @@ private struct SidebarRowChrome: ViewModifier {
     let selected: Bool?
     /// A chain member: its segment of the card; the row pads itself (`chainMemberRow`).
     var card: ChainCardPart? = nil
+    /// A nested chain's row: the parent card's segment around it.
+    var outer: ChainCardPart? = nil
     @State private var hovering = false
 
     func body(content: Content) -> some View {
@@ -2857,10 +2906,11 @@ private struct SidebarRowChrome: ViewModifier {
                     .allowsHitTesting(false))
             .onHover { hovering = $0 }
             .modifier(OptionalChainCard(part: card))
+            .nestedCard(outer)
             .padding(.horizontal, SidebarStyle.margin)
-            // The card runs unbroken through its rows.
+            // The card runs unbroken through its rows, and a parent's through its nested cards.
             .padding(.vertical, card == nil ? SidebarStyle.rowGap / 2 : 0)
-            .padding(.bottom, card == .bottom ? SidebarStyle.railGap : 0)
+            .padding(.bottom, card == .bottom && outer != .middle ? SidebarStyle.railGap : 0)
     }
 }
 
@@ -3322,6 +3372,8 @@ struct ChainMemberLook: Equatable {
     var chip: String?
     var depth: Int
     var part: ChainCardPart
+    /// In a nested chain: the parent card's segment around this row (juancode-l4im.53).
+    var outer: ChainCardPart? = nil
 }
 
 /// One sidebar session, one line, fixed height (juancode-i2hv.3): provider icon ·

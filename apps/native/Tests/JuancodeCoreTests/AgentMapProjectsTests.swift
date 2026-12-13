@@ -26,6 +26,10 @@ import Testing
         #expect(MapProjects.counts(groups).map(\.count) == [1, 2])
         #expect(MapProjects.hidden(groups, showing: nil).isEmpty)
         #expect(MapProjects.hidden(groups, showing: "/w/juancode") == ["lead", "kid", "stray"])
+        // The header and tally read the filtered map (juancode-l4im.52).
+        #expect(MapProjects.showing(map, groups: groups, project: "/w/juancode").sessions.map(\.id) == ["solo"])
+        #expect(MapProjects.showing(map, groups: groups, project: "/w/relay-kit").sessions.map(\.id) == ["lead", "kid"])
+        #expect(MapProjects.showing(map, groups: groups, project: nil) == map)
     }
 
     @Test func filteringKeepsEverySeatWhereItWas() {

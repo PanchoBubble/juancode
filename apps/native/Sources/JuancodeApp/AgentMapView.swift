@@ -621,6 +621,8 @@ struct AgentMapView: View {
     /// One render's worth of map: what every helper below reads.
     private struct Frame {
         var map: AgentMap
+        /// The map as the sidebar's project filter shows it, for the header and the tally (juancode-l4im.52).
+        var shown: AgentMap
         var scene: AgentMapScene
         var nav: MapNavigation
         var byId: [String: AgentMapScene.Pebble]
@@ -656,7 +658,7 @@ struct AgentMapView: View {
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
-            let f = Frame(map: map, scene: scene, nav: nav, byId: byId,
+            let f = Frame(map: map, shown: MapProjects.showing(map, groups: groups, project: project), scene: scene, nav: nav, byId: byId,
                           cam: camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets), size: mapSize)
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
@@ -1306,9 +1308,9 @@ struct AgentMapView: View {
                     }
                     // Names drop before the row squeezes (the owner saw letters stacked one per line).
                     ViewThatFits(in: .horizontal) {
-                        AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
-                        AgentMapTally(tally: f.map.tally, spotlight: $spotlight, names: false)
-                        AgentMapTally(tally: f.map.tally, spotlight: $spotlight, names: false, hideZero: true)
+                        AgentMapTally(tally: f.shown.tally, spotlight: $spotlight)
+                        AgentMapTally(tally: f.shown.tally, spotlight: $spotlight, names: false)
+                        AgentMapTally(tally: f.shown.tally, spotlight: $spotlight, names: false, hideZero: true)
                     }
                 }
                 .padding(16)
@@ -1371,17 +1373,22 @@ struct AgentMapView: View {
     /// The top bar (frame 'Overview', juancode-l4im.26): title and counts, Find, then
     /// Needs you, PRs, Designs and Assistant.
     private func header(_ f: Frame) -> some View {
-        let map = f.map
+        let map = f.shown
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
         func sub(_ s: MapSession) -> Int { chainCount(s.subchains) + s.children.reduce(0) { $0 + sub($1) } }
         let unchained = map.unchained.reduce(0) { $0 + AgentMapScene.count($1) }
         let n = map.sessions.count
-        let asks = map.tally[.needsYou] ?? 0
+        // Needs you counts every request: the rail lists them all whatever the filter.
+        let asks = f.map.tally[.needsYou] ?? 0
+        // A filter says so: "juancode · 3 of 200 sessions" (juancode-l4im.52).
+        let all = f.map.sessions.count
+        let scope = model.agentMapProject.map { "\(MapProjects.name($0)) · \(n) of \(all) session\(all == 1 ? "" : "s")" }
+            ?? "\(n) session\(n == 1 ? "" : "s")"
         let tab = panel ?? (model.designs.shown != nil ? .designs : nil)
         return HStack(alignment: .center, spacing: 8) {
             Text("Agents at work").font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                 .fixedSize()
-            Text("\(n) session\(n == 1 ? "" : "s") · \(chainCount(map.chains)) chains · \(unchained) unchained")
+            Text("\(scope) · \(chainCount(map.chains)) chains · \(unchained) unchained")
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                 .padding(.leading, 2)
             Spacer(minLength: 12)
