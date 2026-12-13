@@ -57,8 +57,9 @@ struct NeedsYouPanel: View {
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.appHairline(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.appHairline(0.12)))
+        // Fable v3 warm orange while something waits: #F0965E at 8% fill, 40% border.
+        .background(RoundedRectangle(cornerRadius: 8).fill(entries.isEmpty ? Color.appHairline(0.05) : AgentMapAssistantPanel.needsYou.opacity(0.078)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(entries.isEmpty ? Color.appHairline(0.12) : AgentMapAssistantPanel.needsYou.opacity(0.40)))
         .accessibilityElement(children: .contain)
     }
 
@@ -66,9 +67,9 @@ struct NeedsYouPanel: View {
         HStack(spacing: 6) {
             Text("Needs you").font(.system(size: 12, weight: .semibold))
             Text("\(entries.count)").font(.system(size: 10, weight: .bold).monospacedDigit())
-                .foregroundStyle(entries.isEmpty ? Color.secondary : Color.black)
+                .foregroundStyle(entries.isEmpty ? Color.secondary : AgentMapStyle.badgeInk)
                 .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(Capsule().fill(entries.isEmpty ? Color.appHairline(0.12) : Color.orange))
+                .background(Capsule().fill(entries.isEmpty ? Color.appHairline(0.12) : AgentMapAssistantPanel.needsYou))
             // Collapsed: the top item's deadline stays in view.
             if collapsed, let top = entries.first {
                 Text("· " + (top.due.map { "\(top.title) by \(Self.time($0))" } ?? top.title))

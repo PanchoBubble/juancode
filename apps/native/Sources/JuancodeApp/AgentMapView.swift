@@ -992,7 +992,7 @@ struct AgentMapView: View {
     @ViewBuilder private func rightPanel(_ tab: MapPanelTab, prs: [MapPrRow], f: Frame) -> some View {
         switch tab {
         case .prs: prsPanel(prs, nav: f.nav, scene: f.scene, byId: f.byId, mapSize: f.size)
-        case .assistant: assistantPanel(nav: f.nav, scene: f.scene, byId: f.byId, mapSize: f.size)
+        case .assistant: assistantPanel(f)
         case .designs: designsPanel(f)
         case .tickets: ticketsPanel(f)
         }
@@ -1103,8 +1103,8 @@ struct AgentMapView: View {
 
     /// The Assistant panel (juancode-l4im.11): the scope follows the selection unless a chip
     /// the selection still offers was picked.
-    private func assistantPanel(nav: MapNavigation, scene: AgentMapScene,
-                                byId: [String: AgentMapScene.Pebble], mapSize: CGSize) -> some View {
+    private func assistantPanel(_ f: Frame) -> some View {
+        let nav = f.nav, scene = f.scene, byId = f.byId, mapSize = f.size
         let chips = AgentMapAssistantPanel.chips(selected: selected, nav: nav)
         let scope = assistantScope.flatMap { s in chips.contains { $0.scope == s } ? s : nil } ?? chips[0].scope
         return AgentMapAssistantPanel(
@@ -1119,7 +1119,10 @@ struct AgentMapView: View {
                     let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
                     if mapSize.width > 0 { fly(to: cam.centred(on: p.center, in: mapSize), from: cam, in: mapSize) }
                 }),
-            tabs: tabs(.assistant))
+            tabs: tabs(.assistant),
+            map: f.map, groups: f.groups, nav: nav,
+            questions: $questionStore,
+            openTerminal: { openTerminal($0) })
     }
 
     /// The selected session in the side panel (juancode-l4im.7).

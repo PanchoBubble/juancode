@@ -111,6 +111,11 @@ struct AssistantGroup: View {
     var body: some View {
         let chats = oracle.orderedChats
         let lineage = AssistantLineage(sessions: model.sessions, chats: Set(chats.map(\.id)))
+        // What each chat started, with live counts (juancode-tsoj.8); skipped while no chat dispatched anything.
+        let work: [String: AssistantWorkRollup] = lineage.origin.isEmpty ? [:] : {
+            let map = model.agentMap
+            return AssistantWorkRollup.byChat(map: map, groups: model.agentMapProjectGroups(map))
+        }()
         // Open questions from dispatched sessions, counted against the chat they came from.
         var asks: [String: Int] = [:]
         for q in model.assistantQuestions {
@@ -173,7 +178,7 @@ struct AssistantGroup: View {
                 VStack(alignment: .leading, spacing: 1) {
                     briefRow
                     ForEach(recent, id: \.id) { chat in
-                        row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+                        row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id), work: work[chat.id])
                     }
                     if older > 0 {
                         HStack(spacing: 8) {
@@ -186,7 +191,7 @@ struct AssistantGroup: View {
                         .frame(maxWidth: .infinity)
                         .font(.system(size: 10))
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks) }
+                        if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks, work: work) }
                     }
                 }
                 .clipped()
@@ -226,7 +231,8 @@ struct AssistantGroup: View {
 
     /// The opened older chats, capped and filtered like a project's opened fold (design F).
     @ViewBuilder
-    private func olderBox(_ chats: [SessionMeta], lineage: AssistantLineage, asks: [String: Int]) -> some View {
+    private func olderBox(_ chats: [SessionMeta], lineage: AssistantLineage, asks: [String: Int],
+                          work: [String: AssistantWorkRollup]) -> some View {
         let capped = chats.count > SidebarStyle.foldCap
         let query = olderQuery.trimmingCharacters(in: .whitespaces)
         let shown = query.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(query) }
@@ -239,7 +245,7 @@ struct AssistantGroup: View {
         ContainedScroll(maxHeight: capped ? CGFloat(SidebarStyle.foldCap) * (Self.rowHeight + 1) : .greatestFiniteMagnitude) {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(shown, id: \.id) { chat in
-                    row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id))
+                    row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id), work: work[chat.id])
                 }
             }
         }
@@ -255,17 +261,30 @@ struct AssistantGroup: View {
             HStack(spacing: 6) {
                 Image(systemName: "sun.max")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Self.amber)
                 // A pinned entry, not a chat: bold label, amber tint.
                 Text("Daily brief").fontWeight(.bold)
                     .font(.system(size: 12))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                let status = Self.briefStatus(assistant.snapshot)
+                if let at = status.at {
+                    Text(at).font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
+                }
+                if status.new > 0 {
+                    Text("\(status.new) new")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(AgentMapStyle.badgeInk)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(Self.amber))
+                        .help("\(status.new) brief item\(status.new == 1 ? "" : "s") still in Today's inbox")
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(selected ? 0.2 : 0.1)))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.orange.opacity(selected ? 0.5 : 0.28), lineWidth: 1))
+            // Fable v3 warm amber: #E8C254 at 7% fill, 33% border.
+            .background(RoundedRectangle(cornerRadius: 5).fill(Self.amber.opacity(selected ? 0.18 : 0.071)))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Self.amber.opacity(selected ? 0.55 : 0.333), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -274,7 +293,20 @@ struct AssistantGroup: View {
         .task { if assistant.snapshot == nil { await assistant.load() } }
     }
 
-    private func row(_ chat: SessionMeta, asks: Int, kids: [String]) -> some View {
+    /// Fable v3 warm amber (#E8C254), the brief's and Working's colour.
+    static let amber = AgentMapStyle.color(.working)
+
+    /// The brief's untriaged item count and, when it landed today, its time.
+    static func briefStatus(_ snapshot: AssistantSnapshot?, now: Date = .now) -> (new: Int, at: String?) {
+        guard let snapshot, let brief = snapshot.brief else { return (0, nil) }
+        let inbox = Set(snapshot.items.filter(\.inInbox).map(\.id))
+        let new = brief.itemIds.filter(inbox.contains).count
+        let at = AssistantModel.date(brief.generatedAt)
+            .flatMap { Calendar.current.isDate($0, inSameDayAs: now) ? $0.formatted(date: .omitted, time: .shortened) : nil }
+        return (new, at)
+    }
+
+    private func row(_ chat: SessionMeta, asks: Int, kids: [String], work: AssistantWorkRollup?) -> some View {
         let selected = model.showingAgentMap
             ? model.agentMapAssistantOpen && oracle.oracleSessionId == chat.id
             : model.selection == chat.id && !model.showingBrief
@@ -294,7 +326,13 @@ struct AssistantGroup: View {
         let compacting = contextSlot == .compacting
         let activeHover = hoveredChat == chat.id || menuChat == chat.id
         let menuEntries = AssistantChatMenuEntry.entries(live: live, pinned: pinned)
-        return Button { oracle.openAssistantChat(chat.id) } label: {
+        let work = work?.isEmpty == false ? work : nil
+        return Button {
+            oracle.openAssistantChat(chat.id)
+            // On the map the chat opens in its Assistant panel and what it started lights up.
+            if model.showingAgentMap, work != nil { model.agentMapFocusScope = .origin(chat.id) }
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 Group {
                     if live, activity == .busy || compacting {
@@ -373,10 +411,12 @@ struct AssistantGroup: View {
                         .padding(.trailing, 2)
                 }
             }
+            if let work { workLine(work) }
+          }
             .help(Self.rowHelp(chat, live: live, activity: activity, failed: failed, unread: unread,
                                chain: chain, asks: asks, compaction: compaction))
             .padding(.horizontal, 8)
-            .frame(height: Self.rowHeight)
+            .frame(height: work == nil ? Self.rowHeight : Self.rowHeight + 14)
             .background(RoundedRectangle(cornerRadius: 5)
                 .fill(selected ? Color.purple.opacity(0.22) : activeHover ? Self.rowHover : Color.clear))
             .contentShape(Rectangle())
@@ -408,6 +448,19 @@ struct AssistantGroup: View {
         } isTargeted: { hovering in
             dropTarget = hovering ? chat.id : (dropTarget == chat.id ? nil : dropTarget)
         }
+    }
+
+    /// "● juancode · 2 chains · 5 sessions" under a chat that started work, with its live counts.
+    private func workLine(_ work: AssistantWorkRollup) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(work.repos.first.map(AgentMapStyle.project) ?? SidebarStyle.textDim).frame(width: 5, height: 5)
+            Text(work.subline).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            AgentMapAssistantPanel.dots(working: work.working, needsYou: work.needsYou)
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(SidebarStyle.textDim)
+        .padding(.leading, SidebarStyle.statusSlot + 6)
     }
 
     private func chatMenuPopover(entries: [AssistantChatMenuEntry], chat: SessionMeta) -> some View {
