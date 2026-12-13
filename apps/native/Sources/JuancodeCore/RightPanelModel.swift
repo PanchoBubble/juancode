@@ -149,6 +149,23 @@ func workState(_ m: ChainMember, live: RightPanelLive, asking: Set<String>) -> R
 
 // MARK: - PRs
 
+/// Narrow viewer PR rows to `scope`: `.project(path)` keeps only rows whose repo maps
+/// to `path`; `.all` and `.epic` leave the list untouched (PRs are not epic-scoped).
+public func scopedViewerPrRows(_ rows: [ViewerPr], scope: RightRailPrefs.Scope,
+                               folderForRepo: (String) -> String?) -> [ViewerPr] {
+    guard case .project(let project) = scope else { return rows }
+    return rows.filter { folderForRepo($0.repo) == project }
+}
+
+/// Narrow a viewer PR queue to `scope`, preserving `available`, `viewer` and `error`.
+public func scopedViewerPrs(_ result: ViewerPrResult, scope: RightRailPrefs.Scope,
+                            folderForRepo: (String) -> String?) -> ViewerPrResult {
+    guard case .project = scope else { return result }
+    var out = result
+    out.rows = scopedViewerPrRows(result.rows, scope: scope, folderForRepo: folderForRepo)
+    return out
+}
+
 /// The PRs panel's "Sort:" pull-down (juancode-bgji). `needsYou` is the grouped view
 /// above; every other order is one flat list.
 public enum PrSort: String, Sendable, CaseIterable, Identifiable {

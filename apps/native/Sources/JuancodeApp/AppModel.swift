@@ -3251,13 +3251,64 @@ final class AppModel {
     /// `gh repo view` each, once per launch. Kicked when the queue lands — that's
     /// the only consumer, and doing it then keeps it off the boot path.
     private func resolveRepoIdentities() {
-        guard let reads = core.github else { return }
-        for cwd in githubFolders where repoNwoByCwd[cwd] == nil && !repoNwoResolving.contains(cwd) {
-            repoNwoResolving.insert(cwd)
-            Task {
-                if let nwo = await reads.repoNwo(cwd: cwd) { repoNwoByCwd[cwd] = nwo }
-                repoNwoResolving.remove(cwd)
+        for cwd in githubFolders { resolveRepoIdentity(for: cwd) }
+    }
+
+    /// Resolve a single folder's `owner/name` once, used when the PRs tab scopes to a
+    /// project whose identity has not been fetched yet.
+    func resolveRepoIdentity(for cwd: String) {
+        guard !cwd.isEmpty, repoNwoByCwd[cwd] == nil, !repoNwoResolving.contains(cwd),
+              let reads = core.github else { return }
+        repoNwoResolving.insert(cwd)
+        Task {
+            if let nwo = await reads.repoNwo(cwd: cwd) { repoNwoByCwd[cwd] = nwo }
+            repoNwoResolving.remove(cwd)
+        }
+    }
+
+    /// Per-PR check-run cache for the PRs tab's decision card, keyed by
+    /// `TrackedPr.key(cwd:number:)`. Reads only `/api/pr/checks` so the panel does not
+    /// pay for full timeline fetches just to name failing checks.
+    private(set) var prCheckRuns: [String: [PrCheckRow]] = [:]
+    private(set) var prCheckRunsStale: Set<String> = []
+    @ObservationIgnored private var prCheckRunsFetchedAt: [String: Date] = [:]
+    @ObservationIgnored private var prCheckRunsVersion: [String: String] = [:]
+    @ObservationIgnored private var prCheckRunsLoading: Set<String> = []
+
+    /// The freshest check runs we hold for `(cwd, number)` from either this cache or
+    /// the GitHub detail pane's `github.checks`.
+    func checkRuns(cwd: String, number: Int) -> [PrCheckRow]? {
+        let key = TrackedPr.key(cwd: cwd, number: number)
+        let panel = github.checks[key]
+        let cached = prCheckRuns[key]
+        if let panel, let cached {
+            let panelAt = github.fetchedAt[key] ?? .distantPast
+            let cachedAt = prCheckRunsFetchedAt[key] ?? .distantPast
+            return panelAt >= cachedAt ? panel : cached
+        }
+        return cached ?? panel
+    }
+
+    /// Fetch check runs for a PR when missing, flagged stale by the tracked-PR poller,
+    /// or when the queue's check summary (`version`) moved. Coalesced per PR.
+    func loadPrCheckRuns(cwd: String, number: Int, version: String = "") {
+        let key = TrackedPr.key(cwd: cwd, number: number)
+        let hasCached = checkRuns(cwd: cwd, number: number) != nil
+        let versionChanged = hasCached && prCheckRunsVersion[key] != nil && prCheckRunsVersion[key] != version
+        if hasCached && prCheckRunsVersion[key] == nil { prCheckRunsVersion[key] = version }
+        let stale = prCheckRunsStale.contains(key) || versionChanged
+        guard stale || !hasCached else { return }
+        guard !prCheckRunsLoading.contains(key), let reads = core.github else { return }
+        prCheckRunsLoading.insert(key)
+        prCheckRunsStale.remove(key)
+        Task {
+            if let runs = await reads.checks(cwd: cwd, number: number) {
+                prCheckRuns[key] = runs
+                prCheckRunsFetchedAt[key] = Date()
+                prCheckRunsVersion[key] = version
             }
+            prCheckRunsLoading.remove(key)
+            if prCheckRunsStale.contains(key) { loadPrCheckRuns(cwd: cwd, number: number, version: version) }
         }
     }
 
@@ -3929,6 +3980,7 @@ final class AppModel {
         // movement or not.
         for entry in list where entry.snapshot != tracked[entry.id]?.snapshot {
             github.notePollerActivity(entry.id)
+            prCheckRunsStale.insert(entry.id)
         }
         trackedFromEngine = list
         let ids = Set(list.map(\.id))

@@ -26,12 +26,20 @@ struct PrsPanel: View {
     /// ⌘1–⌘5 write the same key from `PanelKeyView` while the panel has focus.
     @AppStorage(PrSort.storageKey) private var sortRaw = PrSort.needsYou.rawValue
     private var sort: PrSort { PrSort(rawValue: sortRaw) ?? .needsYou }
+    @AppStorage(RightRailPrefs.scopeKey("prs")) private var scopeRaw: String?
+    private var scope: RightRailPrefs.Scope { RightRailPrefs.Scope(raw: scopeRaw) }
 
-    private var queue: ViewerPrResult { model.viewerPrs }
+    private var queue: ViewerPrResult {
+        scopedViewerPrs(model.viewerPrs, scope: scope, folderForRepo: model.folder(forRepo:))
+    }
+
+    private var scopedMergedToday: [ViewerPr] {
+        scopedViewerPrRows(mergedToday, scope: scope, folderForRepo: model.folder(forRepo:))
+    }
 
     var body: some View {
         let decisions = model.viewerPrDecisionIDs
-        let groups = prPanelGroups(queue, slice: slice, decisions: decisions, mergedToday: mergedToday)
+        let groups = prPanelGroups(queue, slice: slice, decisions: decisions, mergedToday: scopedMergedToday)
         let flat = sort == .needsYou ? nil : prPanelFlat(queue, slice: slice, sort: sort, decisions: decisions)
         VStack(alignment: .leading, spacing: 0) {
             chips(decisions)
@@ -78,6 +86,9 @@ struct PrsPanel: View {
         }
         // Floored to one search a minute inside `refreshViewerPrs`.
         .onAppear { model.refreshViewerPrs() }
+        .onChange(of: scope, initial: true) {
+            if case .project(let path) = scope { model.resolveRepoIdentity(for: path) }
+        }
         // ⌘V anywhere on the tab: a pasted PR URL opens like the field's.
         .onPasteCommand(of: [.url, .plainText]) { providers in
             guard let p = providers.first else { return }
@@ -604,6 +615,35 @@ struct PrFacts: View {
 
 // MARK: - Decision card
 
+/// Failing check names + passed/total counts shown on a decision card once check-run
+/// detail has landed.
+struct DecisionCardChecks: Equatable {
+    let failingNames: [String]
+    let moreFailing: Int
+    let passed: Int
+    let total: Int
+}
+
+/// Extract distinct failing check names (up to `limit`) and passed/total counts from
+/// check-run detail. Returns nil when `runs` is nil or holds no failing checks so the
+/// card falls back to the PR summary counts.
+func decisionCardChecks(from runs: [PrCheckRow]?, limit: Int = 3) -> DecisionCardChecks? {
+    guard let runs else { return nil }
+    var seen: Set<String> = []
+    var names: [String] = []
+    for run in runs where run.failed {
+        let name = run.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = name.isEmpty ? "(unnamed check)" : name
+        if seen.insert(display).inserted { names.append(display) }
+    }
+    guard !names.isEmpty else { return nil }
+    let cap = max(1, limit)
+    let shown = Array(names.prefix(cap))
+    let more = max(0, names.count - shown.count)
+    let passed = runs.filter { $0.outcome == .pass }.count
+    return DecisionCardChecks(failingNames: shown, moreFailing: more, passed: passed, total: runs.count)
+}
+
 /// A tracked PR whose agent stopped on you: failing checks, the watching session, the
 /// agent's question, and Push fix / Retry CI / Open PR.
 private struct DecisionCard: View {
@@ -615,6 +655,13 @@ private struct DecisionCard: View {
     private var cwd: String? { model.folder(forRepo: row.repo) }
     private var tracked: TrackedPr? { cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
     private var session: SessionMeta? { tracked.flatMap { t in model.sessions.first { $0.id == t.sessionId } } }
+    private var checkRuns: [PrCheckRow]? { cwd.flatMap { model.checkRuns(cwd: $0, number: pr.number) } }
+
+    private var checksTaskKey: String {
+        let key = cwd.map { TrackedPr.key(cwd: $0, number: pr.number) }
+        let stale = key.map { model.prCheckRunsStale.contains($0) } ?? false
+        return "\(key ?? "")|\(pr.checks.rawValue)|\(pr.passedCount)/\(pr.checkCount)|\(stale)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -628,9 +675,7 @@ private struct DecisionCard: View {
             Text(verbatim: "\(row.repo) · \(pr.branch) → \(pr.baseBranch ?? "main")")
                 .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if pr.checks == .failing {
-                Label("\(pr.checkCount - pr.passedCount) failing · \(pr.passedCount)/\(pr.checkCount) passed",
-                      systemImage: "xmark")
-                    .font(.system(size: 11)).foregroundStyle(.red)
+                failingChecksView
             }
             if let t = tracked {
                 Button { model.openTrackingSession(t) } label: {
@@ -657,6 +702,47 @@ private struct DecisionCard: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.35)))
         .padding(.horizontal, 8).padding(.vertical, 2)
+        .task(id: checksTaskKey) {
+            guard pr.checks == .failing, let cwd else { return }
+            model.loadPrCheckRuns(cwd: cwd, number: pr.number, version: "\(pr.passedCount)/\(pr.checkCount)")
+        }
+    }
+
+    @ViewBuilder private var failingChecksView: some View {
+        if let detail = decisionCardChecks(from: checkRuns) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(detail.failingNames.enumerated()), id: \.offset) { idx, name in
+                    let isLast = idx == detail.failingNames.count - 1 && detail.moreFailing == 0
+                    HStack(spacing: 4) {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.red)
+                        Text(verbatim: name).font(.system(size: 11)).foregroundStyle(.red)
+                            .lineLimit(1).truncationMode(.tail)
+                            .help(name)
+                        if isLast {
+                            Spacer(minLength: 4)
+                            Text(verbatim: "\(detail.passed)/\(detail.total) passed")
+                                .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                    }
+                }
+                if detail.moreFailing > 0 {
+                    HStack(spacing: 4) {
+                        Text(verbatim: "+\(detail.moreFailing) more failing")
+                            .font(.system(size: 10)).foregroundStyle(.red.opacity(0.85))
+                            .padding(.leading, 13)
+                        Spacer(minLength: 4)
+                        Text(verbatim: "\(detail.passed)/\(detail.total) passed")
+                            .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                }
+            }
+        } else {
+            Label("\(pr.checkCount - pr.passedCount) failing · \(pr.passedCount)/\(pr.checkCount) passed",
+                  systemImage: "xmark")
+                .font(.system(size: 11)).foregroundStyle(.red)
+        }
     }
 
     private var question: String {

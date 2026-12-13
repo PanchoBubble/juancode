@@ -115,6 +115,42 @@ import Testing
         #expect(needs.mineWaiting.map(\.pr.number) == [3] && needs.mergedToday.isEmpty)
     }
 
+    @Test func prScopeFiltersRowsByProjectFolderAndLeavesAllAndEpicUntouched() {
+        func repoPr(_ n: Int, repo: String, _ reason: ViewerPrReason,
+                    attention: PrAttentionReason? = nil) -> ViewerPr {
+            ViewerPr(pr: PullRequest(number: n, title: "t\(n)", url: "u", branch: "b", draft: false,
+                                     checks: .passing, author: "me"),
+                     repo: repo, reason: reason, attention: attention)
+        }
+        let folders = ["o/alpha": "/work/alpha", "o/beta": "/work/beta"]
+        let rows = [
+            repoPr(1, repo: "o/alpha", .mine, attention: .ciFailing),
+            repoPr(2, repo: "o/beta", .reviewRequested, attention: .reviewRequested),
+            repoPr(3, repo: "o/uncloned", .mine),
+            repoPr(4, repo: "o/alpha", .mine),
+        ]
+        let queue = ViewerPrResult(available: true, rows: rows, viewer: "me", error: "stale")
+
+        let all = scopedViewerPrs(queue, scope: .all) { folders[$0] }
+        #expect(all.rows.map(\.pr.number) == [1, 2, 3, 4])
+
+        let epic = scopedViewerPrs(queue, scope: .epic("juancode-gxoe")) { folders[$0] }
+        #expect(epic.rows.map(\.pr.number) == [1, 2, 3, 4])
+
+        let alpha = scopedViewerPrs(queue, scope: .project("/work/alpha")) { folders[$0] }
+        #expect(alpha.rows.map(\.pr.number) == [1, 4])
+        #expect(alpha.available && alpha.viewer == "me" && alpha.error == "stale")
+        #expect(viewerPrCount(alpha, slice: .all) == 2)
+        #expect(viewerPrCount(alpha, slice: .needsYou) == 1)
+        #expect(prPanelGroups(alpha, slice: .all, decisions: ["o/alpha#4"]).decisionNeeded.map(\.pr.number) == [4])
+
+        let other = scopedViewerPrs(queue, scope: .project("/work/gamma")) { folders[$0] }
+        #expect(other.rows.isEmpty)
+
+        let merged = [repoPr(9, repo: "o/alpha", .mine), repoPr(10, repo: "o/beta", .mine)]
+        #expect(scopedViewerPrRows(merged, scope: .project("/work/alpha")) { folders[$0] }.map(\.pr.number) == [9])
+    }
+
     @Test func flatSortsPinDecisionsAndOrderNewestFirst() {
         func row(_ n: Int, updated: String?, created: String?, threads: Int) -> ViewerPr {
             var r = pr(n, .mine)
