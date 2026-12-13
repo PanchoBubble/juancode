@@ -358,6 +358,7 @@ struct DiffReviewPanel: View {
                     Text(snapshot.label)
                         .font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
                 }
+                mapStats
             } else if let pr = prTarget?.pr {
                 Image(systemName: "arrow.triangle.pull").font(.system(size: 11)).foregroundStyle(.secondary)
                 Text("#\(pr.number)").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -561,6 +562,22 @@ struct DiffReviewPanel: View {
     /// A PR review opened over the Agents at work map, which stays mounted underneath:
     /// '‹ Map', the agent picker and Send in the header, the 'From Agents at work' card under
     /// the tree, and q or a single esc back to the map.
+    /// The frame's header facts: files, +/− totals, open and resolved GitHub threads.
+    @ViewBuilder private var mapStats: some View {
+        if !files.isEmpty {
+            HStack(spacing: 6) {
+                Text("\(files.count) file\(files.count == 1 ? "" : "s")").foregroundStyle(.secondary)
+                Text("+\(files.reduce(0) { $0 + $1.additions })").foregroundStyle(VimSyntaxPalette.diffAdd)
+                Text("−\(files.reduce(0) { $0 + $1.deletions })").foregroundStyle(VimSyntaxPalette.diffRemove)
+                let open = prThreads.filter { !$0.isResolved }.count
+                if !prThreads.isEmpty {
+                    Text("◆ \(open) open · \(prThreads.count - open) resolved").foregroundStyle(open > 0 ? Color.purple : .secondary)
+                }
+            }
+            .font(.system(size: 10.5)).lineLimit(1).fixedSize()
+        }
+    }
+
     private var fromMap: Bool { model.showingAgentMap && prTarget != nil }
 
     /// The session the review's agent notes go to: the PR's watcher unless the picker changed it.

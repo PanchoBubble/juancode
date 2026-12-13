@@ -291,7 +291,7 @@ struct AgentMapPrsPanel: View {
     /// map draws that PR's watch link; R, ↩ and G act on the selection.
     private func line(_ r: MapPrRow) -> some View {
         PrLine(row: r.row, stamp: r.pr.createdAt, knownTracked: r.tracked, session: $prSession, selected: r.id == selectedPr,
-               tap: { selectedPr = r.id }) { act($0, r) }
+               tap: { selectedPr = r.id }, showOnMap: r.watcher == nil ? nil : { showOnMap(r) }) { act($0, r) }
             .id(r.id)
     }
 

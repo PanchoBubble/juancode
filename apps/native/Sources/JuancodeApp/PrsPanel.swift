@@ -391,6 +391,8 @@ struct PrLine: View {
     var selected: Bool?
     /// A click on the row; nil opens it on GitHub.
     var tap: (() -> Void)?
+    /// The map's "show on map": G moves there, so the menu offers it under G (juancode-l4im.51).
+    var showOnMap: (() -> Void)?
     let act: (PrRowAction) -> Void
     @State private var hovering = false
 
@@ -480,7 +482,12 @@ struct PrLine: View {
         Button("Review Diff (R)") { act(.review) }
         Button(tracked != nil ? "Ask the Watching Agent… (S)" : "Session on #\(pr.number)… (S)") { act(.session) }
             .disabled(merged || cwd == nil)
-        Button("Open on GitHub (G)") { act(.github) }
+        if let showOnMap {
+            Button("Show on Map (G)") { showOnMap() }
+            Button("Open on GitHub") { act(.github) }
+        } else {
+            Button("Open on GitHub (G)") { act(.github) }
+        }
         Divider()
         Button("New Session on #\(pr.number)…") { act(.newSession) }
             .disabled(merged || cwd == nil)
