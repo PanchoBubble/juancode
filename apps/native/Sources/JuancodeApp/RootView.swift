@@ -2756,10 +2756,20 @@ struct SidebarView: View {
         if multiSelected.contains(id) { multiSelected.remove(id) } else { multiSelected.insert(id) }
     }
 
-    /// Whether a row paints as selected: the bulk selection while one exists, else
-    /// the opened session.
+    /// Whether a row paints as selected: the bulk selection while one exists, else the
+    /// session open on the Agents at work map while the map is up, else the opened session.
+    static func isRowSelected(_ id: String, multiSelected: Set<String>, showingAgentMap: Bool,
+                              selection: String?, agentMapSelection: Set<String>,
+                              agentMapTerminalHost: String?) -> Bool {
+        if !multiSelected.isEmpty { return multiSelected.contains(id) }
+        if showingAgentMap { return agentMapSelection.contains(id) || agentMapTerminalHost == id }
+        return selection == id
+    }
+
     private func isRowSelected(_ id: String) -> Bool {
-        multiSelected.isEmpty ? model.selection == id : multiSelected.contains(id)
+        Self.isRowSelected(id, multiSelected: multiSelected, showingAgentMap: model.showingAgentMap,
+                           selection: model.selection, agentMapSelection: model.agentMapSelection,
+                           agentMapTerminalHost: model.agentMapTerminalHost)
     }
 
     private var bulkActionBar: some View {
