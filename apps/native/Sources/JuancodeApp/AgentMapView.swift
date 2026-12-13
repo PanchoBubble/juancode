@@ -125,6 +125,13 @@ struct AgentMapScene {
         var hasHollow = false
         /// Its dispatcher's session id, if it was dispatched by another pebble on the map.
         var parentId: String? = nil
+        /// How much its hollow lets it grow (`MapShelf.fillScale`): live pebbles fill their cell.
+        var fill = 1.0
+
+        /// Its size on screen at `cam`: one rule for drawing and hit-testing.
+        func screenDiameter(_ cam: AgentMapCamera) -> Double {
+            MapShelf.cellDiameter(base: diameter, fill: fill, zoom: cam.zoom, lead: diameter > PebbleLayout.pebble)
+        }
     }
     struct Label {
         var text: String
@@ -132,8 +139,6 @@ struct AgentMapScene {
         var at: CGPoint
         var anchor: UnitPoint
         var bold: Bool
-        /// A group's name outside its hollow: whose cell it is.
-        var hollow = false
         /// The project its detail names, which tints that line (juancode-l4im.60).
         var project: String?
     }
@@ -160,8 +165,14 @@ struct AgentMapScene {
     /// slug of the chain whose ground it is.
     /// `project` is its top-level group's, set only while the map shows several (juancode-l4im.60).
     var grounds: [(path: Path, isChain: Bool, chain: String?, project: String?)] = []
-    /// Chain names, hollow names and "Unchained · n".
+    /// Floating labels: only "N solo sessions" now; chain and hollow names are docked `rimTabs`.
     var labels: [Label] = []
+    /// Chain headers and hollow names docked on their rims (AgentMapSceneChrome.swift).
+    var rimTabs: [RimTab] = []
+    /// Finished-work shelves docked on their hollows' bottom rims.
+    var shelfChips: [ShelfChip] = []
+    /// One frame per project while the map shows several.
+    var territories: [Territory] = []
     /// Purple Assistant origin pills and their tether targets, in world coordinates.
     var originAnchors: [OriginAnchor] = []
     var bounds: CGRect = .zero
@@ -202,7 +213,7 @@ struct AgentMapScene {
     /// empty when the map shows one project and naming it would be clutter.
     init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
          numbers: [String: Int]? = nil, attribution: [String: String] = [:],
-         groups: [MapProjects.Group] = []) {
+         groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:]) {
         // A group's project: its lead's, or for a chain centred on itself, its first member's.
         func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
         let chainGroupBySlug = Dictionary(groups.compactMap { g in g.chainSlug.map { ($0, g) } }, uniquingKeysWith: { a, _ in a })
@@ -211,35 +222,50 @@ struct AgentMapScene {
         var box = CGRect.null
         func grow(_ c: CGPoint, _ r: Double) { box = box.union(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
 
-        var unchained = CGRect.null
-        var unchainedCount = 0
+        var solo: [String: (rect: CGRect, count: Int)] = [:]
         let numbers = numbers ?? Dictionary(map.sessions.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: { a, _ in a })
         let withHollow = Set(layout.hollows.filter { $0.visible && $0.size > 0 }.map(\.id))
+        // Each hollow's pebbles (its dispatcher at the centre and its leaves) grow together into the room it has.
+        var fill: [String: Double] = [:]
+        for h in layout.hollows where h.visible && h.size > 0 {
+            let members = layout.pebbles.filter { $0.id == h.id || $0.parent == h.id && !$0.isGroup }
+            let k = MapShelf.fillScale(hollow: h.circle, members: members.map { PebbleCircle(center: $0.center, radius: $0.diameter / 2) })
+            for m in members { fill[m.id] = k }
+        }
         for p in layout.pebbles {
             guard let s = sessions[p.id] else { continue }  // a chain's own centre is no session
             let parentId = p.parent == PebbleLayout.origin ? nil : sessions[p.parent]?.id
             pebbles.append(Pebble(session: s, center: p.center, diameter: p.diameter, number: numbers[s.id] ?? 0,
-                                  hasHollow: withHollow.contains(p.id), parentId: parentId))
+                                  hasHollow: withHollow.contains(p.id), parentId: parentId, fill: fill[p.id] ?? 1))
             grow(p.center, p.diameter)
             if p.parent == PebbleLayout.origin, !p.isGroup, chains[p.id] == nil {
-                unchained = unchained.union(CGRect(x: p.center.x - 21, y: p.center.y - 21, width: 42, height: 42))
-                unchainedCount += 1
+                let key = project(p.id) ?? ""
+                var g = solo[key] ?? (.null, 0)
+                g.rect = g.rect.union(CGRect(x: p.center.x - 21, y: p.center.y - 21, width: 42, height: 42))
+                g.count += 1
+                solo[key] = g
             }
         }
         kept = layout.kept.map(\.center)
         for h in layout.hollows where h.visible && h.size > 0 {
             hollows.append(h.circle)
             grow(h.circle.center, h.circle.radius)
-            // A hollow says whose cell it is (juancode-l4im.50): its dispatcher's role and title,
-            // outside its rim at the upper left. A chain's lead names its hollow too.
-            if let s = sessions[h.id] {
-                let a = 1.25 * Double.pi
+            let c = h.circle.center
+            // Its finished work docks on its bottom rim: the dispatcher's own and, for a chain's
+            // hollow, the chain's loose members.
+            let hosts = [sessions[h.id].map { MapShelf.Host.session($0.seatKey) }, chains[h.id].map { .chain($0.slug) }]
+                .compactMap { $0 }.filter { shelves[$0] != nil }
+            if !hosts.isEmpty {
+                shelfChips.append(ShelfChip(hosts: Set(hosts), sessions: hosts.flatMap { shelves[$0]!.sessions },
+                                            expanded: hosts.allSatisfy { shelves[$0]!.expanded },
+                                            at: CGPoint(x: c.x, y: c.y + h.circle.radius)))
+            }
+            // A hollow says whose cell it is on its top rim; a chain's own hollow is named by its header.
+            if let s = sessions[h.id], chains[h.id] == nil {
                 // An unchained group has no chain header, so its own name says its project.
-                let owner = chains[h.id] == nil && topLevel.contains(h.id) ? project(h.id) : nil
-                labels.append(Label(text: Self.cellName(s, leads: chains[h.id]), detail: owner.map(MapProjects.name),
-                                    at: CGPoint(x: h.circle.center.x + cos(a) * (h.circle.radius + 6),
-                                                y: h.circle.center.y + sin(a) * (h.circle.radius + 6)),
-                                    anchor: .bottomTrailing, bold: false, hollow: true, project: owner))
+                let owner = topLevel.contains(h.id) ? project(h.id) : nil
+                rimTabs.append(RimTab(text: Self.cellName(s) + (owner.map { " · " + MapProjects.name($0) } ?? ""),
+                                      at: CGPoint(x: c.x, y: c.y - h.circle.radius), kind: .hollow, project: owner))
             }
         }
         // A ground follows its dispatch tree: the hull of each group's hollow with its
@@ -263,6 +289,7 @@ struct AgentMapScene {
             }
         }
         var groundRectById: [String: CGRect] = [:]
+        let state = Dictionary(map.sessions.map { ($0.id, $0.status.state) }, uniquingKeysWith: { a, _ in a })
         for g in layout.grounds {
             let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
             let hull = Self.ground(tree ?? g.hollows, pad: g.pad)
@@ -271,20 +298,22 @@ struct AgentMapScene {
             groundRectById[g.id] = r
             box = box.union(r)
             if let c = chains[g.id] {
-                let n = Self.count(c)
-                // Above the chain's ground, as in the Overview frame, so it never sits on a hollow.
-                let top = CGPoint(x: hollowById[g.id]?.center.x ?? r.midX, y: r.minY - 6)
+                // Docked on the ground's top edge right above the chain's own hollow (Overview:
+                // names are docked, never floating); a nested chain's tab hangs off its stem.
+                let top = hollowById[g.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - g.pad) }
+                    ?? CGPoint(x: r.midX, y: r.minY)
                 // Chain and repo project (never "oracle"), plus concise multi-repo breakdown for cross-repo chains.
                 let owner = project(g.id)
                 let group = chainGroupBySlug[c.slug]
                 let repoLabel = owner.map(MapProjects.name)
                     ?? (group?.project.map(MapProjects.name) ?? (c.project.isEmpty ? nil : c.project))
                 let named = owner != nil && repoLabel != nil && repoLabel != c.name
-                let countText = "\(n) session\(n == 1 ? "" : "s")"
-                let detail = group?.multiRepoSummary.map { "\(countText) · \($0)" } ?? countText
-                labels.append(Label(text: named ? "\(c.name) · \(repoLabel!)" : c.name,
-                                    detail: detail,
-                                    at: top, anchor: .bottom, bold: true, project: owner))
+                let members = MapNavigation.members(ofChain: c.slug, in: map).compactMap { state[$0] }
+                rimTabs.append(RimTab(text: named ? "\(c.name) · \(repoLabel!)" : c.name, at: top,
+                                      kind: g.isChain ? .chain : .subchain, project: owner, chain: c.slug,
+                                      working: members.filter { $0 == .working }.count,
+                                      needsYou: members.filter { $0 == .needsYou }.count,
+                                      detail: group?.multiRepoSummary))
                 if let origin = c.origin {
                     let members = group.map { Set($0.sessions) } ?? MapNavigation.members(ofChain: c.slug, in: map)
                     recordOrigin(origin, target: CGPoint(x: top.x, y: r.minY), members: members)
@@ -322,20 +351,24 @@ struct AgentMapScene {
             ))
         }
         self.originAnchors = placedAnchors
-        if unchainedCount > 0 {
-            labels.append(Label(text: "Unchained · \(unchainedCount)",
-                                at: CGPoint(x: unchained.midX, y: unchained.minY - 14), anchor: .bottom, bold: false))
+        for (key, g) in solo.sorted(by: { $0.key < $1.key }) {
+            labels.append(Label(text: "\(g.count) solo session\(g.count == 1 ? "" : "s")",
+                                at: CGPoint(x: g.rect.midX, y: g.rect.minY - 14), anchor: .bottom, bold: false,
+                                project: key.isEmpty ? nil : key))
         }
         self.labels = labels
+        territories = Self.territories(layout: layout, chains: chains, project: project, groundRects: groundRectById,
+                                       groups: groups, statuses: state)
+        for t in territories { box = box.union(t.rect) }
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
         self.stems = Self.stems(layout, sessions: sessions, attribution: attribution)
         links = map.links
     }
 
     /// Whose cell a hollow is: "lead · Relay recovery", "implementer · Storage"; the title alone
-    /// when the dispatcher has no role. A chain's lead is its lead, whatever its member role says.
-    static func cellName(_ s: MapSession, leads chain: MapChain? = nil) -> String {
-        guard let role = chain != nil ? "orchestrator" : s.role, !role.isEmpty else { return s.title }
+    /// when the dispatcher has no role.
+    static func cellName(_ s: MapSession) -> String {
+        guard let role = s.role, !role.isEmpty else { return s.title }
         return "\(role == "orchestrator" ? "lead" : role) · \(s.title)"
     }
 
@@ -434,27 +467,37 @@ final class AgentMapLayoutCache {
     private var layout: PebbleLayoutResult?
     /// The last scene and the map and filter it came from: hulls and labels are rebuilt only
     /// when one of them changes, never on a body pass that changed neither (juancode-3rvh.4).
-    private var last: (map: AgentMap, kept: [Int]?, attribution: [String: String], groups: [MapProjects.Group], scene: AgentMapScene)?
+    private var last: (map: AgentMap, kept: [Int]?, attribution: [String: String], groups: [MapProjects.Group],
+                       shelves: [MapShelf.Host: MapShelf], scene: AgentMapScene)?
+    private var folded: Set<String> = []
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
-    func scene(for map: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
-               attribution: [String: String] = [:], groups: [MapProjects.Group] = []) -> AgentMapScene {
+    /// Live chains' settled members fold onto their hollows' shelves (`MapShelf`) unless their
+    /// shelf is in `expanded` or they are in `onMap` (the selection).
+    func scene(for full: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
+               attribution: [String: String] = [:], groups: [MapProjects.Group] = [],
+               expanded: Set<MapShelf.Host> = [], onMap: Set<String> = []) -> AgentMapScene {
+        let (map, shelves) = MapShelf.fold(full, expanded: expanded, keep: onMap)
         let kept = keep.map { (0..<(map.chains.count + map.unchained.count)).filter($0) }
-        if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map { return last.scene }
+        if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map,
+           last.shelves == shelves { return last.scene }
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
-        if nodes != tree || layout == nil {
-            let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks)
+        let folded = Set(shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
+        if nodes != tree || folded != self.folded || layout == nil {
+            let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks,
+                                             folded: folded)
             if result.seats != seats { store.save(Self.mapSeats(result.seats)) }
             tree = nodes
+            self.folded = folded
             seats = result.seats
             layout = result
         }
         // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
         let shown = keep.map { layout!.keeping(nodes, where: $0) } ?? layout!
         let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains,
-                                  numbers: store.numbers(for: map.sessions.map(\.id)),
-                                  attribution: attribution, groups: groups)
-        last = (map, kept, attribution, groups, scene)
+                                  numbers: store.numbers(for: full.sessions.map(\.id)),
+                                  attribution: attribution, groups: groups, shelves: shelves)
+        last = (map, kept, attribution, groups, shelves, scene)
         return scene
     }
 
@@ -570,6 +613,10 @@ struct AgentMapView: View {
     /// The chain under the pointer, for the right-click menu (juancode-l4im.58).
     @State private var hoveredChain: String?
     @State private var truncatedLabels = MapTruncatedLabels()
+    /// Where the shelf chips were last drawn, for the tap.
+    @State private var shelfRects = MapShelfRects()
+    /// Finished-work shelves the owner opened: their sessions are back in their seats.
+    @State private var expandedShelves: Set<MapShelf.Host> = []
     /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
     @State private var action: (id: String, value: MapCurrentAction?)?
     /// A state picked in the tally: the others fade to 32%, except Needs you.
@@ -656,7 +703,7 @@ struct AgentMapView: View {
             byId[id].map { AgentMapView.viewport(size).contains(cam.toScreen($0.center)) } ?? false
         }
         func screen(_ id: String) -> (center: CGPoint, radius: Double)? {
-            byId[id].map { (cam.toScreen($0.center), $0.diameter * cam.pebbleScale / 2) }
+            byId[id].map { (cam.toScreen($0.center), $0.screenDiameter(cam) / 2) }
         }
     }
 
@@ -671,7 +718,8 @@ struct AgentMapView: View {
         let filtering = project != nil || origin != nil
         let scene = cache.scene(for: map, store: model.mapSeats,
                                 keep: filtering ? { groups[$0].matches(project: project, origin: origin) } : nil,
-                                attribution: attribution, groups: groups)
+                                attribution: attribution, groups: groups,
+                                expanded: expandedShelves, onMap: selected.map { [$0] } ?? [])
         let nav = MapNavigation(map)
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         GeometryReader { outer in
@@ -1088,7 +1136,16 @@ struct AgentMapView: View {
 
     /// Travel to a request: remember the view to come back to, centre it, select it.
     private func travel(_ id: String, _ f: Frame) {
-        guard let p = f.byId[id] else { noteHidden(id, title: f.nav.titles[id]); return }
+        guard let p = f.byId[id] else {
+            // On a folded shelf: open it, and travel once the next frame has it in its seat.
+            if let chip = f.scene.shelfChips.first(where: { !$0.expanded && $0.sessions.contains { $0.id == id } }) {
+                expandedShelves.formUnion(chip.hosts)
+                model.agentMapFocusRequest = id
+                return
+            }
+            noteHidden(id, title: f.nav.titles[id])
+            return
+        }
         if model.designs.shown != nil {
             model.designs.shown = nil
             if panel == .designs { panel = nil }
@@ -1275,7 +1332,8 @@ struct AgentMapView: View {
                               hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
                               moves: moves, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
-                              showOriginTethers: showOriginTethers, originFocus: originFocus)
+                              showOriginTethers: showOriginTethers, originFocus: originFocus,
+                              shelfRects: layer == .top ? shelfRects : nil)
                 }
             }
         }
@@ -1329,6 +1387,11 @@ struct AgentMapView: View {
             .onEnded { _ in pinchStart = nil })
         .simultaneousGesture(SpatialTapGesture().onEnded { v in
             focused = true
+            // A shelf chip opens or folds its hollow's finished work.
+            if let chip = shelfRects.hit(v.location) {
+                if chip.expanded { expandedShelves.subtract(chip.hosts) } else { expandedShelves.formUnion(chip.hosts) }
+                return
+            }
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
             let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
             // Empty canvas tucks an open session rather than closing it.
@@ -1595,6 +1658,18 @@ struct AgentMapView: View {
                             edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
                         }
                     }
+                    // A project panned out of view keeps a chip to travel back to it.
+                    ForEach(f.scene.territories.filter { t in
+                        let a = f.cam.toScreen(t.rect.origin)
+                        return !Self.viewport(f.size).intersects(CGRect(x: a.x, y: a.y, width: t.rect.width * f.cam.zoom,
+                                                                         height: t.rect.height * f.cam.zoom))
+                    }) { t in
+                        let mid = CGPoint(x: t.rect.midX, y: t.rect.midY)
+                        AgentMapProjectEdgeChip(territory: t, toward: f.cam.toScreen(mid), size: f.size) {
+                            if travelledFrom == nil { travelledFrom = f.cam }
+                            fly(to: f.cam.centred(on: mid, in: f.size), from: f.cam, in: f.size)
+                        }
+                    }
                     if chainFocus != nil || originFocus != nil {
                         HStack(spacing: 8) {
                             Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
@@ -1676,7 +1751,7 @@ struct AgentMapView: View {
         let w = cam.toWorld(point)
         return scene.pebbles.min { hypot($0.center.x - w.x, $0.center.y - w.y) < hypot($1.center.x - w.x, $1.center.y - w.y) }
             .flatMap { p in
-                let r = max(p.diameter * cam.pebbleScale / 2, 12) / cam.zoom
+                let r = max(p.screenDiameter(cam) / 2, 12) / cam.zoom
                 return hypot(p.center.x - w.x, p.center.y - w.y) <= r ? p : nil
             }
     }
@@ -2014,12 +2089,13 @@ struct AgentMapView: View {
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
                      reduceMotion: Bool = false, showOriginTethers: Bool = true,
-                     originFocus: String? = nil) {
+                     originFocus: String? = nil, shelfRects: MapShelfRects? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
         let plan = flowPlan ?? LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                                   recentlyFinished: [], animate: !reduceMotion)
+        if back { AgentMapChrome.drawTerritories(&ctx, scene: scene, camera: cam, view: view) }
         for g in scene.grounds where back {
             let p = g.path.applying(world)
             ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
@@ -2076,7 +2152,8 @@ struct AgentMapView: View {
             var pctx = ctx
             let status = p.session.status
             let shellD = PebbleLayout.pebble / PebbleLayout.phi * s
-            var d = PebbleMotion.isShell(status) ? shellD : p.diameter * s
+            let full = p.screenDiameter(cam)
+            var d = PebbleMotion.isShell(status) ? shellD : full
             let change = motion[p.session.id]
             let k = change?.progress(at: now)
             let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
@@ -2094,7 +2171,7 @@ struct AgentMapView: View {
                     d *= 1.18 - 0.18 * k
                     art.opacity *= k
                 case .shrink, .fade:
-                    if change.kind == .shrink { d = p.diameter * s + (shellD - p.diameter * s) * k }
+                    if change.kind == .shrink { d = full + (shellD - full) * k }
                     var old = pctx
                     old.opacity *= 1 - k
                     if paint {
@@ -2152,15 +2229,16 @@ struct AgentMapView: View {
             }
         }
         guard front else { return }
-        drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects, truncated: truncated,
+        let docked = AgentMapChrome.drawDocked(&ctx, scene: scene, camera: cam, view: view, shelfRects: shelfRects)
+        drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects + docked, truncated: truncated,
                    pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.
         drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey,
                     moves: moves, now: now)
     }
 
-    /// Every label, placed so none crosses another or a pebble (juancode-l4im.29): chain names
-    /// first, then "Unchained", group names, and session labels; one that fits nowhere is
+    /// Every floating label, placed so none crosses another, a pebble or a docked tab
+    /// (juancode-l4im.29): "N solo sessions", then session labels; one that fits nowhere is
     /// truncated, and one that still fits nowhere is left out (its pebble's hover shows it).
     static func drawLabels(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
                            pebbleRects: [CGRect], truncated: MapTruncatedLabels? = nil,
@@ -2187,9 +2265,7 @@ struct AgentMapView: View {
                 return
             }
         }
-        let ordered = scene.labels.filter(\.bold) + scene.labels.filter { !$0.bold && !$0.hollow }
-            + scene.labels.filter(\.hollow)
-        for l in ordered {
+        for l in scene.labels {
             // Chain names show at every zoom; group names once there is room.
             guard l.bold || cam.zoom >= 0.3 else { continue }
             let at = cam.toScreen(l.at)

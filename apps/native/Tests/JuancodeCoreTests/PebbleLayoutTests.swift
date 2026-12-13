@@ -305,4 +305,29 @@ import Testing
         let again = positions(PebbleLayout.layout(tree, seats: tidy.seats, links: links))
         for (id, q) in positions(tidy) { #expect(dist(q, again[id]!) < 1e-6, "\(id) moved after Tidy") }
     }
+
+    @Test func foldedSessionsKeepTheirSeatsAndTheHollowShrinksToItsLiveWork() {
+        let tree = [PebbleNode(id: "lead", children: leaves("w", 9) + [PebbleNode(id: "sub", children: leaves("s", 3))])]
+        let all = PebbleLayout.layout(tree)
+        #expect(all.hollows.first { $0.id == "lead" }?.size == 13)
+
+        // w4…w9 finished and went onto the shelf: the hollow is sized for w3, nobody else moves.
+        let shelf: Set<String> = Set((4...9).map { "w\($0)" })
+        let live = [PebbleNode(id: "lead", children: leaves("w", 3) + [PebbleNode(id: "sub", children: leaves("s", 3))])]
+        let folded = PebbleLayout.layout(live, seats: all.seats, folded: shelf)
+        #expect(folded.hollows.first { $0.id == "lead" }?.size == 5)
+        #expect(folded.kept.isEmpty)
+        #expect(folded.seats.seats["lead"] == all.seats.seats["lead"])
+        let before = positions(all), after = positions(folded)
+        for id in ["lead", "w1", "w2", "w3", "sub", "s1"] { #expect(dist(before[id]!, after[id]!) < 1e-6, "\(id) moved") }
+
+        // Opening the shelf puts each one back in its own seat.
+        let open = positions(PebbleLayout.layout(tree, seats: folded.seats))
+        for id in shelf { #expect(dist(before[id]!, open[id]!) < 1e-6, "\(id) came back elsewhere") }
+
+        // All of a hollow's work finished: it stays drawn at the smallest size for its shelf.
+        let empty = PebbleLayout.layout([PebbleNode(id: "lead", children: [PebbleNode(id: "sub", children: leaves("s", 3))])],
+                                        seats: all.seats, folded: Set((1...9).map { "w\($0)" }))
+        #expect(empty.hollows.first { $0.id == "lead" }?.size == 5)
+    }
 }

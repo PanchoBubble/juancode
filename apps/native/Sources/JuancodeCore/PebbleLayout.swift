@@ -81,13 +81,18 @@ public enum PebbleLayout {
     /// chain whose bearing ray would run into another chain's hollow takes the next seat whose ray is clear. A settled group moves out along its bearing only if a neighbouring hollow grew
     /// (a Fibonacci step) into it.
     ///
+    /// `folded` (seat keys) are settled sessions on their hollow's shelf (`MapShelf`): they keep
+    /// their seats, draw no kept ring, and a hollow is sized for the highest seat still shown, so
+    /// it shrinks back to its live work and grows again when the shelf opens.
+    ///
     /// `links` (handoffs, successors, shared PR watches; any two node ids) give a new top-level
     /// group an affinity (juancode-l4im.57): of the free seats around the origin it takes the one
     /// that settles it nearest the already-placed nodes it links to. Settled seats never move.
     public static func layout(_ tree: [PebbleNode], seats: PebbleSeats = PebbleSeats(),
-                              links: [(String, String)] = []) -> PebbleLayoutResult {
+                              links: [(String, String)] = [], folded: Set<String> = []) -> PebbleLayoutResult {
         var b = Builder(seats: seats)
         b.links = links
+        b.folded = folded
         b.visit(id: origin, children: tree, center: .zero, stem: nil, path: [], fixedOnly: true)
         // Newcomers settle with every settled group already in place; this pass defers nothing.
         // A new chain settles whole, so it never reaches past another chain's hollows.
@@ -131,6 +136,10 @@ public struct PebbleSeats: Equatable, Codable, Sendable {
 public struct PebbleCircle: Equatable, Sendable {
     public var center: CGPoint
     public var radius: Double
+    public init(center: CGPoint, radius: Double) {
+        self.center = center
+        self.radius = radius
+    }
 }
 
 public struct PebblePlacement: Equatable, Sendable {
@@ -211,6 +220,7 @@ private struct Builder {
     var placed: [(circle: PebbleCircle, path: [String])] = []
     var deferred: [Pending] = []
     var links: [(String, String)] = []
+    var folded: Set<String> = []
 
     init(seats: PebbleSeats) { self.seats = seats }
 
@@ -267,6 +277,13 @@ private struct Builder {
         return origin ? 0 : PebbleLayout.dispatcher / 2 + PebbleLayout.rim
     }
 
+    /// The seats a hollow is sized for: all it holds, or with members on the shelf, the highest
+    /// seat held by anyone else (at least one, so a hollow whose work all finished stays drawn).
+    private func sized(_ held: [String: Int]) -> Int {
+        guard !folded.isEmpty, !held.isEmpty else { return held.count }
+        return max(1, held.filter { !folded.contains($0.key) }.values.max() ?? 0)
+    }
+
     /// Lays out one dispatcher whose centre is known: its hollow, its leaves, and its groups
     /// (now, or later when `fixedOnly` and the group has not settled before).
     mutating func visit(id: String, children: [PebbleNode], center: CGPoint, stem: Double?, path: [String],
@@ -278,8 +295,9 @@ private struct Builder {
 
         func bearing(_ k: Int) -> Double { Self.bearing(stem: stem, seat: k) }
 
-        let size = leafSeats.isEmpty ? 0 : PebbleLayout.hollowSize(leafSeats.count)
-        let radius = hollowRadius(leafSeats: leafSeats.count, origin: path.isEmpty)
+        let shown = sized(leafSeats)
+        let size = shown == 0 ? 0 : PebbleLayout.hollowSize(shown)
+        let radius = hollowRadius(leafSeats: shown, origin: path.isEmpty)
         let circle = PebbleCircle(center: center, radius: radius)
         out.hollows.append(PebbleHollow(id: id, circle: circle, size: size, visible: !path.isEmpty))
         placed.append((circle, path))
@@ -295,7 +313,7 @@ private struct Builder {
         }
         // A leaf that went on to dispatch keeps its leaf seat too, but it is on the map as a group.
         let present = Set(children.map(\.id))
-        for (m, k) in leafSeats.sorted(by: { $0.value < $1.value }) where !present.contains(m) {
+        for (m, k) in leafSeats.sorted(by: { $0.value < $1.value }) where !present.contains(m) && !folded.contains(m) {
             out.kept.append(PebblePlacement(id: m, center: at(k), diameter: PebbleLayout.rim, parent: id, seat: k, isGroup: false))
         }
         for c in groups {
@@ -346,7 +364,8 @@ private struct Builder {
         let path = p.path + [p.node.id]
         // Its hollow, from the seats it will hold once its new leaves sit down.
         let newLeaves = p.node.children.filter { $0.children.isEmpty && seats.seats[p.node.id]?[$0.id] == nil }
-        let radius = hollowRadius(leafSeats: (seats.seats[p.node.id]?.count ?? 0) + newLeaves.count, origin: false)
+        let held = seats.seats[p.node.id] ?? [:]
+        let radius = hollowRadius(leafSeats: newLeaves.isEmpty ? sized(held) : held.count + newLeaves.count, origin: false)
         if seats.groupDistance[p.node.id] == nil && !p.path.isEmpty { p = clearSeat(p, radius: radius) }
         let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
         let t = firstClear(forbidden(from: p.parentCenter, along: u, radius: radius, path: path),
@@ -365,6 +384,7 @@ private struct Builder {
     /// placed hollow. Its groups keep the distances they settled at alone.
     mutating func settleChain(_ p: Pending) {
         var unit = Builder(seats: seats)
+        unit.folded = folded
         unit.settle(p, fixedOnly: false)
         let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
         var intervals: [(Double, Double)] = []

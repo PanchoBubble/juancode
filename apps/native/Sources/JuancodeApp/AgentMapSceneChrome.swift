@@ -1,0 +1,250 @@
+import JuancodeCore
+import SwiftUI
+
+// The map's docked chrome (designs/agents-at-work-v3-fable.fig, 'Overview' and 'Mid Zoom &
+// Live Activity'): names are docked on rims, never floating; finished work folds onto a
+// shelf chip on its hollow's bottom rim; projects are territories on the map.
+
+extension AgentMapScene {
+    /// A name docked on a rim: a chain's header on its ground's top edge, a nested chain's
+    /// "↳" tab, or a dispatcher's name on its hollow's top rim.
+    struct RimTab {
+        enum Kind { case chain, subchain, hollow }
+        var text: String
+        /// World point on the rim the tab straddles.
+        var at: CGPoint
+        var kind: Kind
+        var project: String?
+        var chain: String?
+        var working = 0
+        var needsYou = 0
+        /// A cross-repo chain's breakdown ("2 juancode · 1 relay-kit"), shown up close.
+        var detail: String?
+    }
+
+    /// A hollow's finished-work shelf: "✓ N finished · Show".
+    struct ShelfChip {
+        /// The shelves it stands for (a lead's hollow holds its own and its chain's).
+        var hosts: Set<MapShelf.Host>
+        var sessions: [MapSession]
+        var expanded: Bool
+        /// World point on the hollow's bottom rim.
+        var at: CGPoint
+    }
+
+    /// One project's frame while the map shows several.
+    struct Territory: Identifiable {
+        var project: String
+        var rect: CGRect
+        var sessions: Int
+        var chains: Int
+        var solo: Int
+        var working: Int
+        var needsYou: Int
+        var id: String { project }
+    }
+
+    /// Each project's top-level groups framed together, with room above for the badge; none
+    /// when the map shows a single project.
+    static func territories(layout: PebbleLayoutResult, chains: [String: MapChain], project: (String) -> String?,
+                            groundRects: [String: CGRect], groups: [MapProjects.Group],
+                            statuses: [String: MapState]) -> [Territory] {
+        var rects: [String: CGRect] = [:]
+        for p in layout.pebbles where p.parent == PebbleLayout.origin {
+            guard let key = project(p.id) else { continue }
+            let r = groundRects[p.id] ?? CGRect(x: p.center.x - p.diameter / 2, y: p.center.y - p.diameter / 2,
+                                                width: p.diameter, height: p.diameter)
+            rects[key] = (rects[key] ?? .null).union(r)
+        }
+        guard rects.count > 1 else { return [] }
+        let pad = PebbleLayout.chainGap / 2
+        return rects.sorted { $0.key < $1.key }.map { key, r in
+            let mine = groups.filter { $0.project == key }
+            let ids = mine.flatMap(\.sessions)
+            return Territory(project: key,
+                             rect: CGRect(x: r.minX - pad, y: r.minY - pad - 30, width: r.width + 2 * pad, height: r.height + 2 * pad + 30),
+                             sessions: ids.count, chains: mine.filter(\.isChain).count, solo: mine.filter { !$0.isChain }.count,
+                             working: ids.filter { statuses[$0] == .working }.count,
+                             needsYou: ids.filter { statuses[$0] == .needsYou }.count)
+        }
+    }
+}
+
+/// Where the last draw put each shelf chip, for the tap (the same box as `MapTruncatedLabels`).
+final class MapShelfRects {
+    var chips: [(rect: CGRect, hosts: Set<MapShelf.Host>, expanded: Bool)] = []
+
+    func hit(_ p: CGPoint) -> (hosts: Set<MapShelf.Host>, expanded: Bool)? {
+        chips.last { $0.rect.contains(p) }.map { ($0.hosts, $0.expanded) }
+    }
+}
+
+@MainActor
+enum AgentMapChrome {
+    /// v3 chrome: #29292B tab surface, #ECE9E3 title.
+    static let tabSurface = Color(red: 41 / 255, green: 41 / 255, blue: 43 / 255)
+    static let tabTitle = AgentMapStyle.leadRing
+    /// Hollow names dock from mid zoom; chain headers at every zoom.
+    static let hollowNameZoom = 0.45
+    /// Shelf chips show their sessions' little pebbles from mid zoom.
+    static let shelfDotsZoom = 0.3
+
+    /// One piece of a docked pill, left to right.
+    enum Piece {
+        case text(String, Font, Color)
+        /// Working: a filled dot.
+        case dot(Color)
+        /// Needs you: a 2 pt ring.
+        case ring(Color)
+        case pebble(MapSession)
+        case gap(Double)
+    }
+
+    /// Draws `pieces` in a capsule centred on `at` (or starting there, `leading`) and returns its rect.
+    @discardableResult
+    static func pill(_ ctx: inout GraphicsContext, _ pieces: [Piece], at: CGPoint, height h: Double,
+                     edge: Color = .white.opacity(0.08), leading: Bool = false) -> CGRect {
+        let resolved: [(Piece, GraphicsContext.ResolvedText?, Double)] = pieces.map { piece in
+            switch piece {
+            case let .text(t, font, color):
+                let r = ctx.resolve(Text(t).font(font).foregroundColor(color))
+                return (piece, r, r.measure(in: CGSize(width: 1000, height: 100)).width)
+            case .dot, .ring: return (piece, nil, 7)
+            case .pebble: return (piece, nil, h - 8)
+            case let .gap(w): return (piece, nil, w)
+            }
+        }
+        let w = resolved.reduce(16) { $0 + $1.2 }
+        let rect = CGRect(x: leading ? at.x : at.x - w / 2, y: at.y - h / 2, width: w, height: h)
+        let shape = Path(roundedRect: rect, cornerRadius: h / 2)
+        ctx.fill(shape, with: .color(tabSurface))
+        ctx.stroke(shape, with: .color(edge), lineWidth: 1)
+        var x = rect.minX + 8
+        for (piece, text, width) in resolved {
+            let mid = CGPoint(x: x + width / 2, y: at.y)
+            switch piece {
+            case .text:
+                ctx.draw(text!, at: CGPoint(x: x, y: at.y), anchor: .leading)
+            case let .dot(c):
+                ctx.fill(Path(ellipseIn: CGRect(x: mid.x - 3, y: mid.y - 3, width: 6, height: 6)), with: .color(c))
+            case let .ring(c):
+                ctx.stroke(Path(ellipseIn: CGRect(x: mid.x - 2.75, y: mid.y - 2.75, width: 5.5, height: 5.5)), with: .color(c), lineWidth: 2)
+            case let .pebble(s):
+                PebbleArt.draw(&ctx, status: s.status, provider: s.provider, at: mid, diameter: width)
+            case .gap:
+                break
+            }
+            x += width
+        }
+        return rect
+    }
+
+    /// "● 3" in amber for Working, "◯ 1" in orange for Needs you; nothing for a zero.
+    static func counts(working: Int, needsYou: Int, font: Font) -> [Piece] {
+        var out: [Piece] = []
+        let amber = AgentMapStyle.color(.working), orange = AgentMapStyle.color(.needsYou)
+        if working > 0 { out += [.gap(7), .dot(amber), .gap(3), .text("\(working)", font, amber)] }
+        if needsYou > 0 { out += [.gap(7), .ring(orange), .gap(3), .text("\(needsYou)", font, orange)] }
+        return out
+    }
+
+    /// Project territories: a subtle rounded frame and the top-left badge. Behind the grounds.
+    static func drawTerritories(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect) {
+        for t in scene.territories {
+            let a = cam.toScreen(CGPoint(x: t.rect.minX, y: t.rect.minY))
+            let r = CGRect(x: a.x, y: a.y, width: t.rect.width * cam.zoom, height: t.rect.height * cam.zoom)
+            guard view.intersects(r) else { continue }
+            let tint = AgentMapStyle.project(t.project)
+            let frame = Path(roundedRect: r, cornerRadius: max(10, 28 * cam.zoom))
+            ctx.fill(frame, with: .color(.white.opacity(0.015)))
+            ctx.stroke(frame, with: .color(tint.opacity(0.22)), lineWidth: 1)
+            let font = Font.system(size: 11.5, weight: .medium)
+            var text = "\(MapProjects.name(t.project)) · \(t.sessions) session\(t.sessions == 1 ? "" : "s")"
+            if t.chains > 0 { text += " · \(t.chains) chain\(t.chains == 1 ? "" : "s")" }
+            if t.solo > 0 { text += " · \(t.solo) solo" }
+            let pieces: [Piece] = [.dot(tint), .gap(5), .text(text, font, tabTitle)]
+                + counts(working: t.working, needsYou: t.needsYou, font: font)
+            pill(&ctx, pieces, at: CGPoint(x: r.minX + 10, y: r.minY + 16), height: 22, edge: tint.opacity(0.35), leading: true)
+        }
+    }
+
+    /// Rim tabs and shelf chips, docked where their hollows are. Returns the screen rects they
+    /// took, so session labels keep off them; records the shelf chips in `shelfRects` for the tap.
+    static func drawDocked(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
+                           shelfRects: MapShelfRects?) -> [CGRect] {
+        var taken: [CGRect] = []
+        shelfRects?.chips = []
+        var c = ctx
+        c.addFilter(.shadow(color: AgentMapStyle.canvas.opacity(0.8), radius: 3))
+        for tab in scene.rimTabs {
+            let at = cam.toScreen(tab.at)
+            guard view.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
+            let font = Font.system(size: tab.kind == .chain ? 12 : 11, weight: tab.kind == .hollow ? .medium : .semibold)
+            let name = tab.text.count > 34 ? String(tab.text.prefix(33)) + "…" : tab.text
+            var pieces: [Piece] = [.text((tab.kind == .subchain ? "↳ " : "") + name, font,
+                                         tab.kind == .hollow ? tabTitle.opacity(0.8) : tabTitle)]
+            if let d = tab.detail, cam.zoom >= hollowNameZoom {
+                pieces += [.gap(6), .text(d, .system(size: 10), tab.project.map { AgentMapStyle.project($0).opacity(0.85) } ?? AgentMapStyle.labelDim)]
+            }
+            pieces += counts(working: tab.working, needsYou: tab.needsYou, font: .system(size: 11, weight: .semibold).monospacedDigit())
+            taken.append(pill(&c, pieces, at: at, height: tab.kind == .chain ? 22 : 19,
+                              edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08)))
+        }
+        for chip in scene.shelfChips {
+            let at = cam.toScreen(chip.at)
+            guard view.contains(at) else { continue }
+            let font = Font.system(size: 10.5)
+            var pieces: [Piece] = [.text("✓", .system(size: 10.5, weight: .bold), AgentMapStyle.color(.done)), .gap(4),
+                                   .text("\(chip.sessions.count) finished", font, tabTitle.opacity(0.85))]
+            if cam.zoom >= shelfDotsZoom {
+                pieces.append(.gap(3))
+                for s in chip.sessions.prefix(5) { pieces += [.gap(2), .pebble(s)] }
+            }
+            pieces += [.text(" · " + (chip.expanded ? "Hide" : "Show"), font, AgentMapStyle.labelDim)]
+            let rect = pill(&c, pieces, at: at, height: 20)
+            taken.append(rect)
+            shelfRects?.chips.append((rect, chip.hosts, chip.expanded))
+        }
+        return taken
+    }
+}
+
+/// A project territory panned out of view: one click travels back to it.
+struct AgentMapProjectEdgeChip: View {
+    let territory: AgentMapScene.Territory
+    /// The territory's centre on screen, to point the arrow.
+    let toward: CGPoint
+    let size: CGSize
+    let travel: () -> Void
+
+    var body: some View {
+        let arrows = ["arrow.right", "arrow.down.right", "arrow.down", "arrow.down.left",
+                      "arrow.left", "arrow.up.left", "arrow.up", "arrow.up.right"]
+        let i = Int((atan2(toward.y - size.height / 2, toward.x - size.width / 2) / (.pi / 4)).rounded())
+        let tint = AgentMapStyle.project(territory.project)
+        return Button(action: travel) {
+            HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: 7, height: 7)
+                Text(MapProjects.name(territory.project)).font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AgentMapChrome.tabTitle).lineLimit(1)
+                Text("\(territory.sessions)").font(.system(size: 11).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
+                if territory.working > 0 {
+                    Text("\(territory.working)").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(AgentMapStyle.color(.working))
+                }
+                if territory.needsYou > 0 {
+                    Text("\(territory.needsYou)").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(AgentMapStyle.color(.needsYou))
+                }
+                Image(systemName: arrows[(i % 8 + 8) % 8]).font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(Capsule().fill(AgentMapChrome.tabSurface))
+            .overlay(Capsule().strokeBorder(tint.opacity(0.45)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).clickCursor()
+        .help("Go to \(MapProjects.name(territory.project))")
+        .accessibilityLabel("\(MapProjects.name(territory.project)), \(territory.sessions) sessions. Go to it")
+    }
+}
