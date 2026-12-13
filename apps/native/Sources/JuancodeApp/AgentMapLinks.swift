@@ -216,6 +216,7 @@ struct LinkFlowPlan: Equatable {
                 .insetBy(dx: -40, dy: -40)
             if visible.intersects(box) { return true }
         }
+        guard !handoffs.isEmpty else { return false }
         let at = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         for l in scene.links {
             guard case let .handoff(h) = l.kind, handoffs[h.id]?.continuous == true,
@@ -428,6 +429,7 @@ extension AgentMapView {
             }
         }
 
+        guard !flowPlan.handoffs.isEmpty else { return }
         let at = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         for l in scene.links {
             guard case let .handoff(h) = l.kind, let pa = at[l.from], let pb = at[l.to] else { continue }
@@ -491,6 +493,7 @@ extension AgentMapView {
             }
         }
 
+        guard !flowPlan.handoffs.isEmpty else { return }
         let at = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         let nowMs = Int(Date(timeIntervalSinceReferenceDate: time).timeIntervalSince1970 * 1000)
         for l in scene.links {

@@ -206,7 +206,7 @@ struct AgentMapTuckedHandle: View {
 
     /// The live pebble: it keeps moving while tucked, unless Reduce Motion stills it.
     private func pebble(_ s: MapSession, diameter: Double) -> some View {
-        TimelineView(.animation(paused: reduceMotion || !PebbleMotion.loops(s.status.state))) { t in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || !PebbleMotion.loops(s.status.state))) { t in
             Canvas { ctx, size in
                 PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
                                at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: diameter,

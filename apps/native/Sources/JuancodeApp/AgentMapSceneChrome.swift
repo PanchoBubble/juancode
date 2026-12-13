@@ -140,17 +140,13 @@ enum AgentMapChrome {
         return -w / 2...(w / 2 + plus)
     }
 
-    /// A pill's width, as `pill` would draw it.
-    static func pillWidth(_ ctx: GraphicsContext, _ pieces: [Piece], height h: Double) -> Double {
-        resolve(ctx, pieces, height: h).reduce(16) { $0 + $1.2 }
-    }
-
-    /// Draws `pieces` in a capsule centred on `at` (or starting there, `leading`) and returns its rect.
+    /// Draws pre-resolved `pieces` in a capsule centred on `at` (or starting there, `leading`)
+    /// and returns its rect. Callers that need the width first (`drawDocked`) resolve once.
     @discardableResult
-    static func pill(_ ctx: inout GraphicsContext, _ pieces: [Piece], at: CGPoint, height h: Double,
-                     edge: Color = .white.opacity(0.08), leading: Bool = false) -> CGRect {
-        let resolved = resolve(ctx, pieces, height: h)
-        let w = resolved.reduce(16) { $0 + $1.2 }
+    static func drawPill(_ ctx: inout GraphicsContext,
+                         _ resolved: [(Piece, GraphicsContext.ResolvedText?, Double)], width w: Double,
+                         at: CGPoint, height h: Double, edge: Color = .white.opacity(0.08),
+                         leading: Bool = false) -> CGRect {
         let rect = CGRect(x: leading ? at.x : at.x - w / 2, y: at.y - h / 2, width: w, height: h)
         let shape = Path(roundedRect: rect, cornerRadius: h / 2)
         ctx.fill(shape, with: .color(tabSurface))
@@ -173,6 +169,23 @@ enum AgentMapChrome {
             x += width
         }
         return rect
+    }
+
+    /// Draws `pieces` in a capsule centred on `at` (or starting there, `leading`) and returns its rect.
+    @discardableResult
+    static func pill(_ ctx: inout GraphicsContext, _ pieces: [Piece], at: CGPoint, height h: Double,
+                     edge: Color = .white.opacity(0.08), leading: Bool = false) -> CGRect {
+        let resolved = resolve(ctx, pieces, height: h)
+        let w = resolved.reduce(16) { $0 + $1.2 }
+        return drawPill(&ctx, resolved, width: w, at: at, height: h, edge: edge, leading: leading)
+    }
+
+    /// Compass SF Symbol pointing from the centre of `size` toward `point`.
+    static func directionArrow(toward point: CGPoint, in size: CGSize) -> String {
+        let arrows = ["arrow.right", "arrow.down.right", "arrow.down", "arrow.down.left",
+                      "arrow.left", "arrow.up.left", "arrow.up", "arrow.up.right"]
+        let i = Int((atan2(point.y - size.height / 2, point.x - size.width / 2) / (.pi / 4)).rounded())
+        return arrows[(i % 8 + 8) % 8]
     }
 
     /// "● 3" in amber for Working, "◯ 1" in orange for Needs you; nothing for a zero.
@@ -215,13 +228,18 @@ enum AgentMapChrome {
                       scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
-        let others = scene.grounds.map(\.path).filter { !$0.contains(rim.center) }
+        let others = scene.grounds.filter { !$0.bounds.contains(rim.center) || !$0.path.contains(rim.center) }
         func clear(_ p: CGPoint) -> Bool {
             let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
             guard !taken.contains(where: { $0.intersects(box) }) else { return false }
             let a = cam.toWorld(box.origin)
-            let world = Path(CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)).cgPath
-            return !others.contains { $0.cgPath.intersects(world) }
+            let worldRect = CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)
+            var worldPath: CGPath?
+            for g in others where g.bounds.intersects(worldRect) {
+                let wp = worldPath ?? { let p = CGPath(rect: worldRect, transform: nil); worldPath = p; return p }()
+                if g.path.cgPath.intersects(wp) { return false }
+            }
+            return true
         }
         if clear(at) { return at }
         // Slide along the tangent at the rim's top, not round the rim: the top is the hollow's
@@ -242,6 +260,9 @@ enum AgentMapChrome {
         shelfRects?.addTasks = []
         var c = ctx
         c.addFilter(.shadow(color: AgentMapStyle.canvas.opacity(0.8), radius: 3))
+        let plusPieces: [Piece] = [.text("+ Task", .system(size: 11, weight: .semibold), tabTitle.opacity(0.85))]
+        let plusResolved = resolve(c, plusPieces, height: 20)
+        let plusWidth = plusResolved.reduce(16) { $0 + $1.2 }
         for tab in scene.rimTabs {
             let at = cam.toScreen(tab.at)
             guard view.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
@@ -254,16 +275,18 @@ enum AgentMapChrome {
             }
             pieces += counts(working: tab.working, needsYou: tab.needsYou, font: .system(size: 11, weight: .semibold).monospacedDigit())
             let h: Double = tab.kind == .chain ? 22 : 19
-            let plusPieces: [Piece] = [.text("+ Task", .system(size: 11, weight: .semibold), tabTitle.opacity(0.85))]
-            let plusW = tab.kind == .chain && tab.chain != nil ? 6 + pillWidth(c, plusPieces, height: 20) : 0
-            let dock = slide(tab, at: at, width: pillWidth(c, pieces, height: h), trailing: plusW, height: h,
+            let resolved = resolve(c, pieces, height: h)
+            let w = resolved.reduce(16) { $0 + $1.2 }
+            let plusW = tab.kind == .chain && tab.chain != nil ? 6 + plusWidth : 0
+            let dock = slide(tab, at: at, width: w, trailing: plusW, height: h,
                              scene: scene, camera: cam, taken: taken)
-            let rect = pill(&c, pieces, at: dock, height: h,
-                            edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
+            let rect = drawPill(&c, resolved, width: w, at: dock, height: h,
+                                edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
             taken.append(rect)
             if let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
             if tab.kind == .chain, let slug = tab.chain {
-                let plus = pill(&c, plusPieces, at: CGPoint(x: rect.maxX + 6, y: dock.y), height: 20, leading: true)
+                let plus = drawPill(&c, plusResolved, width: plusWidth, at: CGPoint(x: rect.maxX + 6, y: dock.y),
+                                    height: 20, leading: true)
                 taken.append(plus)
                 shelfRects?.addTasks.append((plus, slug))
             }
@@ -296,9 +319,6 @@ struct AgentMapProjectEdgeChip: View {
     let travel: () -> Void
 
     var body: some View {
-        let arrows = ["arrow.right", "arrow.down.right", "arrow.down", "arrow.down.left",
-                      "arrow.left", "arrow.up.left", "arrow.up", "arrow.up.right"]
-        let i = Int((atan2(toward.y - size.height / 2, toward.x - size.width / 2) / (.pi / 4)).rounded())
         let tint = AgentMapStyle.project(territory.project)
         return Button(action: travel) {
             HStack(spacing: 6) {
@@ -314,7 +334,8 @@ struct AgentMapProjectEdgeChip: View {
                     Text("\(territory.needsYou)").font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(AgentMapStyle.color(.needsYou))
                 }
-                Image(systemName: arrows[(i % 8 + 8) % 8]).font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
+                Image(systemName: AgentMapChrome.directionArrow(toward: toward, in: size))
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
             }
             .padding(.horizontal, 9).padding(.vertical, 5)
             .background(Capsule().fill(AgentMapChrome.tabSurface))

@@ -218,4 +218,21 @@ import Testing
         for s in p.seats { #expect(hypot(s.offset.x, s.offset.y) + s.diameter / 2 <= p.radius + 1e-6) }
         #expect(MapCompaction.compact([h], zoom: 0.8)[0].radius == 600 * 0.8)
     }
+
+    @Test func precomputedHollowsAndSubCompactLayoutStayExact() {
+        let layout = PebbleLayout.layout(Self.tree)
+        let headers = ["fable": -120.0...160.0, "epic": -90.0...120.0]
+        let hollows = MapCompaction.hollows(from: layout, headers: headers)
+        for z in [0.09, 0.18, 0.35, 0.7] {
+            let direct = MapCompaction.layout(layout, necks: Self.necks, headers: headers, zoom: z)
+            let precomputed = MapCompaction.layout(layout, hollows: hollows, necks: Self.necks, zoom: z)
+            #expect(direct.layout == precomputed.layout)
+            #expect(direct.diameters == precomputed.diameters)
+        }
+        // Below compactZoom the world-unit compacted layout is invariant.
+        let at18 = MapCompaction.layout(layout, hollows: hollows, necks: Self.necks, zoom: MapCompaction.compactZoom)
+        let at08 = MapCompaction.layout(layout, hollows: hollows, necks: Self.necks, zoom: 0.08)
+        #expect(at08.layout == at18.layout)
+        #expect(at08.diameters == at18.diameters)
+    }
 }

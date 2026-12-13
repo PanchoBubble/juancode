@@ -166,6 +166,26 @@ import JuancodeWire
         }
     }
 
+    @Test func compactedBoundsMatchSceneBoundsAcrossZoomsAndTerritories() {
+        let groups = MapProjects.groups(Self.map) { id in
+            id.hasPrefix("pr29495") ? "/w/luma-core" : id.hasPrefix("checkout") ? "/w/coolblue" : "/w/juancode"
+        }
+        let attribution = MapProjects.attribution(groups)
+        let cache = AgentMapLayoutCache()
+        _ = cache.scene(for: Self.map, store: MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-bounds-\(UUID())")!),
+                        attribution: attribution, groups: groups)
+        for z in [0.08, 0.18, 0.25, 0.45, 0.79, 1.0] {
+            let fast = cache.compactedBounds(at: z)
+            let full = cache.compacted(z).bounds
+            #expect(abs(fast.minX - full.minX) < 1e-3 && abs(fast.minY - full.minY) < 1e-3, "origin mismatch at \(z)")
+            #expect(abs(fast.width - full.width) < 1e-3 && abs(fast.height - full.height) < 1e-3, "size mismatch at \(z)")
+        }
+        // Below compactZoom, carry is an exact identity because the compacted world scene is invariant.
+        let p = CGPoint(x: 123.4, y: -56.7)
+        #expect(cache.carry(p, from: 0.05, to: 0.18) == p)
+        #expect(cache.carry(p, from: 0.18, to: 0.07) == p)
+    }
+
     @Test func snapshotsAt18And25Percent() throws {
         guard let dir = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] else { return }
         let cache = Self.cache()

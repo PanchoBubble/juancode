@@ -71,7 +71,7 @@ enum AgentMapLiveStyle {
 /// The LIVE NOW strip directly under the map's top bar: Needs you first with its question,
 /// then working sessions with their live tool; a chip travels to and selects its pebble.
 struct AgentMapLiveStrip: View {
-    static let height: CGFloat = 34
+    nonisolated static let height: CGFloat = 34
     static let maxWorking = 6
     @Environment(AppModel.self) private var model
     let map: AgentMap
@@ -208,30 +208,38 @@ struct AgentMapLiveCues: View {
         let now = live.readAt
         let close = camera.zoom >= 1
         let labelled = camera.zoom >= AgentMapCamera.labelZoom
-        let metas = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Project only pebbles near the viewport once instead of O(P²) across the whole map.
+        let near = viewport.insetBy(dx: -240, dy: -60)
+        let projected: [(pebble: AgentMapScene.Pebble, center: CGPoint, radius: Double)] = pebbles.compactMap { p in
+            let c = camera.toScreen(p.center)
+            guard near.contains(c) else { return nil }
+            return (p, c, p.screenDiameter(camera) / 2)
+        }
+        let visible = projected.filter { viewport.contains($0.center) }
+        let needMeta = close || visible.contains { $0.pebble.session.status.state == .stalled }
+        let metas: [String: SessionMeta] = needMeta
+            ? Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            : [:]
         ZStack(alignment: .topLeading) {
-            ForEach(pebbles, id: \.session.id) { p in
-                let s = p.session
-                let c = camera.toScreen(p.center), r = p.screenDiameter(camera) / 2
-                if viewport.contains(c) {
-                    if s.status.state == .needsYou {
-                        if s.id != selected { questionPill(s).offset(x: c.x + r + 8, y: c.y - 11) }
-                    } else if s.status.state != .idle || close,
-                              let cue = MapLiveCue.text(s, action: live.actions[s.id], updatedAtMs: metas[s.id]?.updatedAt, now: now),
-                              Self.roomForCue(cue, under: p, among: pebbles, camera: camera, labelled: labelled) {
-                        VStack(spacing: 2) {
-                            cuePill(cue, state: s.status.state)
-                            if close, s.status.state == .working || s.status.state == .starting,
-                               let detail = Self.detail(metas[s.id]) {
-                                Text(detail).font(.system(size: 9.5).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
-                                    .lineLimit(1).fixedSize()
-                                    .shadow(color: AgentMapStyle.canvas, radius: 2)
-                            }
+            ForEach(visible, id: \.pebble.session.id) { item in
+                let p = item.pebble, s = p.session, c = item.center, r = item.radius
+                if s.status.state == .needsYou {
+                    if s.id != selected { questionPill(s).offset(x: c.x + r + 8, y: c.y - 11) }
+                } else if s.status.state != .idle || close,
+                          let cue = MapLiveCue.text(s, action: live.actions[s.id], updatedAtMs: metas[s.id]?.updatedAt, now: now),
+                          Self.roomForCue(cue, id: s.id, center: c, radius: r, among: projected, labelled: labelled) {
+                    VStack(spacing: 2) {
+                        cuePill(cue, state: s.status.state)
+                        if close, s.status.state == .working || s.status.state == .starting,
+                           let detail = Self.detail(metas[s.id]) {
+                            Text(detail).font(.system(size: 9.5).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
+                                .lineLimit(1).fixedSize()
+                                .shadow(color: AgentMapStyle.canvas, radius: 2)
                         }
-                        .fixedSize()
-                        .position(x: c.x, y: c.y + r + (labelled ? 30 : 12))
-                        .allowsHitTesting(false)
                     }
+                    .fixedSize()
+                    .position(x: c.x, y: c.y + r + (labelled ? 30 : 12))
+                    .allowsHitTesting(false)
                 }
             }
         }
@@ -243,14 +251,24 @@ struct AgentMapLiveCues: View {
     static func roomForCue(_ cue: String, under p: AgentMapScene.Pebble, among pebbles: [AgentMapScene.Pebble],
                            camera: AgentMapCamera, labelled: Bool) -> Bool {
         let c = camera.toScreen(p.center), r = p.screenDiameter(camera) / 2
+        return roomForCue(cue, id: p.session.id, center: c, radius: r,
+                          among: pebbles.map { ($0, camera.toScreen($0.center), $0.screenDiameter(camera) / 2) },
+                          labelled: labelled)
+    }
+
+    private static func roomForCue(_ cue: String, id: String, center c: CGPoint, radius r: Double,
+                                   among others: [(pebble: AgentMapScene.Pebble, center: CGPoint, radius: Double)],
+                                   labelled: Bool) -> Bool {
         // shortcut: the pill's width is estimated from its text (about 6 pt a character at 10 pt).
         let w = min(200, Double(cue.count) * 6 + 24), y = c.y + r + (labelled ? 30 : 12)
         let pill = CGRect(x: c.x - w / 2, y: y - 8.5, width: w, height: 17)
-        return !pebbles.contains { o in
-            guard o.session.id != p.session.id else { return false }
-            let oc = camera.toScreen(o.center), or = o.screenDiameter(camera) / 2
-            return pill.insetBy(dx: -or, dy: -or).contains(oc)
-                && hypot(min(max(oc.x, pill.minX), pill.maxX) - oc.x, min(max(oc.y, pill.minY), pill.maxY) - oc.y) < or
+        return !others.contains { o in
+            guard o.pebble.session.id != id else { return false }
+            let oc = o.center, or = o.radius
+            guard pill.insetBy(dx: -or, dy: -or).contains(oc) else { return false }
+            let dx = min(max(oc.x, pill.minX), pill.maxX) - oc.x
+            let dy = min(max(oc.y, pill.minY), pill.maxY) - oc.y
+            return dx * dx + dy * dy < or * or
         }
     }
 

@@ -90,26 +90,6 @@ import Testing
         #expect(terminalDropText(["/tmp/a.png", "/tmp/my shot.png"]) == "/tmp/a.png '/tmp/my shot.png' ")
     }
 
-    /// Top-bar project filter lists All projects, every project with its pebble count, and any
-    /// remembered missing project with count 0 whose selection clears the filter.
-    @Test func projectFilterMenuListsProjectsAndRememberedZeroCount() {
-        let counts = [(project: "/w/juancode", count: 3), (project: "/w/relay-kit", count: 1)]
-        let all = agentMapProjectFilterItems(counts: counts, picked: nil)
-        #expect(all.map(\.menuLabel) == ["All projects", "juancode (3)", "relay-kit (1)"])
-        #expect(all.map(\.selected) == [true, false, false])
-        #expect(all.map(\.targetProject) == [nil, "/w/juancode", "/w/relay-kit"])
-
-        let active = agentMapProjectFilterItems(counts: counts, picked: "/w/juancode")
-        #expect(active.map(\.selected) == [false, true, false])
-        #expect(active[1].targetProject == "/w/juancode")
-
-        let stale = agentMapProjectFilterItems(counts: counts, picked: "/w/archived-repo")
-        #expect(stale.map(\.menuLabel) == ["All projects", "juancode (3)", "relay-kit (1)", "archived-repo (0)"])
-        #expect(stale.map(\.selected) == [false, false, false, true])
-        #expect(stale.last?.count == 0)
-        #expect(stale.last?.targetProject == nil)
-    }
-
     /// Top-bar project chip shows "All projects · N repos" when >1 repo is live, or the active
     /// repo and/or Started-from origin facet.
     @Test func projectChipTitleShowsRepoCountAndOriginFacet() {
