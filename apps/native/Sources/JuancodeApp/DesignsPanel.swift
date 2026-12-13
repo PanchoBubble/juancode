@@ -44,9 +44,15 @@ final class DesignsStore {
     var expandedDocs: Set<String> = []
     /// Any navigation clears it (`AppModel.beginNavigationChange`).
     var shown: ShownDesignFrame? { didSet { if let path = shown?.path { markSeen(path) } } }
-    /// Each doc's `mtimeMs` when the owner last looked at it; newer means an agent changed it
-    /// since (juancode-qm7c). A doc first listed counts as seen. Kept across launches.
-    private(set) var seen = UserDefaults.standard.dictionary(forKey: "designs.seenMtimeMs") as? [String: Double] ?? [:]
+    private static let seenKey = "designs.seenMtimeMs"
+    private static let baselinedKey = "designs.baselinedProjects"
+    /// Each doc's `mtimeMs` when the owner last looked at it, plus which projects have had
+    /// their initial baseline load. Kept across launches.
+    private(set) var seenState = DesignSeenState(
+        seen: UserDefaults.standard.dictionary(forKey: DesignsStore.seenKey) as? [String: Double] ?? [:],
+        baselinedProjects: Set(UserDefaults.standard.stringArray(forKey: DesignsStore.baselinedKey) ?? [])
+    )
+    var seen: [String: Double] { seenState.seen }
     /// Doc path → the session the owner picked to get its comments (juancode-khpn.1).
     var recipients: [String: String] = [:]
     /// Each doc's last edit by a session, while it is fresh (~5 s): the "is editing" badge and
@@ -68,6 +74,8 @@ final class DesignsStore {
     /// The rail and the viewer each run `poll` (juancode-rr1a); this keeps it one refresh per period.
     @ObservationIgnored private var lastRefresh = Date.distantPast
     @ObservationIgnored private var stream: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshPending = false
     @ObservationIgnored var draftSaves: [String: Task<Void, Never>] = [:]
     let base = NativeAssistantClient.ownerLocalURL
 
@@ -77,11 +85,18 @@ final class DesignsStore {
 
     func doc(_ path: String) -> DesignDoc? { docs.values.lazy.flatMap { $0 }.first { $0.path == path } }
     func version(_ path: String) -> Double? { doc(path)?.mtimeMs }
-    func unseen(_ doc: DesignDoc) -> Bool { seen[doc.path].map { doc.mtimeMs > $0 } ?? false }
+    var unseenCount: Int { seenState.unseenCount(in: docs) }
+    func unseen(_ doc: DesignDoc) -> Bool { seenState.isUnseen(doc) }
+    func isNew(_ doc: DesignDoc) -> Bool { seenState.isNew(doc) }
+
+    private func persistSeenState() {
+        UserDefaults.standard.set(seenState.seen, forKey: Self.seenKey)
+        UserDefaults.standard.set(Array(seenState.baselinedProjects).sorted(), forKey: Self.baselinedKey)
+    }
+
     private func markSeen(_ path: String) {
-        guard let mtime = version(path), seen[path] != mtime else { return }
-        seen[path] = mtime
-        UserDefaults.standard.set(seen, forKey: "designs.seenMtimeMs")
+        guard let mtime = version(path), seenState.markSeen(path: path, mtimeMs: mtime) else { return }
+        persistSeenState()
     }
 
     /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
@@ -105,11 +120,13 @@ final class DesignsStore {
 
     private func refresh(_ projects: [String]) async {
         var listed: [String: [DesignDoc]] = [:]
+        var succeeded: Set<String> = []
         var failed = 0
         var failure: String?
         for project in projects {
             do {
                 let found: [DesignDoc] = try await get(DesignRoutes.docs(base, project: project))
+                succeeded.insert(project)
                 if !found.isEmpty { listed[project] = found }
             } catch {
                 if Task.isCancelled { return } // a cancelled poll is not a failure; the next one lists again
@@ -119,6 +136,16 @@ final class DesignsStore {
             }
         }
         guard projects == self.projects else { return }
+        // Reconcile baseline + shown-doc seen state only for projects whose listing succeeded,
+        // so a transient failure never baselines a project as empty and post-baseline new .fig
+        // files stay unseen until opened.
+        var seenChanged = false
+        for project in projects where succeeded.contains(project) {
+            if seenState.reconcile(project: project, docs: listed[project] ?? [], shownPath: shown?.path) {
+                seenChanged = true
+            }
+        }
+        if seenChanged { persistSeenState() }
         docs = listed
         error = !projects.isEmpty && failed == projects.count ? failure : nil
         loaded = true
@@ -129,8 +156,6 @@ final class DesignsStore {
             knownMtime[doc.path] = doc.mtimeMs
             docStamps[doc.path] = doc.mtimeMs
         }
-        // The doc on screen is being looked at, so its changes (the owner's own comments too) are seen.
-        for doc in all where seen[doc.path] == nil || shown?.path == doc.path { markSeen(doc.path) }
         pages = pages.filter { paths.contains($0.key) }
         fetchedAt = fetchedAt.filter { paths.contains($0.key) }
         docErrors = docErrors.filter { paths.contains($0.key) }
@@ -178,8 +203,13 @@ final class DesignsStore {
         knownMtime[e.path] = mtime
         if e.frames.isEmpty { docStamps[e.path] = mtime }
         for f in e.frames { frameStamps[e.path + "|" + f] = mtime }
+        var found = false
         for (project, list) in docs {
-            if let i = list.firstIndex(where: { $0.path == e.path }) { docs[project]?[i].mtimeMs = mtime }
+            if let i = list.firstIndex(where: { $0.path == e.path }) {
+                docs[project]?[i].mtimeMs = mtime
+                if let sid = e.sessionId { docs[project]?[i].sessionId = sid }
+                found = true
+            }
         }
         if shown?.path == e.path { markSeen(e.path) }
         if e.kind == "edit", e.sessionId != nil {
@@ -189,7 +219,28 @@ final class DesignsStore {
                 if editing[e.path] == e { editing[e.path] = nil }
             }
         }
-        Task { await refetchPages(e.path, mtime) }
+        if found {
+            Task { await refetchPages(e.path, mtime) }
+        } else {
+            scheduleRefresh()
+        }
+    }
+
+    private func scheduleRefresh() {
+        guard !projects.isEmpty else { return }
+        if refreshTask != nil {
+            refreshPending = true
+            return
+        }
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.refreshTask = nil }
+            repeat {
+                self.refreshPending = false
+                self.lastRefresh = Date()
+                await self.refresh(self.projects)
+            } while self.refreshPending && !Task.isCancelled
+        }
     }
 
     /// One frame listing per doc at a time; a newer change while one runs refetches once more.
@@ -512,9 +563,10 @@ struct DesignsRailPanel: View {
                     Image(systemName: "doc").font(.system(size: 10)).foregroundStyle(.secondary)
                     Text(doc.name).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
                     if store.unseen(doc) {
+                        let isNew = store.isNew(doc)
                         Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                            .help("Changed since you last opened it")
-                            .accessibilityLabel("Changed since you last opened it")
+                            .help(isNew ? "New design doc — not opened yet" : "Changed since you last opened it")
+                            .accessibilityLabel(isNew ? "New design doc" : "Changed since you last opened it")
                     }
                     if store.pages[doc.path] != nil { Text("\(count)").font(.system(size: 9.5)).foregroundStyle(.tertiary) }
                     Spacer(minLength: 4)

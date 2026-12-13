@@ -71,4 +71,95 @@ import Testing
         #expect(chat[1].edited == ["c1"] && chat[1].likely && chat[1].count == 2)
         #expect(chat[2].replies[0].note == "Which?")
     }
+
+    @Test func baselineSeedsExistingDocsWithoutSwallowingNewFigs() {
+        var state = DesignSeenState()
+        let existing = [
+            DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 100),
+            DesignDoc(path: "/p/designs/b.fig", name: "b.fig", mtimeMs: 200),
+        ]
+        let seeded = state.reconcile(project: "/p", docs: existing)
+        #expect(seeded)
+        #expect(state.baselinedProjects.contains("/p"))
+        #expect(state.unseenCount(in: ["/p": existing]) == 0)
+
+        // Brand-new .fig created after startup must count as unseen/new until opened.
+        let created = DesignDoc(path: "/p/designs/new.fig", name: "new.fig", mtimeMs: 300)
+        let afterCreate = existing + [created]
+        let afterCreateChanged = state.reconcile(project: "/p", docs: afterCreate)
+        #expect(!afterCreateChanged)
+        #expect(state.isUnseen(created))
+        #expect(state.isNew(created))
+        #expect(!state.isUnseen(existing[0]))
+        #expect(state.unseenCount(in: ["/p": afterCreate]) == 1)
+
+        // A project initially empty is still baselined, so its first .fig created later counts as unseen.
+        let emptySeeded = state.reconcile(project: "/empty", docs: [])
+        #expect(emptySeeded)
+        let first = DesignDoc(path: "/empty/designs/first.fig", name: "first.fig", mtimeMs: 400)
+        let firstChanged = state.reconcile(project: "/empty", docs: [first])
+        #expect(!firstChanged)
+        #expect(state.isUnseen(first) && state.isNew(first))
+        #expect(state.unseenCount(in: ["/p": afterCreate, "/empty": [first]]) == 2)
+    }
+
+    @Test func detectsMtimeUpdatesAndRespectsShownDocAndUpgradeBaseline() {
+        var state = DesignSeenState()
+        let v1 = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 100)
+        state.reconcile(project: "/p", docs: [v1])
+        #expect(state.unseenCount(in: ["/p": [v1]]) == 0)
+
+        // mtimeMs advances while not shown -> unseen (updated, not new).
+        let v2 = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 150)
+        state.reconcile(project: "/p", docs: [v2])
+        #expect(state.isUnseen(v2))
+        #expect(!state.isNew(v2))
+        #expect(state.unseenCount(in: ["/p": [v2]]) == 1)
+
+        // mtimeMs advances while shown -> marked seen immediately.
+        let v3 = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 200)
+        let shownChanged = state.reconcile(project: "/p", docs: [v3], shownPath: v3.path)
+        #expect(shownChanged)
+        #expect(!state.isUnseen(v3))
+        #expect(state.unseenCount(in: ["/p": [v3]]) == 0)
+
+        // Upgrade from prior UserDefaults (seen populated, baselinedProjects empty):
+        // preserves existing unseen updates while seeding untouched legacy docs.
+        var upgraded = DesignSeenState(seen: ["/p/designs/a.fig": 100], baselinedProjects: [])
+        let legacy = DesignDoc(path: "/p/designs/old.fig", name: "old.fig", mtimeMs: 80)
+        upgraded.reconcile(project: "/p", docs: [v2, legacy])
+        #expect(upgraded.isUnseen(v2))
+        #expect(!upgraded.isUnseen(legacy))
+        #expect(upgraded.unseenCount(in: ["/p": [v2, legacy]]) == 1)
+    }
+
+    @Test func markSeenDecrementsUnseenCountAndPersistsAcrossRelaunch() {
+        var state = DesignSeenState()
+        let a = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 100)
+        state.reconcile(project: "/p", docs: [a])
+
+        let aUpdated = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 200)
+        let bNew = DesignDoc(path: "/p/designs/b.fig", name: "b.fig", mtimeMs: 300)
+        let docs = ["/p": [aUpdated, bNew]]
+        state.reconcile(project: "/p", docs: docs["/p"]!)
+        #expect(state.unseenCount(in: docs) == 2)
+
+        let markedB = state.markSeen(path: bNew.path, mtimeMs: bNew.mtimeMs)
+        #expect(markedB)
+        #expect(!state.isUnseen(bNew))
+        #expect(state.unseenCount(in: docs) == 1)
+        // Marking the same version again is a no-op.
+        let markedBAgain = state.markSeen(path: bNew.path, mtimeMs: bNew.mtimeMs)
+        #expect(!markedBAgain)
+
+        // Simulate relaunch from persisted seen + baselinedProjects.
+        var relaunched = DesignSeenState(seen: state.seen, baselinedProjects: state.baselinedProjects)
+        relaunched.reconcile(project: "/p", docs: docs["/p"]!)
+        #expect(relaunched.unseenCount(in: docs) == 1)
+        #expect(relaunched.isUnseen(aUpdated) && !relaunched.isUnseen(bNew))
+
+        let markedA = relaunched.markSeen(path: aUpdated.path, mtimeMs: aUpdated.mtimeMs)
+        #expect(markedA)
+        #expect(relaunched.unseenCount(in: docs) == 0)
+    }
 }

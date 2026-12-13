@@ -14,6 +14,7 @@ enum MapPanelTab: CaseIterable, Hashable {
 struct AgentMapPanelTabs: View {
     let active: MapPanelTab
     let prs: Int
+    var unseenDesigns: Int = 0
     let pick: (MapPanelTab) -> Void
     let close: () -> Void
 
@@ -23,14 +24,21 @@ struct AgentMapPanelTabs: View {
                 HStack(spacing: 4) {
                     ForEach(MapPanelTab.allCases, id: \.self) { t in
                         let on = t == active
+                        let badge = t == .designs && unseenDesigns > 0
                         Button { pick(t) } label: {
-                            Text(Self.title(t, prs: prs)).font(.system(size: 12, weight: on ? .semibold : .regular))
-                                .lineLimit(1).fixedSize()
-                                .foregroundStyle(on ? AgentMapStyle.label : AgentMapStyle.labelDim)
-                                .padding(.horizontal, 11).frame(height: 26)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(on ? 0.1 : 0)))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(on ? 0.12 : 0)))
-                                .contentShape(Rectangle())
+                            HStack(spacing: 5) {
+                                if badge {
+                                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                                }
+                                Text(Self.title(t, prs: prs, unseenDesigns: unseenDesigns))
+                                    .font(.system(size: 12, weight: on || badge ? .semibold : .regular))
+                                    .lineLimit(1).fixedSize()
+                                    .foregroundStyle(badge && !on ? Color.accentColor : (on ? AgentMapStyle.label : AgentMapStyle.labelDim))
+                            }
+                            .padding(.horizontal, 11).frame(height: 26)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(badge && !on ? Color.accentColor.opacity(0.12) : Color.white.opacity(on ? 0.1 : 0)))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(badge && !on ? Color.accentColor.opacity(0.35) : Color.white.opacity(on ? 0.12 : 0)))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).clickCursor()
                         .accessibilityAddTraits(on ? .isSelected : [])
@@ -48,10 +56,10 @@ struct AgentMapPanelTabs: View {
         .overlay(alignment: .bottom) { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1) }
     }
 
-    static func title(_ t: MapPanelTab, prs: Int) -> String {
+    static func title(_ t: MapPanelTab, prs: Int, unseenDesigns: Int = 0) -> String {
         switch t {
         case .prs: "PRs \(prs)"
-        case .designs: "Designs"
+        case .designs: unseenDesigns > 0 ? "Designs \(unseenDesigns)" : "Designs"
         case .assistant: "Assistant"
         case .tickets: "Tickets"
         }
@@ -95,8 +103,9 @@ struct AgentMapDesignsPanel: View {
     var body: some View {
         let mine = store.docs.mapValues { $0.filter { owner($0) != nil } }.filter { !$0.value.isEmpty }
         let mineCount = mine.values.reduce(0) { $0 + $1.count }
+        let mineUnseen = store.seenState.unseenCount(in: mine)
         let allCount = store.docs.values.reduce(0) { $0 + $1.count }
-        let all = allProjects ?? (mineCount == 0)
+        let all = allProjects ?? (mineCount == 0 || (mineUnseen == 0 && store.unseenCount > 0))
         let docs = all ? store.docs : mine
         VStack(alignment: .leading, spacing: 0) {
             tabs
@@ -161,6 +170,7 @@ struct AgentMapDesignsPanel: View {
 
     @ViewBuilder private func projectSection(_ project: String, _ docs: [DesignDoc]) -> some View {
         let open = !collapsed.contains(project)
+        let unseenInProject = docs.count { store.unseen($0) }
         Button {
             if open { collapsed.insert(project) } else { collapsed.remove(project) }
         } label: {
@@ -170,6 +180,14 @@ struct AgentMapDesignsPanel: View {
                 Text(URL(fileURLWithPath: project).lastPathComponent).font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(AgentMapStyle.label).lineLimit(1)
                 Text("\(docs.count)").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                if unseenInProject > 0 {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                        Text("\(unseenInProject)").font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .help("\(unseenInProject) design\(unseenInProject == 1 ? "" : "s") to review")
+                }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 6).frame(height: 26).contentShape(Rectangle())
@@ -182,15 +200,25 @@ struct AgentMapDesignsPanel: View {
 
     @ViewBuilder private func docRow(_ project: String, _ doc: DesignDoc) -> some View {
         let isShown = store.shown?.path == doc.path
+        let isUnseen = store.unseen(doc)
+        let isNew = store.isNew(doc)
         Button { open(project, doc) } label: {
             HStack(spacing: 6) {
                 Image(systemName: isShown ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim).frame(width: 10)
-                Text(doc.name).font(.system(size: 12, weight: isShown ? .semibold : .regular))
+                Text(doc.name).font(.system(size: 12, weight: isShown || isUnseen ? .semibold : .regular))
                     .foregroundStyle(AgentMapStyle.label).lineLimit(1).truncationMode(.middle)
-                if store.unseen(doc) {
-                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                        .help("Changed since you last opened it").accessibilityLabel("Changed since you last opened it")
+                if isUnseen {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                        Text(isNew ? "New" : "Updated")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                    .help(isNew ? "New design doc — not opened yet" : "Changed since you last opened it")
+                    .accessibilityLabel(isNew ? "New design doc" : "Changed since you last opened it")
                 }
                 Spacer(minLength: 4)
                 Text(Date(timeIntervalSince1970: doc.mtimeMs / 1000), format: .relative(presentation: .named))

@@ -825,6 +825,9 @@ struct AgentMapView: View {
         // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
         .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } else { panZoom.pointer = nil } }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
+        // Keep design listings and SSE events active while the map is open so new/updated
+        // .fig docs light up the top-bar Designs badge without opening Designs first.
+        .task(id: model.designProjects) { await model.designs.poll(projects: model.designProjects) }
         .environment(\.colorScheme, .dark)
     }
 
@@ -869,7 +872,7 @@ struct AgentMapView: View {
     }
 
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
-        AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, pick: { t in
+        AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, unseenDesigns: model.designs.unseenCount, pick: { t in
             panel = t
             // Designs reopens the last design over the map; the other tabs sit beside an open one.
             if t == .designs, model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
@@ -1603,7 +1606,7 @@ struct AgentMapView: View {
             topButton("PRs \(model.viewerPrs.rows.count)", key: "⌘P", on: tab == .prs, help: "Pull requests and the sessions watching them") {
                 run(.prs, f)
             }
-            topButton("Designs", key: "⌘D", on: tab == .designs, help: "Design docs over the map") { run(.designs, f) }
+            designsTopButton(on: tab == .designs, unseen: model.designs.unseenCount) { run(.designs, f) }
             topButton("Tickets", key: "⌘⇧T", on: tab == .tickets, help: "Beads and Linear tickets, and the sessions on them") {
                 run(.tickets, f)
             }
@@ -1663,6 +1666,34 @@ struct AgentMapView: View {
             .fixedSize()
         }
         .buttonStyle(.plain).clickCursor().help("\(help) (\(key))")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func designsTopButton(on: Bool, unseen: Int, action: @escaping () -> Void) -> some View {
+        let hasUnseen = unseen > 0
+        let help = hasUnseen
+            ? "\(unseen) new or updated design\(unseen == 1 ? "" : "s") to review (⌘D)"
+            : "Design docs over the map (⌘D)"
+        return Button(action: action) {
+            HStack(spacing: 6) {
+                if hasUnseen {
+                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                }
+                Text("Designs")
+                    .font(.system(size: 12, weight: on || hasUnseen ? .semibold : .regular))
+                    .foregroundStyle(hasUnseen ? Color.accentColor : AgentMapStyle.label)
+                if hasUnseen {
+                    Text("\(unseen)")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(Color.accentColor)
+                }
+                Text("⌘D").font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+            .modifier(TopBarChip(on: on || hasUnseen, tint: hasUnseen ? Color.accentColor : .white))
+            .fixedSize()
+        }
+        .buttonStyle(.plain).clickCursor().help(help)
+        .accessibilityLabel(hasUnseen ? "Designs, \(unseen) to review" : "Designs")
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 

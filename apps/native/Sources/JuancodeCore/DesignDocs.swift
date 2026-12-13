@@ -276,3 +276,58 @@ public struct DesignChatSent: Decodable, Sendable {
     public var entry: DesignChatEntry
     public var prompt: String
 }
+
+/// Tracks which design docs have been reviewed (`seen[path] = mtimeMs`) and which projects
+/// have completed their initial baseline load. The first successful fetch for a project seeds
+/// pre-existing `.fig` docs as seen so existing repos don't flood badges on launch, while any
+/// `.fig` created or updated afterward counts as unseen until opened (`markSeen`).
+public struct DesignSeenState: Sendable, Equatable {
+    public private(set) var seen: [String: Double]
+    public private(set) var baselinedProjects: Set<String>
+
+    public init(seen: [String: Double] = [:], baselinedProjects: Set<String> = []) {
+        self.seen = seen
+        self.baselinedProjects = baselinedProjects
+    }
+
+    public func isUnseen(_ doc: DesignDoc) -> Bool {
+        guard let mtime = seen[doc.path] else { return true }
+        return doc.mtimeMs > mtime
+    }
+
+    public func isNew(_ doc: DesignDoc) -> Bool {
+        seen[doc.path] == nil
+    }
+
+    public func unseenCount(in docs: [String: [DesignDoc]]) -> Int {
+        docs.values.reduce(0) { sum, list in sum + list.count { isUnseen($0) } }
+    }
+
+    /// Reconciles one project's successfully fetched docs. Returns `true` if `seen` or
+    /// `baselinedProjects` changed and should be persisted.
+    @discardableResult
+    public mutating func reconcile(project: String, docs: [DesignDoc], shownPath: String? = nil) -> Bool {
+        var changed = false
+        let isBaseline = baselinedProjects.insert(project).inserted
+        if isBaseline { changed = true }
+        for doc in docs {
+            if doc.path == shownPath {
+                if seen[doc.path] != doc.mtimeMs {
+                    seen[doc.path] = doc.mtimeMs
+                    changed = true
+                }
+            } else if isBaseline, seen[doc.path] == nil {
+                seen[doc.path] = doc.mtimeMs
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    @discardableResult
+    public mutating func markSeen(path: String, mtimeMs: Double) -> Bool {
+        guard seen[path] != mtimeMs else { return false }
+        seen[path] = mtimeMs
+        return true
+    }
+}
