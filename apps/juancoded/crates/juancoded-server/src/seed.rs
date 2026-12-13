@@ -20,8 +20,9 @@
 //! not painting an input box. Swift gives up there and never sends the Enter. Here a
 //! screen that has not moved at all since the paste is read as "this child echoes
 //! nothing", and the Enter goes anyway with the submission confirmed against the
-//! child's own output instead. Codex is stricter: its startup redraw can look like
-//! that output, so an unverified paste needs the activity classifier's turn signal.
+//! child's own output instead. Codex and Cursor are stricter: their idle redraws can
+//! look like that output, so an unverified paste needs the activity classifier's turn
+//! signal.
 //! What is never done is the thing the Swift bugs
 //! (juancode-8sta, juancode-g4id) were about: a re-paste without positive evidence
 //! that the first one was lost.
@@ -264,6 +265,11 @@ pub async fn deliver_text(
         return SeedOutcome::stopped(wrote, HUMAN_DRAFT);
     }
     let paste_at = now_ms();
+    // What already looked like this prompt before anything was typed: an earlier
+    // paste's chip or a same-prefix message in the transcript is not this landing.
+    let baseline = Evidence::read(&sessions, id, &signature, timing.input_rows);
+    let seed_landed =
+        || Evidence::read(&sessions, id, &signature, timing.input_rows).exceeds(&baseline);
 
     // 2) Paste, then confirm it landed. A round that ends with the screen exactly as
     // it was before the paste is a child that echoes nothing, not a lost paste, and
@@ -275,7 +281,7 @@ pub async fn deliver_text(
         if !sessions.is_running(id) {
             return SeedOutcome::stopped(wrote, "the session exited before the prompt was typed");
         }
-        if seed_landed(&sessions, id, &signature) {
+        if seed_landed() {
             landed = Some(true);
             break;
         }
@@ -286,11 +292,7 @@ pub async fn deliver_text(
             return SeedOutcome::stopped(wrote, format!("the pty refused the paste: {e}"));
         }
         wrote = true;
-        if wait_until(timing.land_ms, timing.poll_ms, || {
-            seed_landed(&sessions, id, &signature)
-        })
-        .await
-        {
+        if wait_until(timing.land_ms, timing.poll_ms, seed_landed).await {
             landed = Some(true);
             break;
         }
@@ -317,6 +319,7 @@ pub async fn deliver_text(
     // 3) Submit, separately and only now, then confirm it went through. The settle
     // gap is what keeps the CR out of the paste it would otherwise be part of.
     sleep_ms(timing.submit_settle_ms).await;
+    let repaint_is_not_a_turn = matches!(provider, Some(ProviderId::Codex | ProviderId::Cursor));
     for attempt in 1..=timing.max_enter_attempts {
         if !sessions.is_running(id) {
             return SeedOutcome::stopped(
@@ -348,8 +351,9 @@ pub async fn deliver_text(
                 let footer = bottom(&sessions, id, timing.input_rows);
                 !region_contains(&footer, &signature) && !shows_collapsed_paste(&footer)
             } else {
-                // Codex can redraw its empty input during startup without taking a turn.
-                provider != Some(ProviderId::Codex) && screen(&sessions, id) != at_enter
+                // Codex redraws its empty input during startup, and cursor-agent its
+                // composer and footer, without taking a turn.
+                !repaint_is_not_a_turn && screen(&sessions, id) != at_enter
             }
         })
         .await;
@@ -359,8 +363,8 @@ pub async fn deliver_text(
     }
     SeedOutcome::stopped(
         wrote,
-        if provider == Some(ProviderId::Codex) && !verified_land {
-            "the Codex prompt did not echo and its submission was not confirmed"
+        if repaint_is_not_a_turn && !verified_land {
+            "the prompt did not echo and its submission was not confirmed"
         } else {
             "the prompt stayed in the input box; it was never submitted"
         },
@@ -425,14 +429,42 @@ pub fn normalize(s: &str) -> String {
         .join(" ")
 }
 
-/// Whether the seed is detectably on screen. Searched across the whole grid rather
-/// than the footer: a tall multi-line prompt renders taller than the input box, so
-/// its first line scrolls above the bottom rows, and a footer-scoped check missed it
-/// and never sent the Enter. Safe here because a freshly settled session shows only
-/// its banner and an empty box.
-fn seed_landed(sessions: &Arc<dyn SessionsApi>, id: &str, signature: &str) -> bool {
-    let screen = screen(sessions, id);
-    region_contains(&screen, signature) || shows_collapsed_paste(&screen)
+/// How often the prompt shows on screen, as its signature or as a paste chip, across
+/// the whole grid and in the input box. The grid is searched because a tall prompt's
+/// first line scrolls above the box; the box separately because a new paste can push
+/// an old copy off the top and leave the grid-wide count unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Evidence {
+    grid: usize,
+    footer: usize,
+}
+
+impl Evidence {
+    fn read(sessions: &Arc<dyn SessionsApi>, id: &str, signature: &str, rows: usize) -> Self {
+        Self {
+            grid: occurrences(&screen(sessions, id), signature),
+            footer: occurrences(&bottom(sessions, id, rows), signature),
+        }
+    }
+
+    /// A landing is a copy that was not there before the paste. A live session's
+    /// transcript keeps earlier pastes (cursor-agent shows them as chips) and earlier
+    /// messages with the same prefix, and reading those as this one landing is how a
+    /// delivery pressed Enter on an empty box and called it submitted.
+    fn exceeds(&self, before: &Self) -> bool {
+        self.grid > before.grid || self.footer > before.footer
+    }
+}
+
+fn occurrences(region: &str, signature: &str) -> usize {
+    let region = normalize(region);
+    let sig = normalize(signature);
+    let hits = if sig.is_empty() {
+        0
+    } else {
+        region.matches(&sig).count()
+    };
+    hits + region.matches("pasted text").count() + region.matches("[pasted content ").count()
 }
 
 fn screen(sessions: &Arc<dyn SessionsApi>, id: &str) -> String {
@@ -685,6 +717,49 @@ mod tests {
             expected,
             "a repaint must never trigger a re-paste"
         );
+    }
+
+    /// cursor-agent keeps a submitted long paste in its transcript as
+    /// `[Pasted text #1 +3 lines]`, and every notification starts with the same
+    /// `[Session notification <id>` prefix. Neither is this delivery's paste, so
+    /// neither may stand in for it: the old check saw them before pasting, pressed
+    /// Enter on an empty composer and reported a submission that never happened.
+    #[tokio::test]
+    async fn an_earlier_paste_still_in_the_transcript_is_not_this_one_landing() {
+        let mut child = FakeChild::new(true);
+        Arc::get_mut(&mut child).unwrap().provider = ProviderId::Cursor;
+        child.collapses_paste.store(true, Ordering::Relaxed);
+        child.paint(
+            b"\x1b[2J\x1b[H  [Pasted text #1 +3 lines]\r\n  [Session notification 4f1d325c]\r\n  ok\r\n",
+        );
+        let prompt = "[Session notification 4f1d9999]\n{\"state\":\"idle\"}";
+        let outcome =
+            deliver_text(child.api(), "fake", prompt, fast(), Precondition::LiveIdle).await;
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: true
+            }
+        );
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(prompt, true), b"\r".to_vec()],
+            "the prompt must actually be pasted before the Enter"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cursor_composer_repaint_cannot_confirm_an_unseen_prompt() {
+        let mut child = FakeChild::new(false);
+        let script = Arc::get_mut(&mut child).unwrap();
+        script.provider = ProviderId::Cursor;
+        script.enter_repaint = Some(b"\x1b[23;1H  \xe2\x86\x92 Add a follow-up");
+        let prompt = "fixed synthetic marker";
+        let outcome =
+            deliver_text(child.api(), "fake", prompt, fast(), Precondition::LiveIdle).await;
+        assert!(matches!(outcome, SeedOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(child.written()[0], paste_bytes(prompt, true));
+        assert!(child.written()[1..].iter().all(|w| w == b"\r"));
     }
 
     #[tokio::test]
