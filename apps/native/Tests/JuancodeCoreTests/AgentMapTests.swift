@@ -125,6 +125,31 @@ import Testing
         #expect(MapSeatStore(defaults: defaults).seats == [MapSeats.origin: ["chain-a": 1]])
     }
 
+    @Test func pebbleNumbersSurviveAnEarlierDispatchAndARelaunch() throws {
+        // juancode-l4im.54: a number is given once; a session dispatched earlier in the
+        // map's order takes the next number instead of renumbering everything after it.
+        let suite = "AgentMapTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func order(_ rows: [SessionMeta]) -> [String] {
+            AgentMap.build(sessions: rows, activities: Dictionary(uniqueKeysWithValues: rows.map { ($0.id, .busy) }),
+                           chains: ChainBook(), handoffs: [], trackedPrs: [], questionAskers: []).sessions.map(\.id)
+        }
+        var rows = [meta("a", at: 1), meta("a1", parent: "a", at: 2), meta("b", at: 3), meta("b1", parent: "b", at: 4)]
+        let first = MapSeatStore(defaults: defaults).numbers(for: order(rows))
+        #expect(first == ["a": 1, "a1": 2, "b": 3, "b1": 4])
+
+        rows.append(meta("a2", parent: "a", at: 5))
+        let ids = order(rows)
+        #expect(try #require(ids.firstIndex(of: "a2")) < #require(ids.firstIndex(of: "b")))
+        let relaunched = MapSeatStore(defaults: defaults)
+        #expect(relaunched.numbers(for: ids) == ["a": 1, "a1": 2, "b": 3, "b1": 4, "a2": 5])
+
+        // Tidy repacks seats, never numbers; a relaunch reads the same ones back.
+        relaunched.replace([MapSeats.origin: ["a": 1]])
+        #expect(MapSeatStore(defaults: defaults).numbers(for: ids) == ["a": 1, "a1": 2, "b": 3, "b1": 4, "a2": 5])
+    }
+
     @Test func theDefaultFieldIsLiveWorkAndHistoryKeepsTheRest() {
         // juancode-l4im.28: a finished chain and finished loose sessions leave the field; a live
         // chain keeps its finished members; an open question on an exited session never leaves.

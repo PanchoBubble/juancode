@@ -341,6 +341,8 @@ public typealias MapSeats = [String: [String: Int]]
 public extension MapSeats {
     /// The scope for chains and unchained sessions around the map's origin.
     static let origin = "origin"
+    /// Not a scope: session id → its pebble number (`MapSeatStore.numbers`).
+    static let numbers = "number"
 }
 
 /// Persists `MapSeats` so every session keeps its seat across a relaunch.
@@ -377,9 +379,28 @@ public final class MapSeatStore: @unchecked Sendable {
     }
 
     /// Tidy only (juancode-l4im.18): the owner asked to repack, so `next` replaces every seat.
+    /// Pebble numbers are not seats and stay.
     public func replace(_ next: MapSeats) {
+        var next = next
+        next[MapSeats.numbers] = seats[MapSeats.numbers]
         lock.lock(); defer { lock.unlock() }
         cache = next
         if let data = try? JSONEncoder().encode(next) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+
+    /// Each session's pebble number (juancode-l4im.54), given once and kept for good: a
+    /// session new to the store gets the next number, in the order `ids` lists them (the
+    /// map's dispatch order), so a later dispatch never renumbers the ones before it.
+    public func numbers(for ids: [String]) -> [String: Int] {
+        var numbers = seats[MapSeats.numbers] ?? [:]
+        var next = (numbers.values.max() ?? 0) + 1
+        var added = false
+        for id in ids where numbers[id] == nil {
+            numbers[id] = next
+            next += 1
+            added = true
+        }
+        if added { save([MapSeats.numbers: numbers]) }
+        return numbers
     }
 }

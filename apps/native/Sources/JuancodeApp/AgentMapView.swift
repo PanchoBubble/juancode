@@ -268,14 +268,17 @@ struct AgentMapScene {
 
     init() {}
 
-    init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain]) {
+    /// `numbers`: each session's stored pebble number (`MapSeatStore.numbers`); nil numbers
+    /// them in dispatch order.
+    init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
+         numbers: [String: Int]? = nil) {
         var labels: [Label] = []
         var box = CGRect.null
         func grow(_ c: CGPoint, _ r: Double) { box = box.union(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
 
         var unchained = CGRect.null
         var unchainedCount = 0
-        let numbers = Dictionary(map.sessions.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: { a, _ in a })
+        let numbers = numbers ?? Dictionary(map.sessions.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: { a, _ in a })
         let withHollow = Set(layout.hollows.filter { $0.visible && $0.size > 0 }.map(\.id))
         for p in layout.pebbles {
             guard let s = sessions[p.id] else { continue }  // a chain's own centre is no session
@@ -453,7 +456,8 @@ final class AgentMapLayoutCache {
         }
         // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
         let shown = keep.map { layout!.keeping(nodes, where: $0) } ?? layout!
-        let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains)
+        let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains,
+                                  numbers: store.numbers(for: map.sessions.map(\.id)))
         last = (map, kept, scene)
         return scene
     }
@@ -480,6 +484,7 @@ final class AgentMapLayoutCache {
     static func pebbleSeats(_ m: MapSeats) -> PebbleSeats {
         var s = PebbleSeats()
         for (scope, members) in m {
+            if scope == MapSeats.numbers { continue }
             if scope == distanceScope {
                 s.groupDistance = members.mapValues { Double($0) / 100 }
             } else if scope.hasPrefix(groupScope) {
