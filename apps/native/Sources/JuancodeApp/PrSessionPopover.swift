@@ -53,6 +53,14 @@ func matchCheckoutRepo(actual: String?, expected: String) -> CheckoutMatchResult
     return .wrongRepo(actual: nwo, expected: want)
 }
 
+/// Initial state of the "Fix review comments" toggle: honors an explicit `preset`
+/// when unresolved threads exist, defaults to on when threads exist, and stays off
+/// when there are none (the toggle is disabled).
+func prSessionInitialFixComments(_ pr: PullRequest, preset: Bool?) -> Bool {
+    guard pr.unresolvedComments > 0 else { return false }
+    return preset ?? true
+}
+
 extension AppModel {
     /// One agent on `pr`. `askAgent` sends to the tracked PR's watching session: one line
     /// per toggle, then `instructions`. Otherwise a new session starts on its own
@@ -121,12 +129,12 @@ struct PrSessionPopover: View {
     @State private var checkoutError: String?
     @FocusState private var boxFocused: Bool
 
-    init(row: ViewerPr, newSession: Bool = false, cwd: String?, dismiss: @escaping () -> Void) {
+    init(row: ViewerPr, newSession: Bool = false, fixComments: Bool? = nil, cwd: String?, dismiss: @escaping () -> Void) {
         self.row = row
         self.newSession = newSession
         self.dismiss = dismiss
         _choice = State(initialValue: cwd.map { NewSessionChoice.load(project: $0) } ?? NewSessionChoice())
-        _fixComments = State(initialValue: row.pr.unresolvedComments > 0)
+        _fixComments = State(initialValue: prSessionInitialFixComments(row.pr, preset: fixComments))
     }
 
     private var pr: PullRequest { row.pr }
@@ -320,7 +328,7 @@ struct PrSessionPopover: View {
                             Button(m) { choice.models[choice.provider.rawValue] = m }
                         }
                     }
-                    .menuStyle(.borderlessButton).fixedSize()
+                    .menuStyle(.borderlessButton).fixedSize().clickCursor()
                 }
             }
         }

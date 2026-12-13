@@ -60,9 +60,12 @@ import JuancodeWire
         ))
     }
 
-    private func pr(additions: Int? = nil, deletions: Int? = nil, changedFiles: Int? = nil) -> PullRequest {
-        PullRequest(number: 27868, title: "Add MCP tools", url: "https://github.com/lumalabs/luma-core/pull/27868",
+    private func pr(additions: Int? = nil, deletions: Int? = nil, changedFiles: Int? = nil,
+                    unresolvedComments: Int = 0,
+                    url: String = "https://github.com/lumalabs/luma-core/pull/27868") -> PullRequest {
+        PullRequest(number: 27868, title: "Add MCP tools", url: url,
                     branch: "mcp-board-tools", draft: false, checks: .passing, author: "juan",
+                    unresolvedComments: unresolvedComments,
                     additions: additions, deletions: deletions, changedFiles: changedFiles)
     }
 
@@ -103,5 +106,104 @@ import JuancodeWire
         #expect(missing.errorMessage == "That folder is not a GitHub checkout of lumalabs/luma-core.")
         #expect(matchCheckoutRepo(actual: "   ", expected: "lumalabs/luma-core")
             == .notARepo(expected: "lumalabs/luma-core"))
+    }
+
+    @Test func collectKnownRepoFoldersFoldsWorktreesAndExcludesControlDir() {
+        let folders = collectKnownRepoFolders(
+            rawFolders: [
+                "/work/alpha-worktrees/slot-1",
+                "/work/alpha/",
+                "/tmp/custom-wt",
+                "/other/dormant-project",
+                "",
+                "   ",
+                "/control/oracle",
+            ],
+            worktreeRepoRoots: ["/tmp/custom-wt": "/work/beta"],
+            excluding: ["/control/oracle"]
+        )
+        #expect(folders == ["/other/dormant-project", "/work/alpha", "/work/beta"])
+    }
+
+    @Test func resolveRepoFolderMatchesKnownProjectsTrackedPrsAndCachedPrLists() {
+        let resolved = resolveRepoFolder(
+            forRepo: "LumaLabs/Luma-Core",
+            repoNwoByCwd: [
+                "/work/luma-core-hidden": "lumalabs/luma-core",
+                "/work/luma-core/apps/web": "lumalabs/luma-core",
+                "/tmp/wt-luma": "lumalabs/luma-core",
+            ],
+            tracked: [],
+            prsByCwd: [:],
+            worktreeRepoRoots: ["/tmp/wt-luma": "/work/luma-core"],
+            hiddenProjects: ["/work/luma-core-hidden"]
+        )
+        #expect(resolved == "/work/luma-core")
+
+        // Falls back to tracked PRs (both explicit repoNwo and PR URL) before prsByCwd.
+        let trackedByNwo = TrackedPr(
+            number: 42, title: "Fix", branch: "fix", url: "https://example.invalid/42",
+            cwd: "/work/gamma-worktrees/slot-3", sessionId: "s1",
+            repoNwo: "org/gamma"
+        )
+        let trackedByUrl = TrackedPr(
+            number: 7, title: "Feat", branch: "feat", url: "https://github.com/org/delta/pull/7",
+            cwd: "/work/delta", sessionId: "s2"
+        )
+        #expect(resolveRepoFolder(
+            forRepo: "org/gamma",
+            repoNwoByCwd: [:],
+            tracked: [trackedByNwo, trackedByUrl],
+            prsByCwd: [:],
+            worktreeRepoRoots: [:],
+            hiddenProjects: []
+        ) == "/work/gamma")
+        #expect(resolveRepoFolder(
+            forRepo: "ORG/DELTA",
+            repoNwoByCwd: [:],
+            tracked: [trackedByNwo, trackedByUrl],
+            prsByCwd: [:],
+            worktreeRepoRoots: [:],
+            hiddenProjects: []
+        ) == "/work/delta")
+
+        // Falls back to available prsByCwd entries, ignoring unavailable ones.
+        let prList = PrListResult(available: true, prs: [pr(url: "https://github.com/org/epsilon/pull/9")])
+        let unavailable = PrListResult(available: false, prs: [pr(url: "https://github.com/org/zeta/pull/1")])
+        #expect(resolveRepoFolder(
+            forRepo: "org/epsilon",
+            repoNwoByCwd: [:],
+            tracked: [],
+            prsByCwd: ["/work/epsilon-worktrees/slot-2": prList, "/work/zeta": unavailable],
+            worktreeRepoRoots: [:],
+            hiddenProjects: []
+        ) == "/work/epsilon")
+        #expect(resolveRepoFolder(
+            forRepo: "org/zeta",
+            repoNwoByCwd: [:],
+            tracked: [],
+            prsByCwd: ["/work/zeta": unavailable],
+            worktreeRepoRoots: [:],
+            hiddenProjects: []
+        ) == nil)
+        #expect(resolveRepoFolder(
+            forRepo: "   ",
+            repoNwoByCwd: ["/work/alpha": "org/alpha"],
+            tracked: [],
+            prsByCwd: [:],
+            worktreeRepoRoots: [:],
+            hiddenProjects: []
+        ) == nil)
+    }
+
+    @Test func prSessionInitialFixCommentsHonorsExplicitPresetAndClampsZeroThreads() {
+        let withComments = pr(unresolvedComments: 3)
+        let noComments = pr(unresolvedComments: 0)
+        #expect(prSessionInitialFixComments(withComments, preset: nil) == true)
+        #expect(prSessionInitialFixComments(withComments, preset: true) == true)
+        #expect(prSessionInitialFixComments(withComments, preset: false) == false)
+        #expect(prSessionInitialFixComments(noComments, preset: nil) == false)
+        #expect(prSessionInitialFixComments(noComments, preset: true) == false)
+        #expect(prSessionInitialFixComments(noComments, preset: false) == false)
     }
 }

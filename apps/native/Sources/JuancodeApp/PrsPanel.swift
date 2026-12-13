@@ -85,7 +85,10 @@ struct PrsPanel: View {
             }
         }
         // Floored to one search a minute inside `refreshViewerPrs`.
-        .onAppear { model.refreshViewerPrs() }
+        .onAppear {
+            model.refreshViewerPrs()
+            model.resolveRepoIdentities()
+        }
         .onChange(of: scope, initial: true) {
             if case .project(let path) = scope { model.resolveRepoIdentity(for: path) }
         }
@@ -145,6 +148,7 @@ struct PrsPanel: View {
                 .font(.system(size: 11))
             }
             .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+            .clickCursor()
             .help("Order the list (⌘1–⌘5 while the panel has focus)")
             Spacer(minLength: 4)
             TimelineView(.periodic(from: .now, by: 30)) { ctx in freshness(at: ctx.date) }
@@ -269,6 +273,7 @@ struct PrsPanel: View {
                             .fill(on ? Color.primary.opacity(0.12) : .clear))
                 }
                 .buttonStyle(.plain)
+                .clickCursor()
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
             Spacer(minLength: 0)
@@ -329,6 +334,7 @@ struct PrsPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .clickCursor()
         .id("merged").panelRowFocus(.prs, id: "merged")
         if showMerged {
             ForEach(rows) { r in prLine(r, merged: true).id(r.id).panelRowFocus(.prs, id: r.id) }
@@ -379,6 +385,7 @@ enum PrRowAction { case review, session, newSession, github }
 struct PrSessionTarget: Equatable {
     let id: String
     let newSession: Bool
+    var fixComments: Bool? = nil
 }
 
 /// One PR, one line: state · #number title · stack position · CI · threads · review ·
@@ -451,7 +458,8 @@ struct PrLine: View {
         .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)" + prAgesHelp(pr))
         .contextMenu { menu }
         .popover(isPresented: showingSession, arrowEdge: .leading) {
-            PrSessionPopover(row: row, newSession: session?.newSession ?? false, cwd: cwd) { session = nil }
+            PrSessionPopover(row: row, newSession: session?.newSession ?? false,
+                             fixComments: session?.fixComments, cwd: cwd) { session = nil }
         }
     }
 
@@ -684,15 +692,17 @@ private struct DecisionCard: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .clickCursor()
                 .help("Open the watching session")
             }
             Text(question).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
-                Button("Push fix", action: pushFix).buttonStyle(.borderedProminent)
+                Button("Push fix", action: pushFix).buttonStyle(.borderedProminent).clickCursor()
                 Button("Retry CI", action: retryCi).buttonStyle(.bordered)
                     .disabled(cwd == nil || pr.checks != .failing)
+                    .clickCursor()
                 Button { open(row) } label: { Label("Open PR", systemImage: "arrow.up.right.square") }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.bordered).clickCursor()
             }
             .controlSize(.small)
             .disabled(tracked.map(model.isTrackPending) ?? true)

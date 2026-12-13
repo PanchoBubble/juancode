@@ -1014,6 +1014,7 @@ final class AppModel {
         livePanes.prune { [core] in core.pooledSession($0) }
         syncDrawnPanes(live: liveSessions)
         refreshWorktreeMap()
+        resolveRepoIdentitiesIfActive()
         // Every create/exit/adopt lands here, so this is where the at-risk watch set
         // follows the sessions we're actually driving (juancode-78c4).
         reconcileWorkAtRiskWatches()
@@ -1111,6 +1112,7 @@ final class AppModel {
             for (main, trees) in listed.byRepo { for t in trees { worktreeRepoRoots[t.path] = main } }
             scannedWorktreeCwds.formUnion(cwds)
             worktreeScanInFlight = false
+            resolveRepoIdentitiesIfActive()
             // New sessions may have arrived mid-scan; pick them up (no-op if none).
             refreshWorktreeMap()
         }
@@ -2877,6 +2879,7 @@ final class AppModel {
                 externalSessions = discovered
                 externalIds = Set(discovered.map(\.id))
                 syncSidebarOrder()
+                resolveRepoIdentitiesIfActive()
             }
             if externalHasMore != result.hasMore { externalHasMore = result.hasMore }
             externalLoading = false
@@ -2987,6 +2990,7 @@ final class AppModel {
             let needsYou = body?.needsYou ?? []
             if needsYouByCwd[cwd] != needsYou { needsYouByCwd[cwd] = needsYou }
             prsLoading.remove(cwd)
+            resolveRepoIdentitiesIfActive()
             // Settle anything asked while the list was loading — most branches are
             // answered by the list itself, so this rarely reaches gh.
             let pending = branchPrPending.removeValue(forKey: cwd) ?? []
@@ -3182,9 +3186,13 @@ final class AppModel {
     /// through here — the tick, opening the badge, opening the view — so the floor
     /// holds across all of them.
     func refreshViewerPrs(force: Bool = false) {
+        if force { repoNwoAttempted.removeAll() }
         guard !viewerPrsLoading else { return }
         guard viewerPrRefreshDue(lastFetched: viewerPrsFetchedAt, now: Date(),
-                                 focused: NSApp.isActive, force: force) else { return }
+                                 focused: NSApp.isActive, force: force) else {
+            if viewerPrsFetchedAt != nil { resolveRepoIdentities() }
+            return
+        }
         guard let reads = core.github else {
             viewerPrs.error = core.unavailableReason(.github)
             return
@@ -3228,41 +3236,89 @@ final class AppModel {
     /// path instead of only "open on GitHub".
     private(set) var repoNwoByCwd: [String: String] = [:]
     @ObservationIgnored private var repoNwoResolving: Set<String> = []
+    /// Folders queried via `reads.repoNwo(cwd:)` that returned nil, so reactive calls
+    /// to `resolveRepoIdentities()` don't re-shell `gh repo view` on non-git folders.
+    @ObservationIgnored private var repoNwoAttempted: Set<String> = []
+    @ObservationIgnored private var repoIdentitiesActive = false
 
-    /// The local checkout a queue row belongs to, when juancode has one open.
-    /// Answered from the resolved identities, falling back to the repo slug lifted
-    /// from a folder's already-cached PR urls (free, and right whenever that folder
-    /// has any open PR loaded).
-    func folder(forRepo nwo: String) -> String? {
-        let want = nwo.lowercased()
-        guard !want.isEmpty else { return nil }
-        for (cwd, slug) in repoNwoByCwd where slug.lowercased() == want { return cwd }
-        for (cwd, result) in prsByCwd {
-            guard result.available else { continue }
-            for pr in result.prs {
-                guard let slug = repoSlug(fromPrUrl: pr.url) else { continue }
-                if "\(slug.owner)/\(slug.name)".lowercased() == want { return cwd }
-            }
+    /// Every project, checkout and worktree root `AppModel` knows about — including
+    /// sidebar projects with no live session or loaded PR list — folded to canonical
+    /// repo roots for `resolveRepoIdentities()`.
+    var knownRepoFolders: [String] {
+        var raw: [String] = []
+        raw.reserveCapacity(
+            sessions.count + externalSessions.count + prsByCwd.count + tracked.count
+                + projectOrder.count + olderSessionCounts.count + worktreeRepoRoots.count
+        )
+        for s in sessions {
+            raw.append(s.cwd)
+            if let wt = s.worktreePath { raw.append(wt) }
         }
-        return nil
+        for s in externalSessions {
+            raw.append(s.cwd)
+            if let wt = s.worktreePath { raw.append(wt) }
+        }
+        raw.append(contentsOf: prsByCwd.keys)
+        raw.append(contentsOf: tracked.values.map(\.cwd))
+        raw.append(contentsOf: trackedIssues.values.map(\.cwd))
+        raw.append(contentsOf: projectOrder)
+        raw.append(contentsOf: olderSessionCounts.keys)
+        raw.append(contentsOf: worktreeRepoRoots.keys)
+        raw.append(contentsOf: worktreeRepoRoots.values)
+        raw.append(contentsOf: worktreeRootByFolder.values)
+        raw.append(contentsOf: worktreeGroups.map(\.main.path))
+        raw.append(contentsOf: worktreeByProject.keys)
+        raw.append(contentsOf: runCommandsByProject.keys)
+        raw.append(contentsOf: pendingCreates.map(\.cwd))
+        raw.append(contentsOf: gitStateByCwd.keys)
+        raw.append(contentsOf: beadsByCwd.keys)
+        raw.append(contentsOf: repoNwoByCwd.keys)
+        return collectKnownRepoFolders(rawFolders: raw, worktreeRepoRoots: worktreeRepoRoots)
     }
 
-    /// Resolve the repo identity of every project folder we don't know yet, one
-    /// `gh repo view` each, once per launch. Kicked when the queue lands — that's
-    /// the only consumer, and doing it then keeps it off the boot path.
-    private func resolveRepoIdentities() {
-        for cwd in githubFolders { resolveRepoIdentity(for: cwd) }
+    /// The local checkout a queue row belongs to, when juancode knows one.
+    /// Answered from resolved repo identities across every known project/worktree
+    /// folder, falling back to tracked PRs and already-cached PR lists.
+    func folder(forRepo nwo: String) -> String? {
+        resolveRepoFolder(
+            forRepo: nwo,
+            repoNwoByCwd: repoNwoByCwd,
+            tracked: Array(tracked.values),
+            prsByCwd: prsByCwd,
+            worktreeRepoRoots: worktreeRepoRoots,
+            hiddenProjects: hiddenProjects
+        )
     }
 
-    /// Resolve a single folder's `owner/name` once, used when the PRs tab scopes to a
-    /// project whose identity has not been fetched yet.
+    /// Resolve the repo identity of every known project/worktree folder we haven't
+    /// checked yet, one `gh repo view` each, once per launch. Kicked when the queue
+    /// lands or the PRs panel appears — keeping it off the boot path — and then kept
+    /// up to date as sessions, worktrees and tracked PRs arrive.
+    func resolveRepoIdentities() {
+        repoIdentitiesActive = true
+        for cwd in knownRepoFolders { resolveRepoIdentity(for: cwd) }
+    }
+
+    private func resolveRepoIdentitiesIfActive() {
+        guard repoIdentitiesActive else { return }
+        for cwd in knownRepoFolders { resolveRepoIdentity(for: cwd) }
+    }
+
+    /// Resolve a single folder's `owner/name` once, used by `resolveRepoIdentities()`
+    /// and when the PRs tab scopes to a project whose identity has not been fetched yet.
     func resolveRepoIdentity(for cwd: String) {
-        guard !cwd.isEmpty, repoNwoByCwd[cwd] == nil, !repoNwoResolving.contains(cwd),
+        let path = (cwd.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+        guard !path.isEmpty, path != (OraclePaths.controlDir as NSString).standardizingPath,
+              repoNwoByCwd[path] == nil, !repoNwoResolving.contains(path), !repoNwoAttempted.contains(path),
               let reads = core.github else { return }
-        repoNwoResolving.insert(cwd)
+        repoNwoResolving.insert(path)
         Task {
-            if let nwo = await reads.repoNwo(cwd: cwd) { repoNwoByCwd[cwd] = nwo }
-            repoNwoResolving.remove(cwd)
+            if let nwo = await reads.repoNwo(cwd: path) {
+                repoNwoByCwd[path] = nwo
+            } else {
+                repoNwoAttempted.insert(path)
+            }
+            repoNwoResolving.remove(path)
         }
     }
 
@@ -3275,7 +3331,10 @@ final class AppModel {
         let nwo: String?
         if let reads = core.github {
             nwo = await reads.repoNwo(cwd: path)
-            if let nwo { repoNwoByCwd[path] = nwo }
+            if let nwo {
+                repoNwoAttempted.remove(path)
+                repoNwoByCwd[path] = nwo
+            }
         } else if let cached = repoNwoByCwd[path] {
             nwo = cached
         } else {
@@ -3998,6 +4057,7 @@ final class AppModel {
         for id in pendingUntracks { next[id] = nil }
         for (id, placeholder) in pendingTracks where next[id] == nil { next[id] = placeholder }
         if next != tracked { tracked = next }
+        resolveRepoIdentitiesIfActive()
         updateTrackKeepAwake()
     }
 
@@ -7607,4 +7667,86 @@ private func loadDiffForSource(_ core: any CoreClient, _ cwd: String,
 private func diffErrorMessage(_ error: Error) -> String {
     if let e = error as? GitHubError { return e.message }
     return String(describing: error)
+}
+
+/// Fold a session, worktree or project path to its standardized main repo root when
+/// known (`worktreeRepoRoots` first, then the `<repo>-worktrees/…` convention).
+func canonicalRepoFolder(_ cwd: String, worktreeRepoRoots: [String: String]) -> String {
+    let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let std = (trimmed as NSString).standardizingPath
+    if let root = worktreeRepoRoots[std] ?? worktreeRepoRoots[trimmed] {
+        return (root as NSString).standardizingPath
+    }
+    return (projectCwd(for: std) as NSString).standardizingPath
+}
+
+/// Deduplicated, sorted canonical repo folders from every known project/worktree source.
+func collectKnownRepoFolders(
+    rawFolders: [String],
+    worktreeRepoRoots: [String: String],
+    excluding: Set<String> = [OraclePaths.controlDir]
+) -> [String] {
+    let excluded = Set(excluding.map { ($0 as NSString).standardizingPath })
+    var out: Set<String> = []
+    out.reserveCapacity(rawFolders.count)
+    for raw in rawFolders {
+        let folder = canonicalRepoFolder(raw, worktreeRepoRoots: worktreeRepoRoots)
+        if !folder.isEmpty, !excluded.contains(folder) { out.insert(folder) }
+    }
+    return out.sorted()
+}
+
+/// Map a GitHub `owner/name` repo slug onto a known local checkout folder.
+/// Checks resolved repo identities (`repoNwoByCwd`) first, then tracked PRs, then
+/// already-loaded PR lists.
+func resolveRepoFolder(
+    forRepo nwo: String,
+    repoNwoByCwd: [String: String],
+    tracked: [TrackedPr],
+    prsByCwd: [String: PrListResult],
+    worktreeRepoRoots: [String: String],
+    hiddenProjects: Set<String>
+) -> String? {
+    let want = nwo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !want.isEmpty else { return nil }
+
+    func pickBest(_ candidates: [String]) -> String? {
+        candidates
+            .filter { !$0.isEmpty }
+            .min { a, b in
+                let aHidden = hiddenProjects.contains(a)
+                let bHidden = hiddenProjects.contains(b)
+                if aHidden != bHidden { return !aHidden }
+                if a.count != b.count { return a.count < b.count }
+                return a < b
+            }
+    }
+
+    let resolvedHits = repoNwoByCwd.compactMap { cwd, slug -> String? in
+        guard slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == want else { return nil }
+        let std = (cwd.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+        if let root = worktreeRepoRoots[std] ?? worktreeRepoRoots[cwd] {
+            return (root as NSString).standardizingPath
+        }
+        return std
+    }
+    if let best = pickBest(resolvedHits) { return best }
+
+    let trackedHits = tracked.compactMap { entry -> String? in
+        let slug = entry.repoNwo ?? repoSlug(fromPrUrl: entry.url).map { "\($0.owner)/\($0.name)" }
+        guard slug?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == want else { return nil }
+        return canonicalRepoFolder(entry.cwd, worktreeRepoRoots: worktreeRepoRoots)
+    }
+    if let best = pickBest(trackedHits) { return best }
+
+    let prHits = prsByCwd.compactMap { cwd, result -> String? in
+        guard result.available else { return nil }
+        let matched = result.prs.contains { pr in
+            guard let slug = repoSlug(fromPrUrl: pr.url) else { return false }
+            return "\(slug.owner)/\(slug.name)".lowercased() == want
+        }
+        return matched ? canonicalRepoFolder(cwd, worktreeRepoRoots: worktreeRepoRoots) : nil
+    }
+    return pickBest(prHits)
 }

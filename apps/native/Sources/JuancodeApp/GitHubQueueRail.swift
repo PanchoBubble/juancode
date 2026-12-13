@@ -170,6 +170,7 @@ struct RightRailPanels: View {
                     .foregroundStyle(stacked ? Color.accentColor : Color.secondary)
             }
             .buttonStyle(.plain)
+            .clickCursor()
             .padding(8)
             .help(stacked ? "Use tabs" : "Stack panels together")
             .accessibilityLabel(stacked ? "Use tabs" : "Stack panels together")
@@ -337,6 +338,7 @@ struct RightRailPanels: View {
                         .fill(selected ? Color.appSelection : Color.clear))
                 }
                 .buttonStyle(.plain)
+                .clickCursor()
                 .help("\(selected ? "Hide" : "Show") \(panel.title). Drag to reorder; right-click for more.")
                 .accessibilityLabel(panel.title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
@@ -352,7 +354,7 @@ struct RightRailPanels: View {
             Label(panel.title, systemImage: panel.icon)
             Spacer(minLength: 0)
             Button { toggle(panel) } label: { Image(systemName: "xmark").font(.system(size: 9)) }
-                .buttonStyle(.plain).help("Hide \(panel.title)")
+                .buttonStyle(.plain).clickCursor().help("Hide \(panel.title)")
                 .accessibilityLabel("Hide \(panel.title)")
         }
         .font(.system(size: 11, weight: .semibold))
@@ -403,6 +405,7 @@ struct RightRailPanels: View {
                 .foregroundStyle(on ? Color.accentColor : Color.secondary)
         }
         .buttonStyle(.plain)
+        .clickCursor()
         .padding(.horizontal, 5).padding(.vertical, 8)
         .help(help)
         .accessibilityLabel(help)
@@ -559,6 +562,7 @@ struct RightRailPanels: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .clickCursor()
             .help("Scope of \(panel.title)")
             .accessibilityLabel("\(panel.title) scope: \(scopeTitle(current))")
             Spacer(minLength: 0)
