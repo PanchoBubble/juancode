@@ -73,6 +73,13 @@ extension AgentMapScene {
 /// Where the last draw put each shelf chip, for the tap (the same box as `MapTruncatedLabels`).
 final class MapShelfRects {
     var chips: [(rect: CGRect, hosts: Set<MapShelf.Host>, expanded: Bool)] = []
+    /// Chain rim tabs and project territory pills, for the focus lens's click and hover.
+    var tabs: [(rect: CGRect, scope: MapFocusScope)] = []
+    var territories: [(rect: CGRect, scope: MapFocusScope)] = []
+
+    func scope(_ p: CGPoint) -> MapFocusScope? {
+        tabs.last { $0.rect.contains(p) }?.scope ?? territories.last { $0.rect.contains(p) }?.scope
+    }
 
     func hit(_ p: CGPoint) -> (hosts: Set<MapShelf.Host>, expanded: Bool)? {
         chips.last { $0.rect.contains(p) }.map { ($0.hosts, $0.expanded) }
@@ -149,7 +156,9 @@ enum AgentMapChrome {
     }
 
     /// Project territories: a subtle rounded frame and the top-left badge. Behind the grounds.
-    static func drawTerritories(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect) {
+    static func drawTerritories(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
+                                rects: MapShelfRects? = nil) {
+        rects?.territories = []
         for t in scene.territories {
             let a = cam.toScreen(CGPoint(x: t.rect.minX, y: t.rect.minY))
             let r = CGRect(x: a.x, y: a.y, width: t.rect.width * cam.zoom, height: t.rect.height * cam.zoom)
@@ -164,7 +173,8 @@ enum AgentMapChrome {
             if t.solo > 0 { text += " · \(t.solo) solo" }
             let pieces: [Piece] = [.dot(tint), .gap(5), .text(text, font, tabTitle)]
                 + counts(working: t.working, needsYou: t.needsYou, font: font)
-            pill(&ctx, pieces, at: CGPoint(x: r.minX + 10, y: r.minY + 16), height: 22, edge: tint.opacity(0.35), leading: true)
+            let badge = pill(&ctx, pieces, at: CGPoint(x: r.minX + 10, y: r.minY + 16), height: 22, edge: tint.opacity(0.35), leading: true)
+            rects?.territories.append((badge, .project(t.project)))
         }
     }
 
@@ -174,6 +184,7 @@ enum AgentMapChrome {
                            shelfRects: MapShelfRects?) -> [CGRect] {
         var taken: [CGRect] = []
         shelfRects?.chips = []
+        shelfRects?.tabs = []
         var c = ctx
         c.addFilter(.shadow(color: AgentMapStyle.canvas.opacity(0.8), radius: 3))
         for tab in scene.rimTabs {
@@ -187,8 +198,10 @@ enum AgentMapChrome {
                 pieces += [.gap(6), .text(d, .system(size: 10), tab.project.map { AgentMapStyle.project($0).opacity(0.85) } ?? AgentMapStyle.labelDim)]
             }
             pieces += counts(working: tab.working, needsYou: tab.needsYou, font: .system(size: 11, weight: .semibold).monospacedDigit())
-            taken.append(pill(&c, pieces, at: at, height: tab.kind == .chain ? 22 : 19,
-                              edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08)))
+            let rect = pill(&c, pieces, at: at, height: tab.kind == .chain ? 22 : 19,
+                            edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
+            taken.append(rect)
+            if let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
         }
         for chip in scene.shelfChips {
             let at = cam.toScreen(chip.at)

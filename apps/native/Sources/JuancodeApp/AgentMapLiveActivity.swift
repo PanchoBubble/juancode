@@ -77,6 +77,8 @@ struct AgentMapLiveStrip: View {
     let map: AgentMap
     let live: AgentMapLiveActions
     let travel: (String) -> Void
+    /// Needs you outside the focus lens (juancode-tsoj.5), in map order; empty without a lens.
+    var outsideFocus: [String] = []
 
     var body: some View {
         let asks = MapAttention.requests(map)
@@ -85,6 +87,18 @@ struct AgentMapLiveStrip: View {
         HStack(spacing: 10) {
             Text("LIVE NOW").font(.system(size: 10, weight: .bold)).tracking(0.8)
                 .foregroundStyle(AgentMapStyle.labelDim).fixedSize()
+            if let first = outsideFocus.first {
+                // Fable: #F0965E @ 0.12 fill, @ 0.69 1 pt border, full-strength text.
+                Button { travel(first) } label: {
+                    Text("\(outsideFocus.count) need\(outsideFocus.count == 1 ? "s" : "") you outside focus")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(AgentMapLiveStyle.ask)
+                        .padding(.horizontal, 9).frame(height: 22)
+                        .background(Capsule().fill(AgentMapLiveStyle.ask.opacity(0.12)))
+                        .overlay(Capsule().strokeBorder(AgentMapLiveStyle.ask.opacity(0.69), lineWidth: 1))
+                }
+                .buttonStyle(.plain).clickCursor().fixedSize()
+                .help("Go to the first session asking for you outside the focus")
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if asks.isEmpty && working.isEmpty {

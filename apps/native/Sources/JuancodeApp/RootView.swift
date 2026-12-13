@@ -3256,6 +3256,16 @@ private struct FolderHeader: View {
             || model.panelNavigation.isFocused(.sessions, row: "folder:" + group.cwd)
     }
 
+    /// Fold or open as ever; with the map open a click focuses (or unfocuses) this project's
+    /// work there instead, opening the header but never folding it away.
+    private func click() {
+        if model.pickOnAgentMap(.project(group.cwd)) {
+            if collapsed { toggle() }
+            return
+        }
+        toggle()
+    }
+
     private func openNewSession() {
         // Re-ask for the folder's git state as the popover opens: its "New worktree"
         // switch is drawn from it, and the answer this header got on appear may be
@@ -3283,7 +3293,7 @@ private struct FolderHeader: View {
                          branch: branchIsDefault ? nil : model.folderGitState(group.cwd)?.branch,
                          collapsed: collapsed, showsPlus: showsActions,
                          plusHelp: "New session in \(group.cwd)",
-                         toggle: toggle, onPlus: openNewSession,
+                         toggle: click, onPlus: openNewSession,
                          openCount: counts.open, workingCount: counts.working,
                          // Nothing open: the dim idle row until the user opens it.
                          idle: collapsed && !group.isOpen) {
@@ -3298,6 +3308,13 @@ private struct FolderHeader: View {
         .background(
             RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
                 .fill(collapsed && headerHovering ? SidebarStyle.hover : .clear))
+        // The map's focus lens on this project (juancode-tsoj.5): a crisp warm-neutral outline.
+        .overlay {
+            if model.showingAgentMap, model.agentMapFocusScope == .project(group.cwd) {
+                RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
+                    .strokeBorder(AgentMapStyle.leadRing.opacity(0.85), lineWidth: 1)
+            }
+        }
         // Anchored on the header line, not the hover-only "+", so ⌘⇧N can open it
         // while the "+" is hidden.
         .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {

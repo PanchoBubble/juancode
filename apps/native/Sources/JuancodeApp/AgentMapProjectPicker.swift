@@ -400,14 +400,14 @@ enum AgentMapOriginTethers {
         _ ctx: inout GraphicsContext,
         anchors: [AgentMapScene.OriginAnchor],
         camera cam: AgentMapCamera,
-        highlightedOrigin: String?,
+        highlightedOrigins: Set<String>?,
         view: CGRect
     ) {
         for anchor in anchors {
             let pillPt = cam.toScreen(anchor.position)
             let start = CGPoint(x: pillPt.x, y: pillPt.y + 12)
-            let isHighlighted = highlightedOrigin == anchor.id
-            let isDimmed = highlightedOrigin != nil && !isHighlighted
+            let isHighlighted = highlightedOrigins?.contains(anchor.id) == true
+            let isDimmed = highlightedOrigins != nil && !isHighlighted
             let alpha: Double = isHighlighted ? 0.78 : (isDimmed ? 0.14 : 0.42)
             let width: Double = isHighlighted ? 1.5 : 1.1
             let stroke = StrokeStyle(lineWidth: width, lineCap: .round, dash: [2, 4])
@@ -447,8 +447,10 @@ struct AgentMapOriginPillOverlay: View {
     let anchors: [AgentMapScene.OriginAnchor]
     let camera: AgentMapCamera
     let viewSize: CGSize
-    let highlightedOrigin: String?
+    let highlightedOrigins: Set<String>?
     let toggleHighlight: (AgentMapScene.OriginAnchor) -> Void
+    /// The pill under the pointer (nil when it leaves), for the lens's half-strength preview.
+    var hover: (AgentMapScene.OriginAnchor?) -> Void = { _ in }
     let openChat: (String) -> Void
 
     var body: some View {
@@ -459,9 +461,10 @@ struct AgentMapOriginPillOverlay: View {
                 if clipRect.contains(pt) {
                     OriginPillView(
                         anchor: anchor,
-                        highlighted: highlightedOrigin == anchor.id,
-                        dimmed: highlightedOrigin != nil && highlightedOrigin != anchor.id,
+                        highlighted: highlightedOrigins?.contains(anchor.id) == true,
+                        dimmed: highlightedOrigins != nil && highlightedOrigins?.contains(anchor.id) != true,
                         onHighlight: { toggleHighlight(anchor) },
+                        onHover: { hover($0 ? anchor : nil) },
                         onOpenChat: { openChat(anchor.origin.id) }
                     )
                     .position(pt)
@@ -478,6 +481,7 @@ private struct OriginPillView: View {
     let highlighted: Bool
     let dimmed: Bool
     let onHighlight: () -> Void
+    var onHover: (Bool) -> Void = { _ in }
     let onOpenChat: () -> Void
 
     @State private var hovering = false
@@ -533,7 +537,7 @@ private struct OriginPillView: View {
                               lineWidth: highlighted ? 1.3 : 1)
         )
         .opacity(dimmed ? 0.4 : 1)
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; onHover($0) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Started from Assistant chat \(anchor.origin.title), \(anchor.spawnedCount) spawned")
     }

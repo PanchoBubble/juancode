@@ -6485,6 +6485,12 @@ final class AppModel {
     /// The session row last clicked while the map was open: Return in the sidebar opens it.
     var agentMapSidebarSession: String?
 
+    /// The map's focus lens (juancode-tsoj.5): set by the map and the sidebar alike, so it
+    /// survives the session panel opening and closing.
+    var agentMapFocusScope: MapFocusScope?
+    /// The chains that lens lights, for the sidebar's synced outline; the map keeps it current.
+    var agentMapFocusChains: Set<String> = []
+
     /// Hands a sidebar click to the open map. False when the map is closed or does not show
     /// it, so the click routes as before.
     func pickOnAgentMap(_ pick: AgentMapSidebarPick) -> Bool {
@@ -6497,6 +6503,9 @@ final class AppModel {
             agentMapSidebarRequest = .session(pebble.id)
         case let .chain(slug):
             guard !MapNavigation.members(ofChain: slug, in: map).isEmpty else { return false }
+            agentMapSidebarRequest = pick
+        case let .project(root):
+            guard agentMapProjectGroups(map).contains(where: { $0.project == root }) else { return false }
             agentMapSidebarRequest = pick
         }
         return true

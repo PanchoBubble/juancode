@@ -90,6 +90,8 @@ struct LinkFlowPlan: Equatable {
         var pulses: Int
         /// Optional state colour for the pulse bead; nil uses neutral bright white.
         var state: MapState?
+        /// Inside the focus lens: drawn in Fable's flowing amber (juancode-tsoj.5).
+        var inLens = false
     }
 
     struct HandoffFlow: Equatable {
@@ -134,17 +136,24 @@ struct LinkFlowPlan: Equatable {
                     queue.append(child)
                 }
             }
-        } else if let chainFocus {
+        }
+        // The lens's own stems stay lit alongside a selection inside it.
+        var lensEdges = Set<Edge>()
+        if let chainFocus {
             for st in scene.stems where chainFocus.contains(st.fromId) && chainFocus.contains(st.toId) {
-                highlighted.insert(Edge(from: st.fromId, to: st.toId))
+                lensEdges.insert(Edge(from: st.fromId, to: st.toId))
             }
         }
+        if focusId == nil || chainFocus?.contains(focusId!) == true { highlighted.formUnion(lensEdges) }
 
         let hasFocus = focusId != nil || chainFocus != nil
         var anyLoop = false
 
         let stemFlows: [StemFlow] = scene.stems.map { st in
             let isHighlighted = highlighted.contains(Edge(from: st.fromId, to: st.toId))
+            let inLens = lensEdges.contains(Edge(from: st.fromId, to: st.toId))
+            // Outside the lens, pulses pause: focused work is the only motion.
+            let paused = chainFocus != nil && !inLens && !isHighlighted
             let emphasis: Emphasis = isHighlighted ? .highlighted : (hasFocus ? .dimmed : .normal)
             let childState = byId[st.toId]?.session.status.state
 
@@ -171,12 +180,13 @@ struct LinkFlowPlan: Equatable {
                 tint = childState == .done ? .done : nil
             }
 
+            if paused { dir = nil }
             let pulses = dir == nil ? 0 : (isHighlighted ? 2 : 1)
             if !animate {
-                return StemFlow(emphasis: emphasis, direction: nil, period: period, pulses: 0, state: tint)
+                return StemFlow(emphasis: emphasis, direction: nil, period: period, pulses: 0, state: tint, inLens: inLens)
             }
             if dir != nil { anyLoop = true }
-            return StemFlow(emphasis: emphasis, direction: dir, period: period, pulses: pulses, state: tint)
+            return StemFlow(emphasis: emphasis, direction: dir, period: period, pulses: pulses, state: tint, inLens: inLens)
         }
 
         var handoffFlows: [String: HandoffFlow] = [:]
@@ -185,7 +195,7 @@ struct LinkFlowPlan: Equatable {
             let incident = focusId.map { l.from == $0 || l.to == $0 }
                 ?? (chainFocus.map { $0.contains(l.from) && $0.contains(l.to) } ?? false)
             let emphasis: Emphasis = incident ? .highlighted : (hasFocus ? .dimmed : .normal)
-            let continuous = animate && h.isOpen && (h.delivery == .sent || incident)
+            let continuous = animate && h.isOpen && (h.delivery == .sent || incident) && (chainFocus == nil || incident)
             let pulses = continuous ? (incident ? 2 : 1) : 0
             let period = incident ? 2.2 : 3.0
             if continuous { anyLoop = true }
@@ -393,8 +403,14 @@ extension AgentMapView {
                 lineWidth = st.isGroup ? 1.0 : 0.85
             }
 
-            ctx.stroke(route.path, with: .color(baseColor.opacity(strokeOpacity)),
-                       style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            if flow.inLens, flow.emphasis == .highlighted {
+                // Fable's flowing amber inside the lens: #E8C254 @ 0.69, 1.5 pt, dash [5, 4].
+                ctx.stroke(route.path, with: .color(AgentMapStyle.color(.working).opacity(0.69)),
+                           style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 4]))
+            } else {
+                ctx.stroke(route.path, with: .color(baseColor.opacity(strokeOpacity)),
+                           style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            }
 
             if st.isGroup || flow.emphasis == .highlighted {
                 let dotR = max(1.4, (flow.emphasis == .highlighted ? 2.8 : 2.3) * s)

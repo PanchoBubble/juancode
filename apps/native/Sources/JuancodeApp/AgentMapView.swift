@@ -17,6 +17,8 @@ import JuancodeClient
 enum AgentMapSidebarPick: Equatable {
     case session(String)
     case chain(String)
+    /// A project header: focuses its territory (juancode-tsoj.5).
+    case project(String)
 }
 
 /// The sidebar entry: opens the map over the detail area.
@@ -623,11 +625,19 @@ struct AgentMapView: View {
     @State private var spotlight: MapState?
     /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
     @State private var travelledFrom: AgentMapCamera?
-    /// The chain a sidebar click flew to (slug): everything outside it fades, Esc undoes it (juancode-l4im.12).
-    @State private var chainFocus: String?
-    /// When the selection and the chain focus last changed, for their eases (juancode-l4im.59).
+    /// The focus lens (juancode-tsoj.5): a chain, origin or project; everything outside it dims,
+    /// Esc undoes it. Kept on the model so the sidebar outlines the same scope.
+    private var focusScope: MapFocusScope? {
+        get { model.agentMapFocusScope }
+        nonmutating set { model.agentMapFocusScope = newValue }
+    }
+    /// A chain tab or territory pill under the pointer, previewed at half strength.
+    @State private var hoverScope: MapFocusScope?
+    /// An origin pill under the pointer, likewise.
+    @State private var hoverPill: MapFocusScope?
+    /// When the selection and the focus last changed, for their eases (juancode-l4im.59).
     @State private var selectionStamp: (id: String?, at: Date) = (nil, .distantPast)
-    @State private var focusStamp: (slug: String?, from: String?, at: Date) = (nil, nil, .distantPast)
+    @State private var focusStamp: (scope: MapFocusScope?, from: MapFocusScope?, at: Date) = (nil, nil, .distantPast)
     /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
@@ -645,8 +655,6 @@ struct AgentMapView: View {
     @AppStorage("agentMap.originTethers") private var showOriginTethers = true
     /// Follow the repo of the session selected in the sidebar.
     @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
-    /// Assistant chat id whose spawned chains are highlighted by clicking its origin pill.
-    @State private var originFocus: String?
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     // The PRs panel (juancode-l4im.9).
@@ -703,6 +711,8 @@ struct AgentMapView: View {
         var attribution: [String: String] = [:]
         /// Top-level project & origin groups for accurate picker/header counts.
         var groups: [MapProjects.Group] = []
+        /// What the focus lens lights (else the hovered preview's), juancode-tsoj.5.
+        var lens: MapFocusResolution?
 
         func onScreen(_ id: String) -> Bool {
             byId[id].map { AgentMapView.viewport(size).contains(cam.toScreen($0.center)) } ?? false
@@ -729,6 +739,7 @@ struct AgentMapView: View {
                                 expanded: expandedShelves, onMap: selected.map { [$0] } ?? [])
         let nav = MapNavigation(map)
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let lens = (focusScope ?? hoverPill ?? hoverScope).map { $0.resolve(in: shown, groups: groups) }
         GeometryReader { outer in
             // One right panel (juancode-l4im.41): a tab, else the session panel (juancode-l4im.7)
             // on selection. An open design keeps its Designs tab beside it (juancode-l4im.46).
@@ -756,7 +767,7 @@ struct AgentMapView: View {
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let f = Frame(map: map, shown: shown, scene: scene, nav: nav, byId: byId,
                           cam: camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets), size: mapSize,
-                          attribution: attribution, groups: groups)
+                          attribution: attribution, groups: groups, lens: lens)
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
@@ -889,11 +900,9 @@ struct AgentMapView: View {
                 } else if let back = travelledFrom {
                     fly(to: back, from: f.cam, in: f.size)
                     travelledFrom = nil
-                    chainFocus = nil
-                } else if chainFocus != nil {
-                    chainFocus = nil
-                } else if originFocus != nil {
-                    originFocus = nil
+                    focusScope = nil
+                } else if focusScope != nil {
+                    focusScope = nil
                 } else if ticketFocus != nil {
                     ticketFocus = nil
                     pickedTicket = nil
@@ -917,7 +926,11 @@ struct AgentMapView: View {
             // An open session is off the edge, however it was opened.
             if let id { tucks.close(id) }
         }
-        .onChange(of: chainFocus) { old, slug in focusStamp = (slug, old, Date()) }
+        .onChange(of: focusScope) { old, scope in focusStamp = (scope, old, Date()) }
+        // The sidebar outlines the chains the lens lights, not a hover preview.
+        .onChange(of: focusScope.map { $0.resolve(in: shown, groups: groups).chains }, initial: true) { _, chains in
+            model.agentMapFocusChains = chains ?? []
+        }
         .onChange(of: model.agentMapSidebarProject) { _, next in
             if followSidebarProject, let next { model.agentMapProject = next }
         }
@@ -1303,13 +1316,15 @@ struct AgentMapView: View {
         // ease, or a pebble position shift. An idle map is completely paused.
         let visible = CGRect(origin: .zero, size: f.size).insetBy(dx: -80, dy: -80)
         let shakes = motion.shakes
+        // Focused work is the only motion on screen; Needs you outside it keeps its ripple.
+        let lit = f.lens?.sessions
         let moving = PebbleMotion.movingLayer(scene.pebbles, reduceMotion: reduceMotion) { p in
-            visible.contains(activeCam.toScreen(moves[p.session.id]?.position(at: now, to: p.center) ?? p.center))
+            (lit?.contains(p.session.id) ?? true || p.session.status.state == .needsYou)
+                && visible.contains(activeCam.toScreen(moves[p.session.id]?.position(at: now, to: p.center) ?? p.center))
         }.union(changes.keys).union(moves.keys).union(shakes.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
-        let originMembers = originFocus.flatMap { id in scene.originAnchors.first { $0.id == id }?.sessions }
-        let focus = ticketFocus ?? originMembers ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) }
+        let focus = ticketFocus ?? lit
         let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                           recentlyFinished: recentlyFinished, animate: !reduceMotion)
         let hasVisibleFlow = !reduceMotion && (
@@ -1319,11 +1334,13 @@ struct AgentMapView: View {
         // Eases (juancode-l4im.59): a stamp not yet caught up with its change starts at 0, not snapped.
         let ease = { (stale: Bool, at: Date) -> Date? in reduceMotion ? nil : stale ? .distantFuture : at }
         let selectedAt = ease(selectionStamp.id != selected, selectionStamp.at)
-        let focusAt = (ticketFocus != nil || originMembers != nil) ? nil : ease(focusStamp.slug != chainFocus, focusStamp.at)
-        let focusFrom = focusStamp.slug != chainFocus ? focusStamp.slug : focusStamp.from
-        let highlight = HighlightEase(selectedAt: selectedAt, focusAt: focusAt, focusChain: (ticketFocus == nil && originMembers == nil) ? chainFocus : nil,
-                                      fromChain: focusFrom,
-                                      from: focusFrom.map { MapNavigation.members(ofChain: $0, in: f.map) })
+        let focusAt = ticketFocus != nil ? nil : ease(focusStamp.scope != focusScope, focusStamp.at)
+        let focusFrom = (focusStamp.scope != focusScope ? focusStamp.scope : focusStamp.from)
+            .map { $0.resolve(in: f.shown, groups: f.groups) }
+        let highlight = HighlightEase(selectedAt: selectedAt, focusAt: focusAt,
+                                      focusChains: ticketFocus == nil ? f.lens?.chains ?? [] : [],
+                                      fromChains: focusFrom?.chains ?? [], from: focusFrom?.sessions,
+                                      strength: focusScope == nil && ticketFocus == nil ? 0.5 : 1)
         let selectionEasing = selectedAt.map { $0 > now - HighlightEase.selectDuration } ?? false
         let focusEasing = focusAt.map { $0 > now - HighlightEase.focusDuration } ?? false
         let hasMoves = !moves.isEmpty
@@ -1339,8 +1356,8 @@ struct AgentMapView: View {
                               hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
                               moves: moves, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
-                              showOriginTethers: showOriginTethers, originFocus: originFocus,
-                              shelfRects: layer == .top ? shelfRects : nil)
+                              showOriginTethers: showOriginTethers, originFocus: f.lens?.origins,
+                              shelfRects: layer == .moving ? nil : shelfRects)
                 }
             }
         }
@@ -1399,6 +1416,12 @@ struct AgentMapView: View {
                 if chip.expanded { expandedShelves.subtract(chip.hosts) } else { expandedShelves.formUnion(chip.hosts) }
                 return
             }
+            // A chain's rim tab or a project's territory pill toggles its focus; Shift adds a chain.
+            let shift = NSEvent.modifierFlags.contains(.shift)
+            if let pill = shelfRects.scope(v.location) {
+                focusScope = MapFocusScope.next(focusScope, click: pill, shift: shift)
+                return
+            }
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
             let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
             // Empty canvas tucks an open session rather than closing it.
@@ -1406,11 +1429,11 @@ struct AgentMapView: View {
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {
-                if let c = chainFocus, !MapNavigation.members(ofChain: c, in: f.map).contains(id) { chainFocus = nil }
-                if let o = originFocus, scene.originAnchors.first(where: { $0.id == o })?.sessions.contains(id) != true { originFocus = nil }
+                if focusScope != nil, f.lens?.sessions.contains(id) != true { focusScope = nil }
+            } else if let c = Self.chainHit(v.location, scene: scene, camera: hitCam) {
+                focusScope = shift ? MapFocusScope.next(focusScope, click: .chains([c]), shift: true) : .chains([c])
             } else {
-                originFocus = nil
-                chainFocus = Self.chainHit(v.location, scene: scene, camera: hitCam)
+                focusScope = nil
             }
         })
         .simultaneousGesture(TapGesture(count: 2).onEnded { if let selected { open(selected) } })
@@ -1430,8 +1453,11 @@ struct AgentMapView: View {
                 if l != hoveredLabel { hoveredLabel = l }
                 let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: hitCam)
                 if c != hoveredChain { hoveredChain = c }
+                let pill = shelfRects.scope(p)
+                if pill != hoverScope { hoverScope = pill }
             case .ended:
                 panZoom.pointer = nil
+                hoverScope = nil
                 hovered = nil
                 hoveredLabel = nil
                 hoveredChain = nil
@@ -1475,12 +1501,12 @@ struct AgentMapView: View {
         .onChange(of: model.agentMapProject) { _, _ in
             hiddenAsk = nil
             if let s = selected, f.byId[s] == nil { selected = nil }
-            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; chainFocus = nil; originFocus = nil }
+            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; focusScope = nil }
         }
         .onChange(of: model.agentMapOrigin) { _, _ in
             hiddenAsk = nil
             if let s = selected, f.byId[s] == nil { selected = nil }
-            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; chainFocus = nil; originFocus = nil }
+            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; focusScope = nil }
         }
     }
 
@@ -1488,7 +1514,8 @@ struct AgentMapView: View {
     private func follow(_ pick: AgentMapSidebarPick, _ f: Frame) {
         switch pick {
         case let .session(id):
-            chainFocus = nil
+            // The lens stays while the session is inside it, so opening its panel keeps it.
+            if f.lens?.sessions.contains(id) != true { focusScope = nil }
             // Esc comes back only if the camera moves.
             guard f.byId[id] != nil else { noteHidden(id, title: f.nav.titles[id]); return }
             if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
@@ -1504,11 +1531,25 @@ struct AgentMapView: View {
                 if let first = ids.first { noteHidden(first, title: f.map.chains.first { $0.slug == slug }?.name) }
                 return
             }
+            focusScope = MapFocusScope.next(focusScope, click: .chains([slug]), shift: NSEvent.modifierFlags.contains(.shift))
+            guard focusScope != nil else { break }
             if travelledFrom == nil { travelledFrom = f.cam }
-            chainFocus = slug
             fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
+        case let .project(root):
+            focusScope = MapFocusScope.next(focusScope, click: .project(root))
+            if let scope = focusScope { show(scope.resolve(in: f.shown, groups: f.groups).sessions, f) }
         }
         focused = true
+    }
+
+    /// Brings lit work into view when none of it is on screen, without changing the zoom.
+    private func show(_ ids: Set<String>, _ f: Frame) {
+        guard !ids.contains(where: f.onScreen) else { return }
+        let box = f.scene.pebbles.filter { ids.contains($0.session.id) }
+            .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
+        guard !box.isNull else { return }
+        if travelledFrom == nil { travelledFrom = f.cam }
+        fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
     }
 
     /// Remembers a hidden destination so the map can offer Reveal; a pebble missing for any other
@@ -1576,24 +1617,13 @@ struct AgentMapView: View {
                         anchors: f.scene.originAnchors,
                         camera: f.cam,
                         viewSize: f.size,
-                        highlightedOrigin: originFocus,
+                        highlightedOrigins: f.lens?.origins,
                         toggleHighlight: { anchor in
-                            if originFocus == anchor.id {
-                                originFocus = nil
-                            } else {
-                                chainFocus = nil
-                                originFocus = anchor.id
-                                if !anchor.sessions.contains(where: f.onScreen) {
-                                    let box = f.scene.pebbles.filter { anchor.sessions.contains($0.session.id) }
-                                        .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
-                                    if !box.isNull {
-                                        if travelledFrom == nil { travelledFrom = f.cam }
-                                        fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
-                                    }
-                                }
-                            }
+                            focusScope = MapFocusScope.next(focusScope, click: .origin(anchor.id))
+                            if focusScope != nil { show(anchor.sessions, f) }
                             focused = true
                         },
+                        hover: { anchor in hoverPill = anchor.map { .origin($0.id) } },
                         openChat: { chatId in
                             model.openAssistantChat?(chatId)
                         }
@@ -1605,7 +1635,8 @@ struct AgentMapView: View {
                                  selected: selected, live: live) { select($0, f); focused = true }
             }
             .overlay(alignment: .top) {
-                AgentMapLiveStrip(map: f.map, live: live) { travel($0, f) }
+                AgentMapLiveStrip(map: f.map, live: live, travel: { travel($0, f) },
+                                  outsideFocus: focusScope != nil ? f.lens?.needsYouOutside ?? [] : [])
                     .padding(.top, 52)
                     .task(id: AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)) {
                         await live.poll(AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)) {
@@ -1614,7 +1645,11 @@ struct AgentMapView: View {
                     }
             }
             .overlay(alignment: .top) {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if focusScope != nil, let lens = f.lens {
+                        AgentMapFocusBar(lens: lens, pick: { focusScope = $0 }, clear: { focusScope = nil; focused = true })
+                            .padding(.leading, 16)
+                    }
                     if let s = selected ?? pr?.watcher,
                        case let crumb = f.nav.crumb(s) + (pr.map { ["#\($0.pr.number) \($0.pr.title)"] } ?? []), !crumb.isEmpty {
                         HStack(spacing: 8) {
@@ -1690,10 +1725,13 @@ struct AgentMapView: View {
                             fly(to: f.cam.centred(on: mid, in: f.size), from: f.cam, in: f.size)
                         }
                     }
-                    if chainFocus != nil || originFocus != nil {
+                    if focusScope != nil, let lens = f.lens {
+                        let asks = lens.needsYouOutside.count
                         HStack(spacing: 8) {
-                            Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
-                            Text("back to the whole map").font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.label)
+                            Text("In focus").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                            Text("\(lens.dimmed) other session\(lens.dimmed == 1 ? "" : "s") dimmed"
+                                 + (asks > 0 ? " · \(asks) of them need\(asks == 1 ? "s" : "") you" : ""))
+                                .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
@@ -1716,10 +1754,11 @@ struct AgentMapView: View {
                         }
                     }
                     // Names drop before the row squeezes (the owner saw letters stacked one per line).
+                    let tally = focusScope != nil ? f.lens?.tally ?? f.shown.tally : f.shown.tally
                     ViewThatFits(in: .horizontal) {
-                        AgentMapTally(tally: f.shown.tally, spotlight: $spotlight)
-                        AgentMapTally(tally: f.shown.tally, spotlight: $spotlight, names: false)
-                        AgentMapTally(tally: f.shown.tally, spotlight: $spotlight, names: false, hideZero: true)
+                        AgentMapTally(tally: tally, spotlight: $spotlight)
+                        AgentMapTally(tally: tally, spotlight: $spotlight, names: false)
+                        AgentMapTally(tally: tally, spotlight: $spotlight, names: false, hideZero: true)
                     }
                 }
                 .padding(16)
@@ -2110,28 +2149,28 @@ struct AgentMapView: View {
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
                      reduceMotion: Bool = false, showOriginTethers: Bool = true,
-                     originFocus: String? = nil, shelfRects: MapShelfRects? = nil) {
+                     originFocus: Set<String>? = nil, shelfRects: MapShelfRects? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
         let plan = flowPlan ?? LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                                   recentlyFinished: [], animate: !reduceMotion)
-        if back { AgentMapChrome.drawTerritories(&ctx, scene: scene, camera: cam, view: view) }
+        if back { AgentMapChrome.drawTerritories(&ctx, scene: scene, camera: cam, view: view, rects: shelfRects) }
         for g in scene.grounds where back {
             let p = g.path.applying(world)
             ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
             ctx.stroke(p, with: .color(g.project.map { AgentMapStyle.project($0).opacity(0.3) } ?? AgentMapStyle.groundEdge), lineWidth: 1)
-            // The focused chain's edge lights up with a short ping; the one it leaves fades out.
-            guard let slug = g.chain, slug == highlight.focusChain || slug == highlight.fromChain else { continue }
-            let t = highlight.focus(at: now), k = slug == highlight.focusChain ? t : 1 - t
-            ctx.stroke(p, with: .color(.white.opacity(0.32 * k)), lineWidth: 1.5)
-            if t < 1, slug == highlight.focusChain {
-                ctx.stroke(p, with: .color(.white.opacity(0.2 * (1 - t))), lineWidth: 1.5 + 8 * t)
+            // A focused chain's edge lights up crisp warm neutral (#ECE9E3) with a short ping; one it leaves fades out.
+            guard let slug = g.chain, highlight.focusChains.contains(slug) || highlight.fromChains.contains(slug) else { continue }
+            let t = highlight.focus(at: now), on = highlight.focusChains.contains(slug), k = on ? t : 1 - t
+            ctx.stroke(p, with: .color(AgentMapStyle.leadRing.opacity(0.55 * k * highlight.strength)), lineWidth: 1.5)
+            if t < 1, on {
+                ctx.stroke(p, with: .color(AgentMapStyle.leadRing.opacity(0.2 * (1 - t))), lineWidth: 1.5 + 8 * t)
             }
         }
         if back, showOriginTethers, !scene.originAnchors.isEmpty {
             AgentMapOriginTethers.draw(&ctx, anchors: scene.originAnchors, camera: cam,
-                                       highlightedOrigin: originFocus, view: view)
+                                       highlightedOrigins: originFocus, view: view)
         }
         for h in scene.hollows where back {
             let c = cam.toScreen(h.center), r = h.radius * cam.zoom
@@ -2180,10 +2219,15 @@ struct AgentMapView: View {
             let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
             let lead = p.session.isDispatcher || p.session.role == "orchestrator"
             let shake = shakes[p.session.id].flatMap { PebbleMotion.shakeProgress(since: $0, at: now) }
-            let dims = { (f: Set<String>?) in f.map { !$0.contains(p.session.id) && status.state != .needsYou } == true }
+            // Outside the lens: unrelated work to 25%, Needs you held at 70% (juancode-tsoj.5).
+            let level = { (f: Set<String>?) -> Double in
+                guard let f, !f.contains(p.session.id) else { return 1 }
+                return status.state == .needsYou ? MapFocusScope.needsYouOutside : MapFocusScope.dimmed
+            }
             let ft = highlight.focus(at: now)
+            let lens = level(highlight.from) * (1 - ft) + level(focus) * ft
             let opacity = MapAttention.faded(status.state, spotlight: spotlight) ? 0.32
-                : (dims(highlight.from) ? 0.32 : 1) * (1 - ft) + (dims(focus) ? 0.32 : 1) * ft
+                : 1 - (1 - lens) * highlight.strength
             pctx.opacity *= opacity
             var art = pctx
             if let change, let k {
@@ -2203,7 +2247,8 @@ struct AgentMapView: View {
             }
             if paint {
                 PebbleArt.draw(&art, status: status, provider: p.session.provider, lead: lead, at: c, diameter: d,
-                               time: PebbleMotion.loops(status.state) && !reduceMotion ? time : nil, phase: phase,
+                               time: PebbleMotion.loops(status.state) && !reduceMotion
+                                   && (level(focus) == 1 || status.state == .needsYou) ? time : nil, phase: phase,
                                shake: reduceMotion ? nil : shake)
             }
             if paint, p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
@@ -2326,10 +2371,12 @@ struct HighlightEase {
     static let focusDuration: TimeInterval = 0.32
     var selectedAt: Date?
     var focusAt: Date?
-    /// The chain focused now, and the one focused before it with its members, faded from.
-    var focusChain: String?
-    var fromChain: String?
+    /// The chains the lens lights now, and those lit before it with its sessions, faded from.
+    var focusChains: Set<String> = []
+    var fromChains: Set<String> = []
     var from: Set<String>?
+    /// 1 for a focus, 0.5 for a hovered preview.
+    var strength = 1.0
 
     func select(at now: Date) -> Double { Self.progress(selectedAt, now, Self.selectDuration) }
     func focus(at now: Date) -> Double { Self.progress(focusAt, now, Self.focusDuration) }

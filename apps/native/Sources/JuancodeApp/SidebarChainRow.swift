@@ -126,6 +126,12 @@ struct SidebarChainRow: View {
         }
         .background(RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius)
             .fill(hovering ? SidebarStyle.hover : .clear))
+        // The map's focus lens lights this chain (juancode-tsoj.5): a crisp warm-neutral outline.
+        .overlay {
+            if model.showingAgentMap, model.agentMapFocusChains.contains(chain.slug) {
+                RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius).strokeBorder(AgentMapStyle.leadRing.opacity(0.85), lineWidth: 1)
+            }
+        }
         .chainCard(cardPart)
         // A nested card keeps a little air above it inside its parent's.
         .padding(.top, outer == nil ? 0 : 3)
