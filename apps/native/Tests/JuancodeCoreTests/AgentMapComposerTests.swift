@@ -55,8 +55,19 @@ import Testing
         let hit = AgentMapComposerModel.territory(at: CGPoint(x: 250, y: 50), in: territories)
         #expect(hit == "/b")
         #expect(AgentMapComposerModel.territory(at: CGPoint(x: 150, y: 50), in: territories) == nil)
-        #expect(AgentMapComposerModel.project(territory: hit, filter: "/a", fallback: "/f") == "/b")
-        #expect(AgentMapComposerModel.project(territory: nil, filter: "/a", fallback: "/f") == "/a")
-        #expect(AgentMapComposerModel.project(territory: nil, filter: nil, fallback: "/f") == "/f")
+        #expect(AgentMapComposerModel.project(among: [hit, "/a"], fallback: "/f") == "/b")
+        #expect(AgentMapComposerModel.project(among: [nil, "/a"], fallback: "/f") == "/a")
+        #expect(AgentMapComposerModel.project(among: [nil, nil], fallback: "/f") == "/f")
+    }
+
+    /// juancode-map-composer-fix: an Assistant chat selected on the map aimed new work at
+    /// `~/.juancode/oracle`, which is not a repo.
+    @Test func newWorkNeverStartsInTheAssistantControlDir() {
+        let oracle = "/Users/me/.juancode/oracle"
+        #expect(AgentMapComposerModel.project(among: [nil, oracle, "/repo/a"], fallback: "/f") == "/repo/a")
+        #expect(AgentMapComposerModel.project(among: [oracle], fallback: "/f") == "/f")
+        #expect(AgentMapComposerModel.project(among: ["/x/ctl/sub"], fallback: "/f", controlDir: "/x/ctl") == "/f")
+        #expect(AgentMapComposerModel.projects(["/repo/b", oracle, "/repo/a", "/repo/b"], current: oracle)
+            == ["/repo/a", "/repo/b"])
     }
 }

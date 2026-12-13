@@ -2423,9 +2423,8 @@ struct AgentMapView: View {
         } else if territory == nil, let s = selected, chainOfSelected != nil {
             model.openMapComposer(.startInChain(session: s, sibling: NSEvent.modifierFlags.contains(.option)))
         } else {
-            let fallback = model.newSessionTarget().map { projectCwd(for: $0.cwd) } ?? Config.defaultCwd
-            model.openMapComposer(.new(project: AgentMapComposerModel.project(
-                territory: territory ?? focusedProject, filter: model.agentMapProject, fallback: fallback)))
+            model.openMapComposer(.new(project: model.composerProject(
+                preferring: [territory ?? focusedProject, model.agentMapProject])))
         }
     }
 

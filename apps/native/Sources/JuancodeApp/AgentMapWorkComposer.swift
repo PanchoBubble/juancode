@@ -1,5 +1,6 @@
 import JuancodeClient
 import JuancodeCore
+import JuancodeServices
 import SwiftUI
 
 // The map's one work composer (designs/agents-at-work-v3-fable.fig, 'Create Session & Add
@@ -19,10 +20,26 @@ extension AppModel {
 
     /// The repo a chain works in: its first member session's, else the new-session default.
     func chainProject(_ slug: String) -> String {
-        let member = chains.active.first { $0.slug == slug }?.members.lazy.filter { $0.kind == .session }
-            .compactMap { m in self.sessions.first { $0.id == m.ref } }.first
-        return member.map { repoRoot(forSession: $0) }
-            ?? newSessionTarget().map { projectCwd(for: $0.cwd) } ?? Config.defaultCwd
+        let members = chains.active.first { $0.slug == slug }?.members.filter { $0.kind == .session }
+            .compactMap { m in self.sessions.first { $0.id == m.ref } } ?? []
+        return composerProject(preferring: members.map(repoRoot(forSession:)))
+    }
+
+    /// Travels the open map to a just-created session once its pebble is placed (the map
+    /// rebuilds on the next refresh). Gives up after ~3s or when the map closes.
+    func focusAgentMapWhenPlaced(_ sessionId: String) async {
+        for _ in 0..<30 where showingAgentMap {
+            if focusAgentMap(sessionId) { return }
+            await Nap.ms(100)
+        }
+    }
+
+    /// Where new map work starts: the first of `preferring`, the selection's repo, then the
+    /// sessions' repos, else the default; never the Assistant's control dir.
+    func composerProject(preferring: [String?] = []) -> String {
+        AgentMapComposerModel.project(
+            among: preferring + [newSessionTarget().map { projectCwd(for: $0.cwd) }] + sessions.map(repoRoot(forSession:)),
+            fallback: Config.defaultCwd, controlDir: OraclePaths.controlDir)
     }
 }
 
@@ -40,6 +57,9 @@ struct AgentMapWorkComposer: View {
             case let .new(project): NewWorkFlow(project: project, dismiss: dismiss)
             }
         }
+        // One width for every flow, wide enough for the segmented tabs and three provider tiles.
+        .padding(16)
+        .frame(width: 440)
         .onKeyPress(.escape) { dismiss(); return .handled }
     }
 }
@@ -81,8 +101,6 @@ private struct AddTaskFlow: View {
             .pickerStyle(.segmented).labelsHidden()
             if route == .lead, let lead { leadForm(lead) } else { sessionForm }
         }
-        .padding(12)
-        .frame(width: 360)
     }
 
     private func label(_ r: MapTaskRouting) -> String {
@@ -98,7 +116,7 @@ private struct AddTaskFlow: View {
         let parent = route == .underSelected ? selected : nil
         return NewSessionPopover(project: project, projectName: (project as NSString).lastPathComponent,
                                  inChain: NewSessionInChain(chainSlug: chain, parent: parent, project: project),
-                                 dismiss: dismiss)
+                                 embedded: true, dismiss: dismiss)
             .id(parent ?? "")
     }
 
@@ -179,20 +197,20 @@ private struct StartInChainFlow: View {
         let chain = model.chain(of: .session, ref: session)?.slug ?? ""
         let parent = AgentMapComposerModel.parent(of: session, sibling: sibling,
                                                   dispatcher: MapNavigation(model.agentMap).dispatcher(of:))
-        let project = model.sessions.first { $0.id == session }.map(model.repoRoot(forSession:)) ?? model.chainProject(chain)
-        VStack(alignment: .leading, spacing: 0) {
+        let project = model.composerProject(preferring: [
+            model.sessions.first { $0.id == session }.map(model.repoRoot(forSession:)), model.chainProject(chain),
+        ])
+        VStack(alignment: .leading, spacing: 10) {
             Picker("Place", selection: $sibling) {
                 Text("Child").tag(false)
                 Text("Sibling").tag(true)
             }
             .pickerStyle(.segmented).labelsHidden()
-            .padding([.horizontal, .top], 12)
             NewSessionPopover(project: project, projectName: (project as NSString).lastPathComponent,
                               inChain: NewSessionInChain(chainSlug: chain, parent: parent, project: project),
-                              dismiss: dismiss)
+                              embedded: true, dismiss: dismiss)
                 .id(sibling)
         }
-        .frame(width: 320)
     }
 }
 
@@ -214,7 +232,8 @@ private struct NewWorkFlow: View {
 
     private var name: String { (project as NSString).lastPathComponent }
     private var projects: [String] {
-        Array(Set(model.sessions.map(model.repoRoot(forSession:)) + [project])).sorted()
+        AgentMapComposerModel.projects(model.sessions.map(model.repoRoot(forSession:)), current: project,
+                                       controlDir: OraclePaths.controlDir)
     }
 
     var body: some View {
@@ -239,7 +258,7 @@ private struct NewWorkFlow: View {
             if watchingPr { prForm }
             switch mode {
             case .solo:
-                NewSessionPopover(project: project, projectName: name, dismiss: dismiss).id(project)
+                NewSessionPopover(project: project, projectName: name, embedded: true, dismiss: dismiss).id(project)
             case .chain:
                 promptField("The goal; the lead plans it and dispatches the work")
                 HStack {
@@ -273,8 +292,6 @@ private struct NewWorkFlow: View {
                 }
             }
         }
-        .padding(12)
-        .frame(width: 360)
     }
 
     private func promptField(_ placeholder: String) -> some View {

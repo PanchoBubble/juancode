@@ -71,9 +71,16 @@ public enum AgentMapComposerModel {
         sibling ? dispatcher(session) : session
     }
 
-    /// Flow C's project: the clicked territory, else the map's project filter, else `fallback`.
-    public static func project(territory: String?, filter: String?, fallback: String) -> String {
-        territory ?? filter ?? fallback
+    /// Flow C's project: the first candidate (clicked territory, map filter, selection, recent
+    /// sessions) that is a real repo that is a real repo, never the Assistant's control dir
+    /// (`~/.juancode/oracle`), which is not a project a session should start in.
+    public static func project(among candidates: [String?], fallback: String, controlDir: String? = nil) -> String {
+        candidates.lazy.compactMap { $0 }.first { !MapProjects.isControlPath($0, controlDir: controlDir) } ?? fallback
+    }
+
+    /// The composer's project menu: `roots` plus `current`, without the control dir, sorted.
+    public static func projects(_ roots: [String], current: String, controlDir: String? = nil) -> [String] {
+        Set(roots + [current]).filter { !MapProjects.isControlPath($0, controlDir: controlDir) }.sorted()
     }
 
     /// The territory (topmost last) whose world rect holds `point`.

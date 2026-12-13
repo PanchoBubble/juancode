@@ -281,7 +281,7 @@ struct AgentMapAssistantPanel: View {
                 }
                 if chains.isEmpty {
                     Button("New work in \(work.repos.first.map(MapProjects.name) ?? "a project")…") {
-                        model.openMapComposer(.new(project: work.repos.first ?? Config.defaultCwd))
+                        model.openMapComposer(.new(project: model.composerProject(preferring: [work.repos.first])))
                     }
                 }
             }

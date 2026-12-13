@@ -322,7 +322,7 @@ struct AssistantChatView: View {
                 Text("· I'll report back when they finish").font(.caption).foregroundStyle(.tertiary)
             }.padding(.bottom, 2)
             ForEach(kids, id: \.id) { kid in
-                Button { model.selection = kid.id } label: {
+                Button { if !model.focusAgentMap(kid.id) { model.selection = kid.id } } label: {
                     HStack(spacing: 8) {
                         ProviderIcon(provider: kid.provider, size: 11)
                         Text(kid.title).font(.system(size: 12)).lineLimit(1)

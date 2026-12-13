@@ -137,6 +137,8 @@ struct NewSessionPopover: View {
     let checkout: String?
     /// Set in the New Session sheet: "More options…" swaps in the full form with these choices.
     let moreOptions: ((NewSessionDraft) -> Void)?
+    /// Inside a container that pads and sizes it (the map's work composer): fill its width.
+    let embedded: Bool
     let dismiss: () -> Void
 
     @State private var choice: NewSessionChoice
@@ -163,12 +165,13 @@ struct NewSessionPopover: View {
 
     init(project: String, projectName: String, inChain: NewSessionInChain? = nil,
          checkout: String? = nil, moreOptions: ((NewSessionDraft) -> Void)? = nil,
-         dismiss: @escaping () -> Void) {
+         embedded: Bool = false, dismiss: @escaping () -> Void) {
         self.project = project
         self.projectName = projectName
         self.inChain = inChain
         self.checkout = checkout
         self.moreOptions = moreOptions
+        self.embedded = embedded
         self.dismiss = dismiss
         var initial = NewSessionChoice.load(project: project)
         rememberedChain = initial.chain
@@ -275,8 +278,9 @@ struct NewSessionPopover: View {
             }
             if model.supportsChains && inChain == nil { startChainButton }
         }
-        .padding(12)
-        .frame(width: 320)
+        .padding(embedded ? 0 : 12)
+        .frame(width: embedded ? nil : 320)
+        .frame(maxWidth: embedded ? .infinity : nil, alignment: .leading)
         .onKeyPress(.escape) { dismiss(); return .handled }
         .onAppear {
             worktree = model.worktreeDefault(forProject: project)
@@ -525,6 +529,8 @@ struct NewSessionPopover: View {
         started = true
         let choice = choice, worktree = effectiveWorktree, project = project, newChainName = newChainName
         let inChain = inChain, cwd = cwd, skipPermissions = skipPermissions
+        // On Agents at work the new session opens as a pebble there: selecting it would close the map.
+        let onMap = model.showingAgentMap
         var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments) ?? ""
         if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
         var remembered = choice
@@ -543,11 +549,12 @@ struct NewSessionPopover: View {
             }
             guard let session = await model.create(
                 provider: choice.provider, cwd: cwd, skipPermissions: skipPermissions,
-                isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
+                isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: !onMap,
                 model: choice.models[choice.provider.rawValue],
                 // The daemon records the parent and puts the session in the parent's chain.
                 fromSessionId: inChain?.parent) else { return }
             if let chain { await model.setChain(chain, for: .session, ref: session.id) }
+            if onMap { await model.focusAgentMapWhenPlaced(session.id) }
         }
         dismiss()
     }
