@@ -262,4 +262,47 @@ import Testing
         let after = PebbleLayout.layout(tree, seats: tidy.seats)
         for (id, p) in positions(tidy) { #expect(dist(p, positions(after)[id]!) < 1e-6, "\(id) moved after Tidy") }
     }
+
+    /// The gap between two chains' lead hollows, past both chains' grounds.
+    private func groundGap(_ r: PebbleLayoutResult, _ a: String, _ b: String) -> Double {
+        let h = Dictionary(uniqueKeysWithValues: r.hollows.map { ($0.id, $0.circle) })
+        return dist(h[a]!.center, h[b]!.center) - h[a]!.radius - h[b]!.radius - 2 * PebbleLayout.chainGround
+    }
+
+    /// A new chain linked to a settled one takes the free seat nearest it, and nobody else
+    /// moves, now or on any later layout (juancode-l4im.57: linked groups seated far apart).
+    @Test func aLinkedNewChainSeatsNearItsPartnerAndNobodyMoves() {
+        var tree = (1...6).map { group("c\($0)", 5 + $0) }
+        let before = PebbleLayout.layout(tree)
+        let old = positions(before)
+        tree.append(group("late", 6))
+        let blindLayout = PebbleLayout.layout(tree, seats: before.seats)
+        let blind = positions(blindLayout)
+        // Its partner: the settled chain a link-blind layout puts farthest from it.
+        let partner = (1...6).map { "c\($0)" }.max { dist(blind["late"]!, blind[$0]!) < dist(blind["late"]!, blind[$1]!) }!
+        let links = [("late-2", partner + "-3"), ("late", partner)]  // a handoff and a successor
+
+        let linked = PebbleLayout.layout(tree, seats: before.seats, links: links)
+        let p = positions(linked)
+        for (id, q) in old { #expect(dist(q, p[id]!) < 1e-6, "\(id) moved") }
+        #expect(groundGap(blindLayout, "late", partner) > 3 * PebbleLayout.chainGap)
+        #expect(groundGap(linked, "late", partner) < PebbleLayout.chainGap + PebbleLayout.pebble)
+        #expect(intrusions(linked, chains: 7) == [])
+        // Laid out again, with or without the links, it stays put.
+        #expect(PebbleLayout.layout(tree, seats: linked.seats, links: links) == linked)
+        #expect(positions(PebbleLayout.layout(tree, seats: linked.seats)) == p)
+    }
+
+    /// Tidy seats linked chains next to each other, however far apart they were dispatched.
+    @Test func tidyPlacesLinkedChainsTogether() {
+        let tree = (1...7).map { group("c\($0)", 5 + $0) }
+        let links = [("c7-1", "c1-2")]
+        #expect(groundGap(PebbleLayout.tidy(tree), "c7", "c1") > 3 * PebbleLayout.chainGap)
+        let tidy = PebbleLayout.tidy(tree, links: links)
+        #expect(groundGap(tidy, "c7", "c1") < PebbleLayout.chainGap + PebbleLayout.pebble)
+        #expect(intrusions(tidy, chains: 7) == [])
+        // The app lays the map out again in dispatch order from the stored seats: nobody moves.
+        let again = positions(PebbleLayout.layout(tree, seats: tidy.seats, links: links))
+        for (id, q) in positions(tidy) { #expect(dist(q, again[id]!) < 1e-6, "\(id) moved after Tidy") }
+    }
 }

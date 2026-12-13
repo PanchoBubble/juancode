@@ -47,8 +47,30 @@ public enum PebbleLayout {
 
     /// Tidy, on the owner's explicit action only: the map laid out afresh in dispatch order, as if
     /// every current session had just arrived. Reserved seats are released, so chains repack
-    /// compact; the result's seats replace the stored ones (`MapSeatStore.replace`).
-    public static func tidy(_ tree: [PebbleNode]) -> PebbleLayoutResult { layout(tree) }
+    /// compact; the result's seats replace the stored ones (`MapSeatStore.replace`). Linked
+    /// groups land next to each other: each one's linked groups are pulled up to follow it in
+    /// dispatch order, then seated nearest it as `layout` seats any linked newcomer.
+    public static func tidy(_ tree: [PebbleNode], links: [(String, String)] = []) -> PebbleLayoutResult {
+        var top: [String: Int] = [:]
+        for (i, n) in tree.enumerated() {
+            func walk(_ m: PebbleNode) { top[m.id] = i; m.children.forEach(walk) }
+            walk(n)
+        }
+        var linked = Array(repeating: Set<Int>(), count: tree.count)
+        for (a, b) in links {
+            guard let i = top[a], let j = top[b], i != j else { continue }
+            linked[i].insert(j)
+            linked[j].insert(i)
+        }
+        var order: [Int] = [], seen: Set<Int> = []
+        func pull(_ i: Int) {
+            guard seen.insert(i).inserted else { return }
+            order.append(i)
+            linked[i].sorted().forEach(pull)
+        }
+        tree.indices.forEach(pull)
+        return layout(order.map { tree[$0] }, links: links)
+    }
 
     /// The layout for `tree` (the origin's children, in dispatch order), keeping every seat
     /// and settled distance already in `seats`. New children take the next free seat in the
@@ -58,13 +80,19 @@ public enum PebbleLayout {
     /// bearing, so its groups never land beyond another chain's hollows. A new group in a settled
     /// chain whose bearing ray would run into another chain's hollow takes the next seat whose ray is clear. A settled group moves out along its bearing only if a neighbouring hollow grew
     /// (a Fibonacci step) into it.
-    public static func layout(_ tree: [PebbleNode], seats: PebbleSeats = PebbleSeats()) -> PebbleLayoutResult {
+    ///
+    /// `links` (handoffs, successors, shared PR watches; any two node ids) give a new top-level
+    /// group an affinity (juancode-l4im.57): of the free seats around the origin it takes the one
+    /// that settles it nearest the already-placed nodes it links to. Settled seats never move.
+    public static func layout(_ tree: [PebbleNode], seats: PebbleSeats = PebbleSeats(),
+                              links: [(String, String)] = []) -> PebbleLayoutResult {
         var b = Builder(seats: seats)
+        b.links = links
         b.visit(id: origin, children: tree, center: .zero, stem: nil, path: [], fixedOnly: true)
         // Newcomers settle with every settled group already in place; this pass defers nothing.
         // A new chain settles whole, so it never reaches past another chain's hollows.
         for d in b.deferred {
-            if d.parent == origin { b.settleChain(d) } else { b.settle(d, fixedOnly: false) }
+            if d.parent == origin { b.settleChain(b.nearestPartners(d)) } else { b.settle(d, fixedOnly: false) }
         }
         return b.finish()
     }
@@ -182,8 +210,44 @@ private struct Builder {
     /// Every hollow placed so far, with the group path it belongs to (empty for the origin).
     var placed: [(circle: PebbleCircle, path: [String])] = []
     var deferred: [Pending] = []
+    var links: [(String, String)] = []
 
     init(seats: PebbleSeats) { self.seats = seats }
+
+    /// A new top-level group with links to placed nodes takes, of its own seat, the origin's
+    /// unused seats and the next 8, the one that settles its linked nodes nearest their partners
+    /// (summed distance; the lower seat on a tie). Unlinked, it keeps its seat.
+    mutating func nearestPartners(_ p: Pending) -> Pending {
+        var mine: Set<String> = []
+        func walk(_ n: PebbleNode) { mine.insert(n.id); n.children.forEach(walk) }
+        walk(p.node)
+        let at = Dictionary(out.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        let pairs = links.compactMap { a, b -> (String, CGPoint)? in
+            if mine.contains(a), !mine.contains(b), let q = at[b] { return (a, q) }
+            if mine.contains(b), !mine.contains(a), let q = at[a] { return (b, q) }
+            return nil
+        }
+        guard !pairs.isEmpty else { return p }
+        let held = Set(seats.groupSeats[p.parent, default: [:]].filter { $0.key != p.node.id }.values)
+        let top = (held.max() ?? 0) + 8
+        var best = p, bestCost = Double.infinity
+        for k in 1...max(top, p.seat) where !held.contains(k) {
+            var q = p
+            q.seat = k
+            q.bearing = Self.bearing(stem: p.stem, seat: k)
+            var trial = self
+            trial.seats.groupSeats[p.parent, default: [:]][p.node.id] = k
+            trial.settleChain(q)
+            let placed = Dictionary(trial.out.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+            let cost = pairs.reduce(0.0) { sum, pair in
+                guard let c = placed[pair.0] else { return sum }
+                return sum + hypot(c.x - pair.1.x, c.y - pair.1.y)
+            }
+            if cost < bestCost - 1e-6 { (best, bestCost) = (q, cost) }
+        }
+        seats.groupSeats[p.parent, default: [:]][p.node.id] = best.seat
+        return best
+    }
 
     private static func seat(_ ids: [String], in table: inout [String: [String: Int]], of id: String) -> [String: Int] {
         var mine = table[id] ?? [:]

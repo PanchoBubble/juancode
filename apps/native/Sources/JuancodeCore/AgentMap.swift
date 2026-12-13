@@ -156,6 +156,22 @@ public struct AgentMap: Equatable, Sendable {
         return out
     }
 
+    /// The links as pairs of pebble seat keys, for `PebbleLayout`'s link affinity
+    /// (juancode-l4im.57). Two sessions watching the same PR count as linked.
+    public var layoutLinks: [(String, String)] {
+        var key: [String: String] = [:]
+        for s in sessions { key[s.id] = s.seatKey; for p in s.predecessors { key[p] = s.seatKey } }
+        var out: [(String, String)] = []
+        var watchers: [String: [String]] = [:]
+        for l in links {
+            guard let a = key[l.from] else { continue }
+            if case .prWatch(let pr, _) = l.kind { watchers[pr, default: []].append(a) }
+            if let b = key[l.to], a != b { out.append((a, b)) }
+        }
+        for ws in watchers.values { for (a, b) in zip(ws, ws.dropFirst()) where a != b { out.append((a, b)) } }
+        return out
+    }
+
     /// Pebbles per state, for the tally.
     public var tally: [MapState: Int] {
         sessions.reduce(into: [:]) { $0[$1.status.state, default: 0] += 1 }

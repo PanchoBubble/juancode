@@ -448,7 +448,7 @@ final class AgentMapLayoutCache {
         if let last, last.kept == kept, last.map == map { return last.scene }
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
         if nodes != tree || layout == nil {
-            let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats))
+            let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks)
             if result.seats != seats { store.save(Self.mapSeats(result.seats)) }
             tree = nodes
             seats = result.seats
@@ -465,7 +465,7 @@ final class AgentMapLayoutCache {
     /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
     /// replace the stored seats. The caller swaps in a fresh cache, which reads them back.
     static func tidy(_ map: AgentMap, store: MapSeatStore) {
-        store.replace(mapSeats(PebbleLayout.tidy(AgentMapScene.tree(map).nodes).seats))
+        store.replace(mapSeats(PebbleLayout.tidy(AgentMapScene.tree(map).nodes, links: map.layoutLinks).seats))
     }
 
     // The store keeps scope → member → Int (juancode-l4im.3); the engine's seats have three
