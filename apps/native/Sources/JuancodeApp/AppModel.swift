@@ -1668,7 +1668,7 @@ final class AppModel {
         // "done" check. Their activity is still tracked for the spinner.
         let isEditor = s.meta.kind == .editor
         // A relaunch never sees the busy → idle edge of a turn that already ended.
-        if !isEditor, s.activity == .idle { readProseQuestion(s.id) }
+        if !isEditor, s.activity == .idle { readProseQuestion(s.id, restored: true) }
         activityCancels[s.id]?()
         activityCancels[s.id] = s.onActivity { [weak self] st, notify in
             Task { @MainActor in
@@ -1710,7 +1710,7 @@ final class AppModel {
                 // teardown resets, non-boundary edges).
                 if let kind = agentNotificationEffect(
                     prev: prev, next: st, notify: notify,
-                    isSelected: self.selection == s.id, appActive: NSApp.isActive) {
+                    isSelected: self.isWatchingSession(s.id), appActive: NSApp.isActive) {
                     self.postAgentNotification(sessionId: s.id, kind: kind)
                 }
                 // The agent stays `busy` through a turn (including any file edits) and
@@ -2154,7 +2154,7 @@ final class AppModel {
     /// boundary (juancode-bao). Whether to fire at all is already decided by
     /// `agentNotificationEffect` at the call site; this only builds the copy, applies
     /// the same global mute (`notifyOnTurnEnd`) the Dock bounce respects, and hands off to the thin `AgentNotifier`.
-    private func postAgentNotification(sessionId: String, kind: AgentNotificationKind) {
+    private func postAgentNotification(sessionId: String, kind: AgentNotificationKind, body: String? = nil) {
         guard notifyOnTurnEnd else { return }
         let meta = (sessions + externalSessions).first { $0.id == sessionId }
         let folder = meta.map { ($0.cwd as NSString).lastPathComponent } ?? ""
@@ -2162,7 +2162,7 @@ final class AppModel {
             sessionId: sessionId,
             title: meta?.title ?? "Agent",
             subtitle: folder,
-            body: kind == .waitingForInput ? "Waiting for your input" : "Finished a turn",
+            body: body ?? (kind == .waitingForInput ? "Waiting for your input" : "Finished a turn"),
             critical: kind == .waitingForInput)
     }
 
@@ -2174,6 +2174,9 @@ final class AppModel {
         NSApp.activate(ignoringOtherApps: true)
         if isOracleSession(id) {
             openAssistantChat?(id)
+        } else if focusAgentMap(id) {
+            // On the map: travel to its pebble rather than swap the map for the pane.
+            agentNotifier.clear(sessionId: id)
         } else {
             selection = id
             flashFocusRim() // land the eye on the pane the notification pointed at
@@ -6252,7 +6255,7 @@ final class AppModel {
     /// The daemon's chain handoff history, mirrored read-only from the `handoffs` frames
     /// (capability `chainHandoffs`, juancode-043.1). Empty on an older core; read
     /// `supportsChainHandoffs` to tell "no handoffs" from "this core cannot say".
-    private(set) var chainHandoffs = ChainHandoffBook()
+    private(set) var chainHandoffs = ChainHandoffBook() { didSet { notifyNeedsYouAsks() } }
     @ObservationIgnored private var handoffsCancel: (@Sendable () -> Void)?
     /// Sessions the daemon flags stuck, for the map's Stalled state (juancode-sb15).
     var stuckSessions: Set<String> = []
@@ -6296,12 +6299,41 @@ final class AppModel {
     /// Questions a finished turn asked in prose rather than through chain_ask
     /// (juancode-245v), by session; held until that session starts its next turn.
     /// Rebuilt on relaunch from each idle session's last reply (see `watch`), so nothing is stored.
-    private(set) var proseQuestions: [String: ProseQuestion] = [:]
+    private(set) var proseQuestions: [String: ProseQuestion] = [:] { didSet { notifyNeedsYouAsks() } }
 
     struct ProseQuestion: Equatable {
         var questions: [String]
         var reply: String
         var at: Int
+        /// Re-read from an idle session at launch, not newly asked: never announced.
+        var restored = false
+    }
+
+    /// Owner looking at `id` now: its pane, or its map panel while the map is up.
+    func isWatchingSession(_ id: String) -> Bool {
+        JuancodeCore.isWatchingSession(id, appActive: NSApp?.isActive ?? false, showingAgentMap: showingAgentMap,
+                                       selection: selection, mapPanelSession: agentMapTerminalHost)
+    }
+
+    @ObservationIgnored private var needsYouNotices = NeedsYouNotices()
+    @ObservationIgnored private let launchedAtMs = nowMs()
+
+    /// A banner for each new chain_ask or prose question; cleared once answered
+    /// (juancode-needs-you-notify). A waiting_input prompt banners from its activity edge.
+    private func notifyNeedsYouAsks() {
+        let asks = assistantQuestions.map {
+            NeedsYouAsk(sessionId: $0.source.sessionId ?? "", key: $0.id, text: $0.questionText,
+                        preexisting: $0.createdAt < launchedAtMs)
+        } + sessionProseQuestions.map {
+            NeedsYouAsk(sessionId: $0.session.id, key: "prose:\($0.session.id):\($0.question.at)",
+                        text: $0.question.questions.first ?? "", preexisting: $0.question.restored)
+        }
+        let (post, clear) = needsYouNotices.reconcile(asks, isWatched: isWatchingSession)
+        for id in clear { agentNotifier.clear(sessionId: id) }
+        for ask in post {
+            postAgentNotification(sessionId: ask.sessionId, kind: .waitingForInput,
+                                  body: ask.text.isEmpty ? nil : String(ask.text.prefix(240)))
+        }
     }
 
     private func trackProseQuestion(_ id: String, prev: SessionActivity?, next: SessionActivity) {
@@ -6314,12 +6346,12 @@ final class AppModel {
     }
 
     /// Lists `id`'s last reply if it asks something and the session is still idle on it.
-    private func readProseQuestion(_ id: String) {
+    private func readProseQuestion(_ id: String, restored: Bool = false) {
         Task { @MainActor in
             guard let reply = try? await core.lastReply(sessionId: id),
                   let questions = ProseQuestions.extract(reply),
                   activities[id] == .idle else { return }
-            proseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs())
+            proseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs(), restored: restored)
         }
     }
 

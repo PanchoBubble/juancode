@@ -37,3 +37,57 @@ public func agentNotificationEffect(
     if prev == .busy, next == .idle { return .turnFinished }
     return nil
 }
+
+/// One open Needs-you ask (juancode-needs-you-notify): a chain_ask question or a prose
+/// question. `key` names the ask itself, so a session asking again is a new ask.
+public struct NeedsYouAsk: Sendable, Equatable {
+    public var sessionId: String
+    public var key: String
+    public var text: String
+    /// Already open before this launch: recorded, never announced.
+    public var preexisting: Bool
+
+    public init(sessionId: String, key: String, text: String, preexisting: Bool = false) {
+        self.sessionId = sessionId
+        self.key = key
+        self.text = text
+        self.preexisting = preexisting
+    }
+}
+
+/// Which Needs-you asks have been seen, so each one banners once and its banner goes
+/// when it is answered. Pure; the app feeds it every open ask on each change.
+public struct NeedsYouNotices: Sendable, Equatable {
+    /// Ask key → its session, for every ask seen and still open.
+    public private(set) var seen: [String: String] = [:]
+
+    public init() {}
+
+    /// `post`: new asks to banner. `clear`: sessions whose asks all closed.
+    /// A new ask in the session you are watching is recorded silently.
+    public mutating func reconcile(
+        _ asks: [NeedsYouAsk], isWatched: (String) -> Bool
+    ) -> (post: [NeedsYouAsk], clear: [String]) {
+        let open = Set(asks.map(\.key))
+        let asking = Set(asks.map(\.sessionId))
+        var clear: Set<String> = []
+        for (key, session) in seen where !open.contains(key) {
+            seen[key] = nil
+            if !asking.contains(session) { clear.insert(session) }
+        }
+        var post: [NeedsYouAsk] = []
+        for ask in asks where seen[ask.key] == nil {
+            seen[ask.key] = ask.sessionId
+            if !ask.preexisting, !isWatched(ask.sessionId) { post.append(ask) }
+        }
+        return (post, clear.sorted())
+    }
+}
+
+/// Whether the owner is looking at `id` right now. On the map the pane behind it is
+/// hidden, so only the session open in the map's panel counts, not `selection`.
+public func isWatchingSession(_ id: String, appActive: Bool, showingAgentMap: Bool,
+                              selection: String?, mapPanelSession: String?) -> Bool {
+    guard appActive else { return false }
+    return (showingAgentMap ? mapPanelSession : selection) == id
+}
