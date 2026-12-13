@@ -9,8 +9,8 @@ import JuancodeWire
 // 'Solo session'.
 //
 // juancode-l4im.20 added the design's ⌘[ ⌘] ⌘↑ ⌘\ keys (routed by the window key monitor, so a
-// focused terminal cannot swallow them), the Peek box that queues through `queuePrompt`, and
-// Hand off, which calls the sidecar's handoff through `handOffSession`.
+// focused terminal cannot swallow them) and Hand off, which calls the sidecar's handoff
+// through `handOffSession`.
 //
 // The terminal is the Sessions view's own `GhosttyLive` on the same live session, so every
 // keystroke takes the one input path the Sessions view uses. While the panel hosts it,
@@ -108,21 +108,6 @@ enum AgentMapPanelKey: Equatable {
     }
 }
 
-/// The panel's message box draft: one queue write at a time, to the session it was typed
-/// for, cleared only once the core confirmed it.
-@MainActor @Observable final class AgentMapPeekDraft {
-    var text = ""
-    private(set) var sending = false
-
-    func send(to sessionId: String, via queue: (String, String) async -> Bool) async {
-        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sending, !message.isEmpty else { return }
-        sending = true
-        defer { sending = false }
-        if await queue(sessionId, message), text.trimmingCharacters(in: .whitespacesAndNewlines) == message { text = "" }
-    }
-}
-
 struct AgentMapSessionPanel: View {
     enum Tab: CaseIterable { case terminal, transcript, details }
 
@@ -145,9 +130,8 @@ struct AgentMapSessionPanel: View {
     let close: () -> Void
 
     @State private var tab: Tab = .terminal
-    /// Bumped to move the keyboard into the terminal; nothing bumps it since Peek went.
+    /// Bumped to move the keyboard into the terminal when returning to Terminal or switching sessions.
     @State private var focusTerminal = 0
-    @State private var draft = AgentMapPeekDraft()
     @State private var confirmingHandoff = false
     @State private var startingChain = false
     @State private var fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
@@ -175,6 +159,13 @@ struct AgentMapSessionPanel: View {
         }
         .onAppear { model.agentMapPanelKeys = (session.id, handle) }
         .onDisappear { if model.agentMapPanelKeys?.session == session.id { model.agentMapPanelKeys = nil } }
+        .onChange(of: tab) { _, new in
+            if new == .terminal { focusTerminal &+= 1 }
+        }
+        .onChange(of: session.id) { _, id in
+            model.agentMapPanelKeys = (id, handle)
+            if tab == .terminal { focusTerminal &+= 1 }
+        }
         .onReceive(NotificationCenter.default.publisher(for: TerminalZoom.didChange)) { _ in
             fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
         }
@@ -308,7 +299,13 @@ struct AgentMapSessionPanel: View {
     private var tabs: some View {
         HStack(spacing: 4) {
             ForEach(Tab.allCases, id: \.self) { t in
-                Button { tab = t } label: {
+                Button {
+                    if t == .terminal {
+                        model.suppressTerminalAutoFocus = false
+                        if tab == .terminal { focusTerminal &+= 1 }
+                    }
+                    tab = t
+                } label: {
                     Text(Self.tabName(t)).font(.system(size: 12, weight: t == tab ? .semibold : .regular))
                         .foregroundStyle(t == tab ? AgentMapStyle.label : AgentMapStyle.labelDim)
                         .padding(.horizontal, 11).padding(.vertical, 5)
@@ -395,7 +392,6 @@ struct AgentMapSessionPanel: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if width == .work {
-                messageBox
                 HStack(spacing: 8) {
                     Button { model.revealSession(session.id) } label: {
                         Text("Open session  ↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.ink)
@@ -445,19 +441,6 @@ struct AgentMapSessionPanel: View {
             .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
-    }
-
-    /// Queues until the turn ends: the app's one queue path, never a write to the pty mid-turn.
-    private var messageBox: some View {
-        TextField("Message \(session.title)… queued until its turn ends", text: $draft.text)
-            .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
-            .disabled(draft.sending)
-            .onSubmit {
-                let id = session.id
-                Task { await draft.send(to: id) { await model.queuePrompt(sessionId: $0, text: $1) } }
-            }
     }
 
     // MARK: Focus: siblings and minimap
@@ -519,9 +502,7 @@ private struct AgentMapTerminal: View {
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
             GhosttyLive(session: session, remembersSize: false, focusToken: focusToken, resyncToken: model.terminalResyncToken,
-                        // The map keeps the keyboard until a click lands in the terminal, so Tab and the arrows
-                        // still walk pebbles with the panel open.
-                        autoFocusOnAppear: false,
+                        autoFocusOnAppear: !model.suppressTerminalAutoFocus,
                         onOpenRef: { model.openTerminalRef($0) })
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
