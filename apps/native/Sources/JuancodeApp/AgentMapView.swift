@@ -1459,14 +1459,16 @@ struct AgentMapView: View {
         let n = map.sessions.count
         // Needs you counts every request: the rail lists them all whatever the filter.
         let asks = f.map.tally[.needsYou] ?? 0
-        // A filter says so: "juancode · 3 of 200 sessions" (juancode-l4im.52).
+        // A filter says so: "3 of 200 sessions" beside the project pill (juancode-l4im.52).
         let all = f.map.sessions.count
-        let scope = model.agentMapProject.map { "\(MapProjects.name($0)) · \(n) of \(all) session\(all == 1 ? "" : "s")" }
-            ?? "\(n) session\(n == 1 ? "" : "s")"
+        let scope = model.agentMapProject != nil
+            ? "\(n) of \(all) session\(all == 1 ? "" : "s")"
+            : "\(n) session\(n == 1 ? "" : "s")"
         let tab = panel ?? (model.designs.shown != nil ? .designs : nil)
         return HStack(alignment: .center, spacing: 8) {
             Text("Agents at work").font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                 .fixedSize()
+            projectFilterMenu(f)
             Text("\(scope) · \(chainCount(map.chains)) chains · \(unchained) unchained")
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                 .padding(.leading, 2)
@@ -1503,6 +1505,43 @@ struct AgentMapView: View {
         .padding(.horizontal, 20).frame(height: 52)
         .background(AgentMapStyle.canvas.opacity(0.92))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1) }
+    }
+
+    private func projectFilterMenu(_ f: Frame) -> some View {
+        let counts = MapProjects.counts(model.agentMapProjectGroups(f.map))
+        let picked = model.agentMapProject
+        let items = agentMapProjectFilterItems(counts: counts, picked: picked)
+        let title = picked.map(MapProjects.name) ?? "All projects"
+        return Menu {
+            ForEach(items, id: \.project) { item in
+                if item.project != nil, item == items.dropFirst().first { Divider() }
+                Button { model.agentMapProject = item.targetProject } label: {
+                    if item.selected { Image(systemName: "checkmark") }
+                    Text(item.menuLabel)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if let picked {
+                    Circle().fill(AgentMapStyle.project(picked)).frame(width: 6, height: 6)
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: picked != nil ? .semibold : .regular))
+                    .foregroundStyle(AgentMapStyle.label)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(AgentMapStyle.labelDim)
+            }
+            .modifier(TopBarChip(on: picked != nil, tint: picked.map(AgentMapStyle.project) ?? .white))
+            .fixedSize()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .clickCursor()
+        .help(picked.map { "Filtered to \($0)" } ?? "Filter the map by project")
+        .accessibilityLabel("Project filter: \(title)")
     }
 
     private func topButton(_ title: String, key: String, on: Bool, help: String, action: @escaping () -> Void) -> some View {
@@ -2212,8 +2251,7 @@ private struct TopBarChip: ViewModifier {
     }
 }
 
-/// A project's dot and name in its accent (juancode-l4im.60): the hover chip and the sidebar's
-/// project rows, so the map's ground edges read against the list.
+/// A project's dot and name in its accent (juancode-l4im.60): the hover chip on the map.
 struct ProjectAccentLabel: View {
     let project: String
     var showsName = true
@@ -2226,4 +2264,36 @@ struct ProjectAccentLabel: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Project \(MapProjects.name(project))")
     }
+}
+
+struct AgentMapProjectFilterItem: Equatable {
+    let project: String?
+    let title: String
+    let count: Int?
+    let selected: Bool
+
+    var menuLabel: String {
+        count.map { "\(title) (\($0))" } ?? title
+    }
+
+    /// Selecting a remembered 0-count project clears the filter so the user is never stuck.
+    var targetProject: String? {
+        (count == 0 && selected) ? nil : project
+    }
+}
+
+func agentMapProjectFilterItems(
+    counts: [(project: String, count: Int)],
+    picked: String?
+) -> [AgentMapProjectFilterItem] {
+    var items = [AgentMapProjectFilterItem(project: nil, title: "All projects", count: nil, selected: picked == nil)]
+    items += counts.map {
+        AgentMapProjectFilterItem(project: $0.project, title: MapProjects.name($0.project),
+                                  count: $0.count, selected: picked == $0.project)
+    }
+    if let picked, !counts.contains(where: { $0.project == picked }) {
+        items.append(AgentMapProjectFilterItem(project: picked, title: MapProjects.name(picked),
+                                               count: 0, selected: true))
+    }
+    return items
 }
