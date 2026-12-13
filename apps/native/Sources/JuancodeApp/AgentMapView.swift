@@ -583,7 +583,7 @@ struct AgentMapView: View {
     /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
-    @State private var panelWidth = AgentMapPanelWidth.peek
+    @State private var panelWidth = AgentMapPanelWidth.work
     /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
     /// The link key strip (juancode-l4im.38); L toggles it.
@@ -594,7 +594,8 @@ struct AgentMapView: View {
     @State private var prScope: MapPrScope?
     @State private var selectedPr: String?
     // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
-    @State private var assistantWidth = AgentMapPanelWidth.peek
+    /// The Assistant panel's dragged width; it opens at 521.
+    @State private var assistantWidth = AgentMapPanelWidth.peekWidth
     @State private var assistantScope: MapAssistantScope?
     // The top bar's Find (juancode-l4im.26) and the design the Designs button reopens.
     @State private var findText = ""
@@ -651,7 +652,7 @@ struct AgentMapView: View {
             let tab = panel ?? (design != nil ? .designs : nil)
             let pebble = tab != nil ? nil : selected.flatMap { byId[$0] }?.session
             let total = outer.size.width
-            let pw = tab == .assistant ? assistantWidth.width(in: total)
+            let pw = tab == .assistant ? min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
                 : tab != nil ? min(AgentMapPanelWidth.peekWidth, total) : pebble == nil ? 0 : panelWidth.width(in: total, free: panelFreeWidth)
             let prs = tab == .prs || selectedPr != nil ? prRows(scene: scene, nav: nav) : []
             let watch = selectedPr.flatMap { id in prs.first { $0.id == id } }.flatMap { r in
@@ -686,8 +687,8 @@ struct AgentMapView: View {
                         .overlay(alignment: .leading) {
                             if tab == .assistant {
                                 DragResizeHandle(axis: .vertical,
-                                                 value: Binding(get: { pw }, set: { assistantWidth = .snap($0, in: total) }),
-                                                 min: AgentMapPanelWidth.peek.width(in: total), max: total, previewOnly: true)
+                                                 value: Binding(get: { pw }, set: { assistantWidth = $0 }),
+                                                 min: min(AgentMapPanelWidth.peekWidth, total), max: total, previewOnly: true)
                                     .offset(x: -7)
                             }
                         }
@@ -717,7 +718,7 @@ struct AgentMapView: View {
                                             insets: Self.insets)
             }
         }
-        .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .peek } }
+        .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
         .onChange(of: selected, initial: true) { _, id in
             let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
@@ -938,7 +939,6 @@ struct AgentMapView: View {
                 : nil,
             select: { selected = $0 },
             backToMap: {
-                panelWidth = .peek
                 focused = true
             },
             close: { selected = nil })
@@ -1156,6 +1156,9 @@ struct AgentMapView: View {
             // Esc comes back only if the camera moves.
             guard f.byId[id] != nil else { noteHidden(id, title: f.nav.titles[id]); return }
             if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
+            // The session panel with its terminal, over any open tab or design (owner, 2026-12-13).
+            panel = nil
+            model.designs.shown = nil
             select(id, f)
         case let .chain(slug):
             let ids = MapNavigation.members(ofChain: slug, in: f.map)
@@ -1873,6 +1876,9 @@ struct AgentMapView: View {
                 guard let r = placer.place(size, at: at, ax: anchor.x, ay: anchor.y) else { continue }
                 var c = ctx
                 c.opacity = opacity
+                // A dark halo keeps link lines and ground edges from cutting through the letters (owner, 2026-12-13).
+                c.addFilter(.shadow(color: AgentMapStyle.canvas, radius: 2.5))
+                c.addFilter(.shadow(color: AgentMapStyle.canvas, radius: 1))
                 c.draw(main, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY), anchor: UnitPoint(x: anchor.x, y: 0))
                 if let sub { c.draw(sub, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY + m.height), anchor: UnitPoint(x: anchor.x, y: 0)) }
                 if t != text { truncated?.labels.append(.init(text: text, rect: r)) }
@@ -1887,8 +1893,8 @@ struct AgentMapView: View {
             let at = cam.toScreen(l.at)
             guard view.contains(at) else { continue }
             put(l.text, detail: l.detail, at: at, anchor: l.anchor,
-                font: .system(size: l.bold ? 13 : 10.5, weight: l.bold ? .semibold : .regular),
-                color: l.bold ? AgentMapStyle.label : AgentMapStyle.labelDim)
+                font: .system(size: l.bold ? 13 : 12, weight: l.bold ? .semibold : .medium),
+                color: l.bold ? AgentMapStyle.label : AgentMapStyle.label.opacity(0.8))
         }
         for l in pebbleLabels {
             put(l.text, detail: l.detail, at: l.at, anchor: .top,

@@ -2605,6 +2605,8 @@ struct SidebarView: View {
                 if !external {
                     if NSEvent.modifierFlags.contains(.shift) { toggleMultiSelected(meta.id); return }
                     multiSelected = []
+                    // With the map open a click selects the pebble and shows its terminal there (juancode-l4im.12).
+                    if model.pickOnAgentMap(.session(meta.id)) { return }
                     model.selectSidebarSession(meta.id)
                     if model.showingGitHub { model.showingGitHub = false }
                 }

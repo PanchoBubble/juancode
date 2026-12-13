@@ -18,11 +18,10 @@ import JuancodeWire
 // session never has two live surfaces driving its grid. Pop out (juancode-l4im.25) moves the
 // terminal to its own window (`SessionPopOuts`) and leaves a 'Bring back' placeholder here.
 
-/// The panel's three snap widths. The map keeps its zoom and position; only its width changes.
+/// The panel's two snap widths (no Peek, owner 2026-12-13). The map keeps its zoom and position;
+/// only its width changes.
 enum AgentMapPanelWidth: CaseIterable {
-    /// Read-only until clicked: the map keeps the keyboard.
-    case peek
-    /// Typing goes to the pty; the map keeps 521.
+    /// Typing goes to the pty; the map keeps 521, or the owner drags the divider to any width.
     case work
     /// Full width, with the sibling list and minimap in place of the map.
     case focus
@@ -32,7 +31,6 @@ enum AgentMapPanelWidth: CaseIterable {
 
     func width(in total: Double) -> Double {
         switch self {
-        case .peek: min(Self.peekWidth, total)
         case .work: max(min(Self.peekWidth, total), total - Self.mapAtWork)
         case .focus: total
         }
@@ -40,7 +38,6 @@ enum AgentMapPanelWidth: CaseIterable {
 
     var name: String {
         switch self {
-        case .peek: "Peek"
         case .work: "Work"
         case .focus: "Focus"
         }
@@ -48,14 +45,14 @@ enum AgentMapPanelWidth: CaseIterable {
 
     /// The width a drag released at `width` snaps to.
     static func snap(_ width: Double, in total: Double) -> AgentMapPanelWidth {
-        allCases.min { abs($0.width(in: total) - width) < abs($1.width(in: total) - width) } ?? .peek
+        allCases.min { abs($0.width(in: total) - width) < abs($1.width(in: total) - width) } ?? .work
     }
 
     /// The narrowest free width: about 60 columns of terminal plus the panel's padding.
     static let minFree = 480.0
     /// The narrowest map a free width leaves; wider than that, the drag is Focus.
     static let mapStrip = 240.0
-    /// How close a release must come to Peek, Work or Focus to snap to it.
+    /// How close a release must come to Work or Focus to snap to it.
     static let snapDistance = 28.0
 
     /// Where a divider drag released at `width` lands (juancode-l4im.37): a snap width
@@ -75,14 +72,8 @@ enum AgentMapPanelWidth: CaseIterable {
         return min(max(free, min(Self.minFree, total)), max(min(Self.minFree, total), total - Self.mapStrip))
     }
 
-    /// ⌘\ steps Peek → Work → Focus → Peek.
-    var next: AgentMapPanelWidth {
-        switch self {
-        case .peek: .work
-        case .work: .focus
-        case .focus: .peek
-        }
-    }
+    /// ⌘\ toggles Work and Focus.
+    var next: AgentMapPanelWidth { self == .work ? .focus : .work }
 }
 
 /// The panel keys the design names (juancode-l4im.20): ⌘[ ⌘] siblings, ⌘↑ the dispatcher,
@@ -108,7 +99,7 @@ enum AgentMapPanelKey: Equatable {
     }
 }
 
-/// The Peek message box's draft: one queue write at a time, to the session it was typed
+/// The panel's message box draft: one queue write at a time, to the session it was typed
 /// for, cleared only once the core confirmed it.
 @MainActor @Observable final class AgentMapPeekDraft {
     var text = ""
@@ -145,7 +136,7 @@ struct AgentMapSessionPanel: View {
     let close: () -> Void
 
     @State private var tab: Tab = .terminal
-    /// Bumped to move the keyboard into the terminal (Peek → Work).
+    /// Bumped to move the keyboard into the terminal; nothing bumps it since Peek went.
     @State private var focusTerminal = 0
     @State private var draft = AgentMapPeekDraft()
     @State private var confirmingHandoff = false
@@ -173,9 +164,6 @@ struct AgentMapSessionPanel: View {
             Button("Back to the map", action: backToMap).keyboardShortcut(".", modifiers: .command)
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
-        .onChange(of: width) { old, new in
-            if old == .peek, new != .peek { focusTerminal &+= 1 }
-        }
         .onAppear { model.agentMapPanelKeys = (session.id, handle) }
         .onDisappear { if model.agentMapPanelKeys?.session == session.id { model.agentMapPanelKeys = nil } }
         .onReceive(NotificationCenter.default.publisher(for: TerminalZoom.didChange)) { _ in
@@ -197,7 +185,6 @@ struct AgentMapSessionPanel: View {
     // MARK: Header
 
     private var header: some View {
-        let compact = width == .peek
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 Canvas { ctx, size in
@@ -209,25 +196,17 @@ struct AgentMapSessionPanel: View {
                     Text(session.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                         .lineLimit(1)
                     Text(facts).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-                    if !compact, !crumb.isEmpty {
+                    if !crumb.isEmpty {
                         Text(crumb.joined(separator: " › ")).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                             .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
-                if !compact { contextBar.frame(width: 140) }
+                contextBar.frame(width: 140)
                 widthPicker
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
                     .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                     .help("Close the panel (Esc on the map)")
-            }
-            if compact {
-                if !crumb.isEmpty {
-                    Text(crumb.joined(separator: "  ›  ")).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                        .lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).stroke(AgentMapStyle.groundEdge))
-                }
-                contextBar
             }
             if unchained { soloNote }
         }
@@ -330,14 +309,10 @@ struct AgentMapSessionPanel: View {
             }
             Spacer()
             if tab == .terminal, !poppedOut, model.liveSession(session.id) != nil {
-                if width == .peek {
-                    Text("read-only until you click in").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                } else {
-                    HStack(spacing: 5) {
-                        Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
-                        Text("live · your typing goes to this terminal").font(.system(size: 11))
-                            .foregroundStyle(AgentMapStyle.labelDim)
-                    }
+                HStack(spacing: 5) {
+                    Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
+                    Text("live · your typing goes to this terminal").font(.system(size: 11))
+                        .foregroundStyle(AgentMapStyle.labelDim)
                 }
             }
         }
@@ -359,21 +334,15 @@ struct AgentMapSessionPanel: View {
                 if poppedOut {
                     PoppedOutPlaceholder(sessionId: session.id)
                 } else {
-                    AgentMapTerminal(sessionId: session.id, interactive: width != .peek, focusToken: focusTerminal)
+                    AgentMapTerminal(sessionId: session.id, focusToken: focusTerminal)
                 }
             }
-                .overlay {
-                    // Peek is read-only: a click in moves to Work and hands the terminal the keyboard.
-                    if width == .peek, !poppedOut {
-                        Color.clear.contentShape(Rectangle()).onTapGesture { width = .work }.clickCursor()
-                    }
-                }
                 // The terminal's own host takes file drops; this catches the ones that land on
-                // the panel around it instead (Peek's click-in cover), with the same result.
+                // the panel around it instead, with the same result.
                 .dropDestination(for: URL.self) { urls, _ in dropFiles(urls) }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8)
-                    .stroke(width == .peek ? AgentMapStyle.groundEdge : Color.white.opacity(0.35)))
+                    .stroke(Color.white.opacity(0.35)))
         case .transcript:
             AgentMapTranscript(sessionId: session.id)
         case .details:
@@ -416,7 +385,7 @@ struct AgentMapSessionPanel: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if width == .peek {
+            if width == .work {
                 messageBox
                 HStack(spacing: 8) {
                     Button { model.revealSession(session.id) } label: {
@@ -459,11 +428,10 @@ struct AgentMapSessionPanel: View {
                 startChainButton
             }
             HStack {
-                Text(width == .peek ? "← → siblings · ↑ dispatcher · ↩ open in Sessions"
-                     : "⌘[ ⌘] siblings · ⌘↑ dispatcher · ⌘+ ⌘− text size · ⌘\\ panel width · ⌘. back to the map (esc stays with the CLI)")
+                Text("⌘[ ⌘] siblings · ⌘↑ dispatcher · ⌘+ ⌘− text size · ⌘\\ panel width · ⌘. back to the map (esc stays with the CLI)")
                     .lineLimit(1).truncationMode(.tail)
                 Spacer()
-                Text(width == .peek ? "esc back to map" : "\(Int(fontPoints)) pt")
+                Text("\(Int(fontPoints)) pt")
             }
             .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
         }
@@ -536,16 +504,16 @@ struct AgentMapSessionPanel: View {
 private struct AgentMapTerminal: View {
     @Environment(AppModel.self) private var model
     let sessionId: String
-    let interactive: Bool
     let focusToken: Int
 
     var body: some View {
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
             GhosttyLive(session: session, remembersSize: false, focusToken: focusToken, resyncToken: model.terminalResyncToken,
-                        autoFocusOnAppear: interactive && !model.suppressTerminalAutoFocus,
+                        // The map keeps the keyboard until a click lands in the terminal, so Tab and the arrows
+                        // still walk pebbles with the panel open.
+                        autoFocusOnAppear: false,
                         onOpenRef: { model.openTerminalRef($0) })
-                .allowsHitTesting(interactive)
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
                 .onAppear { model.agentMapTerminalHost = sessionId }
