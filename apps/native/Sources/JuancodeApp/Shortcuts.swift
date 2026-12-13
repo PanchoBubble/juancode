@@ -57,6 +57,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case hintMode
     case closeSession
     case toggleRightPanelCollapsed
+    case agentsAtWork
 
     var id: String { rawValue }
 
@@ -104,6 +105,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .hintMode: return "Show Keyboard Hints"
         case .closeSession: return "Close Session (keep history)"
         case .toggleRightPanelCollapsed: return "Collapse / Expand Right Panel"
+        case .agentsAtWork: return "Agents at Work"
         }
     }
 
@@ -181,6 +183,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .closeSession: return KeyBinding(key: "w", command: true)
         // ⌥⌘0 folds the right panel to its strip (juancode-gxoe.14); ⌘0 is font reset.
         case .toggleRightPanelCollapsed: return KeyBinding(key: "0", command: true, option: true)
+        // The map the app opens on (juancode-l4im.30), from any view, a terminal included.
+        case .agentsAtWork: return KeyBinding(key: "a", command: true, shift: true)
         }
     }
 
@@ -479,6 +483,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
     case .toggleRightPanelCollapsed:
         RightRailPrefs.toggleCollapsed()
+    case .agentsAtWork: model.openAgentMap()
     case .closeSession:
         let chat = model.selection.flatMap { id in oracle.oracleSessions.contains { $0.id == id } ? id : nil }
         if let chat, SessionKeyGate.closesSession(.keyboard(main: model.hostWindow),

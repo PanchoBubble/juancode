@@ -144,6 +144,22 @@ public struct PebbleLayoutResult: Equatable, Sendable {
     public var kept: [PebblePlacement] = []
     /// The updated seats to persist.
     public var seats: PebbleSeats
+
+    /// Only the top-level groups of `tree` (the tree this was laid out from) that `keep` admits,
+    /// where they already sit (juancode-l4im.27): a filter hides groups, it never re-lays-out.
+    /// `seats` are untouched, so what is persisted stays the whole map's.
+    public func keeping(_ tree: [PebbleNode], where keep: (Int) -> Bool) -> PebbleLayoutResult {
+        var ids: Set<String> = [PebbleLayout.origin]
+        func walk(_ n: PebbleNode) { ids.insert(n.id); n.children.forEach(walk) }
+        for (i, n) in tree.enumerated() where keep(i) { walk(n) }
+        var out = self
+        out.pebbles.removeAll { !ids.contains($0.id) }
+        out.hollows.removeAll { !ids.contains($0.id) }
+        out.grounds.removeAll { !ids.contains($0.id) }
+        // A departed unchained session's kept seat has no project to keep it by.
+        out.kept.removeAll { !ids.contains($0.parent) || $0.parent == PebbleLayout.origin }
+        return out
+    }
 }
 
 // MARK: - Engine

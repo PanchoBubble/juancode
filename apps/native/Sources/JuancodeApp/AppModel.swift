@@ -750,6 +750,8 @@ final class AppModel {
         beadsBoard.didNavigate = { [weak self] in self?.endNavigationChange() }
         LaunchClock.step("AppModel first refresh") { refresh() }
         restoreLaunchSelection() // land back on the pane you were in (juancode restore)
+        // ...under Agents at work, the view the app opens on (juancode-l4im.30); Back returns to that pane.
+        showingAgentMap = true
         reviveLaunchPlan()       // ...and bring every other open session back with it
         // Route a clicked agent notification back to its session (juancode-bao):
         // activate the app and select that pane (an assistant chat opens in the
@@ -6266,6 +6268,32 @@ final class AppModel {
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
     let mapSeats = MapSeatStore()
+
+    /// The sidebar's project filter on the map (juancode-l4im.27): a repo root, nil for All
+    /// projects. Kept across launches.
+    var agentMapProject: String? = UserDefaults.standard.string(forKey: "agentMap.project") {
+        didSet { UserDefaults.standard.set(agentMapProject, forKey: "agentMap.project") }
+    }
+
+    /// The map's top-level groups with their projects, for the filter and its counts.
+    func agentMapProjectGroups(_ map: AgentMap) -> [MapProjects.Group] {
+        let roots = Dictionary(sessions.map { ($0.id, repoRoot(forSession: $0)) }, uniquingKeysWith: { a, _ in a })
+        return MapProjects.groups(map) { roots[$0] }
+    }
+
+    /// The project a filtered-out pebble belongs to, nil when the filter shows it.
+    func agentMapHiddenProject(_ sessionId: String) -> String? {
+        guard agentMapProject != nil else { return nil }
+        let groups = agentMapProjectGroups(agentMap)
+        guard MapProjects.hidden(groups, showing: agentMapProject).contains(sessionId) else { return nil }
+        return groups.first { $0.sessions.contains(sessionId) }?.project ?? ""
+    }
+
+    /// Reveal (juancode-l4im.27): back to All projects, then travel to the pebble that was hidden.
+    func revealOnAgentMap(_ sessionId: String) {
+        agentMapProject = nil
+        agentMapFocusRequest = sessionId
+    }
 
     /// A session the open map should travel to and select (juancode-l4im.6); the map
     /// consumes it. Set by `focusAgentMap`.

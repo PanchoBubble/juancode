@@ -376,7 +376,8 @@ final class AgentMapLayoutCache {
     private var seats: PebbleSeats?
     private var layout: PebbleLayoutResult?
 
-    func scene(for map: AgentMap, store: MapSeatStore) -> AgentMapScene {
+    /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
+    func scene(for map: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil) -> AgentMapScene {
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
         if nodes != tree || layout == nil {
             let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats))
@@ -385,7 +386,9 @@ final class AgentMapLayoutCache {
             seats = result.seats
             layout = result
         }
-        return AgentMapScene(map: map, layout: layout!, sessions: sessions, chains: chains)
+        // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
+        let shown = keep.map { layout!.keeping(nodes, where: $0) } ?? layout!
+        return AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains)
     }
 
     /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
@@ -518,6 +521,9 @@ struct AgentMapView: View {
     @State private var findText = ""
     @FocusState private var findFocused: Bool
     @State private var lastDesign: ShownDesignFrame?
+    /// A pebble or chain asked for (Needs you, Find, the sidebar) that the project filter hides:
+    /// the map says so and offers Reveal (juancode-l4im.27).
+    @State private var hiddenAsk: HiddenAsk?
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -545,7 +551,9 @@ struct AgentMapView: View {
 
     var body: some View {
         let map = model.agentMap
-        let scene = cache.scene(for: map, store: model.mapSeats)
+        let project = model.agentMapProject
+        let groups = project == nil ? [] : model.agentMapProjectGroups(map)
+        let scene = cache.scene(for: map, store: model.mapSeats, keep: project.map { p in { groups[$0].project == p } })
         let nav = MapNavigation(map)
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         GeometryReader { outer in
@@ -784,7 +792,7 @@ struct AgentMapView: View {
 
     /// Travel to a request: remember the view to come back to, centre it, select it.
     private func travel(_ id: String, _ f: Frame) {
-        guard let p = f.byId[id] else { return }
+        guard let p = f.byId[id] else { noteHidden(id, title: f.nav.titles[id]); return }
         if travelledFrom == nil { travelledFrom = f.cam }
         var next = f.cam
         next.zoom = max(next.zoom, 1)
@@ -943,6 +951,13 @@ struct AgentMapView: View {
             model.agentMapSidebarRequest = nil
             follow(pick, f)
         }
+        // A new project filter: hidden groups just leave. Only when nothing it shows is in
+        // view does the camera fit what is left (juancode-l4im.27).
+        .onChange(of: model.agentMapProject) { _, _ in
+            hiddenAsk = nil
+            if let s = selected, f.byId[s] == nil { selected = nil }
+            if !f.byId.keys.contains(where: f.onScreen) { camera = nil; travelledFrom = nil; chainFocus = nil }
+        }
     }
 
     /// A sidebar click: the same selection and camera as the map's own, at the zoom it already has.
@@ -951,18 +966,52 @@ struct AgentMapView: View {
         case let .session(id):
             chainFocus = nil
             // Esc comes back only if the camera moves.
+            guard f.byId[id] != nil else { noteHidden(id, title: f.nav.titles[id]); return }
             if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
             select(id, f)
         case let .chain(slug):
             let ids = MapNavigation.members(ofChain: slug, in: f.map)
             let box = f.scene.pebbles.filter { ids.contains($0.session.id) }
                 .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
-            guard !box.isNull else { return }
+            guard !box.isNull else {
+                if let first = ids.first { noteHidden(first, title: f.map.chains.first { $0.slug == slug }?.name) }
+                return
+            }
             if travelledFrom == nil { travelledFrom = f.cam }
             chainFocus = slug
             camera = f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size)
         }
         focused = true
+    }
+
+    /// Remembers a hidden destination so the map can offer Reveal; a pebble missing for any other
+    /// reason (it left the map) is not the filter's doing and says nothing.
+    private func noteHidden(_ id: String, title: String?) {
+        guard let project = model.agentMapHiddenProject(id) else { return }
+        hiddenAsk = HiddenAsk(id: id, title: title ?? "That session",
+                              project: project.isEmpty ? "no project" : MapProjects.name(project))
+    }
+
+    /// "Retry limit is in relay-kit, which the project filter hides. Reveal"
+    private func hiddenBanner(_ ask: HiddenAsk) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(AgentMapStyle.labelDim)
+            Text("\(ask.title) is in \(ask.project), which the project filter hides")
+                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
+            Button("Reveal") {
+                hiddenAsk = nil
+                model.revealOnAgentMap(ask.id)
+            }
+            .buttonStyle(.plain).font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(AgentMapStyle.color(.needsYou)).clickCursor()
+            .help("Show all projects and travel there")
+            Button { hiddenAsk = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Dismiss")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
+        .accessibilityElement(children: .contain)
     }
 
     /// The drawn pebbles as VoiceOver elements (juancode-l4im.15), requests first like Tab:
@@ -1015,6 +1064,9 @@ struct AgentMapView: View {
                     selectedPrChip(pr)
                         .offset(x: at.center.x + at.radius + 8 + AgentMapView.prChipGap, y: at.center.y - 11)
                 }
+            }
+            .overlay(alignment: .bottom) {
+                if let ask = hiddenAsk { hiddenBanner(ask).padding(.bottom, 64) }
             }
             .overlay(alignment: .topLeading) {
                 if let h = hovered, h != selected, let p = f.byId[h], let at = f.screen(h) {
@@ -1718,6 +1770,12 @@ struct AgentMapTally: View {
 }
 
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
+struct HiddenAsk: Equatable {
+    var id: String
+    var title: String
+    var project: String
+}
+
 enum AgentMapCommand: Equatable {
     case find, needsYou, prs, designs, assistant
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).

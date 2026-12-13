@@ -1974,8 +1974,10 @@ struct SidebarView: View {
             // The map's requests stay pinned in view however long the list (juancode-l4im.31).
             if model.showingAgentMap {
                 Divider()
+                AgentMapSidebarProjects()
                 AgentMapNeedsYouRail()
             }
+            SidebarNewActions()
             // Claude plan usage — weekly + 5-hour, as `/usage` shows them.
             ClaudePlanUsageFooter()
             // Removed projects live here, not lost: one menu to bring any of them

@@ -449,7 +449,8 @@ struct JuancodeApp: App {
                 // Agents at work's top bar (juancode-l4im.26): each opens the map first if needed.
                 // Find is ⌘F and PRs ⌘P on the map, routed through Find Sessions and Quick Open.
                 Menu("Agents at Work") {
-                    Button("Show Map") { model.openAgentMap() }
+                    Button("Show Map") { performShortcut(.agentsAtWork, model: model, oracle: oracle) }
+                        .appShortcut(.agentsAtWork, shortcuts)
                     Button("Find on Map") { model.agentMap(.find) }
                     Button("Next Request") { model.agentMap(.needsYou) }
                     Button("PRs") { model.agentMap(.prs) }

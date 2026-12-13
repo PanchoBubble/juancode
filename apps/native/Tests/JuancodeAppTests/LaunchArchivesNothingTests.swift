@@ -28,6 +28,13 @@ import JuancodeWire
         #expect(core.archivedIds.withLock { $0 }.isEmpty)
         #expect(core.sessions().allSatisfy { !$0.archived })
     }
+
+    /// juancode-l4im.30: the app opens on Agents at work, over the restored session's pane.
+    @Test func launchOpensOnAgentsAtWork() {
+        _ = NSApplication.shared
+        let model = AppModel(core: StoreCore([]))
+        #expect(model.showingAgentMap)
+    }
 }
 
 /// A `CoreClient` over a fixed list of persisted sessions that records archive calls.

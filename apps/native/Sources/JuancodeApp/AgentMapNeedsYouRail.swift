@@ -13,6 +13,8 @@ struct AgentMapNeedsYouRail: View {
         let map = model.agentMap
         let asks = MapAttention.requests(map)
         let nav = MapNavigation(map)
+        // Every request stays listed whatever the project filter; a hidden one says so (juancode-l4im.27).
+        let hidden = MapProjects.hidden(model.agentMapProjectGroups(map), showing: model.agentMapProject)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("NEEDS YOU").font(.system(size: 10, weight: .semibold)).tracking(1)
@@ -28,7 +30,10 @@ struct AgentMapNeedsYouRail: View {
             } else {
                 ScrollView {
                     VStack(spacing: 6) {
-                        ForEach(asks) { card($0, chain: nav.chains[$0.id]?.last ?? nav.dispatcher(of: $0.id).flatMap { nav.titles[$0] }) }
+                        ForEach(asks) {
+                            card($0, chain: nav.chains[$0.id]?.last ?? nav.dispatcher(of: $0.id).flatMap { nav.titles[$0] },
+                                 hidden: hidden.contains($0.id))
+                        }
                     }
                 }
                 .scrollIndicators(.never)
@@ -42,10 +47,11 @@ struct AgentMapNeedsYouRail: View {
         .accessibilityLabel("Needs you, \(asks.count)")
     }
 
-    private func card(_ s: MapSession, chain: String?) -> some View {
+    private func card(_ s: MapSession, chain: String?, hidden: Bool) -> some View {
         let on = model.agentMapSelection.contains(s.id)
         let amber = AgentMapStyle.color(.needsYou)
-        let detail = [chain ?? "Unchained", s.status.processGone ? "exited" : nil, age(s).map { shortAge($0) }]
+        let detail = [chain ?? "Unchained", s.status.processGone ? "exited" : nil, age(s).map { shortAge($0) },
+                      hidden ? "filtered out" : nil]
             .compactMap { $0 }.joined(separator: " · ")
         return Button { _ = model.focusAgentMap(s.id) } label: {
             HStack(spacing: 9) {
@@ -67,7 +73,7 @@ struct AgentMapNeedsYouRail: View {
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? amber : Color.appHairline(0.1), lineWidth: on ? 1.2 : 1))
         }
         .buttonStyle(.plain).clickCursor()
-        .help(s.status.terminal ? "Waiting in the terminal: travel there" : "Travel to the question on the map")
+        .help(hidden ? "Hidden by the project filter: travel there to Reveal it" : s.status.terminal ? "Waiting in the terminal: travel there" : "Travel to the question on the map")
         .accessibilityLabel("\(s.title), \(detail)")
         .accessibilityAddTraits(on ? .isSelected : [])
     }
