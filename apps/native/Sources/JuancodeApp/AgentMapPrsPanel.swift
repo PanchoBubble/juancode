@@ -36,6 +36,34 @@ enum MapPrScope: Hashable {
     }
 }
 
+/// Displayed slices for one `(scope, sort)` pair: grouped Needs you / Waiting / FYI under
+/// `.needsYou`, or flat-sorted (with `needsYou` pinned on top) otherwise.
+struct MapPrSections {
+    let needs: [MapPrRow]
+    let waiting: [MapPrRow]
+    let fyi: [MapPrRow]
+    let grouped: Bool
+
+    var inScopeCount: Int { needs.count + waiting.count }
+    var navigationOrder: [MapPrRow] { needs + waiting + fyi }
+
+    init(rows: [MapPrRow], scope: MapPrScope, sort: PrSort) {
+        let inScope = rows.filter(scope.contains)
+        let outside = rows.filter { !scope.contains($0) }
+        grouped = sort == .needsYou
+        if grouped {
+            needs = inScope.filter(\.needsYou)
+            waiting = inScope.filter { !$0.needsYou }
+            fyi = outside
+        } else {
+            let flat = sort.sorted(inScope, pr: \.pr, isPinned: \.needsYou)
+            needs = flat.filter(\.needsYou)
+            waiting = flat.filter { !$0.needsYou }
+            fyi = sort.sorted(outside, pr: \.pr, isPinned: \.needsYou)
+        }
+    }
+}
+
 extension TrackedPr {
     /// A queue row for a watched PR the viewer queue does not list, from what the watch holds
     /// (no author, age or check counts: the poller does not keep them).
@@ -63,6 +91,8 @@ struct AgentMapPrsPanel: View {
     /// The right panel's tab strip (juancode-l4im.41).
     let tabs: AgentMapPanelTabs
 
+    @AppStorage(PrSort.storageKey) private var sortRaw = PrSort.needsYou.rawValue
+    private var sort: PrSort { PrSort(rawValue: sortRaw) ?? .needsYou }
     @FocusState private var focused: Bool
     @State private var tracking = false
     @State private var trackText = ""
@@ -72,12 +102,11 @@ struct AgentMapPrsPanel: View {
     @State private var prSession: PrSessionTarget?
 
     var body: some View {
-        let inScope = rows.filter(scope.contains)
-        let needs = inScope.filter(\.needsYou), waiting = inScope.filter { !$0.needsYou }
-        let fyi = rows.filter { !scope.contains($0) }
+        let sections = MapPrSections(rows: rows, scope: scope, sort: sort)
         VStack(alignment: .leading, spacing: 0) {
             tabs
             chips
+            sortBar
             Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
             ScrollViewReader { proxy in
             ScrollView {
@@ -86,7 +115,7 @@ struct AgentMapPrsPanel: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Pull requests").font(.system(size: 17, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                                 .lineLimit(1)
-                            Text(summary(inScope.count, needs.count)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                            Text(summary(sections.inScopeCount, sections.needs.count)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
@@ -94,41 +123,44 @@ struct AgentMapPrsPanel: View {
                             if let fetchedAt, let age = prAgeLabel(ISO8601DateFormatter().string(from: fetchedAt)) {
                                 Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
                             }
-                            Button("+ Track a PR URL") { tracking.toggle() }
+                            Button("+ Track a PR URL") {
+                                tracking.toggle()
+                                if !tracking { focused = true }
+                            }
                                 .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
                         }
                         .fixedSize()
                     }
                     .padding(.bottom, 6)
                     if tracking { trackField }
-                    if !needs.isEmpty {
-                        sectionTitle("Needs you", needs.count)
-                        ForEach(needs) { card($0) }
+                    if !sections.needs.isEmpty {
+                        if sections.grouped { sectionTitle("Needs you", sections.needs.count) }
+                        ForEach(sections.needs) { card($0) }
                     }
-                    if !waiting.isEmpty {
-                        sectionTitle("Waiting", waiting.count)
+                    if !sections.waiting.isEmpty {
+                        if sections.grouped { sectionTitle("Waiting", sections.waiting.count) }
                         VStack(spacing: 0) {
-                            ForEach(Array(waiting.enumerated()), id: \.element.id) { i, r in
+                            ForEach(Array(sections.waiting.enumerated()), id: \.element.id) { i, r in
                                 if i > 0 { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1).padding(.horizontal, 10) }
                                 line(r)
                             }
                         }
                         .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
                     }
-                    if inScope.isEmpty {
+                    if sections.inScopeCount == 0 {
                         Text(rows.isEmpty ? "No open PRs of yours, no reviews waiting." : "No PRs in this scope.")
                             .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 8)
                     }
-                    if !fyi.isEmpty {
+                    if !sections.fyi.isEmpty {
                         HStack(alignment: .firstTextBaseline) {
-                            sectionTitle("FYI", fyi.count)
+                            sectionTitle("FYI", sections.fyi.count)
                             Text("outside this scope").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                             Spacer(minLength: 8)
                             Button("Show all \(rows.count)") { scope = .all }
                                 .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
                                 .fixedSize()
                         }
-                        VStack(spacing: 0) { ForEach(fyi) { line($0) } }
+                        VStack(spacing: 0) { ForEach(sections.fyi) { line($0) } }
                     }
                 }
                 .padding(16)
@@ -144,7 +176,7 @@ struct AgentMapPrsPanel: View {
         .onKeyPress(keys: [.upArrow, .downArrow, .return, "r", "g"]) { press in
             // Typing a URL into the Track field must not move rows or open reviews.
             guard !tracking, press.modifiers.isEmpty else { return .ignored }
-            let order = needs + waiting + fyi
+            let order = sections.navigationOrder
             let at = order.firstIndex { $0.id == selectedPr }
             switch press.key {
             case .upArrow, .downArrow:
@@ -156,6 +188,18 @@ struct AgentMapPrsPanel: View {
             default: if let at { showOnMap(order[at]) } else { return .ignored }
             }
             return .handled
+        }
+        .background {
+            // ⌘1–⌘5 pick the sort only while this panel holds focus and Track URL / popover are closed.
+            if focused && !tracking && prSession == nil {
+                HStack(spacing: 0) {
+                    ForEach(Array(PrSort.allCases.enumerated()), id: \.element) { i, s in
+                        Button("") { sortRaw = s.rawValue }
+                            .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
+                    }
+                }
+                .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
         .background(AgentMapStyle.canvas)
         .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
@@ -197,7 +241,7 @@ struct AgentMapPrsPanel: View {
         return "\(n) \(place) · \(needs) need\(needs == 1 ? "s" : "") you"
     }
 
-    // MARK: Scope
+    // MARK: Scope & sort
 
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -207,8 +251,74 @@ struct AgentMapPrsPanel: View {
                 chip("On this map · \(rows.filter(MapPrScope.onMap.contains).count)", .onMap)
                 chip("All · \(rows.count)", .all)
             }
-            .padding(.horizontal, 16).padding(.vertical, 12)
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 6)
         }
+    }
+
+    private var sortBar: some View {
+        let menu = Menu {
+            ForEach(Array(PrSort.allCases.enumerated()), id: \.element) { i, s in
+                Button {
+                    sortRaw = s.rawValue
+                    focused = true
+                } label: {
+                    if s == sort { Image(systemName: "checkmark") }
+                    Text(s.title)
+                    Text(verbatim: "\(s.subtitle) · ⌘\(i + 1)")
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 10))
+                    .foregroundStyle(AgentMapStyle.labelDim)
+                Text("Sort:")
+                    .foregroundStyle(AgentMapStyle.labelDim)
+                Text(sort.title)
+                    .foregroundStyle(AgentMapStyle.label)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(AgentMapStyle.labelDim)
+            }
+            .font(.system(size: 11))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.06)))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.white.opacity(0.1)))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .clickCursor()
+        .help("Order the list (⌘1–⌘5 while the panel has focus)")
+
+        return Group {
+            if sort == .recentlyUpdated {
+                let note = Text("✎ times: last updated")
+                    .font(.system(size: 10))
+                    .foregroundStyle(AgentMapStyle.labelDim)
+                    .lineLimit(1)
+                    .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        menu
+                        Spacer(minLength: 4)
+                        note
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        menu
+                        note
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    menu
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.bottom, 10)
     }
 
     private func chip(_ title: String, _ s: MapPrScope) -> some View {
@@ -265,7 +375,7 @@ struct AgentMapPrsPanel: View {
                     Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(color).lineLimit(1).fixedSize()
                 }
                 PrFacts(row: r.row, tracked: r.tracked, showsStatus: false)
-                if let age = prAgeLabel(r.pr.createdAt) { PrAge(age: age, updated: false).fixedSize() }
+                if let age = prAgeLabel(sort.stamp(r.pr)) { PrAge(age: age, updated: sort == .recentlyUpdated).fixedSize() }
             }
             Text(facts(r)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
             Text("\(r.watcherTitle ?? "The watcher") \(ask.map { "asks: \($0)" } ?? "is waiting at a prompt")")
@@ -291,7 +401,7 @@ struct AgentMapPrsPanel: View {
         }
         .padding(12)
         .contentShape(Rectangle())
-        .onTapGesture { selectedPr = r.id }
+        .onTapGesture { selectedPr = r.id; focused = true }
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(selected ? 0.06 : 0.03)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(selected ? 0.35 : 0.12)))
         .id(r.id)
@@ -300,8 +410,9 @@ struct AgentMapPrsPanel: View {
     /// Waiting and FYI rows are Today's PR rows (juancode-l4im.32): a click selects, so the
     /// map draws that PR's watch link; R, ↩ and G act on the selection.
     private func line(_ r: MapPrRow) -> some View {
-        PrLine(row: r.row, stamp: r.pr.createdAt, knownTracked: r.tracked, session: $prSession, selected: r.id == selectedPr,
-               tap: { selectedPr = r.id }, showOnMap: r.watcher == nil ? nil : { showOnMap(r) }) { act($0, r) }
+        PrLine(row: r.row, stamp: sort.stamp(r.pr), updated: sort == .recentlyUpdated, knownTracked: r.tracked,
+               session: $prSession, selected: r.id == selectedPr,
+               tap: { selectedPr = r.id; focused = true }, showOnMap: r.watcher == nil ? nil : { showOnMap(r) }) { act($0, r) }
             .id(r.id)
     }
 

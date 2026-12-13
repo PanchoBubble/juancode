@@ -179,6 +179,48 @@ public enum PrSort: String, Sendable, CaseIterable, Identifiable {
     public func stamp(_ pr: PullRequest) -> String? {
         self == .recentlyUpdated ? pr.updatedAt : pr.createdAt
     }
+
+    /// Order `rows` for a flat sort: pinned rows stay on top in input order (a stopped
+    /// agent outranks any sort), the rest newest / most threads / failing CI first. Ties
+    /// and missing stamps preserve input order, missing stamps last.
+    public func sorted<Row>(_ rows: [Row], pr: (Row) -> PullRequest,
+                            isPinned: (Row) -> Bool = { _ in false }) -> [Row] {
+        let pinned = rows.filter(isPinned)
+        func stamp(_ p: PullRequest) -> Double? { self.stamp(p).flatMap(parseIso8601)?.timeIntervalSince1970 }
+        func key(_ p: PullRequest) -> Double? {
+            switch self {
+            case .needsYou: nil
+            case .mostThreads: Double(p.unresolvedComments)
+            case .recentlyUpdated, .recentlyOpened: stamp(p)
+            // failing, then pending, then passing / none.
+            case .ciFailingFirst: p.checks == .failing ? 2 : p.checks == .pending ? 1 : 0
+            }
+        }
+        /// Descending, missing last; nil when the two do not differ.
+        func before(_ x: Double?, _ y: Double?) -> Bool? {
+            switch (x, y) {
+            case let (x?, y?) where x != y: x > y
+            case (_?, nil): true
+            case (nil, _?): false
+            default: nil
+            }
+        }
+        // Keys are computed once per row, not per comparison.
+        let rest = rows.filter { !isPinned($0) }.enumerated()
+            .map {
+                let p = pr($0.element)
+                return (i: $0.offset, row: $0.element, key: key(p),
+                        tie: self == .ciFailingFirst ? p.updatedAt.flatMap(parseIso8601)?.timeIntervalSince1970 : nil)
+            }
+            .sorted { a, b in
+                if let r = before(a.key, b.key) { return r }
+                // CI failing first breaks ties by most recently updated.
+                if let r = before(a.tie, b.tie) { return r }
+                return a.i < b.i
+            }
+            .map(\.row)
+        return pinned + rest
+    }
 }
 
 /// The flat list for a sort other than `needsYou`: the rows in `slice`, decision rows
@@ -187,38 +229,7 @@ public enum PrSort: String, Sendable, CaseIterable, Identifiable {
 public func prPanelFlat(_ result: ViewerPrResult, slice: ViewerPrSlice, sort: PrSort,
                         decisions: Set<String> = []) -> [ViewerPr] {
     let rows = viewerPrRows(result, slice: slice, decisions: decisions)
-    let pinned = rows.filter { decisions.contains($0.id) }
-    func stamp(_ r: ViewerPr) -> Double? { sort.stamp(r.pr).flatMap(parseIso8601)?.timeIntervalSince1970 }
-    func key(_ r: ViewerPr) -> Double? {
-        switch sort {
-        case .needsYou: nil
-        case .mostThreads: Double(r.pr.unresolvedComments)
-        case .recentlyUpdated, .recentlyOpened: stamp(r)
-        // failing, then pending, then passing / none.
-        case .ciFailingFirst: r.pr.checks == .failing ? 2 : r.pr.checks == .pending ? 1 : 0
-        }
-    }
-    /// Descending, missing last; nil when the two do not differ.
-    func before(_ x: Double?, _ y: Double?) -> Bool? {
-        switch (x, y) {
-        case let (x?, y?) where x != y: x > y
-        case (_?, nil): true
-        case (nil, _?): false
-        default: nil
-        }
-    }
-    // Keys are computed once per row, not per comparison.
-    let rest = rows.filter { !decisions.contains($0.id) }.enumerated()
-        .map { (i: $0.offset, row: $0.element, key: key($0.element),
-                tie: sort == .ciFailingFirst ? $0.element.pr.updatedAt.flatMap(parseIso8601)?.timeIntervalSince1970 : nil) }
-        .sorted { a, b in
-            if let r = before(a.key, b.key) { return r }
-            // CI failing first breaks ties by most recently updated.
-            if let r = before(a.tie, b.tie) { return r }
-            return a.i < b.i
-        }
-        .map(\.row)
-    return pinned + rest
+    return sort.sorted(rows, pr: \.pr) { decisions.contains($0.id) }
 }
 
 /// The queue's age older than this reads as stale: two foreground intervals, so a

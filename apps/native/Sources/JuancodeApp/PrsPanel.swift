@@ -135,15 +135,15 @@ struct PrsPanel: View {
                 ForEach(Array(PrSort.allCases.enumerated()), id: \.element) { i, s in
                     Button { sortRaw = s.rawValue } label: {
                         if s == sort { Image(systemName: "checkmark") }
-                        Text(sortTitle(s))
-                        Text(verbatim: "\(sortSubtitle(s)) · ⌘\(i + 1)")
+                        Text(s.title)
+                        Text(verbatim: "\(s.subtitle) · ⌘\(i + 1)")
                     }
                 }
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
                     Text("Sort:").foregroundStyle(.secondary)
-                    Text(sortTitle(sort))
+                    Text(sort.title)
                 }
                 .font(.system(size: 11))
             }
@@ -158,26 +158,6 @@ struct PrsPanel: View {
             }
         }
         .padding(.horizontal, 10).padding(.bottom, 4)
-    }
-
-    private func sortTitle(_ s: PrSort) -> String {
-        switch s {
-        case .needsYou: "Needs you"
-        case .recentlyUpdated: "Recently updated"
-        case .recentlyOpened: "Recently opened"
-        case .mostThreads: "Most unresolved threads"
-        case .ciFailingFirst: "CI failing first"
-        }
-    }
-
-    private func sortSubtitle(_ s: PrSort) -> String {
-        switch s {
-        case .needsYou: "Grouped by what's waiting on you"
-        case .recentlyUpdated: "Newest push, comment or CI change"
-        case .recentlyOpened: "Newest PR first"
-        case .mostThreads: "Most open review threads first"
-        case .ciFailingFirst: "Failing checks, then pending, then the rest"
-        }
     }
 
     @ViewBuilder private func freshness(at now: Date) -> some View {
@@ -374,6 +354,28 @@ struct PrsPanel: View {
             model.openGitHub(scope: cwd)
         } else if let url = URL(string: row.pr.url) {
             NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+extension PrSort {
+    var title: String {
+        switch self {
+        case .needsYou: "Needs you"
+        case .recentlyUpdated: "Recently updated"
+        case .recentlyOpened: "Recently opened"
+        case .mostThreads: "Most unresolved threads"
+        case .ciFailingFirst: "CI failing first"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .needsYou: "Grouped by what's waiting on you"
+        case .recentlyUpdated: "Newest push, comment or CI change"
+        case .recentlyOpened: "Newest PR first"
+        case .mostThreads: "Most open review threads first"
+        case .ciFailingFirst: "Failing checks, then pending, then the rest"
         }
     }
 }
