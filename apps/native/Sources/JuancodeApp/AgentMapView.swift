@@ -623,8 +623,6 @@ struct AgentMapView: View {
     @State private var assistantWidth = AgentMapPanelWidth.peekWidth
     @State private var assistantScope: MapAssistantScope?
     // The top bar's Find (juancode-l4im.26) and the design the Designs button reopens.
-    @State private var findText = ""
-    @FocusState private var findFocused: Bool
     @State private var lastDesign: ShownDesignFrame?
     /// A pebble or chain asked for (Needs you, Find, the sidebar) that the project filter hides:
     /// the map says so and offers Reveal (juancode-l4im.27).
@@ -1473,7 +1471,7 @@ struct AgentMapView: View {
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                 .padding(.leading, 2)
             Spacer(minLength: 12)
-            findField(f)
+            searchButton
             Button { run(.needsYou, f) } label: {
                 HStack(spacing: 6) {
                     Canvas { ctx, size in
@@ -1520,82 +1518,29 @@ struct AgentMapView: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    /// Find: a session, chain or PR. Return takes the first hit, Esc clears.
-    private func findField(_ f: Frame) -> some View {
-        let hits = findText.isEmpty ? [] : MapFind.hits(findText, map: f.map, prs: prRows(scene: f.scene, nav: f.nav).map {
-            (id: $0.id, number: $0.pr.number, title: $0.pr.title)
-        })
-        return HStack(spacing: 6) {
-            TextField("Find a session, chain or PR", text: $findText)
-                .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
-                .focused($findFocused)
-                .onSubmit { if let hit = hits.first { find(hit, f) } }
-                .onExitCommand {
-                    findText = ""
-                    findFocused = false
-                    focused = true
-                }
-            Text("⌘F").font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
-        }
-        // The field gives way first on a narrow map; the buttons keep their words.
-        .padding(.horizontal, 10).frame(minWidth: 110, idealWidth: 210, maxWidth: 210).frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(findFocused ? 0.3 : 0.1)))
-        .overlay(alignment: .topLeading) {
-            if findFocused, !findText.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    if hits.isEmpty {
-                        Text("Nothing on the map matches").font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                    }
-                    ForEach(Array(hits.enumerated()), id: \.offset) { i, hit in
-                        Button { find(hit, f) } label: {
-                            HStack(spacing: 8) {
-                                Text(Self.findKind(hit)).font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                                    .frame(width: 44, alignment: .leading)
-                                Text(Self.findTitle(hit)).font(.system(size: 12, weight: i == 0 ? .semibold : .regular))
-                                    .foregroundStyle(AgentMapStyle.label).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 6).contentShape(Rectangle())
-                            .background(i == 0 ? Color.white.opacity(0.06) : .clear)
-                        }
-                        .buttonStyle(.plain).clickCursor()
-                    }
-                }
-                .frame(width: 300, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
-                .offset(y: 32)
+    /// Search: the ⌘K palette finds sessions, chains, PRs and History (juancode-l4im.63), and a
+    /// pick comes back as `.go`; ⌘F stays the terminal's find.
+    private var searchButton: some View {
+        Button { model.showingJumpPalette = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11))
+                Text("Search…").font(.system(size: 12))
+                Spacer(minLength: 0)
+                Text("⌘K").font(.system(size: 10.5))
             }
+            .foregroundStyle(AgentMapStyle.labelDim)
+            .padding(.horizontal, 10).frame(minWidth: 110, idealWidth: 160, maxWidth: 160).frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1)))
+            .contentShape(Rectangle())
         }
-        .zIndex(1)
-    }
-
-    private static func findKind(_ hit: MapFind.Hit) -> String {
-        switch hit {
-        case .session: "Session"
-        case .chain: "Chain"
-        case .pr: "PR"
-        case .offMap: "History"
-        }
-    }
-
-    private static func findTitle(_ hit: MapFind.Hit) -> String {
-        switch hit {
-        case let .session(_, title): title
-        case let .chain(_, name): name
-        case let .pr(_, number, title): "#\(number) \(title)"
-        case let .offMap(_, title): title
-        }
+        .buttonStyle(.plain).clickCursor().help("Find a session, chain or PR (⌘K)")
     }
 
     /// A Find hit: a session is travelled to and selected, a chain flown to like a sidebar
     /// chain card, a PR selected in the PRs panel (its watcher gets the chip), a session kept
     /// off the field opened in the map's History, selected there (Show on map brings it back).
     private func find(_ hit: MapFind.Hit, _ f: Frame) {
-        findText = ""
-        findFocused = false
         switch hit {
         case let .session(id, _): travel(id, f)
         case let .chain(slug, _): follow(.chain(slug), f)
@@ -1615,7 +1560,8 @@ struct AgentMapView: View {
     /// A top-bar action, from its button, the View menu or a routed shortcut.
     private func run(_ command: AgentMapCommand, _ f: Frame) {
         switch command {
-        case .find: findFocused = true
+        case .find: model.showingJumpPalette = true
+        case let .go(hit): find(hit, f)
         case .needsYou:
             // Each press travels to the next request, in the rail's order.
             let asks = MapAttention.requests(f.map).map(\.id).filter { f.byId[$0] != nil }
@@ -2245,6 +2191,8 @@ struct HiddenAsk: Equatable {
 
 enum AgentMapCommand: Equatable {
     case find, needsYou, prs, designs, tickets, assistant
+    /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
+    case go(MapFind.Hit)
     /// Opens the Assistant tab without toggling it shut (⌃Space and the sidebar's Assistant rows).
     case showAssistant
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).

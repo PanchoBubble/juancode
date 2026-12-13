@@ -11,6 +11,23 @@ import JuancodeDesktop
 // JuancodeCore for the pure ranking), Return switches to the highlighted session.
 // Distinct from the sidebar filter's body search — this jumps between
 // sessions, it doesn't search inside them.
+//
+// It is also the map's search (juancode-l4im.63): chains, PRs and sessions kept off
+// the field join the rows (`MapFind.paletteHits`), and a pick made on Agents at work
+// travels there on the map instead of leaving it.
+
+/// A palette row: a session, or one of the map's hits.
+private enum JumpRow: Identifiable {
+    case session(SessionMeta)
+    case hit(MapFind.Hit)
+
+    var id: String {
+        switch self {
+        case let .session(meta): "row:\(meta.id)"
+        case let .hit(hit): hit.id
+        }
+    }
+}
 
 /// Presented as a sheet from `RootView`, toggled by `model.showingJumpPalette` (⌘K).
 struct JumpPaletteView: View {
@@ -37,7 +54,7 @@ struct JumpPaletteView: View {
     /// Ranked, filtered candidates — the pure core does the ordering; the query is
     /// matched against the title (double weight) and a folder/branch/path haystack,
     /// so typing a project or branch name surfaces its sessions.
-    private var results: [SessionMeta] {
+    private var sessionResults: [SessionMeta] {
         let sessions = visibleSessions
         let byId = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         let candidates = sessions.map { meta in
@@ -54,6 +71,25 @@ struct JumpPaletteView: View {
                     createdAt: meta.createdAt))
         }
         return jumpResults(candidates, query: query).compactMap { byId[$0.id] }
+    }
+
+    /// Every PR the map's PRs panel lists: the viewer queue, then watched PRs outside it.
+    private var prs: [(id: String, number: Int, title: String)] {
+        var seen = Set<String>()
+        return (model.viewerPrs.rows + model.trackedList.map(\.asViewerPr))
+            .filter { seen.insert($0.id.lowercased()).inserted }
+            .map { (id: $0.id, number: $0.pr.number, title: $0.pr.title) }
+    }
+
+    /// On the map its hits lead and stand in for their sessions' rows; elsewhere chains and
+    /// PRs follow the sessions.
+    private var results: [JumpRow] {
+        let onMap = model.showingAgentMap
+        let hits = MapFind.paletteHits(query, map: model.agentMap, prs: prs, onMap: onMap)
+        let covered = Set(hits.compactMap(\.sessionId))
+        let sessions = sessionResults.filter { !covered.contains($0.id) }.map(JumpRow.session)
+        let found = hits.map(JumpRow.hit)
+        return onMap ? found + sessions : sessions + found
     }
 
     var body: some View {
@@ -82,7 +118,7 @@ struct JumpPaletteView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.right.circle").font(.system(size: 12)).foregroundStyle(.secondary)
-            TextField("Jump to session, worktree, or folder…", text: $query)
+            TextField("Jump to a session, chain, PR or folder…", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($searchFocused)
@@ -95,8 +131,8 @@ struct JumpPaletteView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(Array(results.enumerated()), id: \.element.id) { idx, meta in
-                        row(meta, selected: idx == selectedIndex)
+                    ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
+                        row(item, selected: idx == selectedIndex)
                             .id(idx)
                             .onTapGesture { selectedIndex = idx; activateSelection() }
                     }
@@ -108,7 +144,30 @@ struct JumpPaletteView: View {
         }
     }
 
-    private func row(_ meta: SessionMeta, selected: Bool) -> some View {
+    @ViewBuilder
+    private func row(_ item: JumpRow, selected: Bool) -> some View {
+        switch item {
+        case let .session(meta): sessionRow(meta, selected: selected)
+        case let .hit(hit): hitRow(hit, selected: selected)
+        }
+    }
+
+    private func hitRow(_ hit: MapFind.Hit, selected: Bool) -> some View {
+        HStack(spacing: 10) {
+            Text(hit.kind)
+                .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .leading)
+            Text(hit.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+        .contentShape(Rectangle())
+        .pointerCursor()
+    }
+
+    private func sessionRow(_ meta: SessionMeta, selected: Bool) -> some View {
         HStack(spacing: 10) {
             SessionStateGlyph(
                 live: model.isLive(meta.id),
@@ -171,7 +230,7 @@ struct JumpPaletteView: View {
     private var noMatches: some View {
         VStack(spacing: 6) {
             Spacer()
-            Text(query.isEmpty ? "No sessions yet." : "No sessions match \"\(query)\".")
+            Text(query.isEmpty ? "No sessions yet." : "Nothing matches \"\(query)\".")
                 .foregroundStyle(.secondary).font(.system(size: 12))
             Spacer()
         }
@@ -186,8 +245,23 @@ struct JumpPaletteView: View {
     }
 
     private func activateSelection() {
-        guard results.indices.contains(selectedIndex) else { return }
-        let meta = results[selectedIndex]
+        let rows = results
+        guard rows.indices.contains(selectedIndex) else { return }
+        let meta: SessionMeta
+        switch rows[selectedIndex] {
+        case let .hit(hit):
+            // Opens the map first when it is closed (a chain or PR picked from anywhere).
+            model.agentMap(.go(hit))
+            dismiss()
+            return
+        case let .session(m): meta = m
+        }
+        // On the map a session with a pebble is travelled to, keeping the map.
+        if model.showingAgentMap, let s = model.agentMap.sessions.first(where: { $0.id == meta.id }) {
+            model.agentMap(.go(.session(id: s.id, title: s.title)))
+            dismiss()
+            return
+        }
         if model.isExternal(meta.id) {
             model.importExternalSession(meta.id)
         } else {

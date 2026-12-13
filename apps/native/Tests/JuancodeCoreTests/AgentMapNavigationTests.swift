@@ -39,6 +39,21 @@ import Testing
                                                              .offMap(id: "Relay old", title: "Relay old")])
     }
 
+    /// ⌘K (juancode-l4im.63): on the map every hit kind is a row; elsewhere only chains and
+    /// PRs join, since the palette already lists sessions.
+    @Test func paletteListsEveryKindOnTheMapAndOnlyChainsAndPrsElsewhere() {
+        let rows = [meta("Relay lead", at: 1), meta("Relay old", .exited, at: 2)]
+        let chain = Chain(slug: "relay", members: [ChainMember(kind: .session, ref: "Relay lead", role: nil)])
+        let map = AgentMap.build(sessions: rows, activities: ["Relay lead": .busy], chains: ChainBook([chain]), handoffs: [],
+                                 trackedPrs: [], questionAskers: [])
+        let prs = [(id: "o/r#418", number: 418, title: "Relay retries")]
+        let onMap = MapFind.paletteHits("relay", map: map, prs: prs, onMap: true)
+        #expect(onMap.map(\.kind) == ["Session", "Chain", "PR", "History"])
+        #expect(Set(onMap.compactMap(\.sessionId)) == ["Relay lead", "Relay old"])
+        #expect(Set(onMap.map(\.id)).count == onMap.count)
+        #expect(MapFind.paletteHits("relay", map: map, prs: prs, onMap: false).map(\.kind) == ["Chain", "PR"])
+    }
+
     @Test func anOpenRequestIsNeverFilteredOutBySpotlightScopeOrZoom() {
         // A chain with a lead, a nested dispatcher and a handed-over asker, plus an
         // unchained terminal prompt: a question asked by `old` before `new` took its seat.

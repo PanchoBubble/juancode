@@ -117,6 +117,42 @@ public enum MapFind {
         case pr(id: String, number: Int, title: String)
         /// A session in `AgentMap.hidden`: no pebble, so it is reached through History.
         case offMap(id: String, title: String)
+
+        /// Unique across kinds, for a list row.
+        public var id: String {
+            switch self {
+            case let .session(id, _): "session:\(id)"
+            case let .chain(slug, _): "chain:\(slug)"
+            case let .pr(id, _, _): "pr:\(id)"
+            case let .offMap(id, _): "offMap:\(id)"
+            }
+        }
+
+        /// The session a hit stands for, so the ⌘K palette drops its plain session row.
+        public var sessionId: String? {
+            switch self {
+            case let .session(id, _), let .offMap(id, _): id
+            case .chain, .pr: nil
+            }
+        }
+
+        /// The kind label a result row shows (juancode-l4im.63).
+        public var kind: String {
+            switch self {
+            case .session: "Session"
+            case .chain: "Chain"
+            case .pr: "PR"
+            case .offMap: "History"
+            }
+        }
+
+        public var label: String {
+            switch self {
+            case let .session(_, title), let .offMap(_, title): title
+            case let .chain(_, name): name
+            case let .pr(_, number, title): "#\(number) \(title)"
+            }
+        }
     }
 
     public static func hits(_ query: String, map: AgentMap, prs: [(id: String, number: Int, title: String)],
@@ -136,5 +172,13 @@ public enum MapFind {
         let pulls = prs.filter { $0.number == number || has($0.title) }.map { Hit.pr(id: $0.id, number: $0.number, title: $0.title) }
         let kept = map.hidden.filter { has($0.title) }.map { Hit.offMap(id: $0.id, title: $0.title) }
         return Array((sessions + named + pulls + kept).prefix(limit))
+    }
+
+    /// The map's hits the ⌘K palette lists (juancode-l4im.63). On the map every kind, so a
+    /// pick travels there; elsewhere only chains and PRs, since sessions are already rows.
+    public static func paletteHits(_ query: String, map: AgentMap, prs: [(id: String, number: Int, title: String)],
+                                   onMap: Bool) -> [Hit] {
+        let all = hits(query, map: map, prs: prs, limit: 40)
+        return onMap ? all : all.filter { $0.sessionId == nil }
     }
 }

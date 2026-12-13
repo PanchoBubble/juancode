@@ -434,7 +434,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .newSessionSheet:
         model.quickNewSession()
     case .jumpPalette: model.showingJumpPalette = true
-    // On the map, ⌘P and ⌘F are its PRs and Find (juancode-l4im.26).
+    // On the map, ⌘P is its PRs (juancode-l4im.26).
     case .quickOpen: if model.showingAgentMap { model.agentMap(.prs) } else { model.openQuickOpen() }
     case .promptTemplates: model.showingPromptPalette = true
     case .sessionTemplates: model.showingSessionTemplates = true
@@ -452,7 +452,11 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         if let id = pinShortcutTarget(model: model, oracle: oracle) { model.togglePinned(id) }
     case .oracle: oracle.openLastChat()
     case .globalIssues: model.openOracleBeads()
-    case .focusSessionSearch: if model.showingAgentMap { model.agentMap(.find) } else { model.focusSessionSearch() }
+    // On the map ⌘F finds in its open terminal, else opens ⌘K, the map's search (juancode-l4im.63).
+    case .focusSessionSearch:
+        if !model.showingAgentMap { model.focusSessionSearch() }
+        else if model.agentMapTerminalHost != nil { model.showFindBar() }
+        else { model.showingJumpPalette = true }
     case .refreshTerminal:
         model.deepRefreshSelectedTerminal()
     case .toggleChanges: model.toggleChangesPanel()

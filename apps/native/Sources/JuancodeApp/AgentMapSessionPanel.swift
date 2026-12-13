@@ -525,8 +525,15 @@ private struct AgentMapTerminal: View {
                         onOpenRef: { model.openTerminalRef($0) })
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
+                // ⌘F on the map finds here (juancode-l4im.63), as it does over the Sessions view's pane.
+                .overlay(alignment: .top) {
+                    if model.showingFindBar { TerminalFindBar(sessionId: sessionId) }
+                }
                 .onAppear { model.agentMapTerminalHost = sessionId }
-                .onDisappear { if model.agentMapTerminalHost == sessionId { model.agentMapTerminalHost = nil } }
+                .onDisappear {
+                    if model.agentMapTerminalHost == sessionId { model.agentMapTerminalHost = nil }
+                    model.showingFindBar = false
+                }
         } else {
             VStack(spacing: 10) {
                 Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
