@@ -3266,6 +3266,29 @@ final class AppModel {
         }
     }
 
+    /// Verify that `cwd` is a local checkout of `expectedRepo` (`owner/name`) and
+    /// register it so `folder(forRepo:)` resolves immediately. Returns nil on success,
+    /// or a short reason why the chosen folder cannot be used.
+    func openCheckout(_ cwd: String, forRepo expectedRepo: String) async -> String? {
+        let path = (cwd as NSString).standardizingPath
+        guard !path.isEmpty else { return "Choose a local checkout folder." }
+        let nwo: String?
+        if let reads = core.github {
+            nwo = await reads.repoNwo(cwd: path)
+            if let nwo { repoNwoByCwd[path] = nwo }
+        } else if let cached = repoNwoByCwd[path] {
+            nwo = cached
+        } else {
+            return core.unavailableReason(.github) ?? "This core cannot verify GitHub checkouts."
+        }
+        let result = matchCheckoutRepo(actual: nwo, expected: expectedRepo)
+        guard case .matched = result else { return result.errorMessage }
+        unhideProject(path)
+        unhideProject(projectCwd(for: path))
+        loadPrs(path)
+        return nil
+    }
+
     /// Per-PR check-run cache for the PRs tab's decision card, keyed by
     /// `TrackedPr.key(cwd:number:)`. Reads only `/api/pr/checks` so the panel does not
     /// pay for full timeline fetches just to name failing checks.

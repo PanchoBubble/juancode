@@ -291,7 +291,6 @@ struct AgentMapPrsPanel: View {
         switch action {
         case .review: review(r)
         case .session, .newSession:
-            guard r.cwd != nil else { return }
             prSession = PrSessionTarget(id: r.id, newSession: action == .newSession)
         case .github: if let url = URL(string: r.pr.url) { NSWorkspace.shared.open(url) }
         }

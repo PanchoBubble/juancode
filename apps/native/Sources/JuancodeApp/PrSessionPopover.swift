@@ -8,6 +8,50 @@
 import JuancodeClient
 import JuancodeCore
 import SwiftUI
+import UniformTypeIdentifiers
+
+struct PrDiffStat: Equatable {
+    let added: String
+    let removed: String
+    let help: String
+}
+
+/// Formatted `+/−` diff size for `PrSessionPopover`'s header (design q876 frame 3),
+/// or nil when GitHub has not reported either count.
+func prSessionDiffStat(_ pr: PullRequest) -> PrDiffStat? {
+    guard pr.additions != nil || pr.deletions != nil else { return nil }
+    let adds = max(0, pr.additions ?? 0)
+    let dels = max(0, pr.deletions ?? 0)
+    let files = pr.changedFiles.map { "\($0) file\($0 == 1 ? "" : "s") · " } ?? ""
+    return PrDiffStat(
+        added: "+\(compactCount(adds))",
+        removed: "−\(compactCount(dels))",
+        help: "\(files)+\(adds) additions, −\(dels) deletions"
+    )
+}
+
+enum CheckoutMatchResult: Equatable {
+    case matched(nwo: String)
+    case wrongRepo(actual: String, expected: String)
+    case notARepo(expected: String)
+
+    var errorMessage: String? {
+        switch self {
+        case .matched: nil
+        case let .wrongRepo(actual, expected): "That folder is \(actual), not \(expected)."
+        case let .notARepo(expected): "That folder is not a GitHub checkout of \(expected)."
+        }
+    }
+}
+
+func matchCheckoutRepo(actual: String?, expected: String) -> CheckoutMatchResult {
+    let want = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let nwo = actual?.trimmingCharacters(in: .whitespacesAndNewlines), !nwo.isEmpty else {
+        return .notARepo(expected: want)
+    }
+    if nwo.caseInsensitiveCompare(want) == .orderedSame { return .matched(nwo: nwo) }
+    return .wrongRepo(actual: nwo, expected: want)
+}
 
 extension AppModel {
     /// One agent on `pr`. `askAgent` sends to the tracked PR's watching session: one line
@@ -63,11 +107,18 @@ struct PrSessionPopover: View {
     var newSession = false
     let dismiss: () -> Void
 
+    /// Kept in memory across popover closes so opening a checkout and coming back
+    /// preserves typed instructions (design q876 frame 3·D).
+    @MainActor private static var drafts: [String: String] = [:]
+
     @State private var choice: NewSessionChoice
     @State private var fixComments: Bool
     @State private var requestReview = false
     @State private var reuseExisting = true
     @State private var instructions = ""
+    @State private var pickingCheckout = false
+    @State private var checkingFolder = false
+    @State private var checkoutError: String?
     @FocusState private var boxFocused: Bool
 
     init(row: ViewerPr, newSession: Bool = false, cwd: String?, dismiss: @escaping () -> Void) {
@@ -123,12 +174,7 @@ struct PrSessionPopover: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.appHairline(0.05)))
             instructionsBox
             if cwd == nil {
-                Label("No checkout of \(row.repo) is open in juancode, so there is nowhere to make the worktree.",
-                      systemImage: "folder.badge.questionmark")
-                    .font(.system(size: 11)).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+                noCheckoutNotice
             } else if !askAgent && !continuing {
                 Label("With both off and no instructions it checks the PR out in a new worktree, sums up the diff, "
                       + "CI and review state, and waits for you.", systemImage: "info.circle")
@@ -155,7 +201,18 @@ struct PrSessionPopover: View {
         .padding(12)
         .frame(width: 340)
         .onKeyPress(.escape) { dismiss(); return .handled }
-        .onAppear { boxFocused = true }
+        .onAppear {
+            if instructions.isEmpty, let draft = Self.drafts[row.id] { instructions = draft }
+            boxFocused = true
+        }
+        .onChange(of: instructions) { _, text in
+            Self.drafts[row.id] = text.isEmpty ? nil : text
+        }
+        .onChange(of: cwd) { old, new in
+            guard let new else { return }
+            checkoutError = nil
+            if old == nil, choice == NewSessionChoice() { choice = NewSessionChoice.load(project: new) }
+        }
         .fixesPopoverFirstClick()
     }
 
@@ -167,8 +224,78 @@ struct PrSessionPopover: View {
             } icon: {
                 Image(systemName: "arrow.triangle.pull").foregroundStyle(.green)
             }
-            Text(verbatim: "\(row.repo) · \(pr.branch) → \(pr.baseBranch ?? "main")")
-                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 6) {
+                Text(verbatim: "\(row.repo) · \(pr.branch) → \(pr.baseBranch ?? "main")")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                if let diff = prSessionDiffStat(pr) {
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) {
+                        Text(verbatim: diff.added).foregroundStyle(Color(nsColor: .systemGreen))
+                        Text(verbatim: diff.removed).foregroundStyle(Color(nsColor: .systemRed))
+                    }
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .fixedSize()
+                    .help(diff.help)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(diff.help)
+                }
+            }
+        }
+    }
+
+    private var noCheckoutNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("No checkout of \(row.repo) is open in juancode, so there is nowhere to make the worktree.",
+                  systemImage: "folder.badge.questionmark")
+                .font(.system(size: 11)).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                checkoutError = nil
+                pickingCheckout = true
+            } label: {
+                Label(checkingFolder ? "Checking folder…" : "Open a checkout…", systemImage: "folder")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.orange.opacity(0.35)))
+                    .contentShape(RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .disabled(checkingFolder)
+            .clickCursor()
+            .fileImporter(isPresented: $pickingCheckout, allowedContentTypes: [.folder]) { result in
+                handleCheckoutPick(result)
+            }
+            if let checkoutError {
+                Text(checkoutError)
+                    .font(.system(size: 10)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.25)))
+    }
+
+    private func handleCheckoutPick(_ result: Result<URL, any Error>) {
+        switch result {
+        case .success(let url):
+            let needsScope = url.startAccessingSecurityScopedResource()
+            let path = url.path
+            if needsScope { url.stopAccessingSecurityScopedResource() }
+            checkingFolder = true
+            checkoutError = nil
+            Task {
+                let failure = await model.openCheckout(path, forRepo: row.repo)
+                checkingFolder = false
+                checkoutError = failure
+            }
+        case .failure(let error):
+            if (error as NSError).code != NSUserCancelledError {
+                checkoutError = error.localizedDescription
+            }
         }
     }
 
@@ -269,6 +396,7 @@ struct PrSessionPopover: View {
     private func start() {
         guard canStart, let cwd else { return }
         if !askAgent && !continuing { NewSessionChoice.save(choice, project: cwd) }
+        Self.drafts.removeValue(forKey: row.id)
         model.startPrSession(pr, repo: row.repo, cwd: cwd, provider: choice.provider,
                              model: choice.models[choice.provider.rawValue],
                              fixComments: fixComments, requestReview: requestReview,

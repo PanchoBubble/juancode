@@ -238,7 +238,6 @@ struct PrsPanel: View {
         case .review:
             if let a = githubPrAddress(r.pr.url) { review(a) }
         case .session, .newSession:
-            guard model.folder(forRepo: r.repo) != nil else { return }
             session = PrSessionTarget(id: r.id, newSession: action == .newSession)
         case .github:
             if let url = URL(string: r.pr.url) { NSWorkspace.shared.open(url) }
@@ -492,7 +491,7 @@ struct PrLine: View {
     @ViewBuilder private var menu: some View {
         Button("Review Diff (R)") { act(.review) }
         Button(tracked != nil ? "Ask the Watching Agent… (S)" : "Session on #\(pr.number)… (S)") { act(.session) }
-            .disabled(merged || cwd == nil)
+            .disabled(merged)
         if let showOnMap {
             Button("Show on Map (G)") { showOnMap() }
             Button("Open on GitHub") { act(.github) }
@@ -501,7 +500,7 @@ struct PrLine: View {
         }
         Divider()
         Button("New Session on #\(pr.number)…") { act(.newSession) }
-            .disabled(merged || cwd == nil)
+            .disabled(merged)
         Button("Reveal Watching Session") { if let t = tracked { model.revealInSidebar(t.sessionId) } }
             .disabled(tracked == nil)
         Button("Open Dispatching Chat") { if let c = dispatchingChat { model.openFromPanel(session: c) } }
