@@ -244,4 +244,41 @@ import JuancodeWire
         #expect(!idlePlan.hasLoopingFlow)
         #expect(idlePlan.stems.allSatisfy { $0.direction == nil && $0.pulses == 0 })
     }
+
+    /// Map panel open/close/beside/Focus motion: Reduce Motion yields an instant transition,
+    /// opening/closing slides at target bounds without deferring resize, and resizing an
+    /// already-open session panel (beside push or Work/Focus toggle) defers PTY resize until
+    /// after the animation settles.
+    @Test func panelMotionRespectsReduceMotionAndDefersResizeOnlyWhenResizingOpenSession() {
+        #expect(AgentMapPanelMotion.animation(reduceMotion: false) != nil)
+        #expect(AgentMapPanelMotion.animation(reduceMotion: true) == nil)
+        #expect(Double(AgentMapPanelMotion.settleDelayMs) > AgentMapPanelMotion.duration * 1000)
+        #expect(AgentMapPanelMotion.gateDurationMs > AgentMapPanelMotion.settleDelayMs)
+
+        let closed = AgentMapPanelMotion(sessionOpen: false, tab: nil, panelWidth: .work)
+        let sessionWork = AgentMapPanelMotion(sessionOpen: true, tab: nil, panelWidth: .work)
+        let sessionFocus = AgentMapPanelMotion(sessionOpen: true, tab: nil, panelWidth: .focus)
+        let sessionBesidePrs = AgentMapPanelMotion(sessionOpen: true, tab: .prs, panelWidth: .work)
+        let sessionBesideTickets = AgentMapPanelMotion(sessionOpen: true, tab: .tickets, panelWidth: .work)
+        let prsOnly = AgentMapPanelMotion(sessionOpen: false, tab: .prs, panelWidth: .work)
+
+        // Initial mount, open, close, and unchanged state (drags / window resizes) do not defer.
+        #expect(!sessionWork.defersTerminalResize(from: nil, reduceMotion: false))
+        #expect(!sessionWork.defersTerminalResize(from: closed, reduceMotion: false))
+        #expect(!closed.defersTerminalResize(from: sessionWork, reduceMotion: false))
+        #expect(!sessionWork.defersTerminalResize(from: sessionWork, reduceMotion: false))
+        #expect(!prsOnly.defersTerminalResize(from: sessionBesidePrs, reduceMotion: false))
+        #expect(!sessionBesidePrs.defersTerminalResize(from: prsOnly, reduceMotion: false))
+
+        // Beside push, beside close, tab width change beside session, and Work/Focus toggle defer.
+        #expect(sessionBesidePrs.defersTerminalResize(from: sessionWork, reduceMotion: false))
+        #expect(sessionWork.defersTerminalResize(from: sessionBesidePrs, reduceMotion: false))
+        #expect(sessionBesideTickets.defersTerminalResize(from: sessionBesidePrs, reduceMotion: false))
+        #expect(sessionFocus.defersTerminalResize(from: sessionWork, reduceMotion: false))
+        #expect(sessionWork.defersTerminalResize(from: sessionFocus, reduceMotion: false))
+
+        // Reduce Motion never defers resize (instant swap).
+        #expect(!sessionBesidePrs.defersTerminalResize(from: sessionWork, reduceMotion: true))
+        #expect(!sessionFocus.defersTerminalResize(from: sessionWork, reduceMotion: true))
+    }
 }

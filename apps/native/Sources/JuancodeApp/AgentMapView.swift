@@ -641,6 +641,10 @@ struct AgentMapView: View {
     // In-place question card drafts and measured height (reconciled by question ID).
     @State private var questionStore = AgentMapQuestionStore()
     @State private var questionCardSize = CGSize(width: 360, height: 320)
+    // Last settled panel state + active settle window so an animated resize of an already-open
+    // session panel holds PTY resize until the slide finishes.
+    @State private var settledPanelMotion: AgentMapPanelMotion?
+    @State private var panelResizeSettling = false
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -710,7 +714,12 @@ struct AgentMapView: View {
                           attribution: attribution)
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
-            HStack(spacing: 0) {
+            let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth)
+            let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
+            let panelResizing = !reduceMotion && panelMotion.sessionOpen
+                && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
+            let panelHeight = max(0, outer.size.height - top)
+            ZStack(alignment: .topTrailing) {
                 if pw < total {
                     ZStack {
                         overlays(f, canvas(f, watch: watch).focusable().focused($focused).focusEffectDisabled()
@@ -725,12 +734,16 @@ struct AgentMapView: View {
                                 .padding(.top, top)
                         }
                     }
-                    .frame(width: mapSize.width)
+                    .frame(width: mapSize.width, height: outer.size.height)
+                    .clipped()
+                    .frame(width: outer.size.width, height: outer.size.height, alignment: .topLeading)
+                    .transition(.opacity)
+                    .zIndex(0)
                 }
                 if let pebble, sw > 0 {
-                    sessionPanel(pebble, nav: nav, scene: scene, byId: byId, total: total, height: outer.size.height - top)
-                        .frame(width: sw)
-                        .padding(.top, top)
+                    sessionPanel(pebble, nav: nav, scene: scene, byId: byId, total: total, height: panelHeight,
+                                 deferResize: panelResizing)
+                        .frame(width: sw, height: panelHeight)
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
                                              value: Binding(get: { sw }, set: { w in
@@ -742,11 +755,15 @@ struct AgentMapView: View {
                                              min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
                                 .offset(x: -7)
                         }
+                        .padding(.top, top)
+                        .offset(x: -tw)
+                        .transition(.move(edge: .trailing))
+                        .zIndex(1)
                 }
                 if let tab {
                     rightPanel(tab, prs: prs, f: f)
-                        .frame(width: tw)
-                        .padding(.top, top)
+                        .frame(width: tw, height: panelHeight)
+                        .clipped()
                         .overlay(alignment: .leading) {
                             if tab == .assistant {
                                 DragResizeHandle(axis: .vertical,
@@ -761,9 +778,33 @@ struct AgentMapView: View {
                                     .offset(x: -7)
                             }
                         }
+                        .padding(.top, top)
+                        .transition(.move(edge: .trailing))
+                        .zIndex(2)
+                }
+                if pw < total {
+                    header(f)
+                        .frame(maxWidth: .infinity)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(3)
                 }
             }
-            .overlay(alignment: .top) { if pw < total { header(f) } }
+            .frame(width: outer.size.width, height: outer.size.height, alignment: .topTrailing)
+            .background(AgentMapStyle.canvas)
+            .clipped()
+            .animation(panelAnimation, value: panelMotion)
+            .task(id: panelMotion) {
+                let shouldDefer = panelResizeSettling
+                    || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion)
+                if shouldDefer && panelMotion.sessionOpen && !reduceMotion {
+                    panelResizeSettling = true
+                    LayoutTransitionGate.shared.begin(for: .milliseconds(AgentMapPanelMotion.gateDurationMs))
+                    await Nap.ms(AgentMapPanelMotion.settleDelayMs)
+                    guard !Task.isCancelled else { return }
+                }
+                settledPanelMotion = panelMotion
+                panelResizeSettling = false
+            }
             // The map keeps its zoom and position as the panel opens, snaps or closes:
             // a fitted view is pinned at the width it had; if opening/widening a panel covers
             // the selected pebble, ease it back into the visible map area.
@@ -997,7 +1038,8 @@ struct AgentMapView: View {
 
     /// The selected session in the side panel (juancode-l4im.7).
     private func sessionPanel(_ s: MapSession, nav: MapNavigation, scene: AgentMapScene,
-                              byId: [String: AgentMapScene.Pebble], total: Double, height: Double) -> some View {
+                              byId: [String: AgentMapScene.Pebble], total: Double, height: Double,
+                              deferResize: Bool) -> some View {
         let parent = nav.dispatcher(of: s.id)
         let siblings = (nav.children[parent ?? ""] ?? [s.id]).compactMap { byId[$0]?.session }
         // Focus has no map; its minimap stands for the map as Work shows it.
@@ -1017,8 +1059,10 @@ struct AgentMapView: View {
             backToMap: {
                 focused = true
             },
-            close: { selected = nil })
+            close: { selected = nil },
+            deferResize: deferResize)
             .id(s.id)
+            .transition(.identity)
     }
 
     /// Travel to a request: remember the view to come back to, centre it, select it.

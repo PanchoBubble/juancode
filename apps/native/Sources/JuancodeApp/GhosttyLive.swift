@@ -133,6 +133,10 @@ struct GhosttyLive: View {
     var onGrid: ((Int, Int) -> Void)? = nil
     /// ⌘-click on a session id / chain slug / ticket id (see `AppModel.openTerminalRef`).
     var onOpenRef: ((String) -> Bool)? = nil
+    /// True while an enclosing panel animation is changing bounds: holds the terminal
+    /// grid steady like `inLiveResize` so animated transitions never spam PTY SIGWINCH,
+    /// then applies the settled bounds once when cleared.
+    var deferResize: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -141,7 +145,8 @@ struct GhosttyLive: View {
                                  resyncToken: resyncToken,
                                  autoFocusOnAppear: autoFocusOnAppear,
                                  hidden: hidden, passive: passive, topHitInset: topHitInset,
-                                 onFocused: onFocused, onGrid: onGrid, onOpenRef: onOpenRef)
+                                 onFocused: onFocused, onGrid: onGrid, onOpenRef: onOpenRef,
+                                 deferResize: deferResize)
         }
     }
 }
@@ -168,14 +173,18 @@ final class GhosttyHostView: NSView {
     /// (the bottom shell panel's height). Clicks that land there belong to whatever
     /// is drawn under the pane — see `TerminalHitClip`.
     var topHitInset: CGFloat = 0
+    /// See `GhosttyLive.deferResize`.
+    var resizeDeferred = false
     /// See `GhosttyLive.onFocused`.
     var onTerminalFocused: (() -> Void)?
     private var responderObservation: NSKeyValueObservation?
     private var didAutoFocus = false
+    private var didApplySize = false
 
     init(terminal: TerminalView) {
         self.terminal = terminal
         super.init(frame: terminal.frame)
+        clipsToBounds = true
         terminal.autoresizingMask = []
         terminal.translatesAutoresizingMaskIntoConstraints = true
         terminal.frame = bounds
@@ -223,7 +232,8 @@ final class GhosttyHostView: NSView {
     /// and adopts the final bounds exactly once in `viewDidEndLiveResize`. Orca
     /// (xterm.js) makes the same trade: no mid-drag resizes, one fit at settle.
     private func pin() {
-        guard !inLiveResize, !layoutFrozen else { return }
+        guard !inLiveResize, !layoutFrozen, !(resizeDeferred && didApplySize) else { return }
+        if bounds.width > 1, bounds.height > 1 { didApplySize = true }
         if terminal.frame != bounds { terminal.frame = bounds }
         terminal.fitToSize()
     }
@@ -236,7 +246,8 @@ final class GhosttyHostView: NSView {
         guard size.width > 1, size.height > 1 else { return }
         // Mid-drag SwiftUI sizes flow through here too; the final one is
         // re-applied from `viewDidEndLiveResize` via `pin()` (bounds are current).
-        guard !inLiveResize, !layoutFrozen else { return }
+        guard !inLiveResize, !layoutFrozen, !(resizeDeferred && didApplySize) else { return }
+        didApplySize = true
         let f = NSRect(origin: .zero, size: size)
         if terminal.frame != f { terminal.frame = f }
         terminal.fitToSize()
@@ -298,6 +309,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
     var onFocused: (() -> Void)? = nil
     var onGrid: ((Int, Int) -> Void)? = nil
     var onOpenRef: ((String) -> Bool)? = nil
+    var deferResize: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session, remembersSize: remembersSize) }
 
@@ -328,6 +340,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         context.coordinator.onOpenRef = onOpenRef
         nsView.topHitInset = topHitInset
         nsView.onTerminalFocused = onFocused
+        nsView.resizeDeferred = deferResize
         // Hide/reveal first: on hide the freeze must land before this pass's
         // `applySize` (which is a no-op while frozen); on reveal the unfreeze must
         // land before it, so the fit below already runs at the live bounds.

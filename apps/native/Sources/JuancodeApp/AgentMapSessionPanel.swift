@@ -149,6 +149,8 @@ struct AgentMapSessionPanel: View {
     /// ⌘. and '‹ Map': hand the keyboard back to the map.
     let backToMap: () -> Void
     let close: () -> Void
+    /// True while the enclosing map panel is animating a width/height change.
+    var deferResize: Bool = false
 
     @State private var tab: Tab = .terminal
     /// Bumped to move the keyboard into the terminal when returning to Terminal or switching sessions.
@@ -162,7 +164,10 @@ struct AgentMapSessionPanel: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if width == .focus { siblingColumn.frame(width: 280) }
+            if width == .focus {
+                siblingColumn.frame(width: 280)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
             VStack(spacing: 0) {
                 header
                 tabs
@@ -173,6 +178,7 @@ struct AgentMapSessionPanel: View {
         }
         .background(AgentMapStyle.canvas)
         .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
+        .clipped()
         .background {
             // ⌘. returns to the map; Esc stays with the CLI.
             Button("Back to the map", action: backToMap).keyboardShortcut(".", modifiers: .command)
@@ -361,7 +367,7 @@ struct AgentMapSessionPanel: View {
                 if poppedOut {
                     PoppedOutPlaceholder(sessionId: session.id)
                 } else {
-                    AgentMapTerminal(sessionId: session.id, focusToken: focusTerminal)
+                    AgentMapTerminal(sessionId: session.id, focusToken: focusTerminal, deferResize: deferResize)
                 }
             }
                 // The terminal's own host takes file drops; this catches the ones that land on
@@ -413,45 +419,48 @@ struct AgentMapSessionPanel: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if width == .work {
-                HStack(spacing: 8) {
-                    Button { model.revealSession(session.id) } label: {
-                        Text("Open session  ↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.ink)
-                            .padding(.horizontal, 18).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.92)))
-                    }
-                    .buttonStyle(.plain).clickCursor().help("Open it in Sessions (Return on the map)")
-                    if !poppedOut, TerminalBackend.shared.useGhostty, model.liveSession(session.id) != nil {
-                        Button {
-                            let id = session.id, title = session.title
-                            model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
-                        } label: {
-                            Text("Pop out").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button { model.revealSession(session.id) } label: {
+                            Text("Open session  ↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.ink)
                                 .padding(.horizontal, 18).padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+                                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.92)))
                         }
-                        .buttonStyle(.plain).clickCursor().help("Move this terminal into its own window")
+                        .buttonStyle(.plain).clickCursor().help("Open it in Sessions (Return on the map)")
+                        if !poppedOut, TerminalBackend.shared.useGhostty, model.liveSession(session.id) != nil {
+                            Button {
+                                let id = session.id, title = session.title
+                                model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
+                            } label: {
+                                Text("Pop out").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                                    .padding(.horizontal, 18).padding(.vertical, 7)
+                                    .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+                            }
+                            .buttonStyle(.plain).clickCursor().help("Move this terminal into its own window")
+                        }
+                        if meta?.kind == .agent, model.isLive(session.id) {
+                            Button { confirmingHandoff = true } label: {
+                                Text(model.handoffsInFlight.contains(session.id) ? "Handing off…" : "Hand off…")
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                                    .padding(.horizontal, 18).padding(.vertical, 7)
+                                    .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+                            }
+                            .buttonStyle(.plain).clickCursor().disabled(model.handoffsInFlight.contains(session.id))
+                            .help("Start a fresh session with a short note from this one")
+                            .confirmationDialog("Hand off “\(session.title)” to a fresh session?",
+                                                isPresented: $confirmingHandoff, titleVisibility: .visible) {
+                                Button("Hand Off") { model.handOffSession(session.id) }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("It writes a short note first, which can take up to 15 minutes. The new session "
+                                     + "starts in the same checkout with the note, then this one goes to sleep.")
+                            }
+                        }
+                        Spacer()
                     }
-                    if meta?.kind == .agent, model.isLive(session.id) {
-                        Button { confirmingHandoff = true } label: {
-                            Text(model.handoffsInFlight.contains(session.id) ? "Handing off…" : "Hand off…")
-                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                                .padding(.horizontal, 18).padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
-                        }
-                        .buttonStyle(.plain).clickCursor().disabled(model.handoffsInFlight.contains(session.id))
-                        .help("Start a fresh session with a short note from this one")
-                        .confirmationDialog("Hand off “\(session.title)” to a fresh session?",
-                                            isPresented: $confirmingHandoff, titleVisibility: .visible) {
-                            Button("Hand Off") { model.handOffSession(session.id) }
-                            Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("It writes a short note first, which can take up to 15 minutes. The new session "
-                                 + "starts in the same checkout with the note, then this one goes to sleep.")
-                        }
-                    }
-                    Spacer()
+                    startChainButton
                 }
-                startChainButton
+                .transition(.opacity)
             }
             HStack {
                 Text("⌘[ ⌘] siblings · ⌘↑ dispatcher · ⌘+ ⌘− text size · ⌘\\ panel width · ⌘. back to the map (esc stays with the CLI)")
@@ -518,13 +527,15 @@ private struct AgentMapTerminal: View {
     @Environment(AppModel.self) private var model
     let sessionId: String
     let focusToken: Int
+    var deferResize: Bool = false
 
     var body: some View {
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
             GhosttyLive(session: session, remembersSize: false, focusToken: focusToken, resyncToken: model.terminalResyncToken,
                         autoFocusOnAppear: !model.suppressTerminalAutoFocus,
-                        onOpenRef: { model.openTerminalRef($0) })
+                        onOpenRef: { model.openTerminalRef($0) },
+                        deferResize: deferResize)
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
                 // ⌘F on the map finds here (juancode-l4im.63), as it does over the Sessions view's pane.
