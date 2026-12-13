@@ -93,6 +93,33 @@ import JuancodeWire
         }
     }
 
+    /// juancode-fg1s: a chain header and its "+ Task" never sit over a neighbouring chain's ground.
+    @Test func chainHeadersKeepOffNeighbouringGrounds() {
+        let cache = Self.cache()
+        for z in [0.18, 0.25, 0.5, 0.79] {
+            let scene = cache.compacted(z)
+            let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
+            let rects = MapShelfRects()
+            let r = ImageRenderer(content: Canvas { ctx, size in
+                _ = AgentMapChrome.drawDocked(&ctx, scene: scene, camera: cam, view: CGRect(origin: .zero, size: size), shelfRects: rects)
+            }.frame(width: Self.size.width, height: Self.size.height))
+            _ = r.cgImage
+            #expect(rects.tabs.count == 6, "at \(z)")
+            let docked = rects.tabs.compactMap { t -> (String, CGRect)? in
+                guard case let .chains(slugs) = t.scope, let slug = slugs.first else { return nil }
+                return (slug, t.rect)
+            } + rects.addTasks.map { ($0.chain, $0.rect) }
+            for (slug, rect) in docked {
+                let a = cam.toWorld(rect.origin)
+                let world = Path(CGRect(x: a.x, y: a.y, width: rect.width / z, height: rect.height / z)).cgPath
+                let tab = scene.rimTabs.first { $0.chain == slug }!
+                for g in scene.grounds where !g.path.contains(tab.rim!.center) {
+                    #expect(!g.path.cgPath.intersects(world), "\(slug) over \(g.chain ?? "?") at \(z)")
+                }
+            }
+        }
+    }
+
     @Test func snapshotsAt18And25Percent() throws {
         guard let dir = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] else { return }
         let cache = Self.cache()

@@ -20,6 +20,9 @@ extension AgentMapScene {
         var needsYou = 0
         /// A cross-repo chain's breakdown ("2 juancode · 1 relay-kit"), shown up close.
         var detail: String?
+        /// A chain tab's rim (its hollow grown by the ground's pad), in world units: the tab
+        /// slides along it when its spot at the top sits over a neighbouring ground.
+        var rim: PebbleCircle? = nil
     }
 
     /// A hollow's finished-work shelf: "✓ N finished · Show".
@@ -111,11 +114,8 @@ enum AgentMapChrome {
         case gap(Double)
     }
 
-    /// Draws `pieces` in a capsule centred on `at` (or starting there, `leading`) and returns its rect.
-    @discardableResult
-    static func pill(_ ctx: inout GraphicsContext, _ pieces: [Piece], at: CGPoint, height h: Double,
-                     edge: Color = .white.opacity(0.08), leading: Bool = false) -> CGRect {
-        let resolved: [(Piece, GraphicsContext.ResolvedText?, Double)] = pieces.map { piece in
+    static func resolve(_ ctx: GraphicsContext, _ pieces: [Piece], height h: Double) -> [(Piece, GraphicsContext.ResolvedText?, Double)] {
+        pieces.map { piece in
             switch piece {
             case let .text(t, font, color):
                 let r = ctx.resolve(Text(t).font(font).foregroundColor(color))
@@ -125,6 +125,18 @@ enum AgentMapChrome {
             case let .gap(w): return (piece, nil, w)
             }
         }
+    }
+
+    /// A pill's width, as `pill` would draw it.
+    static func pillWidth(_ ctx: GraphicsContext, _ pieces: [Piece], height h: Double) -> Double {
+        resolve(ctx, pieces, height: h).reduce(16) { $0 + $1.2 }
+    }
+
+    /// Draws `pieces` in a capsule centred on `at` (or starting there, `leading`) and returns its rect.
+    @discardableResult
+    static func pill(_ ctx: inout GraphicsContext, _ pieces: [Piece], at: CGPoint, height h: Double,
+                     edge: Color = .white.opacity(0.08), leading: Bool = false) -> CGRect {
+        let resolved = resolve(ctx, pieces, height: h)
         let w = resolved.reduce(16) { $0 + $1.2 }
         let rect = CGRect(x: leading ? at.x : at.x - w / 2, y: at.y - h / 2, width: w, height: h)
         let shape = Path(roundedRect: rect, cornerRadius: h / 2)
@@ -182,6 +194,31 @@ enum AgentMapChrome {
         }
     }
 
+    /// Where a chain tab docks: the top of its rim, or, when the tab (`width` wide, centred)
+    /// and the `trailing` points after it (its "+ Task") would cover another chain's ground or a
+    /// pill already drawn, the nearest clear spot sideways along its top, so it never sits over
+    /// a neighbouring hollow. Stays put when no shift up to its own width is clear.
+    static func slide(_ tab: AgentMapScene.RimTab, at: CGPoint, width w: Double, trailing: Double, height h: Double,
+                      scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
+        guard let rim = tab.rim else { return at }
+        // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
+        let others = scene.grounds.map(\.path).filter { !$0.contains(rim.center) }
+        func clear(_ p: CGPoint) -> Bool {
+            let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
+            guard !taken.contains(where: { $0.intersects(box) }) else { return false }
+            let a = cam.toWorld(box.origin)
+            let world = Path(CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)).cgPath
+            return !others.contains { $0.cgPath.intersects(world) }
+        }
+        if clear(at) { return at }
+        // Slide along the tangent at the rim's top, not round the rim: the top is the hollow's
+        // highest point, so the tab never covers more of its own hollow than it does there.
+        for dx in stride(from: 8.0, through: w + trailing, by: 8) {
+            for p in [CGPoint(x: at.x - dx, y: at.y), CGPoint(x: at.x + dx, y: at.y)] where clear(p) { return p }
+        }
+        return at
+    }
+
     /// Rim tabs and shelf chips, docked where their hollows are. Returns the screen rects they
     /// took, so session labels keep off them; records the shelf chips in `shelfRects` for the tap.
     static func drawDocked(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
@@ -203,13 +240,17 @@ enum AgentMapChrome {
                 pieces += [.gap(6), .text(d, .system(size: 10), tab.project.map { AgentMapStyle.project($0).opacity(0.85) } ?? AgentMapStyle.labelDim)]
             }
             pieces += counts(working: tab.working, needsYou: tab.needsYou, font: .system(size: 11, weight: .semibold).monospacedDigit())
-            let rect = pill(&c, pieces, at: at, height: tab.kind == .chain ? 22 : 19,
+            let h: Double = tab.kind == .chain ? 22 : 19
+            let plusPieces: [Piece] = [.text("+ Task", .system(size: 11, weight: .semibold), tabTitle.opacity(0.85))]
+            let plusW = tab.kind == .chain && tab.chain != nil ? 6 + pillWidth(c, plusPieces, height: 20) : 0
+            let dock = slide(tab, at: at, width: pillWidth(c, pieces, height: h), trailing: plusW, height: h,
+                             scene: scene, camera: cam, taken: taken)
+            let rect = pill(&c, pieces, at: dock, height: h,
                             edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
             taken.append(rect)
             if let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
             if tab.kind == .chain, let slug = tab.chain {
-                let plus = pill(&c, [.text("+ Task", .system(size: 11, weight: .semibold), tabTitle.opacity(0.85))],
-                                at: CGPoint(x: rect.maxX + 6, y: at.y), height: 20, leading: true)
+                let plus = pill(&c, plusPieces, at: CGPoint(x: rect.maxX + 6, y: dock.y), height: 20, leading: true)
                 taken.append(plus)
                 shelfRects?.addTasks.append((plus, slug))
             }

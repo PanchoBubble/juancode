@@ -319,7 +319,8 @@ struct AgentMapScene {
                                       kind: g.isChain ? .chain : .subchain, project: owner, chain: c.slug,
                                       working: members.filter { $0 == .working }.count,
                                       needsYou: members.filter { $0 == .needsYou }.count,
-                                      detail: group?.multiRepoSummary))
+                                      detail: group?.multiRepoSummary,
+                                      rim: hollowById[g.id].map { PebbleCircle(center: $0.center, radius: $0.radius + g.pad) }))
                 if let origin = c.origin {
                     let members = group.map { Set($0.sessions) } ?? MapNavigation.members(ofChain: c.slug, in: map)
                     recordOrigin(origin, target: CGPoint(x: top.x, y: r.minY), members: members)
