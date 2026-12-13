@@ -154,6 +154,8 @@ struct GhosttyLive: View {
 final class GhosttyHostView: NSView {
     let terminal: TerminalView
     var onDrop: ((String) -> Void)?
+    /// False while another view covers this terminal (`terminalDropsAllowed`).
+    var dropsAllowed = true
     var focusOnAppear = false
     /// True while this pane is kept mounted but off-screen (the keep-alive pool,
     /// juancode-073): the surface neither follows our bounds nor re-fits. A hidden
@@ -248,12 +250,12 @@ final class GhosttyHostView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        onDrop != nil && !droppedPaths(sender).isEmpty ? .copy : []
+        onDrop != nil && dropsAllowed && !droppedPaths(sender).isEmpty ? .copy : []
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let paths = droppedPaths(sender)
-        guard let onDrop, !paths.isEmpty else { return false }
+        guard let onDrop, dropsAllowed, !paths.isEmpty else { return false }
         onDrop(terminalDropText(paths))
         return true
     }
@@ -320,6 +322,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: GhosttyHostView, context: Context) {
+        nsView.dropsAllowed = context.environment.terminalDropsAllowed
         context.coordinator.remembersSize = remembersSize
         context.coordinator.onGrid = onGrid
         context.coordinator.onOpenRef = onOpenRef
@@ -1010,6 +1013,7 @@ struct GhosttyEphemeral: NSViewRepresentable {
     // SwiftUI calls this in the same transaction that flips `hidden` — before any
     // intermediate animation frame resizes the NSView — so the freeze lands first.
     func updateNSView(_ nsView: GhosttyHostView, context: Context) {
+        nsView.dropsAllowed = context.environment.terminalDropsAllowed
         nsView.onTerminalFocused = onFocused
         context.coordinator.setHidden(hidden, host: nsView)
         if focusToken != context.coordinator.lastFocusToken {

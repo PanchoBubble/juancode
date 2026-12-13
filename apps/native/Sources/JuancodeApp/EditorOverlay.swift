@@ -169,6 +169,7 @@ struct SwiftTermEphemeral: NSViewRepresentable {
     // SwiftUI calls this in the same transaction that flips `hidden` — before any
     // intermediate animation frame resizes the NSView — so the freeze lands first.
     func updateNSView(_ nsView: TerminalHostView, context: Context) {
+        nsView.dropsAllowed = context.environment.terminalDropsAllowed
         nsView.onTerminalFocused = onFocused
         context.coordinator.setHidden(hidden)
         // Opacity alone leaves a hidden pane in AppKit's drag routing — see

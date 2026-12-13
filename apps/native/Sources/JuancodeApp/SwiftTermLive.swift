@@ -582,6 +582,8 @@ final class TerminalHostView: NSView {
     let terminal: TerminalView
     /// Called with shell-quoted, space-joined dropped file paths. Nil ⇒ no drops.
     var onDrop: ((String) -> Void)?
+    /// False while another view covers this terminal (`terminalDropsAllowed`).
+    var dropsAllowed = true
     /// Called with the grid SwiftTerm computed for our real bounds (cols, rows),
     /// every time we re-pin. Drives the pty SIGWINCH from the *actual* laid-out size
     /// rather than relying on SwiftTerm's change-only delegate — see `pinTerminal`.
@@ -811,12 +813,12 @@ final class TerminalHostView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        onDrop != nil && !droppedPaths(sender).isEmpty ? .copy : []
+        onDrop != nil && dropsAllowed && !droppedPaths(sender).isEmpty ? .copy : []
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let paths = droppedPaths(sender)
-        guard let onDrop, !paths.isEmpty else { return false }
+        guard let onDrop, dropsAllowed, !paths.isEmpty else { return false }
         onDrop(terminalDropText(paths))
         return true
     }
@@ -835,6 +837,12 @@ extension TerminalView: JuancodeTerminalResponder {}
 func shellQuote(_ path: String) -> String {
     if path.range(of: "[^A-Za-z0-9_./-]", options: .regularExpression) == nil { return path }
     return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+extension EnvironmentValues {
+    /// False inside a view another one covers (the Sessions view under the map): its
+    /// terminals stay in AppKit's drag routing, so they must refuse drops themselves.
+    @Entry var terminalDropsAllowed = true
 }
 
 /// What a file drop types into a terminal: the shell-quoted paths, then a space so the
@@ -970,6 +978,7 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: TerminalHostView, context: Context) {
+        nsView.dropsAllowed = context.environment.terminalDropsAllowed
         nsView.onTerminalFocused = onFocused
         nsView.topHitInset = topHitInset
         // Apply the authoritative SwiftUI size to the terminal. This fires whenever
