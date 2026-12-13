@@ -138,4 +138,32 @@ import Testing
             }
         }
     }
+
+    /// juancode-tsoj.10: the map draws and hit-tests the compacted layout through a camera at
+    /// `zoom`, so its centres and diameters × zoom must be exactly where `compact` puts them.
+    @Test func theCompactedLayoutIsTheCompactionInThatZoomsWorldUnits() {
+        let layout = PebbleLayout.layout(Self.tree)
+        for z in [0.18, 0.25, 0.5, 0.79] {
+            let c = MapCompaction.layout(layout, necks: Self.necks, zoom: z)
+            let at = Dictionary(c.layout.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+            for d in Self.dots(z) {
+                let p = at[d.id]!
+                #expect(abs(p.x * z - d.at.x) < 1e-6 && abs(p.y * z - d.at.y) < 1e-6, "\(d.id) at \(z)")
+                #expect(abs(c.diameters[d.id]! * z - d.d) < 1e-6)
+            }
+            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z).hollows
+            for h in c.layout.hollows where h.id != PebbleLayout.origin {
+                let p = placed.first { $0.id == h.id }!
+                #expect(abs(h.circle.radius * z - p.radius) < 1e-6)
+            }
+            // Grounds hug the moved hollows.
+            let circles = c.layout.hollows.map(\.circle)
+            for g in c.layout.grounds { for h in g.hollows { #expect(circles.contains(h)) } }
+            #expect(abs(MapCompaction.ratio(layout, necks: Self.necks, zoom: z)
+                - MapCompaction.spread(Self.hollows, necks: Self.necks, zoom: z) / z) < 1e-9)
+        }
+        let same = MapCompaction.layout(layout, necks: Self.necks, zoom: 0.8)
+        #expect(same.layout == layout && same.diameters.isEmpty)
+        #expect(MapCompaction.ratio(layout, zoom: 0.8) == 1)
+    }
 }

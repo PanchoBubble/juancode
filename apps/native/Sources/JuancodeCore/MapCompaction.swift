@@ -244,3 +244,53 @@ public enum MapCompaction {
         return out
     }
 }
+
+extension MapCompaction {
+    /// `layout` as `compact` places it at `zoom`, in that zoom's world units (screen points over
+    /// `zoom`), so a camera at `zoom` draws, hit-tests and docks chrome on the compacted geometry
+    /// with no other change. `diameters` is each drawn pebble's on-screen diameter over `zoom`.
+    /// Seats nobody sits in and undrawn centres move with their hollow; below `identityZoom` only.
+    public static func layout(_ layout: PebbleLayoutResult, drawn: Set<String>? = nil, necks: [(String, String)] = [],
+                              zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
+        guard zoom < identityZoom, zoom > 0 else { return (layout, [:]) }
+        let input = hollows(from: layout, drawn: drawn)
+        let placed = compact(input, necks: necks, zoom: zoom).hollows
+        var circle: [String: (from: PebbleCircle, to: PebbleCircle)] = [:]
+        var center: [String: CGPoint] = [:], diameters: [String: Double] = [:]
+        for (h, p) in zip(input, placed) {
+            let c = CGPoint(x: p.center.x / zoom, y: p.center.y / zoom)
+            circle[h.id] = (h.circle, PebbleCircle(center: c, radius: p.radius / zoom))
+            for s in p.seats {
+                center[s.id] = CGPoint(x: c.x + s.offset.x / zoom, y: c.y + s.offset.y / zoom)
+                diameters[s.id] = s.diameter / zoom
+            }
+        }
+        // A point of hollow `id`: moved with it, its offset grown as the hollow grew.
+        func carry(_ pt: CGPoint, in id: String) -> CGPoint {
+            guard let (from, to) = circle[id] else { return pt }
+            let u = from.radius > 0 ? to.radius / from.radius : 1
+            return CGPoint(x: to.center.x + (pt.x - from.center.x) * u, y: to.center.y + (pt.y - from.center.y) * u)
+        }
+        var out = layout
+        for i in out.pebbles.indices {
+            let p = out.pebbles[i]
+            out.pebbles[i].center = center[p.id] ?? circle[p.id]?.to.center ?? carry(p.center, in: p.parent)
+        }
+        for i in out.hollows.indices { if let c = circle[out.hollows[i].id] { out.hollows[i].circle = c.to } }
+        let moved = circle.values
+        for i in out.grounds.indices {
+            out.grounds[i].hollows = out.grounds[i].hollows.map { c in moved.first { $0.from == c }?.to ?? c }
+        }
+        for i in out.kept.indices { out.kept[i].center = carry(out.kept[i].center, in: out.kept[i].parent) }
+        return (out, diameters)
+    }
+
+    /// Screen points per world unit for hollow centres at `zoom`, over `zoom`: how far the
+    /// compacted map is spread past today's. Zoom about a point divides by it before and
+    /// multiplies after, so the hollow under the pointer stays under it. 1 from `identityZoom` on.
+    public static func ratio(_ layout: PebbleLayoutResult, drawn: Set<String>? = nil, necks: [(String, String)] = [],
+                             zoom: Double) -> Double {
+        guard zoom < identityZoom, zoom > 0 else { return 1 }
+        return spread(hollows(from: layout, drawn: drawn), necks: necks, zoom: zoom) / zoom
+    }
+}
