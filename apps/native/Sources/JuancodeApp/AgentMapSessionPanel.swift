@@ -81,6 +81,27 @@ enum AgentMapPanelWidth: CaseIterable {
         return room - w < Self.mapStrip ? room : w
     }
 
+    /// The narrowest usable width for the PRs panel.
+    static let minPrsWidth = 320.0
+
+    /// The allowed width range for the PRs panel in a window `total` wide:
+    /// down to `minPrsWidth` (clamped to `total`) and up to `total` when alone,
+    /// or leaving `minFree` for an open beside session panel.
+    static func prsWidthBounds(in total: Double, besideSession: Bool) -> ClosedRange<Double> {
+        let safeTotal = max(0, total.isFinite ? total : 0)
+        let lower = min(minPrsWidth, safeTotal)
+        let upper = besideSession ? max(lower, safeTotal - minFree) : safeTotal
+        return lower...upper
+    }
+
+    /// Clamps a preferred PRs panel width into `prsWidthBounds(in:besideSession:)`,
+    /// falling back to `peekWidth` when the stored width is non-positive or non-finite.
+    static func prsWidth(_ preferred: Double, in total: Double, besideSession: Bool) -> Double {
+        let bounds = prsWidthBounds(in: total, besideSession: besideSession)
+        let value = preferred.isFinite && preferred > 0 ? preferred : peekWidth
+        return min(max(value, bounds.lowerBound), bounds.upperBound)
+    }
+
     /// ⌘\ toggles Work and Focus.
     var next: AgentMapPanelWidth { self == .work ? .focus : .work }
 }

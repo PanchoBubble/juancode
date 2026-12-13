@@ -43,6 +43,45 @@ import Testing
         #expect(AgentMapPanelWidth.work.width(in: 400, free: 0, beside: side) == 0)
     }
 
+    /// Resizable PRs panel width clamping: alone (down to minPrsWidth, up to total) and beside
+    /// a session panel (leaving minFree for the terminal so tw + sw <= total).
+    @Test func prsPanelWidthClampingAloneAndBesideSession() {
+        let minPrs = AgentMapPanelWidth.minPrsWidth
+        let minSession = AgentMapPanelWidth.minFree
+
+        // Alone: [minPrsWidth, total]
+        #expect(AgentMapPanelWidth.prsWidthBounds(in: 1364, besideSession: false) == minPrs...1364)
+        #expect(AgentMapPanelWidth.prsWidth(200, in: 1364, besideSession: false) == minPrs)
+        #expect(AgentMapPanelWidth.prsWidth(360, in: 1364, besideSession: false) == 360)
+        #expect(AgentMapPanelWidth.prsWidth(720, in: 1364, besideSession: false) == 720)
+        #expect(AgentMapPanelWidth.prsWidth(2000, in: 1364, besideSession: false) == 1364)
+        #expect(AgentMapPanelWidth.prsWidth(0, in: 1364, besideSession: false) == AgentMapPanelWidth.peekWidth)
+        #expect(AgentMapPanelWidth.prsWidth(.nan, in: 1364, besideSession: false) == AgentMapPanelWidth.peekWidth)
+
+        // Beside a session panel: leaves minFree for the session panel
+        let besideBounds = AgentMapPanelWidth.prsWidthBounds(in: 1364, besideSession: true)
+        #expect(besideBounds == minPrs...(1364 - minSession))
+        #expect(AgentMapPanelWidth.prsWidth(200, in: 1364, besideSession: true) == minPrs)
+        #expect(AgentMapPanelWidth.prsWidth(640, in: 1364, besideSession: true) == 640)
+        let clampedMax = AgentMapPanelWidth.prsWidth(1200, in: 1364, besideSession: true)
+        #expect(clampedMax == 1364 - minSession)
+        let sessionAtMax = AgentMapPanelWidth.work.width(in: 1364, free: 0, beside: clampedMax)
+        #expect(sessionAtMax >= minSession)
+        #expect(clampedMax + sessionAtMax <= 1364)
+
+        // Narrow windows: never exceeds total and keeps tw + sw <= total
+        for total in [900.0, 700.0, 400.0, 250.0, 0.0] {
+            for preferred in [0.0, 200.0, 320.0, 521.0, 900.0] {
+                let tw = AgentMapPanelWidth.prsWidth(preferred, in: total, besideSession: true)
+                let sw = AgentMapPanelWidth.work.width(in: total, free: 600, beside: tw)
+                let swFocus = AgentMapPanelWidth.focus.width(in: total, free: 0, beside: tw)
+                #expect(tw >= 0 && tw <= total)
+                #expect(tw + sw <= total)
+                #expect(tw + swFocus <= total)
+            }
+        }
+    }
+
     /// A file dropped on any terminal types the same text: quoted paths and a space.
     @Test func dropTypesQuotedPaths() {
         #expect(terminalDropText(["/tmp/a.png", "/tmp/my shot.png"]) == "/tmp/a.png '/tmp/my shot.png' ")

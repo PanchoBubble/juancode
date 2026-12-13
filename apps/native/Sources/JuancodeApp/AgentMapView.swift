@@ -619,6 +619,7 @@ struct AgentMapView: View {
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     // The PRs panel (juancode-l4im.9).
+    @AppStorage("agentMap.prsPanel.width") private var prsWidth = AgentMapPanelWidth.peekWidth
     @State private var prScope: MapPrScope?
     @State private var selectedPr: String?
     // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
@@ -688,8 +689,12 @@ struct AgentMapView: View {
             let beside = tab == .prs || tab == .tickets
             let pebble = tab != nil && !beside ? nil : selected.flatMap { byId[$0] }?.session
             let total = outer.size.width
-            let tw = tab == .assistant ? min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
-                : tab != nil ? min(AgentMapPanelWidth.peekWidth, total) : 0
+            let tw: Double = switch tab {
+            case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
+            case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: total, besideSession: pebble != nil)
+            case .some: min(AgentMapPanelWidth.peekWidth, total)
+            case nil: 0
+            }
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - tw
             let sw = pebble == nil ? 0 : tab == nil ? panelWidth.width(in: total, free: panelFreeWidth)
@@ -747,6 +752,12 @@ struct AgentMapView: View {
                                 DragResizeHandle(axis: .vertical,
                                                  value: Binding(get: { tw }, set: { assistantWidth = $0 }),
                                                  min: min(AgentMapPanelWidth.peekWidth, total), max: total, previewOnly: true)
+                                    .offset(x: -7)
+                            } else if tab == .prs {
+                                let bounds = AgentMapPanelWidth.prsWidthBounds(in: total, besideSession: pebble != nil)
+                                DragResizeHandle(axis: .vertical,
+                                                 value: Binding(get: { tw }, set: { prsWidth = $0 }),
+                                                 min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
                                     .offset(x: -7)
                             }
                         }

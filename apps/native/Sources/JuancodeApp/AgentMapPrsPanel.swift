@@ -77,7 +77,7 @@ struct AgentMapPrsPanel: View {
         let fyi = rows.filter { !scope.contains($0) }
         VStack(alignment: .leading, spacing: 0) {
             tabs
-            chips.padding(.horizontal, 16).padding(.vertical, 12)
+            chips
             Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
             ScrollViewReader { proxy in
             ScrollView {
@@ -85,9 +85,11 @@ struct AgentMapPrsPanel: View {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Pull requests").font(.system(size: 17, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                                .lineLimit(1)
                             Text(summary(inScope.count, needs.count)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                                .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 8)
                         VStack(alignment: .trailing, spacing: 4) {
                             if let fetchedAt, let age = prAgeLabel(ISO8601DateFormatter().string(from: fetchedAt)) {
                                 Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
@@ -95,6 +97,7 @@ struct AgentMapPrsPanel: View {
                             Button("+ Track a PR URL") { tracking.toggle() }
                                 .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
                         }
+                        .fixedSize()
                     }
                     .padding(.bottom, 6)
                     if tracking { trackField }
@@ -119,10 +122,11 @@ struct AgentMapPrsPanel: View {
                     if !fyi.isEmpty {
                         HStack(alignment: .firstTextBaseline) {
                             sectionTitle("FYI", fyi.count)
-                            Text("outside this scope").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                            Spacer()
+                            Text("outside this scope").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+                            Spacer(minLength: 8)
                             Button("Show all \(rows.count)") { scope = .all }
                                 .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
+                                .fixedSize()
                         }
                         VStack(spacing: 0) { ForEach(fyi) { line($0) } }
                     }
@@ -196,19 +200,21 @@ struct AgentMapPrsPanel: View {
     // MARK: Scope
 
     private var chips: some View {
-        HStack(spacing: 6) {
-            Text("Scope").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-            if let chain { chip("\(chain) · \(rows.filter(MapPrScope.chain(chain).contains).count)", .chain(chain)) }
-            chip("On this map · \(rows.filter(MapPrScope.onMap.contains).count)", .onMap)
-            chip("All · \(rows.count)", .all)
-            Spacer(minLength: 0)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("Scope").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
+                if let chain { chip("\(chain) · \(rows.filter(MapPrScope.chain(chain).contains).count)", .chain(chain)) }
+                chip("On this map · \(rows.filter(MapPrScope.onMap.contains).count)", .onMap)
+                chip("All · \(rows.count)", .all)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
         }
     }
 
     private func chip(_ title: String, _ s: MapPrScope) -> some View {
         let on = s == scope
         return Button { scope = s } label: {
-            Text(title).font(.system(size: 11, weight: on ? .semibold : .regular)).lineLimit(1)
+            Text(title).font(.system(size: 11, weight: on ? .semibold : .regular)).lineLimit(1).fixedSize()
                 .foregroundStyle(on ? AgentMapStyle.label : AgentMapStyle.labelDim)
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(Capsule().fill(on ? Color.white.opacity(0.14) : .clear))
@@ -255,19 +261,31 @@ struct AgentMapPrsPanel: View {
             HStack(spacing: 6) {
                 PrStatusGlyph(pr: r.pr)
                 PrNumberTitle(pr: r.pr, weight: .semibold).frame(maxWidth: .infinity, alignment: .leading)
-                if let (text, color) = ci(r.pr) { Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(color) }
+                if let (text, color) = ci(r.pr) {
+                    Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(color).lineLimit(1).fixedSize()
+                }
                 PrFacts(row: r.row, tracked: r.tracked, showsStatus: false)
-                if let age = prAgeLabel(r.pr.createdAt) { PrAge(age: age, updated: false) }
+                if let age = prAgeLabel(r.pr.createdAt) { PrAge(age: age, updated: false).fixedSize() }
             }
             Text(facts(r)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
             Text("\(r.watcherTitle ?? "The watcher") \(ask.map { "asks: \($0)" } ?? "is waiting at a prompt")")
                 .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
+            let buttons = HStack(spacing: 8) {
                 Button("Open terminal") { openTerminal(r) }.buttonStyle(.borderedProminent).disabled(r.tracked == nil)
                 Button("Review") { review(r) }.buttonStyle(.bordered)
                 Button("On map") { showOnMap(r) }.buttonStyle(.bordered).disabled(r.watcher == nil)
-                Spacer()
-                Text("approve in the terminal").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+            let note = Text("approve in the terminal").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    buttons.fixedSize()
+                    Spacer(minLength: 4)
+                    note
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    buttons
+                    note
+                }
             }
             .controlSize(.small)
         }

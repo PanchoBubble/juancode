@@ -18,25 +18,31 @@ struct AgentMapPanelTabs: View {
     let close: () -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(MapPanelTab.allCases, id: \.self) { t in
-                let on = t == active
-                Button { pick(t) } label: {
-                    Text(Self.title(t, prs: prs)).font(.system(size: 12, weight: on ? .semibold : .regular))
-                        .foregroundStyle(on ? AgentMapStyle.label : AgentMapStyle.labelDim)
-                        .padding(.horizontal, 11).frame(height: 26)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(on ? 0.1 : 0)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(on ? 0.12 : 0)))
-                        .contentShape(Rectangle())
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(MapPanelTab.allCases, id: \.self) { t in
+                        let on = t == active
+                        Button { pick(t) } label: {
+                            Text(Self.title(t, prs: prs)).font(.system(size: 12, weight: on ? .semibold : .regular))
+                                .lineLimit(1).fixedSize()
+                                .foregroundStyle(on ? AgentMapStyle.label : AgentMapStyle.labelDim)
+                                .padding(.horizontal, 11).frame(height: 26)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(on ? 0.1 : 0)))
+                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(on ? 0.12 : 0)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).clickCursor()
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
                 }
-                .buttonStyle(.plain).clickCursor()
-                .accessibilityAddTraits(on ? .isSelected : [])
             }
-            Spacer(minLength: 8)
-            Text("esc").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-            Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).padding(4) }
-                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                .help("Close the panel (Esc)").accessibilityLabel("Close the panel")
+            HStack(spacing: 4) {
+                Text("esc").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).padding(4) }
+                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+                    .help("Close the panel (Esc)").accessibilityLabel("Close the panel")
+            }
         }
         .padding(.horizontal, 12).frame(height: 52)
         .overlay(alignment: .bottom) { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1) }
