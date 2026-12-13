@@ -117,7 +117,8 @@ final class OracleModel {
         currentOracleProvider(active: oracleSessionId, oracles: oracleSessions)
     }
 
-    /// ⌃Space: open the last-used chat in the main pane with its composer focused,
+    /// ⌃Space: open the last-used chat in the main pane (the map's Assistant panel while
+    /// Agents at work is open) with its composer focused,
     /// or start one when there is none (juancode-i2hv.12).
     func openLastChat() {
         if let id = oracleSessionId ?? oracleSessions.first?.id {
@@ -207,7 +208,8 @@ final class OracleModel {
     /// point for the sidebar's Assistant group and every other caller.
     func openAssistantChat(_ id: String) {
         showTerminal = false
-        app.selection = id
+        // On Agents at work the chat opens in the map's Assistant panel, not over the map.
+        if app.showingAgentMap { app.agentMap(.showAssistant) } else { app.selection = id }
         apply(OracleChatRouting.select(id, active: oracleSessionId, isLive: app.liveSession(id) != nil))
     }
 

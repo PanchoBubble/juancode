@@ -1200,6 +1200,7 @@ struct AgentMapView: View {
             model.agentMapFocusRequest = nil
             travel(id, f)
         }
+        .onChange(of: panel, initial: true) { _, p in model.agentMapAssistantOpen = p == .assistant }
         .onChange(of: model.agentMapCommand, initial: true) { _, c in
             guard let c else { return }
             model.agentMapCommand = nil
@@ -1622,6 +1623,7 @@ struct AgentMapView: View {
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
         case .prs: toggle(.prs)
         case .assistant: toggle(.assistant)
+        case .showAssistant: panel = .assistant
         case .tickets: toggle(.tickets)
         case let .terminal(sessionId):
             // A successor stands for its lineage, as everywhere on the map.
@@ -2243,6 +2245,8 @@ struct HiddenAsk: Equatable {
 
 enum AgentMapCommand: Equatable {
     case find, needsYou, prs, designs, tickets, assistant
+    /// Opens the Assistant tab without toggling it shut (⌃Space and the sidebar's Assistant rows).
+    case showAssistant
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).
     case terminal(String)
 }

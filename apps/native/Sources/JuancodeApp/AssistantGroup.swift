@@ -236,7 +236,9 @@ struct AssistantGroup: View {
     }
 
     private func row(_ chat: SessionMeta, asks: Int, kids: [String]) -> some View {
-        let selected = model.selection == chat.id && !model.showingBrief
+        let selected = model.showingAgentMap
+            ? model.agentMapAssistantOpen && oracle.oracleSessionId == chat.id
+            : model.selection == chat.id && !model.showingBrief
         let running = kids.filter { model.isLive($0) }.count
         // The chat's own chain, else the chain its dispatches joined.
         let chain = model.chain(forSession: chat.id) ?? kids.lazy.compactMap { model.chain(forSession: $0) }.first

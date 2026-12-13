@@ -414,6 +414,7 @@ final class AppModel {
         didSet {
             defer { endNavigationChange() }
             if showingAgentMap { showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false }
+            else { agentMapAssistantOpen = false }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -6356,6 +6357,9 @@ final class AppModel {
     /// A top-bar action the View menu or a routed shortcut asks of the map (juancode-l4im.26);
     /// the map consumes it, opening first if it was closed.
     var agentMapCommand: AgentMapCommand?
+
+    /// The open map shows its Assistant tab: the sidebar's active Assistant row highlights.
+    var agentMapAssistantOpen = false
 
     func agentMap(_ command: AgentMapCommand) {
         if !showingAgentMap { openAgentMap() }
