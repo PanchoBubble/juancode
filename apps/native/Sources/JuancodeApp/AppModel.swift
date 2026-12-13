@@ -2231,7 +2231,7 @@ final class AppModel {
                 isolateWorktree: Bool, initialInput: String? = nil, select: Bool = false,
                 cols: Int? = nil, rows: Int? = nil, model: String? = nil,
                 worktreeName: String? = nil, dispatchId: String? = nil,
-                fromSessionId: String? = nil, role: String? = nil,
+                fromSessionId: String? = nil, role: String? = nil, ticket: String? = nil,
                 reclaimSlot: Bool = false) async -> (any LiveSession)? {
         // A folder you're starting work in must not stay hidden — the new session
         // would land in a section nobody can see.
@@ -2291,7 +2291,7 @@ final class AppModel {
                     provider: provider, cwd: cwdToUse, cols: grid.cols, rows: grid.rows,
                     opts: SpawnOptions(skipPermissions: skipPermissions, model: model), worktree: wt,
                     dispatchId: dispatchId, initialInput: seed,
-                    fromSessionId: fromSessionId, role: role,
+                    fromSessionId: fromSessionId, role: role, ticket: ticket,
                     // A prompt that never reached the agent is said out loud: the
                     // failure mode being guarded against is a session that looks
                     // started and is silently idle.
@@ -2322,7 +2322,7 @@ final class AppModel {
                                    isolateWorktree: isolateWorktree, initialInput: initialInput,
                                    select: select, cols: cols, rows: rows, model: model,
                                    worktreeName: worktreeName, dispatchId: dispatchId,
-                                   fromSessionId: fromSessionId, role: role,
+                                   fromSessionId: fromSessionId, role: role, ticket: ticket,
                                    reclaimSlot: true)
             }
             return nil
@@ -6546,9 +6546,9 @@ final class AppModel {
     /// Tag an item into `slug` (moving it out of any other chain), or untag it with nil.
     @discardableResult
     func setChain(_ slug: String?, for kind: ChainMemberKind, ref: String,
-                  title: String? = nil, url: String? = nil) async -> Bool {
+                  title: String? = nil, url: String? = nil, ticket: String? = nil) async -> Bool {
         await chainWrite {
-            try await $0.setChainMember(kind, ref: ref, slug: slug, title: title, url: url)
+            try await $0.setChainMember(kind, ref: ref, slug: slug, title: title, url: url, ticket: ticket)
         }
     }
 

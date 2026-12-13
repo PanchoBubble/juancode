@@ -32,16 +32,19 @@ import Testing
         let json = #"""
         {"slug":"auth-rewrite","state":"inactive","createdAt":1,"closedAt":2,
          "members":[{"kind":"tracked_pr","ref":"/repo#7","addedAt":3},
-                    {"kind":"beads","ref":"juancode-dbo.1","title":"Chains core","url":"u","addedAt":4,"role":"tester"}]}
+                    {"kind":"beads","ref":"juancode-dbo.1","title":"Chains core","url":"u","addedAt":4,"role":"tester"},
+                    {"kind":"session","ref":"s-1","addedAt":5,"role":"implementer","ticket":"juancode-irrp"}]}
         """#
         let chain = try JSONDecoder().decode(Chain.self, from: Data(json.utf8))
         #expect(chain.state == .inactive)
         #expect(chain.closedAt == 2)
-        #expect(chain.members.map(\.kind) == [.trackedPr, .beads])
+        #expect(chain.members.map(\.kind) == [.trackedPr, .beads, .session])
         #expect(chain.members[1].title == "Chains core")
         #expect(chain.members[0].title == nil)
         #expect(chain.members[1].role == "tester")
         #expect(chain.members[0].role == nil)
+        #expect(chain.members[2].ticket == "juancode-irrp")
+        #expect(chain.members[1].ticket == nil)
         #expect(chain.parent == nil, "a top-level chain")
         #expect(chain.epic == nil, "an older frame without the key decodes with no epic")
         #expect(chain.pinnedAt == nil && chain.brief == nil, "an older frame: unpinned, no brief")

@@ -425,7 +425,7 @@ final class OracleModel {
                                      skipPermissions: true, isolateWorktree: d.worktree ?? false,
                                      initialInput: d.prompt, select: false, model: d.model,
                                      dispatchId: d.dispatchId ?? UUID().uuidString,
-                                     fromSessionId: d.fromSessionId, role: d.role)
+                                     fromSessionId: d.fromSessionId, role: d.role, ticket: d.ticket)
             recordDispatchOutcome(d, sessionId: s?.id,
                                   error: s == nil ? (app.errorMessage ?? "failed to start the session") : nil)
         }

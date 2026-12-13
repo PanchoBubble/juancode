@@ -362,6 +362,10 @@ pub enum ClientMessage {
         /// The beads epic a Start-loop orchestrator drives (juancode-gxoe.1): set on
         /// the chain its dispatch starts or nests. Ignored for any other role.
         epic: Option<String>,
+        /// The ticket id this session works (e.g. `p-1.2`), recorded on its
+        /// session chain member so the Tickets tab links directly to it. Ignored for
+        /// `orchestrator` (whose ticket is the chain's `epic`).
+        ticket: Option<String>,
         /// The session this one takes over from (a context-rollover handoff): the
         /// new session inherits its dispatcher, its chain role and the worktree it
         /// is continuing in, so deleting the predecessor neither orphans the new one
@@ -778,6 +782,7 @@ pub enum ClientMessage {
         title: Option<String>,
         url: Option<String>,
         done: Option<bool>,
+        ticket: Option<String>,
         request_id: Option<String>,
     },
     /// `preview`: the snapshot holds only open chains' handoffs, summaries cut to
@@ -1050,6 +1055,8 @@ struct RawClient {
     role: Option<String>,
     #[serde(default)]
     epic: Option<String>,
+    #[serde(default)]
+    ticket: Option<String>,
     #[serde(rename = "successorOf", default)]
     successor_of: Option<String>,
     #[serde(rename = "sessionId", default)]
@@ -1222,6 +1229,10 @@ impl ClientMessage {
                     .map(|r| r.trim().to_string())
                     .filter(|r| !r.is_empty() && r.len() <= 32),
                 epic: raw.epic.filter(|e| !e.trim().is_empty()),
+                ticket: raw
+                    .ticket
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty() && t.len() <= 200),
                 successor_of: raw.successor_of.filter(|s| !s.is_empty()),
             }),
             "attach" => Ok(Self::Attach {
@@ -1511,6 +1522,10 @@ impl ClientMessage {
                 title: raw.title,
                 url: raw.url,
                 done: raw.done,
+                ticket: raw
+                    .ticket
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty() && t.len() <= 200),
                 request_id: raw.request_id,
             }),
             "subscribeHandoffs" => Ok(Self::SubscribeHandoffs {
@@ -2429,6 +2444,7 @@ mod tests {
                 from_session_id: None,
                 role: None,
                 epic: None,
+                ticket: None,
                 successor_of: None,
             }
         );
@@ -2437,11 +2453,11 @@ mod tests {
     #[test]
     fn create_and_track_pr_carry_the_session_they_came_from() {
         let create = ClientMessage::decode(
-            r#"{"type":"create","provider":"claude","cwd":"/tmp","fromSessionId":"oracle-1","role":" tester "}"#,
+            r#"{"type":"create","provider":"claude","cwd":"/tmp","fromSessionId":"oracle-1","role":" tester ","ticket":" juancode-irrp "}"#,
         )
         .unwrap();
         assert!(
-            matches!(&create, ClientMessage::Create { from_session_id: Some(s), role: Some(r), .. } if s == "oracle-1" && r == "tester"),
+            matches!(&create, ClientMessage::Create { from_session_id: Some(s), role: Some(r), ticket: Some(t), .. } if s == "oracle-1" && r == "tester" && t == "juancode-irrp"),
             "{create:?}"
         );
         let rollover = ClientMessage::decode(
@@ -2902,6 +2918,7 @@ mod tests {
                 added_at: 3,
                 done: false,
                 role: None,
+                ticket: None,
             }],
         };
         // Pin and brief ride on the chain only when set, so an old client's frame is
@@ -2958,16 +2975,18 @@ mod tests {
                 title: Some("t".into()),
                 url: None,
                 done: None,
+                ticket: None,
                 request_id: None,
             }
         );
-        let ClientMessage::SetChainMember { done, .. } = ClientMessage::decode(
-            r#"{"type":"setChainMember","kind":"beads","ref":"x-1","slug":"a","done":true}"#,
+        let ClientMessage::SetChainMember { done, ticket, .. } = ClientMessage::decode(
+            r#"{"type":"setChainMember","kind":"beads","ref":"x-1","slug":"a","done":true,"ticket":"juancode-irrp"}"#,
         )
         .unwrap() else {
             panic!()
         };
         assert_eq!(done, Some(true));
+        assert_eq!(ticket.as_deref(), Some("juancode-irrp"));
     }
 
     #[test]

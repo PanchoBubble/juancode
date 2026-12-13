@@ -78,7 +78,7 @@ final class BeadsTests: XCTestCase {
         let fake = try writeFakeBd(
             list: """
             [
-              {"id":"x-1","title":"Ready one","status":"open","priority":0,"issue_type":"feature","parent":null,"dependency_count":2,"dependent_count":3},
+              {"id":"x-1","title":"Ready one","status":"open","priority":0,"issue_type":"feature","parent":null,"dependency_count":2,"dependent_count":3,"updated_at":"2026-12-13T10:00:00Z"},
               {"id":"x-2","title":"Blocked one","status":"open","priority":3,"issue_type":"bug"},
               {"title":"No id — dropped","status":"open"}
             ]
@@ -102,6 +102,7 @@ final class BeadsTests: XCTestCase {
         XCTAssertEqual(one.dependentCount, 3)
         XCTAssertTrue(one.ready)
         XCTAssertFalse(one.blocked)
+        XCTAssertEqual(one.updatedAt, "2026-12-13T10:00:00Z")
 
         let two = try XCTUnwrap(r.issues.first { $0.id == "x-2" })
         // Defaults applied for missing fields, mirroring the TS `?? ...`.
@@ -112,6 +113,7 @@ final class BeadsTests: XCTestCase {
         XCTAssertEqual(two.dependentCount, 0)
         XCTAssertFalse(two.ready)
         XCTAssertTrue(two.blocked)
+        XCTAssertNil(two.updatedAt)
     }
 
     /// A fake `bd` that exits non-zero with a "no beads database" stderr → the

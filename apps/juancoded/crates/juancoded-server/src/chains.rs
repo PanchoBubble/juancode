@@ -551,16 +551,22 @@ impl Chains {
         title: Option<String>,
         url: Option<String>,
     ) -> Result<(), ChainRefusal> {
-        self.set_member_reporting(kind, ref_id, slug, title, url, None)
+        self.set_member_reporting(kind, ref_id, slug, title, url, None, None)
     }
 
-    /// [`Self::set_member`], carrying a ticket's done-state as the client sees it.
+    /// [`Self::set_member`], carrying a ticket's done-state as the client sees it and,
+    /// for a session member, the ticket it works.
     ///
     /// `done` is the report for a beads issue or a Linear ticket, the two kinds this
     /// daemon cannot look up: `None` keeps whatever was reported before (so a re-tag
     /// that only refreshes a title does not reopen the ticket), and it is ignored for a
     /// session or a tracked PR, whose state is read live. A ticket reported done while
     /// it was in this chain unfinished is a member finishing, which may close the chain.
+    ///
+    /// `ticket` is the ticket id a session member works: `None` keeps what was recorded
+    /// before (so a re-tag or move never erases it), and it is ignored for non-session
+    /// kinds.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_member_reporting(
         &self,
         kind: ChainMemberKind,
@@ -569,6 +575,7 @@ impl Chains {
         title: Option<String>,
         url: Option<String>,
         done: Option<bool>,
+        ticket: Option<String>,
     ) -> Result<(), ChainRefusal> {
         if ref_id.trim().is_empty() {
             return Err("chain-member-invalid");
@@ -589,6 +596,14 @@ impl Chains {
             .map(|(_, m)| m);
         let was_done = previous.as_ref().is_some_and(|(_, m)| m.done);
         let done = ChainMember::is_reported(kind) && done.unwrap_or(was_done);
+        let ticket = if kind == ChainMemberKind::Session {
+            ticket
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .or_else(|| previous.as_ref().and_then(|(_, m)| m.ticket.clone()))
+        } else {
+            None
+        };
         let member = ChainMember {
             kind,
             ref_id: ref_id.to_string(),
@@ -600,6 +615,7 @@ impl Chains {
             done,
             // Set by the dispatch that made it; a retag or a move keeps it.
             role: previous.as_ref().and_then(|(_, m)| m.role.clone()),
+            ticket,
         };
         let finished_here = done && stays.is_some_and(|m| !m.done);
         self.mutate(|store| {
@@ -640,15 +656,27 @@ impl Chains {
         from_session: Option<&str>,
         role: Option<&str>,
         epic: Option<&str>,
+        ticket: Option<&str>,
     ) {
         let epic = epic
             .map(str::trim)
             .filter(|e| !e.is_empty() && role == Some("orchestrator"));
+        let ticket = ticket
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && role != Some("orchestrator"));
         if let Some(from) = from_session {
             if role == Some("orchestrator") && self.nest(session_id, from, epic) {
                 return;
             }
-            self.inherit_as(from, ChainMemberKind::Session, session_id, None, None, role);
+            self.inherit_as(
+                from,
+                ChainMemberKind::Session,
+                session_id,
+                None,
+                None,
+                role,
+                ticket,
+            );
         }
         let Some(session) = self.sessions.meta(session_id) else {
             return;
@@ -677,6 +705,7 @@ impl Chains {
                         added_at: now_ms(),
                         done: false,
                         role: role.map(str::to_string),
+                        ticket: ticket.map(str::to_string),
                     },
                 )
                 .map_err(store_failed)?;
@@ -726,6 +755,7 @@ impl Chains {
                         added_at: now_ms(),
                         done: false,
                         role: Some("orchestrator".into()),
+                        ticket: None,
                     },
                 )
                 .map_err(store_failed)?;
@@ -770,15 +800,17 @@ impl Chains {
         title: Option<String>,
         url: Option<String>,
     ) -> Option<String> {
-        self.inherit_as(from_session, kind, ref_id, title, url, None)
+        self.inherit_as(from_session, kind, ref_id, title, url, None, None)
     }
 
     /// Put a rollover successor in its predecessor's chain with the predecessor's
-    /// role, so an implementer's successor is still the implementer.
+    /// role and ticket, so an implementer's successor is still the implementer on that ticket.
     pub fn succeed(&self, session_id: &str, predecessor: &str) {
-        let role = self
+        let prev = self
             .member(ChainMemberKind::Session, predecessor)
-            .and_then(|(_, m)| m.role);
+            .map(|(_, m)| m);
+        let role = prev.as_ref().and_then(|m| m.role.clone());
+        let ticket = prev.as_ref().and_then(|m| m.ticket.clone());
         self.inherit_as(
             predecessor,
             ChainMemberKind::Session,
@@ -786,10 +818,12 @@ impl Chains {
             None,
             None,
             role.as_deref(),
+            ticket.as_deref(),
         );
     }
 
-    /// [`Self::inherit`], giving the joining item a role label.
+    /// [`Self::inherit`], giving the joining item a role label and optional ticket.
+    #[allow(clippy::too_many_arguments)]
     fn inherit_as(
         &self,
         from_session: &str,
@@ -798,6 +832,7 @@ impl Chains {
         title: Option<String>,
         url: Option<String>,
         role: Option<&str>,
+        ticket: Option<&str>,
     ) -> Option<String> {
         if ref_id.trim().is_empty() || from_session == ref_id {
             return None;
@@ -837,6 +872,7 @@ impl Chains {
                         added_at: now_ms(),
                         done: false,
                         role: None,
+                        ticket: None,
                     };
                     store.set_member(&slug, &parent).map_err(store_failed)?;
                     started = true;
@@ -854,6 +890,9 @@ impl Chains {
                 // to keep.
                 done: false,
                 role: role.map(str::to_string),
+                ticket: (kind == ChainMemberKind::Session)
+                    .then(|| ticket.map(str::to_string))
+                    .flatten(),
             };
             store.set_member(&slug, &member).map_err(store_failed)?;
             joined = Some(slug.clone());
@@ -1311,6 +1350,7 @@ mod tests {
                 None,
                 None,
                 Some(false),
+                None,
             )
             .unwrap();
         let handoff = Handoff {
@@ -1352,6 +1392,7 @@ mod tests {
                 None,
                 None,
                 Some(true),
+                None,
             )
             .unwrap();
         assert_eq!(state(&chains, "handoff-test"), ChainState::Active);
@@ -1367,6 +1408,7 @@ mod tests {
                 None,
                 None,
                 Some(false),
+                None,
             )
             .unwrap();
         chains
@@ -1377,6 +1419,7 @@ mod tests {
                 None,
                 None,
                 Some(true),
+                None,
             )
             .unwrap();
         assert_eq!(state(&chains, "handoff-test"), ChainState::Inactive);
@@ -1396,7 +1439,15 @@ mod tests {
 
     fn report(chains: &Chains, ref_id: &str, slug: &str, done: Option<bool>) {
         chains
-            .set_member_reporting(ChainMemberKind::Beads, ref_id, Some(slug), None, None, done)
+            .set_member_reporting(
+                ChainMemberKind::Beads,
+                ref_id,
+                Some(slug),
+                None,
+                None,
+                done,
+                None,
+            )
             .unwrap();
     }
 
@@ -1680,9 +1731,9 @@ mod tests {
         let orch = session(&h);
         let worker = session(&h);
         let seeded = session(&h);
-        chains.chain_dispatch(&orch, None, Some("orchestrator"), None);
-        chains.chain_dispatch(&worker, Some(&orch), Some("implementer"), None);
-        chains.chain_dispatch(&seeded, None, Some("orchestrator"), Some("juancode-gxoe"));
+        chains.chain_dispatch(&orch, None, Some("orchestrator"), None, None);
+        chains.chain_dispatch(&worker, Some(&orch), Some("implementer"), None, None);
+        chains.chain_dispatch(&seeded, None, Some("orchestrator"), Some("juancode-gxoe"), None);
         let slug = chains.chain_of(ChainMemberKind::Session, &orch).unwrap();
         let epic_of = |slug: &str| chains.list().into_iter().find(|c| c.slug == slug).unwrap().epic;
 
@@ -1709,8 +1760,8 @@ mod tests {
         let (h, chains) = engine();
         let looped = session(&h);
         let plain = session(&h);
-        chains.chain_dispatch(&looped, None, Some("orchestrator"), Some("juancode-gxoe"));
-        chains.chain_dispatch(&plain, None, Some("orchestrator"), None);
+        chains.chain_dispatch(&looped, None, Some("orchestrator"), Some("juancode-gxoe"), None);
+        chains.chain_dispatch(&plain, None, Some("orchestrator"), None, None);
         let epic_of = |id: &str| {
             let slug = chains.chain_of(ChainMemberKind::Session, id).unwrap();
             chains
@@ -1739,13 +1790,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_members_keep_their_dispatch_ticket_across_rollover_and_retags() {
+        let (h, chains) = engine();
+        let orch = session(&h);
+        let impl_one = session(&h);
+        let successor = session(&h);
+        let manual = session(&h);
+        chains.chain_dispatch(
+            &orch,
+            None,
+            Some("orchestrator"),
+            Some("juancode-gxoe"),
+            Some("juancode-gxoe"),
+        );
+        chains.chain_dispatch(
+            &impl_one,
+            Some(&orch),
+            Some("implementer"),
+            None,
+            Some("juancode-gxoe.1"),
+        );
+        chains.succeed(&successor, &impl_one);
+        let slug = chains.chain_of(ChainMemberKind::Session, &orch).unwrap();
+        let member_ticket = |id: &str| {
+            chains
+                .list()
+                .into_iter()
+                .flat_map(|c| c.members)
+                .find(|m| m.kind == ChainMemberKind::Session && m.ref_id == id)
+                .and_then(|m| m.ticket)
+        };
+        assert_eq!(
+            member_ticket(&orch),
+            None,
+            "orchestrator carries epic, not a child ticket"
+        );
+        assert_eq!(member_ticket(&impl_one).as_deref(), Some("juancode-gxoe.1"));
+        assert_eq!(
+            member_ticket(&successor).as_deref(),
+            Some("juancode-gxoe.1"),
+            "rollover successor inherits the predecessor's ticket"
+        );
+
+        chains
+            .set_member_reporting(
+                ChainMemberKind::Session,
+                &manual,
+                Some(&slug),
+                None,
+                None,
+                None,
+                Some("juancode-gxoe.2".into()),
+            )
+            .unwrap();
+        assert_eq!(member_ticket(&manual).as_deref(), Some("juancode-gxoe.2"));
+        // Re-tagging into another chain without naming ticket keeps the recorded ticket.
+        chains.create("other").unwrap();
+        chains
+            .set_member(ChainMemberKind::Session, &manual, Some("other"), None, None)
+            .unwrap();
+        assert_eq!(member_ticket(&manual).as_deref(), Some("juancode-gxoe.2"));
+        // Non-session members ignore ticket.
+        chains
+            .set_member_reporting(
+                ChainMemberKind::Beads,
+                "juancode-gxoe.2",
+                Some("other"),
+                None,
+                None,
+                None,
+                Some("ignored".into()),
+            )
+            .unwrap();
+        let beads_ticket = chains
+            .list()
+            .into_iter()
+            .flat_map(|c| c.members)
+            .find(|m| m.kind == ChainMemberKind::Beads && m.ref_id == "juancode-gxoe.2")
+            .and_then(|m| m.ticket);
+        assert_eq!(beads_ticket, None);
+        for id in [orch, impl_one, successor, manual] {
+            let _ = h.sessions.kill(&id);
+        }
+    }
+
+    #[tokio::test]
     async fn a_sub_orchestrator_gets_a_nested_chain_and_a_parent_never_cycles() {
         let (h, chains) = engine();
         let top = session(&h);
         let worker = session(&h);
         let sub = session(&h);
         let sub_worker = session(&h);
-        chains.chain_dispatch(&worker, Some(&top), Some("implementer"), Some("ignored"));
+        chains.chain_dispatch(&worker, Some(&top), Some("implementer"), Some("ignored"), None);
         let parent = chains.chain_of(ChainMemberKind::Session, &top).unwrap();
         let mut rx = chains.subscribe();
 
@@ -1754,6 +1890,7 @@ mod tests {
             Some(&top),
             Some("orchestrator"),
             Some("juancode-gxoe"),
+            None,
         );
         let child = chains.chain_of(ChainMemberKind::Session, &sub).unwrap();
         assert_ne!(child, parent, "an item is still in one chain: its own");
@@ -1771,7 +1908,7 @@ mod tests {
             Some("orchestrator")
         );
         // What the sub-orchestrator dispatches joins its chain, not the parent's.
-        chains.chain_dispatch(&sub_worker, Some(&sub), Some("tester"), None);
+        chains.chain_dispatch(&sub_worker, Some(&sub), Some("tester"), None, None);
         assert_eq!(
             chains.chain_of(ChainMemberKind::Session, &sub_worker),
             Some(child.clone())
@@ -1939,6 +2076,7 @@ mod tests {
                 None,
                 None,
                 Some(true),
+                None,
             )
             .unwrap();
         assert!(!chains.list()[0].members[0].done);

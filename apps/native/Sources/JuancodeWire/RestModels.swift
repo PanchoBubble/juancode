@@ -145,22 +145,25 @@ public struct BeadsIssue: Codable, Sendable, Equatable {
     public var blocked: Bool
     /// Ids of the open issues this one waits on (`bd blocked`'s `blocked_by`).
     public var blockedBy: [String]
+    /// ISO8601 timestamp of the last update (`bd list`'s `updated_at`), nil when absent.
+    public var updatedAt: String?
 
     public init(id: String, title: String, status: String, priority: Int, issueType: String,
                 parent: String?, dependencyCount: Int, dependentCount: Int, ready: Bool, blocked: Bool,
-                blockedBy: [String] = []) {
+                blockedBy: [String] = [], updatedAt: String? = nil) {
         self.id = id; self.title = title; self.status = status; self.priority = priority
         self.issueType = issueType; self.parent = parent
         self.dependencyCount = dependencyCount; self.dependentCount = dependentCount
         self.ready = ready; self.blocked = blocked; self.blockedBy = blockedBy
+        self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, status, priority, issueType, parent, dependencyCount, dependentCount
-        case ready, blocked, blockedBy
+        case ready, blocked, blockedBy, updatedAt
     }
 
-    /// `blockedBy` is newer than the wire shape: frames without it still decode.
+    /// `blockedBy` and `updatedAt` are newer than the wire shape: frames without them still decode.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -174,6 +177,7 @@ public struct BeadsIssue: Codable, Sendable, Equatable {
         ready = try c.decode(Bool.self, forKey: .ready)
         blocked = try c.decode(Bool.self, forKey: .blocked)
         blockedBy = try c.decodeIfPresent([String].self, forKey: .blockedBy) ?? []
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
     }
 }
 

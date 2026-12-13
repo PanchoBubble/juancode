@@ -172,6 +172,7 @@ function dispatchPrompt(opts: DispatchRequest): string {
 /** Append one dispatch line for the native app to tail and spawn an agent from.
  *  The offline fallback — shape MUST match Swift `OracleDispatch`. */
 export async function appendDispatch(opts: DispatchRequest, dispatchId: string): Promise<void> {
+  const ticket = workTicket(opts);
   const line =
     JSON.stringify({
       project: opts.project,
@@ -183,6 +184,7 @@ export async function appendDispatch(opts: DispatchRequest, dispatchId: string):
       dispatchId,
       ...(opts.fromSessionId ? { fromSessionId: opts.fromSessionId } : {}),
       ...(opts.role ? { role: opts.role } : {}),
+      ...(ticket ? { ticket } : {}),
     }) + "\n";
   await appendFile(dispatchFile(), line, "utf8");
 }
@@ -307,9 +309,11 @@ function dispatchCreateFrame(
   opts: DispatchRequest,
   dispatchId: string,
   capabilities: string[] | null,
+  resolvedTicket: string | null,
 ): Record<string, unknown> {
   const inherit = !!opts.fromSessionId && !!capabilities?.includes("chainInherit");
   const epic = carriesEpic(opts) && !!capabilities?.includes("chainEpic");
+  const ticket = workTicket(opts, resolvedTicket);
   return {
     type: "create",
     provider: opts.provider ?? "claude",
@@ -326,6 +330,7 @@ function dispatchCreateFrame(
     ...(inherit ? { fromSessionId: opts.fromSessionId } : {}),
     ...(opts.role ? { role: opts.role } : {}),
     ...(epic ? { epic: opts.ticket } : {}),
+    ...(ticket ? { ticket } : {}),
   };
 }
 
@@ -333,6 +338,15 @@ function dispatchCreateFrame(
  *  starts stores it (juancode-gxoe.1). */
 function carriesEpic(opts: DispatchRequest): boolean {
   return opts.role === "orchestrator" && !!opts.ticket;
+}
+
+/** The ticket id a non-orchestrator dispatch works, for recording on its session chain
+ *  member: explicit `opts.ticket` (preserving case), else the first bd id in the prompt. */
+function workTicket(opts: DispatchRequest, fallback?: string | null): string | null {
+  if (opts.role === "orchestrator") return null;
+  const explicit = opts.ticket?.trim();
+  if (explicit) return explicit;
+  return fallback ?? ticketIdsInPrompt(opts.prompt)[0] ?? null;
 }
 
 /** In-flight dispatches by fingerprint. The registry record is only written after
@@ -516,7 +530,7 @@ async function runDispatch(
       : null;
   const followUpAdvice = subscription ? subscriptionAdvice(subscription.id) : POLL_ADVICE;
   const reply = await wsCreate(
-    (capabilities) => dispatchCreateFrame(opts, dispatchId, capabilities),
+    (capabilities) => dispatchCreateFrame(opts, dispatchId, capabilities, ticket),
     !!opts.fromSessionId || carriesEpic(opts),
     timeoutMs,
   );

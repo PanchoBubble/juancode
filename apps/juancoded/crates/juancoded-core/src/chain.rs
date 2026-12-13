@@ -188,6 +188,11 @@ pub struct ChainMember {
     /// chain is a plain group, and the daemon attaches no behaviour to the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The ticket id this session member works (e.g. `p-1.2`), set by the
+    /// dispatch or `setChainMember`. On the wire only when set; ignored for non-session
+    /// members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
 }
 
 impl ChainMember {
@@ -417,6 +422,7 @@ mod tests {
             added_at: 7,
             done: false,
             role: None,
+            ticket: None,
         };
         let v = serde_json::to_value(&member).unwrap();
         assert_eq!(
@@ -428,9 +434,12 @@ mod tests {
         let done = ChainMember {
             done: true,
             role: None,
+            ticket: Some("juancode-irrp".into()),
             ..member
         };
-        assert_eq!(serde_json::to_value(&done).unwrap()["done"], true);
+        let done_v = serde_json::to_value(&done).unwrap();
+        assert_eq!(done_v["done"], true);
+        assert_eq!(done_v["ticket"], "juancode-irrp");
     }
 
     #[test]
@@ -443,6 +452,7 @@ mod tests {
             added_at: 1,
             done: false,
             role: None,
+            ticket: None,
         };
         let mut chain = Chain {
             id: "test-id".into(),

@@ -217,7 +217,7 @@ impl ChainStore for SqliteStore {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut stmt = conn.prepare(
-            "SELECT chain_slug, kind, ref, title, url, added_at, done, role FROM chain_members \
+            "SELECT chain_slug, kind, ref, title, url, added_at, done, role, ticket FROM chain_members \
              ORDER BY added_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -231,10 +231,11 @@ impl ChainStore for SqliteStore {
                 row.get::<_, i64>(5)?,
                 row.get::<_, bool>(6)?,
                 row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         })?;
         for row in rows {
-            let (slug, kind, ref_id, title, url, added_at, done, role) = row?;
+            let (slug, kind, ref_id, title, url, added_at, done, role, ticket) = row?;
             // A kind a newer build wrote is skipped rather than guessed at.
             let Some(kind) = ChainMemberKind::parse(&kind) else {
                 continue;
@@ -248,6 +249,7 @@ impl ChainStore for SqliteStore {
                     added_at,
                     done,
                     role,
+                    ticket,
                 });
             }
         }
@@ -355,11 +357,11 @@ impl ChainStore for SqliteStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = previous_chain(&tx, member.kind, &member.ref_id)?;
         tx.execute(
-            "INSERT INTO chain_members (kind, ref, chain_slug, title, url, added_at, done, role) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+            "INSERT INTO chain_members (kind, ref, chain_slug, title, url, added_at, done, role, ticket) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
              ON CONFLICT(kind, ref) DO UPDATE SET chain_slug = excluded.chain_slug, \
              title = excluded.title, url = excluded.url, added_at = excluded.added_at, \
-             done = excluded.done, role = excluded.role",
+             done = excluded.done, role = excluded.role, ticket = excluded.ticket",
             params![
                 member.kind.as_str(),
                 member.ref_id,
@@ -368,7 +370,8 @@ impl ChainStore for SqliteStore {
                 member.url,
                 member.added_at,
                 member.done,
-                member.role
+                member.role,
+                member.ticket
             ],
         )?;
         tx.commit()?;
@@ -499,6 +502,7 @@ mod tests {
             added_at: at,
             done: false,
             role: None,
+            ticket: None,
         }
     }
 
@@ -517,6 +521,7 @@ mod tests {
             store.set_member("auth-rewrite", &ticket).unwrap();
             let mut tester = member(ChainMemberKind::Session, "s1", 4);
             tester.role = Some("tester".into());
+            tester.ticket = Some("juancode-irrp".into());
             store.set_member("auth-rewrite", &tester).unwrap();
             assert!(store
                 .set_chain_state("billing", ChainState::Inactive, Some(9))
@@ -550,7 +555,9 @@ mod tests {
         assert_eq!(chains[0].members[1].kind, ChainMemberKind::Session);
         assert!(!chains[0].members[1].done);
         assert_eq!(chains[0].members[1].role.as_deref(), Some("tester"));
+        assert_eq!(chains[0].members[1].ticket.as_deref(), Some("juancode-irrp"));
         assert_eq!(chains[0].members[0].role, None);
+        assert_eq!(chains[0].members[0].ticket, None);
         assert_eq!(chains[1].state, ChainState::Inactive);
         assert_eq!(chains[1].closed_at, Some(9));
         assert_eq!(chains[1].parent.as_deref(), Some("auth-rewrite"));

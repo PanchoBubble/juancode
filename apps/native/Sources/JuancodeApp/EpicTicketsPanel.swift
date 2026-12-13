@@ -32,13 +32,11 @@ struct EpicTicketsPanel: View {
         return root
     }
 
-    /// Scope's epic, else the selected chain's, else the first open epic bd lists.
+    /// Scope's epic, else the selected chain's, else the most recently updated open epic.
     private var epicId: String? {
         if case .epic(let id) = scope { return id }
         if let sel = model.selection, let epic = model.chain(forSession: sel)?.epic { return epic }
-        // shortcut: bd's list order, not "most recently updated" (BeadsIssue carries no
-        // updated_at); add it to the wire row if the pick feels wrong.
-        return all.first { $0.issueType == "epic" && !$0.isClosed }?.id
+        return EpicTickets.defaultEpic(in: all)?.id
     }
 
     var body: some View {
@@ -246,7 +244,7 @@ struct EpicTicketsPanel: View {
             .background(open ? Color.accentColor.opacity(0.12) : .clear)
             // Not on Ready or Blocked rows: the pill would cover "Work on it" / "after …".
             .panelRowLinks(session: section == .ready || section == .blocked ? nil : session(working: id)?.id,
-                           chain: section == .ready || section == .blocked ? nil : model.chain(of: .beads, ref: id))
+                           chain: section == .ready || section == .blocked ? nil : EpicTickets.chain(for: id, in: model.chains))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityHint(open ? "Collapse" : "Show what it waits on and who works it")
@@ -354,21 +352,17 @@ struct EpicTicketsPanel: View {
 
     private func meta(_ id: String) -> SessionMeta? { model.sessions.first { $0.id == id } }
 
-    /// The session working `ticket`: in the chain holding it, the latest non-orchestrator
-    /// session member. shortcut: a loop chain holding several tickets can name the wrong
-    /// one; needs the dispatch's ticket on the member to be exact.
+    /// The session working `ticket`, matching the chain member's recorded `ticket` first
+    /// and falling back to an untagged worker in the ticket's chain for older daemons.
     private func session(working ticket: String) -> SessionMeta? {
-        guard let chain = model.chain(of: .beads, ref: ticket) else { return nil }
-        return chain.members
-            .filter { $0.kind == .session && $0.role != "orchestrator" && $0.role != "planner" }
-            .sorted { $0.addedAt > $1.addedAt }
-            .lazy.compactMap { meta($0.ref) }.first
+        EpicTickets.workingSession(for: ticket, in: model.chains, exists: { meta($0) != nil })
+            .flatMap(meta)
     }
 
     /// The assistant chat that dispatched work on `ticket`: its chain's orchestrator, or
     /// the chain's assistant session.
     private func dispatchingChat(of ticket: String) -> SessionMeta? {
-        model.chain(of: .beads, ref: ticket).flatMap(model.dispatchingChat(of:)).flatMap(meta)
+        EpicTickets.chain(for: ticket, in: model.chains).flatMap(model.dispatchingChat(of:)).flatMap(meta)
     }
 
     // MARK: Work on it
@@ -386,7 +380,7 @@ struct EpicTicketsPanel: View {
             guard model.supportsChains,
                   let chain = model.chains.activeRoots.first(where: { $0.epic == epic }) else { return }
             await model.setChain(chain.slug, for: .beads, ref: issue.id, title: issue.title)
-            await model.setChain(chain.slug, for: .session, ref: session.id)
+            await model.setChain(chain.slug, for: .session, ref: session.id, ticket: issue.id)
         }
     }
 }

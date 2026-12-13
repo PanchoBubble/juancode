@@ -934,6 +934,7 @@ struct CreateJob {
     successor_of: Option<String>,
     role: Option<String>,
     epic: Option<String>,
+    ticket: Option<String>,
     initial_input: Option<String>,
 }
 
@@ -1046,6 +1047,7 @@ fn settle_create(
         successor_of,
         role,
         epic,
+        ticket,
         initial_input,
     } = job;
     let id = meta.id.clone();
@@ -1071,6 +1073,7 @@ fn settle_create(
                 from_session_id.as_deref(),
                 role.as_deref(),
                 epic.as_deref(),
+                ticket.as_deref(),
             );
         }
     }
@@ -1338,6 +1341,7 @@ fn handle_client_message(
             from_session_id,
             role,
             epic,
+            ticket,
             successor_of,
         } => {
             let Some(provider_id) = ProviderId::parse(&provider) else {
@@ -1372,6 +1376,7 @@ fn handle_client_message(
                     successor_of,
                     role,
                     epic,
+                    ticket,
                     initial_input,
                 },
                 sessions,
@@ -2529,10 +2534,11 @@ fn handle_client_message(
             title,
             url,
             done,
+            ticket,
             request_id,
         } => {
             let outcome = chains.map_or(Err("chain-unavailable"), |c| {
-                c.set_member_reporting(kind, &ref_id, slug.as_deref(), title, url, done)
+                c.set_member_reporting(kind, &ref_id, slug.as_deref(), title, url, done, ticket)
             });
             outbound.push(chain_result("setMember", slug, request_id, outcome));
         }
@@ -4924,6 +4930,7 @@ mod tests {
             title: None,
             url: None,
             done: None,
+            ticket: None,
             request_id: None,
         };
         assert_eq!(
@@ -5011,6 +5018,7 @@ mod tests {
                 from_session_id: None,
                 role: None,
                 epic: None,
+                ticket: None,
                 successor_of: None,
             },
             &mut fanout,
@@ -5092,7 +5100,10 @@ mod tests {
                 None,
             )
             .unwrap();
-        let create = |from: Option<String>, role: Option<&str>, successor_of: Option<String>| {
+        let create = |from: Option<String>,
+                      role: Option<&str>,
+                      ticket: Option<&str>,
+                      successor_of: Option<String>| {
             ClientMessage::Create {
                 provider: "claude".into(),
                 cwd: "/tmp".into(),
@@ -5109,6 +5120,7 @@ mod tests {
                 from_session_id: from,
                 role: role.map(str::to_string),
                 epic: None,
+                ticket: ticket.map(str::to_string),
                 successor_of,
             }
         };
@@ -5122,11 +5134,18 @@ mod tests {
                 .unwrap_or_else(|| panic!("no created in {frames:?}"))
         };
         let worker = created_id(&wire.step(
-            create(Some(orchestrator.clone()), Some("implementer"), None),
+            create(
+                Some(orchestrator.clone()),
+                Some("implementer"),
+                Some("juancode-irrp"),
+                None,
+            ),
             &mut fanout,
         ));
-        let successor =
-            created_id(&wire.step(create(None, None, Some(worker.clone())), &mut fanout));
+        let successor = created_id(&wire.step(
+            create(None, None, None, Some(worker.clone())),
+            &mut fanout,
+        ));
 
         assert_eq!(
             wire.sessions()
@@ -5141,6 +5160,7 @@ mod tests {
             .cloned()
             .expect("the successor is in its predecessor's chain");
         assert_eq!(member.role.as_deref(), Some("implementer"));
+        assert_eq!(member.ticket.as_deref(), Some("juancode-irrp"));
     }
 
     #[tokio::test]
@@ -5176,6 +5196,7 @@ mod tests {
             from_session_id: from,
             role: role.map(str::to_string),
             epic: None,
+            ticket: None,
             successor_of: None,
         };
         let created_id = |frames: &[ServerMessage]| {
@@ -5306,6 +5327,7 @@ mod tests {
                     from_session_id: from,
                     role: None,
                     epic: None,
+                    ticket: None,
                     successor_of: None,
                 },
                 &mut fanout,
@@ -5337,7 +5359,7 @@ mod tests {
                 })
                 .expect("publish a named chain holding the dispatched session");
             assert!(created_at < chain_at);
-            chains.chain_dispatch(&session.id, None, None, None);
+            chains.chain_dispatch(&session.id, None, None, None, None);
             assert_eq!(
                 chains.chain_of(ChainMemberKind::Session, &session.id),
                 Some(slug)
@@ -5510,6 +5532,7 @@ mod tests {
             title: None,
             url: None,
             done,
+            ticket: None,
             request_id: None,
         };
         assert_eq!(

@@ -386,6 +386,11 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN successor_of TEXT;
     "#,
+    // 25: the ticket id a session member works. NULL for non-session
+    // members and sessions not tied to a single ticket.
+    r#"
+    ALTER TABLE chain_members ADD COLUMN ticket TEXT;
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

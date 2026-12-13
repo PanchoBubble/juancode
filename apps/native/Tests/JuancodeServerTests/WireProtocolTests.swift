@@ -547,21 +547,23 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertEqual(slug, "auth-rewrite")
         XCTAssertEqual(requestId, "r")
 
-        guard case let .setChainMember(kind, ref, target, title, url, rid) = try decode(
-            #"{"type":"setChainMember","kind":"tracked_pr","ref":"/repo#7","slug":"a","url":"u"}"#)
+        guard case let .setChainMember(kind, ref, target, title, url, ticket, rid) = try decode(
+            #"{"type":"setChainMember","kind":"tracked_pr","ref":"/repo#7","slug":"a","url":"u","ticket":"juancode-irrp"}"#)
         else { return XCTFail("expected .setChainMember") }
         XCTAssertEqual(kind, .trackedPr)
         XCTAssertEqual(ref, "/repo#7")
         XCTAssertEqual(target, "a")
         XCTAssertNil(title)
         XCTAssertEqual(url, "u")
+        XCTAssertEqual(ticket, "juancode-irrp")
         XCTAssertNil(rid)
 
         // Untagging is the same frame with no slug.
-        guard case let .setChainMember(_, _, none, _, _, _) =
+        guard case let .setChainMember(_, _, none, _, _, noTicket, _) =
                 try decode(#"{"type":"setChainMember","kind":"session","ref":"s-1"}"#)
         else { return XCTFail("expected .setChainMember") }
         XCTAssertNil(none)
+        XCTAssertNil(noTicket)
 
         // A kind nobody knows is malformed, not ignored: silence would read as a tag
         // that landed.

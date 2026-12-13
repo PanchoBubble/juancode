@@ -180,10 +180,11 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
       project: "/abs/repo",
       prompt: "check it",
       role: "tester",
+      ticket: "juancode-irrp",
       fromSessionId: "parent-1",
     });
     const [line] = mailboxLines();
-    expect(line).toMatchObject({ role: "tester", fromSessionId: "parent-1" });
+    expect(line).toMatchObject({ role: "tester", ticket: "juancode-irrp", fromSessionId: "parent-1" });
     expect(line!.prompt).toBe(`check it\n\n${rolePrompt("tester")}\n\n${RESULT_CONTRACT}`);
   });
 
@@ -280,8 +281,24 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
 
     expect(received).toHaveLength(3);
     expect(received[0]!.epic).toBe("juancode-gxoe");
+    expect(received[0]).not.toHaveProperty("ticket");
     expect(received[1]).not.toHaveProperty("epic");
+    expect(received[1]!.ticket).toBe("juancode-x1");
     expect(received[2]).not.toHaveProperty("epic");
+    expect(received[2]).not.toHaveProperty("ticket");
+  });
+
+  it("forwards a ticket parsed from the prompt on create and in the mailbox fallback", async () => {
+    await startServer((msg, sock) => {
+      if (msg.type !== "create") return;
+      sock.send(JSON.stringify({ type: "created", session: { id: "s-1" } }));
+    });
+    await dispatch({
+      project: "/abs/repo",
+      prompt: "Implement bd ticket juancode-irrp end-to-end",
+      role: "implementer",
+    });
+    expect(received[0]!.ticket).toBe("juancode-irrp");
   });
 
   it("leaves the source off for a core without chainInherit, and still dispatches", async () => {

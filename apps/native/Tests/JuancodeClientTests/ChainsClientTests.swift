@@ -55,7 +55,7 @@ import Testing
             try await log.settle { $0["auth-rewrite"] != nil }
 
             try await core.setChainMember(.session, ref: "s-1", slug: "auth-rewrite",
-                                          title: nil, url: nil)
+                                          title: nil, url: nil, ticket: "juancode-irrp")
             try await log.settle { $0.chain(forSession: "s-1")?.slug == "auth-rewrite" }
 
             do {
@@ -72,6 +72,7 @@ import Testing
             #expect(member["kind"] as? String == "session")
             #expect(member["ref"] as? String == "s-1")
             #expect(member["slug"] as? String == "auth-rewrite")
+            #expect(member["ticket"] as? String == "juancode-irrp")
             #expect(member["requestId"] as? String != nil)
             #expect(daemon.frames(ofType: "subscribeChains").count == 1)
             cancel()

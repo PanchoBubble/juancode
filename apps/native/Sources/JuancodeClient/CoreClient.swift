@@ -74,6 +74,13 @@ public protocol CoreClient: AnyObject, Sendable {
                 fromSessionId: String?, role: String?,
                 onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession
 
+    @discardableResult
+    func create(provider: ProviderId, cwd: String, cols: Int, rows: Int,
+                opts: SpawnOptions, worktree: SessionWorktree?,
+                dispatchId: String?, initialInput: String?,
+                fromSessionId: String?, role: String?, ticket: String?,
+                onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession
+
     /// Spawn an editor session rooted in `parent`'s effective working directory.
     /// The in-app twin of the wire `openEditor`, which spawns an ephemeral pty
     /// instead of a session pane (see `openEditorPty`).
@@ -279,9 +286,10 @@ public protocol CoreClient: AnyObject, Sendable {
     /// Delete a chain, untagging its members (wire `deleteChain`).
     func deleteChain(_ slug: String) async throws
     /// Put an item in chain `slug`, moving it out of any other, or untag it when `slug`
-    /// is nil (wire `setChainMember`). `title`/`url` snapshot a beads or Linear ticket.
+    /// is nil (wire `setChainMember`). `title`/`url` snapshot a beads or Linear ticket;
+    /// `ticket` records the ticket id a session member works.
     func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
-                        title: String?, url: String?) async throws
+                        title: String?, url: String?, ticket: String?) async throws
     /// Pin a chain at `pinnedAt` epoch ms, or unpin with nil (wire `setChainPinned`,
     /// capability `chainWorkspace`).
     func setChainPinned(_ slug: String, pinnedAt: Int?) async throws
@@ -451,9 +459,25 @@ public extension CoreClient {
     func closeChain(_ slug: String) async throws { throw ChainError("chain-unavailable") }
     func reopenChain(_ slug: String) async throws { throw ChainError("chain-unavailable") }
     func deleteChain(_ slug: String) async throws { throw ChainError("chain-unavailable") }
+    @discardableResult
+    func create(provider: ProviderId, cwd: String, cols: Int, rows: Int,
+                opts: SpawnOptions, worktree: SessionWorktree?,
+                dispatchId: String?, initialInput: String?,
+                fromSessionId: String?, role: String?, ticket: String?,
+                onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        try create(provider: provider, cwd: cwd, cols: cols, rows: rows,
+                   opts: opts, worktree: worktree, dispatchId: dispatchId,
+                   initialInput: initialInput, fromSessionId: fromSessionId, role: role,
+                   onSeedFailure: onSeedFailure)
+    }
+
+    func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
+                        title: String?, url: String?, ticket: String?) async throws {
+        throw ChainError("chain-unavailable")
+    }
     func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
                         title: String?, url: String?) async throws {
-        throw ChainError("chain-unavailable")
+        try await setChainMember(kind, ref: ref, slug: slug, title: title, url: url, ticket: nil)
     }
     func setChainPinned(_ slug: String, pinnedAt: Int?) async throws { throw ChainError("chain-unavailable") }
     func setChainBrief(_ slug: String, brief: String?) async throws { throw ChainError("chain-unavailable") }

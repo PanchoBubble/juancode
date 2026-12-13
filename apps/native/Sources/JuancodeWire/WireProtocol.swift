@@ -163,7 +163,7 @@ public enum ClientMessage: Sendable {
     /// Put an item in chain `slug` (moving it out of any other), or take it out of its
     /// chain when `slug` is nil.
     case setChainMember(kind: ChainMemberKind, ref: String, slug: String?, title: String?,
-                        url: String?, requestId: String?)
+                        url: String?, ticket: String? = nil, requestId: String?)
     // ── Session handoff (juancode-u5q) ───────────────────────────────────────────
     /// Put one session to sleep: its pty ends, its row stays `dormant` and resumable.
     /// No reply of its own — the effect is the `sessionMeta` with `dormant: true`.
@@ -200,7 +200,7 @@ extension ClientMessage: Decodable {
         // Named control keys (juancode-uigs).
         case keys
         // Chains (juancode-dbo.1).
-        case slug, kind, ref, title, url, name
+        case slug, kind, ref, title, url, name, ticket
         // Chains as a workspace (juancode-lrb3.1).
         case pinnedAt, brief
         // Chain handoffs (juancode-u5q).
@@ -347,6 +347,7 @@ extension ClientMessage: Decodable {
                                    slug: try c.decodeIfPresent(String.self, forKey: .slug),
                                    title: try c.decodeIfPresent(String.self, forKey: .title),
                                    url: try c.decodeIfPresent(String.self, forKey: .url),
+                                   ticket: try c.decodeIfPresent(String.self, forKey: .ticket),
                                    requestId: try c.decodeIfPresent(String.self, forKey: .requestId))
         case "sleepSession":
             self = .sleepSession(sessionId: try c.decode(String.self, forKey: .sessionId))

@@ -836,4 +836,16 @@ describe("applyChainFrame", () => {
     expect(parseChain({ slug: "child", parent: "epic", members: [] })?.parent).toBe("epic");
     expect(parseChain({ slug: "top", members: [] })).not.toHaveProperty("parent");
   });
+
+  it("reads a session member's ticket when present and omits it otherwise", () => {
+    const parsed = parseChain({
+      slug: "loop",
+      members: [
+        { kind: "session", ref: "s-1", role: "implementer", ticket: "juancode-irrp", addedAt: 1 },
+        { kind: "session", ref: "s-2", addedAt: 2 },
+      ],
+    });
+    expect(parsed?.members[0]?.ticket).toBe("juancode-irrp");
+    expect(parsed?.members[1]).not.toHaveProperty("ticket");
+  });
 });

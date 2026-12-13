@@ -43,15 +43,18 @@ public struct ChainMember: Codable, Sendable, Equatable, Hashable {
     public var role: String?
     /// A beads/Linear ticket a client reported closed; the wire omits it while false.
     public var done: Bool?
+    /// The ticket id this session member works (e.g. `p-1.2`); nil unless set.
+    public var ticket: String?
 
     public init(kind: ChainMemberKind, ref: String, title: String? = nil, url: String? = nil,
-                addedAt: Int = 0, role: String? = nil) {
+                addedAt: Int = 0, role: String? = nil, ticket: String? = nil) {
         self.kind = kind
         self.ref = ref
         self.title = title
         self.url = url
         self.addedAt = addedAt
         self.role = role
+        self.ticket = ticket
     }
 }
 

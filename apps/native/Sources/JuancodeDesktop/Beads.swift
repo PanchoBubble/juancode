@@ -161,7 +161,8 @@ private func beadsIssues(_ raw: [[String: Any]], ready: Set<String>, blocked: [S
                 dependentCount: intIfNumber(r["dependent_count"]) ?? 0,
                 ready: ready.contains(id),
                 blocked: blocked[id] != nil,
-                blockedBy: blocked[id] ?? []
+                blockedBy: blocked[id] ?? [],
+                updatedAt: r["updated_at"] as? String
             )
         }
 }

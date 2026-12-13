@@ -42,10 +42,12 @@ public struct OracleDispatch: Codable, Sendable, Equatable {
     /// The loop role (`orchestrator`, `planner`, `implementer`, `tester`): the new
     /// session's label in its chain.
     public var role: String?
+    /// The ticket id this dispatch works, recorded on its session chain member.
+    public var ticket: String?
 
     public init(project: String, prompt: String, provider: String? = nil,
                 worktree: Bool? = nil, model: String? = nil, dispatchId: String? = nil,
-                fromSessionId: String? = nil, role: String? = nil) {
+                fromSessionId: String? = nil, role: String? = nil, ticket: String? = nil) {
         self.project = project
         self.prompt = prompt
         self.provider = provider
@@ -54,6 +56,7 @@ public struct OracleDispatch: Codable, Sendable, Equatable {
         self.dispatchId = dispatchId
         self.fromSessionId = fromSessionId
         self.role = role
+        self.ticket = ticket
     }
 
     /// Resolve `provider` to a `ProviderId`, defaulting to Claude for an absent or

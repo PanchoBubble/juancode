@@ -798,6 +798,8 @@ export interface ChainMember {
   addedAt: number;
   /** The loop role a dispatch gave it (orchestrator, planner, implementer, tester). */
   role?: string;
+  /** The ticket id this session member works (e.g. p-1.2). */
+  ticket?: string;
 }
 
 export interface Chain {
@@ -957,6 +959,7 @@ export function setChainMember(member: {
   slug?: string;
   title?: string;
   url?: string;
+  ticket?: string;
 }): Promise<ChainResult> {
   return chainWrite({ type: "setChainMember", ...member });
 }
@@ -1205,6 +1208,7 @@ function parseChainMember(raw: unknown): ChainMember | null {
   if (typeof row.title === "string") member.title = row.title;
   if (typeof row.url === "string") member.url = row.url;
   if (typeof row.role === "string") member.role = row.role;
+  if (typeof row.ticket === "string") member.ticket = row.ticket;
   return member;
 }
 

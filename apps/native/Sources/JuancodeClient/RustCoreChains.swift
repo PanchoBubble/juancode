@@ -87,13 +87,14 @@ extension RustCoreClient {
     }
 
     public func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
-                               title: String?, url: String?) async throws {
+                               title: String?, url: String?, ticket: String? = nil) async throws {
         var frame: [String: Any] = ["type": "setChainMember", "kind": kind.rawValue, "ref": ref]
         // Absent, not null, when untagging: both mean "no chain" to the daemon, and an
         // absent key is what every other optional field on this wire looks like.
         if let slug { frame["slug"] = slug }
         if let title { frame["title"] = title }
         if let url { frame["url"] = url }
+        if let ticket { frame["ticket"] = ticket }
         try await chainWrite(frame)
     }
 

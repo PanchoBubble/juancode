@@ -484,6 +484,18 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                        dispatchId: String?, initialInput: String?,
                        fromSessionId: String? = nil, role: String? = nil,
                        onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        try create(provider: provider, cwd: cwd, cols: cols, rows: rows,
+                   opts: opts, worktree: worktree, dispatchId: dispatchId,
+                   initialInput: initialInput, fromSessionId: fromSessionId, role: role,
+                   ticket: nil, onSeedFailure: onSeedFailure)
+    }
+
+    @discardableResult
+    public func create(provider: ProviderId, cwd: String, cols: Int, rows: Int,
+                       opts: SpawnOptions, worktree: SessionWorktree?,
+                       dispatchId: String?, initialInput: String?,
+                       fromSessionId: String? = nil, role: String? = nil, ticket: String?,
+                       onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
         let pinsModel = supports(.spawnModel)
         if opts.model != nil, !pinsModel {
             // The pin is dropped rather than faked: a core that does not advertise
@@ -500,9 +512,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         var frame = try Self.createFrame(provider: provider, cwd: cwd, cols: cols, rows: rows,
                                          opts: opts, worktree: worktree, pinsModel: pinsModel)
         if let dispatchId { frame["dispatchId"] = dispatchId }
-        // shortcut: sent without checking the core's `chainInherit`; an older core ignores both.
+        // shortcut: sent without checking the core's `chainInherit`; an older core ignores them.
         if let fromSessionId { frame["fromSessionId"] = fromSessionId }
         if let role { frame["role"] = role }
+        if let ticket { frame["ticket"] = ticket }
         // The prompt travels on the create so the DAEMON delivers it: it owns the pty
         // and the parsed screen, so it is the only side that can confirm the paste
         // landed before pressing Enter. Delivering it from here instead is
