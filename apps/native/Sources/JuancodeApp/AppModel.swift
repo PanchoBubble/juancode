@@ -2415,8 +2415,19 @@ final class AppModel {
     var newSessionInChain: NewSessionInChain?
 
     func openNewSessionInChain(chain: Chain, parent: String) {
-        guard sessions.contains(where: { $0.id == parent }) else { return }
-        newSessionInChain = NewSessionInChain(chainSlug: chain.slug, parent: parent)
+        guard let meta = sessions.first(where: { $0.id == parent }) else { return }
+        newSessionInChain = NewSessionInChain(chainSlug: chain.slug, parent: parent, project: repoRoot(forSession: meta))
+    }
+
+    /// A chain card's "+" and a map chain cell's "New session in this chain" (juancode-l4im.58):
+    /// a loose member in the chain's project, its first live session member's repo.
+    func openNewSessionInChain(slug: String) {
+        guard let chain = chains.active.first(where: { $0.slug == slug }) else { return }
+        let member = chain.members.lazy.filter { $0.kind == .session }
+            .compactMap { m in self.sessions.first { $0.id == m.ref } }.first
+        let project = member.map { repoRoot(forSession: $0) }
+            ?? newSessionTarget().map { projectCwd(for: $0.cwd) } ?? Config.defaultCwd
+        newSessionInChain = NewSessionInChain(chainSlug: slug, parent: nil, project: project)
     }
 
     /// The pending ⌘N ask for a project's popover; see `NewSessionPopoverSlot`.

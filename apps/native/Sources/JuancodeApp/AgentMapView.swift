@@ -231,8 +231,9 @@ struct AgentMapScene {
     var hollows: [PebbleCircle] = []
     /// Reserved seats nobody sits in, drawn as a small "seat kept" ring (juancode-l4im.18).
     var kept: [CGPoint] = []
-    /// Grounds as hull paths, outermost first; `isChain` for a root chain's.
-    var grounds: [(path: Path, isChain: Bool)] = []
+    /// Grounds as hull paths, outermost first; `isChain` for a root chain's, `chain` the
+    /// slug of the chain whose ground it is.
+    var grounds: [(path: Path, isChain: Bool, chain: String?)] = []
     /// Chain names, hollow names and "Unchained · n".
     var labels: [Label] = []
     var bounds: CGRect = .zero
@@ -315,7 +316,7 @@ struct AgentMapScene {
         for g in layout.grounds {
             let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
             let hull = Self.ground(tree ?? g.hollows, pad: g.pad)
-            grounds.append((hull, g.isChain))
+            grounds.append((hull, g.isChain, chains[g.id]?.slug))
             let r = hull.boundingRect
             box = box.union(r)
             if let c = chains[g.id] {
@@ -571,6 +572,8 @@ struct AgentMapView: View {
     @State private var hovered: String?
     /// The truncated label under the pointer, shown in full (juancode-l4im.48).
     @State private var hoveredLabel: MapTruncatedLabels.Label?
+    /// The chain under the pointer, for the right-click menu (juancode-l4im.58).
+    @State private var hoveredChain: String?
     @State private var truncatedLabels = MapTruncatedLabels()
     /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
     @State private var action: (id: String, value: MapCurrentAction?)?
@@ -1095,6 +1098,11 @@ struct AgentMapView: View {
             selected = Self.hit(v.location, scene: scene, camera: cam)?.session.id
         })
         .simultaneousGesture(TapGesture(count: 2).onEnded { if let selected { open(selected) } })
+        .contextMenu {
+            if let slug = hoveredChain, model.chains.active.contains(where: { $0.slug == slug }) {
+                Button("New Session in This Chain") { model.openNewSessionInChain(slug: slug) }
+            }
+        }
         .onContinuousHover { phase in
             switch phase {
             case let .active(p):
@@ -1103,10 +1111,13 @@ struct AgentMapView: View {
                 if h != hovered { hovered = h }
                 let l = h == nil ? truncatedLabels.labels.last { $0.rect.contains(p) } : nil
                 if l != hoveredLabel { hoveredLabel = l }
+                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: cam)
+                if c != hoveredChain { hoveredChain = c }
             case .ended:
                 panZoom.pointer = nil
                 hovered = nil
                 hoveredLabel = nil
+                hoveredChain = nil
             }
         }
         .onAppear {
@@ -1364,6 +1375,12 @@ struct AgentMapView: View {
                 let r = max(p.diameter * cam.pebbleScale / 2, 12) / cam.zoom
                 return hypot(p.center.x - w.x, p.center.y - w.y) <= r ? p : nil
             }
+    }
+
+    /// The innermost chain ground under a screen point.
+    static func chainHit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> String? {
+        let w = cam.toWorld(point)
+        return scene.grounds.last { $0.chain != nil && $0.path.contains(w) }?.chain
     }
 
     private func open(_ id: String) { model.revealSession(id) }

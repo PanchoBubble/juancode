@@ -90,11 +90,13 @@ struct NewSessionDraft: Equatable {
 }
 
 /// A new session opened from a chain: Chain is preset (and not remembered for the
-/// project) and the session joins the chain under `parent`.
+/// project) and the session joins the chain, under `parent` when one is given.
 struct NewSessionInChain: Identifiable, Equatable {
     let chainSlug: String
-    let parent: String
-    var id: String { chainSlug + "/" + parent }
+    let parent: String?
+    /// The repo the session starts in.
+    let project: String
+    var id: String { chainSlug + "/" + (parent ?? "") }
 }
 
 /// The `<chain>` block a chain session's first prompt starts with: the brief inline,
@@ -117,11 +119,8 @@ struct NewSessionInChainSheet: View {
     let target: NewSessionInChain
 
     var body: some View {
-        if let parent = model.sessions.first(where: { $0.id == target.parent }) {
-            let project = model.repoRoot(forSession: parent)
-            NewSessionPopover(project: project, projectName: (project as NSString).lastPathComponent,
-                              inChain: target) { model.newSessionInChain = nil }
-        }
+        NewSessionPopover(project: target.project, projectName: (target.project as NSString).lastPathComponent,
+                          inChain: target) { model.newSessionInChain = nil }
     }
 }
 
@@ -179,7 +178,7 @@ struct NewSessionPopover: View {
 
     private var chainBlock: String? {
         guard let inChain, let chain = model.chains.active.first(where: { $0.slug == inChain.chainSlug }) else { return nil }
-        let parent = model.sessions.first { $0.id == inChain.parent }
+        let parent = inChain.parent.flatMap { p in model.sessions.first { $0.id == p } }
         return chainPromptBlock(name: chain.name, parent: parent.map { "\($0.title) (\($0.id))" }, brief: chain.brief)
     }
 

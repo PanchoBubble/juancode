@@ -94,6 +94,20 @@ struct SidebarChainRow: View {
         .hintTarget(toggle)
         .pointerCursor()
         .help(node.fold == .forced ? "Held open: a member is selected" : "Chain \(name) — click to \(open ? "fold" : "open") it")
+        Button { model.openNewSessionInChain(slug: chain.slug) } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(SidebarStyle.chainBlue)
+                .frame(width: 20, height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(SidebarStyle.chainBlue.opacity(hovering ? 0.18 : 0.08)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+        .disabled(!chain.isActive)
+        .help("Start a new session in this chain")
+        .accessibilityLabel("New session in chain \(name)")
+        .padding(.trailing, 2)
         // juancode-hd99.2: the chain view is one click away, not buried in the context menu.
         Button { model.openChain(slug: chain.slug) } label: {
             Image(systemName: "arrow.up.right")
@@ -119,6 +133,8 @@ struct SidebarChainRow: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Open Chain View") { model.openChain(slug: chain.slug) }
+            Button("New Session in This Chain") { model.openNewSessionInChain(slug: chain.slug) }
+                .disabled(!chain.isActive)
             Button(chain.pinnedAt == nil ? "Pin" : "Unpin") {
                 Task { await model.setChainPinned(chain.slug, chain.pinnedAt == nil) }
             }
