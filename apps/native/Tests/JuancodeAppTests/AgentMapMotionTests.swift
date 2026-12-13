@@ -46,6 +46,19 @@ import JuancodeWire
         #expect(still.update(failed.pebbles, now: t0, animate: false) == nil)
     }
 
+    /// The scene is cached (juancode-3rvh.4) but never stale: a state change alone, which moves
+    /// no seat, still reaches the next scene, and an unchanged map returns the cached one.
+    @Test func sceneCacheFollowsStateChanges() {
+        let cache = AgentMapLayoutCache()
+        let store = MapSeatStore(defaults: UserDefaults(suiteName: "motion-\(UUID())")!)
+        let busy = AgentMap(chains: [], unchained: [pebble("a", .working)], links: [])
+        let first = cache.scene(for: busy, store: store)
+        #expect(cache.scene(for: busy, store: store).pebbles.map(\.session) == first.pebbles.map(\.session))
+        let idle = cache.scene(for: AgentMap(chains: [], unchained: [pebble("a", .idle)], links: []), store: store)
+        #expect(idle.pebbles.map(\.session.status.state) == [.idle])
+        #expect(idle.pebbles.map(\.center) == first.pebbles.map(\.center))
+    }
+
     /// A fly-to starts where the camera was and lands exactly on the target.
     @Test func flightLandsOnTarget() {
         let size = CGSize(width: 800, height: 600)

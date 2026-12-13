@@ -386,9 +386,14 @@ final class AgentMapLayoutCache {
     private var tree: [PebbleNode]?
     private var seats: PebbleSeats?
     private var layout: PebbleLayoutResult?
+    /// The last scene and the map and filter it came from: hulls and labels are rebuilt only
+    /// when one of them changes, never on a body pass that changed neither (juancode-3rvh.4).
+    private var last: (map: AgentMap, kept: [Int]?, scene: AgentMapScene)?
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
     func scene(for map: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil) -> AgentMapScene {
+        let kept = keep.map { (0..<(map.chains.count + map.unchained.count)).filter($0) }
+        if let last, last.kept == kept, last.map == map { return last.scene }
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
         if nodes != tree || layout == nil {
             let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats))
@@ -399,7 +404,9 @@ final class AgentMapLayoutCache {
         }
         // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
         let shown = keep.map { layout!.keeping(nodes, where: $0) } ?? layout!
-        return AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains)
+        let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains)
+        last = (map, kept, scene)
+        return scene
     }
 
     /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
@@ -972,24 +979,33 @@ struct AgentMapView: View {
         let motionEnds = motion.update(scene.pebbles, now: now, animate: !reduceMotion)
         let changes = motion.changes
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
-        // The timeline runs only while something visible moves: a working or needs-you pebble
-        // on screen, a travelling handoff dot, a transition or a flight. An idle map is paused.
+        // Only what visibly moves ticks (juancode-3rvh.4): working and needs-you pebbles on screen
+        // and pebbles mid-transition redraw on their own layer; the field and the labels above
+        // repaint only on a scene, camera or selection change, a flight or a travelling handoff.
+        // An idle map is paused.
         let visible = CGRect(origin: .zero, size: f.size).insetBy(dx: -80, dy: -80)
-        let looping = scene.pebbles.contains { p in
+        let moving: Set<String> = reduceMotion ? [] : Set(scene.pebbles.filter { p in
             (p.session.status.state == .working || p.session.status.state == .needsYou) && visible.contains(cam.toScreen(p.center))
-        }
-        let wake = [motionEnds, scene.handoffLanding(after: now), flying?.end].compactMap { $0 }.max()
-        let moving = !reduceMotion && (looping || wake != nil)
+        }.map(\.session.id)).union(changes.keys)
+        let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
+        let wake = [motionEnds, landing, flying?.end].compactMap { $0 }.max()
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            Canvas { ctx, size in
-                Self.draw(&ctx, size: size, scene: scene,
-                          camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
-                          time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch,
-                          focus: ticketFocus ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) },
-                          motion: changes, now: timeline.date, truncated: truncatedLabels)
+        let focus = ticketFocus ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) }
+        func layer(_ layer: Layer, ticking: Bool) -> some View {
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !ticking)) { timeline in
+                Canvas { ctx, size in
+                    Self.draw(&ctx, size: size, scene: scene,
+                              camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
+                              time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
+                              spotlight: spotlight, watch: watch, focus: focus, motion: changes, now: timeline.date,
+                              truncated: truncatedLabels, layer: layer, moving: moving)
+                }
             }
+        }
+        return ZStack {
+            layer(.field, ticking: flying != nil || landing != nil)
+            layer(.moving, ticking: !moving.isEmpty)
+            layer(.top, ticking: flying != nil)
         }
         // Re-render once the last one-shot motion ends, so the timeline pauses again.
         .task(id: wake) {
@@ -1640,32 +1656,47 @@ struct AgentMapView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// Which part of the map a canvas draws (juancode-3rvh.4). The field redraws only when the
+    /// scene, camera or selection changes; only `moving` ticks with the timeline, so a few
+    /// breathing pebbles no longer repaint hundreds of still ones 30 times a second.
+    enum Layer {
+        /// Everything, back to front (one canvas: tests, renders).
+        case all
+        /// Grounds, hollows, links, kept seats and every pebble not in `moving`.
+        case field
+        /// Only the pebbles in `moving`.
+        case moving
+        /// Labels, selection brackets and the PR watch, over everything.
+        case top
+    }
+
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
                      context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
                      watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil,
                      motion: [String: PebbleMotion.Change] = [:], now: Date = Date(),
-                     truncated: MapTruncatedLabels? = nil) {
+                     truncated: MapTruncatedLabels? = nil, layer: Layer = .all, moving: Set<String> = []) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
-        for g in scene.grounds {
+        let back = layer == .all || layer == .field, front = layer == .all || layer == .top
+        for g in scene.grounds where back {
             let p = g.path.applying(world)
             ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
             ctx.stroke(p, with: .color(AgentMapStyle.groundEdge), lineWidth: 1)
         }
-        for h in scene.hollows {
+        for h in scene.hollows where back {
             let c = cam.toScreen(h.center), r = h.radius * cam.zoom
             guard view.intersects(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) else { continue }
             ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.hollow))
         }
-        drawLinks(&ctx, scene: scene, camera: cam, time: time, selected: selected)
+        if back { drawLinks(&ctx, scene: scene, camera: cam, time: time, selected: selected) }
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
         // Session labels wait until every pebble is drawn, so the placer knows them all.
         var pebbleLabels: [(text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
         var pebbleRects: [CGRect] = []
         // An archived session's seat stays reserved; a small ring says so until Tidy.
-        for k in scene.kept {
+        for k in scene.kept where back {
             let c = cam.toScreen(k), r = max(2.5, 4 * s)
             guard view.contains(c) else { continue }
             ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
@@ -1678,6 +1709,11 @@ struct AgentMapView: View {
         for p in scene.pebbles {
             let c = cam.toScreen(p.center)
             guard view.contains(c) else { continue }
+            let isMoving = moving.contains(p.session.id)
+            if layer == .moving, !isMoving { continue }
+            // The top layer only needs where the pebble sits, for its label and brackets.
+            let paint = layer == .all || layer == .moving || layer == .field && !isMoving
+            var pctx = ctx
             let status = p.session.status
             let shellD = PebbleLayout.pebble / PebbleLayout.phi * s
             var d = PebbleMotion.isShell(status) ? shellD : p.diameter * s
@@ -1688,9 +1724,9 @@ struct AgentMapView: View {
                 let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
                 return (t / period + phase).truncatingRemainder(dividingBy: 1)
             }
-            var pctx = ctx
-            if MapAttention.faded(status.state, spotlight: spotlight)
-                || focus.map({ !$0.contains(p.session.id) && status.state != .needsYou }) == true { pctx.opacity = 0.32 }
+            let opacity = MapAttention.faded(status.state, spotlight: spotlight)
+                || focus.map({ !$0.contains(p.session.id) && status.state != .needsYou }) == true ? 0.32 : 1.0
+            pctx.opacity *= opacity
             var art = pctx
             if let change, let k {
                 switch change.kind {
@@ -1701,22 +1737,26 @@ struct AgentMapView: View {
                     if change.kind == .shrink { d = p.diameter * s + (shellD - p.diameter * s) * k }
                     var old = pctx
                     old.opacity *= 1 - k
-                    PebbleArt.draw(&old, status: change.from, at: c, diameter: d, pulse: nil)
+                    if paint { PebbleArt.draw(&old, status: change.from, at: c, diameter: d, pulse: nil) }
                     art.opacity *= k
                 }
             }
-            PebbleArt.draw(&art, status: status, at: c, diameter: d,
-                           pulse: status.state == .working || status.state == .needsYou ? pulse : nil)
-            if p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
+            if paint {
+                PebbleArt.draw(&art, status: status, at: c, diameter: d,
+                               pulse: status.state == .working || status.state == .needsYou ? pulse : nil)
+            }
+            if paint, p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
             // The context hairline under every live session; it turns warm at 90%.
             var below = c.y + d / 2 + 4 * s
             if !status.processGone, let f = context[p.session.id] {
                 let w = d * 0.55, x = c.x - w / 2, h = max(1, 2 * s)
-                pctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
-                pctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
-                          with: .color(f >= 0.9 ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
+                if paint {
+                    pctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
+                    pctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
+                              with: .color(f >= 0.9 ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
+                }
                 // Up close the figure sits beside the hairline ('States and motion', Context usage).
-                if labels {
+                if labels, front {
                     pctx.draw(Text("\(Int((min(max(f, 0), 1) * 100).rounded()))%").font(.system(size: 9).monospacedDigit())
                                 .foregroundColor(f >= 0.9 ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim),
                               at: CGPoint(x: x + w + 3, y: below + h / 2), anchor: .leading)
@@ -1724,7 +1764,7 @@ struct AgentMapView: View {
                 below += h
             }
             // Up close each pebble carries its number above-left ('Dispatch and handoff').
-            if labels, p.number > 0 {
+            if labels, front, p.number > 0 {
                 pctx.draw(Text(Self.seatNumber(p.number)).font(.system(size: 9).monospacedDigit()).foregroundColor(AgentMapStyle.labelDim),
                           at: CGPoint(x: c.x - d / 2 - 1, y: c.y - d / 2 + 1), anchor: .bottomTrailing)
             }
@@ -1741,11 +1781,12 @@ struct AgentMapView: View {
                 let detail = p.session.isDispatcher
                     ? "\(Self.seatNumber(p.number)) · \((p.session.role ?? "dispatcher").capitalized)" : nil
                 pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title, detail,
-                                     CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, pctx.opacity, isSelected))
+                                     CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, opacity, isSelected))
             }
-            if !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
-            if isSelected || p.session.id == watch?.session { brackets(&ctx, around: c, diameter: d) }
+            if paint, !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
+            if front, isSelected || p.session.id == watch?.session { brackets(&ctx, around: c, diameter: d) }
         }
+        guard front else { return }
         drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects, truncated: truncated,
                    pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.

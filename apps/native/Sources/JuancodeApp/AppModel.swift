@@ -6260,11 +6260,31 @@ final class AppModel {
     /// The Agents at work map's tree (juancode-l4im.3), rebuilt from live state on each read;
     /// seats live apart in `mapSeats`, so activity never moves a pebble.
     var agentMap: AgentMap {
-        AgentMap.build(sessions: sessions, activities: activities, chains: chains,
-                       handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
-                       questionAskers: openQuestionAskers, stuck: stuckSessions,
-                       acknowledgedFailures: acknowledgedFailures, pinned: mapPinned)
+        // Read every input here, so observers still depend on each of them; build only when one changed
+        // (juancode-3rvh.4: rebuilding from thousands of sessions on every body read cost the map its CPU).
+        let key = AgentMapInputs(sessions: sessions, activities: activities, chains: chains, handoffs: chainHandoffs,
+                                 tracked: tracked, askers: openQuestionAskers, stuck: stuckSessions,
+                                 acknowledged: acknowledgedFailures, pinned: mapPinned)
+        if let memo = agentMapMemo, memo.key == key { return memo.map }
+        let map = AgentMap.build(sessions: key.sessions, activities: key.activities, chains: key.chains,
+                                 handoffs: key.handoffs.handoffs, trackedPrs: Array(key.tracked.values),
+                                 questionAskers: key.askers, stuck: key.stuck,
+                                 acknowledgedFailures: key.acknowledged, pinned: key.pinned)
+        agentMapMemo = (key, map)
+        return map
     }
+
+    private struct AgentMapInputs: Equatable {
+        var sessions: [SessionMeta]
+        var activities: [String: SessionActivity]
+        var chains: ChainBook
+        var handoffs: ChainHandoffBook
+        var tracked: [String: TrackedPr]
+        var askers, stuck, acknowledged, pinned: Set<String>
+    }
+
+    /// The last map and what it was built from; not observed, so filling it never invalidates a view.
+    @ObservationIgnored private var agentMapMemo: (key: AgentMapInputs, map: AgentMap)?
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
     let mapSeats = MapSeatStore()
