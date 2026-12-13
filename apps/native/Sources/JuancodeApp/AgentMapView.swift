@@ -1057,6 +1057,7 @@ struct AgentMapView: View {
                     ViewThatFits(in: .horizontal) {
                         AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
                         AgentMapTally(tally: f.map.tally, spotlight: $spotlight, names: false)
+                        AgentMapTally(tally: f.map.tally, spotlight: $spotlight, names: false, hideZero: true)
                     }
                 }
                 .padding(16)
@@ -1678,10 +1679,12 @@ struct AgentMapTally: View {
     var spotlight: Binding<MapState?> = .constant(nil)
     /// False on a narrow map: glyph and count only (the name stays in help and VoiceOver).
     var names = true
+    /// Narrower still: zero states drop out (the spotlit one stays so it can be cleared).
+    var hideZero = false
 
     var body: some View {
         HStack(spacing: names ? 14 : 8) {
-            ForEach(MapState.allCases, id: \.self) { s in
+            ForEach(MapState.allCases.filter { !hideZero || (tally[$0] ?? 0) > 0 || spotlight.wrappedValue == $0 }, id: \.self) { s in
                 Button { spotlight.wrappedValue = spotlight.wrappedValue == s ? nil : s } label: {
                     HStack(spacing: 6) {
                         Canvas { ctx, size in

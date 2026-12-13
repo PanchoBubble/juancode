@@ -15,6 +15,14 @@ import Testing
                     successorOf: successorOf)
     }
 
+    @Test func aPebbleNeverShowsAUuidAsItsTitle() {
+        let id = "b5767f1f-86f4-42d3-9ec3-b6e5cd8a1f00"
+        #expect(MapSession.shownTitle([id, "Fix the sidebar"], role: nil, cwd: nil) == "Fix the sidebar")
+        #expect(MapSession.shownTitle([" ", id], role: "implementer", cwd: "/x/juancode") == "implementer session")
+        #expect(MapSession.shownTitle([nil, nil], role: nil, cwd: "/x/juancode") == "juancode")
+        #expect(MapSession.shownTitle([id], role: nil, cwd: nil) == "Session")
+    }
+
     @Test func anOpenQuestionIsNeedsYouWhateverTheProcessState() {
         let exited = MapStatus.of(meta("a", .exited, exit: 0), activity: nil, openQuestion: true)
         #expect(exited == MapStatus(state: .needsYou, processGone: true))

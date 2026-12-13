@@ -82,6 +82,15 @@ public struct MapSession: Equatable, Sendable, Identifiable {
     public var subchains: [MapChain]
 
     public var isDispatcher: Bool { !children.isEmpty || !subchains.isEmpty }
+
+    /// The first real title; a blank one or a uuid says nothing (juancode-l4im.33: chips
+    /// read 'b5767f1f-86f4-…'), so then the role, the project folder, or "Session".
+    static func shownTitle(_ titles: [String?], role: String?, cwd: String?) -> String {
+        let real = titles.lazy.compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && UUID(uuidString: $0) == nil }
+        let folder = cwd.map { ($0 as NSString).lastPathComponent }.flatMap { $0.isEmpty || $0 == "/" ? nil : $0 }
+        return real ?? role.map { "\($0) session" } ?? folder ?? "Session"
+    }
 }
 
 public struct MapChain: Equatable, Sendable, Identifiable {
@@ -208,7 +217,7 @@ public struct AgentMap: Equatable, Sendable {
             }
             return MapSession(
                 id: headId, seatKey: line[0],
-                title: row?.title ?? member[headId]?.title ?? headId,
+                title: MapSession.shownTitle([row?.title, member[headId]?.title], role: line.reversed().lazy.compactMap { member[$0]?.role }.first, cwd: row?.cwd),
                 // A lead's successor may not be a chain member itself; it inherits the lineage's role.
                 role: line.reversed().lazy.compactMap { member[$0]?.role }.first, status: status,
                 predecessors: Array(line.dropLast()), children: kids,
