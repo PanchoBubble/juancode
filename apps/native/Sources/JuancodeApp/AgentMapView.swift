@@ -111,9 +111,12 @@ enum PebbleArt {
             let breathe = pulse.map { 0.5 - 0.5 * cos($0 * 2 * .pi) } ?? 0.5
             ctx.fill(circle(d / 2 * (1.22 + 0.12 * breathe)), with: .color(color.opacity(0.14 + 0.06 * breathe)))
         case .needsYou:
-            ctx.fill(circle(d / 2 * 1.3), with: .color(color.opacity(0.18)))
+            // The beacon: a soft halo that swells out and fades once per cycle, over a still one
+            // (all that remains under Reduce Motion).
+            ctx.fill(circle(d / 2 * 1.32), with: .color(color.opacity(0.2)))
             if let p = pulse {
-                ctx.stroke(circle(d / 2 * (1.1 + 0.8 * p)), with: .color(color.opacity(0.45 * (1 - p))), lineWidth: 1.5)
+                ctx.fill(circle(d / 2 * (1.1 + 0.75 * p)), with: .color(color.opacity(0.3 * (1 - p) * (1 - p))))
+                ctx.stroke(circle(d / 2 * (1.1 + 0.75 * p)), with: .color(color.opacity(0.5 * (1 - p))), lineWidth: 1.5)
             }
         default: break
         }
@@ -489,6 +492,8 @@ struct AgentMapView: View {
     /// Bumped when the last transition ends, so the timeline pauses again.
     @State private var motionTick = 0
     @State private var camera: AgentMapCamera?
+    /// The camera easing toward `camera` after a travel (AgentMapMotion.swift).
+    @State private var flight: CameraFlight?
     @State private var dragStart: CGPoint?
     @State private var pinchStart: Double?
     @State private var panZoom = ChainGraphPanZoom()
@@ -637,7 +642,7 @@ struct AgentMapView: View {
             if historyHollow != nil {
                 historyHollow = nil
             } else if let back = travelledFrom {
-                camera = back
+                fly(to: back)
                 travelledFrom = nil
                 chainFocus = nil
             } else if selectedPr != nil {
@@ -796,7 +801,7 @@ struct AgentMapView: View {
         if travelledFrom == nil { travelledFrom = f.cam }
         var next = f.cam
         next.zoom = max(next.zoom, 1)
-        camera = next.centred(on: p.center, in: f.size)
+        fly(to: next.centred(on: p.center, in: f.size), from: f.cam)
         selected = id
         focused = true
     }
@@ -811,7 +816,14 @@ struct AgentMapView: View {
 
     private func select(_ id: String?, _ f: Frame) {
         selected = id
-        if let id, !f.onScreen(id), let p = f.byId[id] { camera = f.cam.centred(on: p.center, in: f.size) }
+        if let id, !f.onScreen(id), let p = f.byId[id] { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam) }
+    }
+
+    /// Moves the camera with a short flight from `from` (the camera on screen), or at once
+    /// under Reduce Motion. Pan, pinch and the zoom pill stay direct.
+    private func fly(to next: AgentMapCamera, from: AgentMapCamera? = nil) {
+        if !reduceMotion, let from = from ?? camera, from != next { flight = CameraFlight(from: from, start: Date()) }
+        camera = next
     }
 
     /// ⇧Tab arrives as backtab rather than tab with ⇧.
@@ -865,23 +877,33 @@ struct AgentMapView: View {
         let context = Dictionary(model.sessions.compactMap { m in m.usage?.contextFraction.map { (m.id, $0) } },
                                  uniquingKeysWith: { a, _ in a })
         _ = motionTick
-        let motionEnds = motion.update(scene.pebbles, now: Date(), animate: !reduceMotion)
+        let now = Date()
+        let motionEnds = motion.update(scene.pebbles, now: now, animate: !reduceMotion)
         let changes = motion.changes
-        let moving = !reduceMotion && (scene.pebbles.contains { $0.session.status.state == .working || $0.session.status.state == .needsYou }
-            || scene.handoffInFlight(at: Date()) || motionEnds != nil)
+        let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
+        // The timeline runs only while something visible moves: a working or needs-you pebble
+        // on screen, a travelling handoff dot, a transition or a flight. An idle map is paused.
+        let visible = CGRect(origin: .zero, size: f.size).insetBy(dx: -80, dy: -80)
+        let looping = scene.pebbles.contains { p in
+            (p.session.status.state == .working || p.session.status.state == .needsYou) && visible.contains(cam.toScreen(p.center))
+        }
+        let wake = [motionEnds, scene.handoffLanding(after: now), flying?.end].compactMap { $0 }.max()
+        let moving = !reduceMotion && (looping || wake != nil)
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
         return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
-                Self.draw(&ctx, size: size, scene: scene, camera: cam, context: context,
+                Self.draw(&ctx, size: size, scene: scene,
+                          camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
                           time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch,
                           focus: chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) },
                           motion: changes, now: timeline.date)
             }
         }
-        .task(id: motionEnds) {
-            guard let motionEnds else { return }
-            await Nap.ms(Int(motionEnds.timeIntervalSinceNow * 1000) + 20)
+        // Re-render once the last one-shot motion ends, so the timeline pauses again.
+        .task(id: wake) {
+            guard let wake else { return }
+            await Nap.ms(Int(wake.timeIntervalSinceNow * 1000) + 20)
             if !Task.isCancelled { motionTick &+= 1 }
         }
         .accessibilityChildren { pebbleElements(f) }
@@ -979,7 +1001,7 @@ struct AgentMapView: View {
             }
             if travelledFrom == nil { travelledFrom = f.cam }
             chainFocus = slug
-            camera = f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size)
+            fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam)
         }
         focused = true
     }
@@ -1120,7 +1142,7 @@ struct AgentMapView: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     if !f.scene.pebbles.isEmpty {
                         AgentMapMinimap(scene: f.scene, camera: f.cam, viewSize: f.size) { world in
-                            camera = f.cam.centred(on: world, in: f.size)
+                            fly(to: f.cam.centred(on: world, in: f.size), from: f.cam)
                         }
                     }
                     AgentMapZoomPill(camera: f.cam, size: f.size, set: { camera = $0 }, fit: { camera = nil })
@@ -1287,6 +1309,7 @@ struct AgentMapView: View {
         case .session: "Session"
         case .chain: "Chain"
         case .pr: "PR"
+        case .offMap: "History"
         }
     }
 
@@ -1295,11 +1318,13 @@ struct AgentMapView: View {
         case let .session(_, title): title
         case let .chain(_, name): name
         case let .pr(_, number, title): "#\(number) \(title)"
+        case let .offMap(_, title): title
         }
     }
 
     /// A Find hit: a session is travelled to and selected, a chain flown to like a sidebar
-    /// chain card, a PR selected in the PRs panel (its watcher gets the chip).
+    /// chain card, a PR selected in the PRs panel (its watcher gets the chip), a session kept
+    /// off the field opened in the map's History, selected there (Show on map brings it back).
     private func find(_ hit: MapFind.Hit, _ f: Frame) {
         findText = ""
         findFocused = false
@@ -1310,6 +1335,12 @@ struct AgentMapView: View {
             assistantOpen = false
             prsOpen = true
             selectedPr = id
+            focused = true
+        case let .offMap(id, _):
+            prsOpen = false
+            assistantOpen = false
+            historyHollow = ""
+            selected = id
             focused = true
         }
     }

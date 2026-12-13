@@ -28,6 +28,17 @@ import Testing
         #expect(MapFind.hits("  ", map: map, prs: prs).isEmpty)
     }
 
+    /// Find (juancode-l4im.47): a finished session kept off the field is still found by title,
+    /// after everything on the field, as a History hit (it has no pebble to travel to).
+    @Test func findReachesSessionsKeptOffTheField() {
+        let rows = [meta("Relay lead", at: 1), meta("Relay old", .exited, at: 2)]
+        let map = AgentMap.build(sessions: rows, activities: ["Relay lead": .busy], chains: ChainBook([]), handoffs: [],
+                                 trackedPrs: [], questionAskers: [])
+        #expect(map.hidden.map(\.id) == ["Relay old"])
+        #expect(MapFind.hits("relay", map: map, prs: []) == [.session(id: "Relay lead", title: "Relay lead"),
+                                                             .offMap(id: "Relay old", title: "Relay old")])
+    }
+
     @Test func anOpenRequestIsNeverFilteredOutBySpotlightScopeOrZoom() {
         // A chain with a lead, a nested dispatcher and a handed-over asker, plus an
         // unchained terminal prompt: a question asked by `old` before `new` took its seat.

@@ -38,13 +38,15 @@ extension AgentMapScene {
     /// How long a newly sent handoff's dot takes to travel, in ms.
     static let handoffTravel = 1600
 
-    /// A handoff was sent within the last travel time, so the canvas has to animate.
-    func handoffInFlight(at now: Date) -> Bool {
+    /// When the last dot of a handoff sent within the travel time lands; nil when none is
+    /// travelling, so the canvas animates only until then.
+    func handoffLanding(after now: Date) -> Date? {
         let ms = Int(now.timeIntervalSince1970 * 1000)
-        return links.contains { l in
-            guard case let .handoff(h) = l.kind, h.isOpen, h.delivery == .sent else { return false }
-            return (0..<Self.handoffTravel).contains(ms - h.updatedAt)
-        }
+        return links.compactMap { l -> Int? in
+            guard case let .handoff(h) = l.kind, h.isOpen, h.delivery == .sent,
+                  (0..<Self.handoffTravel).contains(ms - h.updatedAt) else { return nil }
+            return h.updatedAt + Self.handoffTravel
+        }.max().map { Date(timeIntervalSince1970: Double($0) / 1000) }
     }
 }
 

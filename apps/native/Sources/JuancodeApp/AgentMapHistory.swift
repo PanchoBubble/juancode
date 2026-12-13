@@ -28,7 +28,7 @@ struct AgentMapHistoryPanel: View {
                     .foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Close History")
             }
             .padding(14)
-            ScrollView {
+            ScrollViewReader { reader in ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     section("Live", history.live.count, amber: false) { ForEach(history.live) { row($0) } }
                     section("Needs you", history.needsYou.count, amber: true) { ForEach(history.needsYou) { row($0) } }
@@ -43,6 +43,9 @@ struct AgentMapHistoryPanel: View {
                         .help("Repack every seat on the map; kept seats are released")
                 }
                 .padding(.horizontal, 14).padding(.bottom, 14)
+            }
+            // Find opens History on a session kept off the field; bring its row into view.
+            .onChange(of: selected, initial: true) { _, id in if let id { reader.scrollTo(id, anchor: .center) } }
             }
         }
         .frame(width: 340)
@@ -114,6 +117,7 @@ struct AgentMapHistoryPanel: View {
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 7).fill(selected == s.id ? Color.white.opacity(0.07) : .clear))
+        .id(s.id)
         .contentShape(Rectangle())
         .onTapGesture { select(s.id) }
     }

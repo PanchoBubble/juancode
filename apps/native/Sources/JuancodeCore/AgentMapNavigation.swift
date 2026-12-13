@@ -108,12 +108,15 @@ public enum MapAttention {
 
 /// The top bar's Find (juancode-l4im.26): sessions, chains and PRs whose name contains the
 /// query, case and diacritics ignored. Requests first, then sessions, chains, PRs, each in
-/// map order, so the first hit is what Return travels to.
+/// map order, so the first hit is what Return travels to; last, sessions kept off the field
+/// (juancode-l4im.47), which open in History rather than on the map.
 public enum MapFind {
     public enum Hit: Equatable, Sendable {
         case session(id: String, title: String)
         case chain(slug: String, name: String)
         case pr(id: String, number: Int, title: String)
+        /// A session in `AgentMap.hidden`: no pebble, so it is reached through History.
+        case offMap(id: String, title: String)
     }
 
     public static func hits(_ query: String, map: AgentMap, prs: [(id: String, number: Int, title: String)],
@@ -131,6 +134,7 @@ public enum MapFind {
         let named = map.chains.flatMap(chains).filter { has($0.name) || $0.slug == q }
             .map { Hit.chain(slug: $0.slug, name: $0.name) }
         let pulls = prs.filter { $0.number == number || has($0.title) }.map { Hit.pr(id: $0.id, number: $0.number, title: $0.title) }
-        return Array((sessions + named + pulls).prefix(limit))
+        let kept = map.hidden.filter { has($0.title) }.map { Hit.offMap(id: $0.id, title: $0.title) }
+        return Array((sessions + named + pulls + kept).prefix(limit))
     }
 }

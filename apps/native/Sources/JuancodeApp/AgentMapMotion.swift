@@ -54,3 +54,26 @@ final class PebbleMotion {
         return changes.values.map { $0.start.addingTimeInterval($0.duration) }.max()
     }
 }
+
+/// A fly-to: a travel to a request, a Find hit, a chain or back with Esc eases the camera
+/// over 320 ms instead of jumping. Zoom moves geometrically and the view's centre in a
+/// straight line, so the target never swings out of view. None under Reduce Motion.
+struct CameraFlight: Equatable {
+    static let duration = 0.32
+    var from: AgentMapCamera
+    var start: Date
+
+    var end: Date { start.addingTimeInterval(Self.duration) }
+
+    /// The camera to draw at `t` on the way to `to`; `to` itself once the flight is over.
+    func camera(at t: Date, to: AgentMapCamera, in size: CGSize) -> AgentMapCamera {
+        let p = t.timeIntervalSince(start) / Self.duration
+        guard p < 1, from != to else { return to }
+        let q = max(0, p), k = 1 - (1 - q) * (1 - q) * (1 - q)
+        let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        let a = from.toWorld(mid), b = to.toWorld(mid)
+        let z = from.zoom * pow(to.zoom / from.zoom, k)
+        let w = CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k)
+        return AgentMapCamera(zoom: z, offset: CGPoint(x: mid.x - w.x * z, y: mid.y - w.y * z))
+    }
+}
