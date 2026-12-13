@@ -459,7 +459,8 @@ private struct BodySearchKey: Equatable {
 /// unchanged the grouped list cannot have moved, so the last one is reused. Busy/idle
 /// is deliberately absent: only "waiting" changes a row (it holds a fold open).
 /// Arrays, sets and dictionaries compare by storage identity first, so an unchanged
-/// key costs a few pointer checks plus the live/waiting sets.
+/// key costs a few pointer checks plus the live/waiting sets. Sessions enter it as
+/// `sidebarGroupingFields` (juancode-ih49.2): a usage or title patch leaves it unchanged.
 private struct SidebarGroupsKey: Equatable {
     var sessions: [SessionMeta]
     var externals: [SessionMeta]
@@ -492,6 +493,15 @@ private struct SidebarGroupsKey: Equatable {
 private final class SidebarGroupsCache {
     var key: SidebarGroupsKey?
     var content = SidebarContent(groups: [], facetCounts: [:])
+    /// The model's lists the grouping fields and `rowMetas` were last taken from.
+    var rawSessions: [SessionMeta] = []
+    var rawExternals: [SessionMeta] = []
+    var rawTitled = false
+    var groupingSessions: [SessionMeta] = []
+    var groupingExternals: [SessionMeta] = []
+    /// The current meta of every row by id: a reused `content` may hold an older copy
+    /// from before a row-only patch, so rows draw from here.
+    var rowMetas: [String: SessionMeta] = [:]
     var structureKey = 0
     /// `Config.isUnderWorkspaceRoot` per cwd; the root is fixed for the process.
     var inWorkspace: [String: Bool] = [:]
@@ -1293,6 +1303,7 @@ struct SidebarView: View {
     /// the body re-runs on every activity tick, and rebuilding over thousands of
     /// sessions each time was what made scrolling and session starts stall.
     private func makeGroups(tallyFacets: Bool) -> SidebarContent {
+        syncSessionInputs()
         // Facets read PR, tracking and at-risk state the key does not cover.
         guard !tallyFacets, facets.isEmpty else { return buildGroups(tallyFacets: tallyFacets) }
         let key = groupsKey()
@@ -1306,7 +1317,7 @@ struct SidebarView: View {
     private func groupsKey() -> SidebarGroupsKey {
         let live = model.liveSessionIds()
         return SidebarGroupsKey(
-            sessions: model.sessions, externals: model.externalSessions, live: live,
+            sessions: groupsCache.groupingSessions, externals: groupsCache.groupingExternals, live: live,
             waiting: live.filter { model.activity($0) == .waitingInput },
             selection: model.selection, pinned: model.pinnedSessions, hidden: model.hiddenProjects,
             projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
@@ -1316,6 +1327,26 @@ struct SidebarView: View {
             mergedVersion: model.mergedBranchesVersion, query: query, bodyHits: bodyHits,
             showArchived: showArchived, openFolds: openFolds, foldedChains: foldedChains,
             rowFloor: rowFloor, older: model.olderSessionCounts)
+    }
+
+    /// Re-derive the grouping fields and row metas when the model's session lists change;
+    /// identical storage makes the check a pointer compare.
+    private func syncSessionInputs() {
+        let c = groupsCache
+        let titled = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        guard c.rawSessions != model.sessions || c.rawExternals != model.externalSessions
+                || c.rawTitled != titled else { return }
+        c.rawSessions = model.sessions
+        c.rawExternals = model.externalSessions
+        c.rawTitled = titled
+        c.groupingSessions = model.sessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
+        c.groupingExternals = model.externalSessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
+        c.rowMetas = Dictionary(model.sidebarUniverse.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// `meta` as the model holds it now (see `SidebarGroupsCache.rowMetas`).
+    private func currentMeta(_ meta: SessionMeta) -> SessionMeta {
+        groupsCache.rowMetas[meta.id] ?? meta
     }
 
     /// `Config.isUnderWorkspaceRoot`, memoized per cwd.
@@ -2362,7 +2393,7 @@ struct SidebarView: View {
 
     private func chainMember(_ row: ChainFold.Row<SessionMeta>, of section: ChainSection, in group: FolderGroup,
                              railed: Bool = false, part: ChainCardPart, outer: ChainCardPart? = nil) -> some View {
-        let label = ChainFold.label(row.item.title, role: role(row.item, in: section.chain),
+        let label = ChainFold.label(currentMeta(row.item).title, role: role(row.item, in: section.chain),
                                     depth: row.depth, chainName: section.chain.name)
         return nativeRow(row.item, in: group, guides: [], fold: .some(row.node),
                          onToggleFold: { toggleChainFold(row.item.id, row.node.fold) }, railed: railed,
@@ -2563,6 +2594,7 @@ struct SidebarView: View {
                            fold: ChainFold.Node<SessionMeta>?? = nil, onToggleFold: (() -> Void)? = nil,
                            railed: Bool = false, title: String? = nil,
                            member: ChainMemberLook? = nil) -> some View {
+        let meta = currentMeta(meta)
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
                    fold: fold ?? group.folds[meta.id], onToggleFold: onToggleFold,
@@ -2590,6 +2622,7 @@ struct SidebarView: View {
     /// selection machinery doesn't reach views nested in a ScrollView).
     @ViewBuilder
     private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
+        let meta = currentMeta(meta)
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
                    fold: group.folds[meta.id], title: looseTitle(meta, in: group))

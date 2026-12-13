@@ -140,10 +140,28 @@ public struct Chain: Codable, Sendable, Equatable, Identifiable {
 /// whatever order they overlap.
 public struct ChainBook: Sendable, Equatable {
     /// Oldest first, the daemon's order.
-    public private(set) var chains: [Chain]
+    public private(set) var chains: [Chain] {
+        didSet { sessionIndex = Self.indexSessions(chains) }
+    }
+    /// Session id → index in `chains` of the first chain holding it, rebuilt on every
+    /// book change so `chain(forSession:)` is a lookup, not a scan per row (juancode-ih49.2).
+    private var sessionIndex: [String: Int]
 
     public init(_ chains: [Chain] = []) {
         self.chains = chains
+        sessionIndex = Self.indexSessions(chains)
+    }
+
+    public static func == (a: ChainBook, b: ChainBook) -> Bool { a.chains == b.chains }
+
+    private static func indexSessions(_ chains: [Chain]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for (i, chain) in chains.enumerated() {
+            for member in chain.members where member.kind == .session && out[member.ref] == nil {
+                out[member.ref] = i
+            }
+        }
+        return out
     }
 
     public var isEmpty: Bool { chains.isEmpty }
@@ -217,7 +235,7 @@ public struct ChainBook: Sendable, Equatable {
 
     /// The chain a session (agent or Oracle) is in, if any.
     public func chain(forSession sessionId: String) -> Chain? {
-        chain(of: .session, ref: sessionId)
+        sessionIndex[sessionId].map { chains[$0] }
     }
 
     /// Replace the whole book (`chains`).

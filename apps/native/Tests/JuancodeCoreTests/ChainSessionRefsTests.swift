@@ -53,4 +53,22 @@ import Testing
         let cyclic = ChainBook([chain("a", [], parent: "b"), chain("b", [], parent: "a")])
         #expect(cyclic.subtree(of: "a").map(\.slug) == ["a", "b"])
     }
+
+    @Test func sessionLookupIsFirstMatchAndFollowsBookChanges() {
+        // juancode-ih49.2: the lookup is an index, so it must track every mutation.
+        var book = ChainBook([chain("a", ["s1", "dup"]), chain("b", ["dup", "s2"])])
+        #expect(book.chain(forSession: "dup")?.slug == "a")
+        #expect(book.chain(forSession: "s2")?.slug == "b")
+        #expect(book.chain(forSession: "not-a-session") == nil)
+        book.upsert(chain("a", ["s1"]))
+        #expect(book.chain(forSession: "dup")?.slug == "b")
+        book.upsert(chain("c", ["s3"]))
+        #expect(book.chain(forSession: "s3")?.slug == "c")
+        book.remove(slug: "b")
+        #expect(book.chain(forSession: "dup") == nil)
+        #expect(book.chain(forSession: "s3")?.slug == "c")
+        book.replace(with: [chain("z", ["s1"])])
+        #expect(book.chain(forSession: "s1")?.slug == "z")
+        #expect(book.chain(forSession: "s3") == nil)
+    }
 }

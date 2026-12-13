@@ -112,3 +112,17 @@ public struct SessionRefreshGate: Sendable {
         return persisted.map { newer[$0.id]?.meta ?? $0 }
     }
 }
+
+/// The part of a `SessionMeta` the sidebar's grouping reads (juancode-ih49.2): what
+/// its grouping cache keys on, so a row-only change reuses the grouped list and only
+/// that row redraws. Usage is row data. `updatedAt` rides along with every usage patch;
+/// it only orders the recent floor and chain cards, which the next real change
+/// re-sorts, so following it would regroup on every badge tick. The title matters only
+/// while a text filter is matching it.
+public func sidebarGroupingFields(_ meta: SessionMeta, matchingTitle: Bool) -> SessionMeta {
+    var out = meta
+    out.usage = nil
+    out.updatedAt = 0
+    if !matchingTitle { out.title = "" }
+    return out
+}

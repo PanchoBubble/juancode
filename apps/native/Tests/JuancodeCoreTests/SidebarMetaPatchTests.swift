@@ -110,6 +110,24 @@ import Testing
         #expect(store.listCount == 1)
         #expect(sessions.contains { $0.id == "c" })
     }
+
+    // MARK: - grouping key (juancode-ih49.2)
+
+    @Test func rowOnlyChangesLeaveTheGroupingFieldsAlone() {
+        let held = meta("a", title: "t", createdAt: 1, usage: usage(10))
+        var bumped = meta("a", title: "renamed", createdAt: 1, usage: usage(90_000))
+        bumped.updatedAt = 99
+        // Usage, its updatedAt and an unfiltered title are row data: no regroup.
+        #expect(sidebarGroupingFields(bumped, matchingTitle: false)
+            == sidebarGroupingFields(held, matchingTitle: false))
+        // A text filter matches titles, so then a rename regroups.
+        #expect(sidebarGroupingFields(bumped, matchingTitle: true)
+            != sidebarGroupingFields(held, matchingTitle: true))
+        var exited = held
+        exited.status = .exited
+        #expect(sidebarGroupingFields(exited, matchingTitle: false)
+            != sidebarGroupingFields(held, matchingTitle: false))
+    }
 }
 
 /// The coalesced off-main refresh (juancode-kelq.1): a slow store snapshot must never
