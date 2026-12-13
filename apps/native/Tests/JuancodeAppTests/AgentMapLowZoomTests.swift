@@ -186,6 +186,79 @@ import JuancodeWire
         #expect(cache.carry(p, from: 0.18, to: 0.07) == p)
     }
 
+    @Test func cameraCarryIsSmoothEverywhereAndExactAtLandmarks() {
+        let cache = Self.cache()
+        // Exact at both a hollow lead and a worker pebble across 0.06...0.90.
+        for id in ["epic", "fable.w1", "solo1"] {
+            var cam = AgentMapCamera.fit(cache.compacted(0.06).bounds, in: Self.size, insets: Self.insets, zoom: 0.06)
+            let anchor = cam.toScreen(cache.compacted(cam.zoom).pebbles.first { $0.session.id == id }!.center)
+            var z = 0.06
+            while z < 0.90 {
+                z += 0.005
+                cam.setZoom(z, around: anchor, carry: cache.carry)
+                let at = cam.toScreen(cache.compacted(cam.zoom).pebbles.first { $0.session.id == id }!.center)
+                #expect(hypot(at.x - anchor.x, at.y - anchor.y) < 0.5, "\(id) drifted at \(z)")
+            }
+        }
+        // Smooth over empty space (midpoint between chains + far off-center): bounded camera delta per step,
+        // no nearest-landmark Voronoi seam cliff or lever-arm explosion.
+        let base = AgentMapCamera.fit(cache.compacted(0.20).bounds, in: Self.size, insets: Self.insets, zoom: 0.20)
+        let s20 = cache.compacted(0.20)
+        let a = base.toScreen(s20.pebbles.first { $0.session.id == "fable" }!.center)
+        let b = base.toScreen(s20.pebbles.first { $0.session.id == "epic" }!.center)
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        for anchor in [mid, CGPoint(x: 1500, y: 900)] {
+            var cam = base
+            var maxDelta = 0.0
+            for step in 1...168 {
+                let z = 0.06 + Double(step) * 0.005
+                let prev = cam
+                cam.setZoom(z, around: anchor, carry: cache.carry)
+                let d = hypot(cam.offset.x - prev.offset.x, cam.offset.y - prev.offset.y)
+                if step > 1 { maxDelta = max(maxDelta, d) }
+            }
+            #expect(maxDelta < 35, "camera jump \(maxDelta) at anchor \(anchor)")
+        }
+        // Spatial continuity across the midpoint between two chains: 1 pt cursor shift moves carry by ~1 pt.
+        let wMid = base.toWorld(mid)
+        let c1 = cache.carry(wMid, from: 0.20, to: 0.45)
+        let c2 = cache.carry(CGPoint(x: wMid.x + 1, y: wMid.y), from: 0.20, to: 0.45)
+        #expect(hypot(c2.x - c1.x, c2.y - c1.y) < 2.0, "Voronoi seam jump in carry")
+    }
+
+    @Test func liveStatusChangesNeverShiftCompactedLayoutOrFitCamera() {
+        let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-status-\(UUID())")!)
+        let cache = AgentMapLayoutCache()
+        func makeMap(_ state: MapState) -> AgentMap {
+            func w(_ id: String) -> MapSession { Self.session(id, state) }
+            let chains = [
+                MapChain(slug: "fable", name: "Fable Pebbles v2", project: "juancode",
+                         roots: [Self.session("fable", state, children: [w("fable.w1"), w("fable.w2"), w("fable.w3")],
+                                              subchains: [MapChain(slug: "mapfix", name: "Map & sidebar fixes", project: "juancode",
+                                                                   roots: [Self.session("mapfix", state, children: [w("mapfix.w1")], role: "orchestrator")],
+                                                                   subchains: [])],
+                                              role: "orchestrator")], subchains: []),
+                MapChain(slug: "epic", name: "Epic Coordinator", project: "juancode",
+                         roots: [Self.session("epic", state, children: [w("epic.w1"), w("epic.w2")], role: "orchestrator")], subchains: []),
+                MapChain(slug: "drive", name: "Drive Redesign Followups", project: "juancode",
+                         roots: [Self.session("drive", state, children: [w("drive.w1")], role: "orchestrator")], subchains: []),
+            ]
+            return AgentMap(chains: chains, unchained: [w("solo1"), w("solo2")], links: [])
+        }
+        _ = cache.scene(for: makeMap(.idle), store: store)
+        let fitIdle = cache.fit(in: Self.size, insets: Self.insets)
+        let centersIdle = Dictionary(cache.compacted(0.25).pebbles.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        for nextState in [MapState.working, MapState.needsYou, MapState.idle] {
+            _ = cache.scene(for: makeMap(nextState), store: store)
+            let fitNext = cache.fit(in: Self.size, insets: Self.insets)
+            #expect(fitNext == fitIdle, "Fit camera jumped on status \(nextState)")
+            for p in cache.compacted(0.25).pebbles {
+                let c0 = centersIdle[p.session.id]!
+                #expect(hypot(p.center.x - c0.x, p.center.y - c0.y) < 1e-6, "\(p.session.id) shifted on status \(nextState)")
+            }
+        }
+    }
+
     @Test func snapshotsAt18And25Percent() throws {
         guard let dir = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] else { return }
         let cache = Self.cache()

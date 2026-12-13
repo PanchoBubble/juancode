@@ -128,13 +128,14 @@ enum AgentMapChrome {
     }
 
     /// About where a docked header spans, in screen points from its rim's top: its pill, centred,
-    /// then "+ Task". For the compaction to keep grounds off it; `drawDocked` measures exactly.
+    /// then "+ Task". Reserves fixed space for live count badges so status transitions (idle ↔
+    /// working ↔ needsYou) never shift compacted chains; `drawDocked` measures the drawn pill.
     static func headerExtent(_ tab: AgentMapScene.RimTab) -> ClosedRange<Double> {
         func width(_ text: String, _ size: Double) -> Double {
             (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width
         }
         let name = tab.text.count > 34 ? String(tab.text.prefix(33)) + "…" : tab.text
-        let counts = Double((tab.working > 0 ? 1 : 0) + (tab.needsYou > 0 ? 1 : 0)) * 24
+        let counts = 48.0
         let w = 16 + width((tab.kind == .subchain ? "↳ " : "") + name, tab.kind == .chain ? 12 : 11) + counts
         let plus = tab.kind == .chain && tab.chain != nil ? 6 + 16 + width("+ Task", 11) : 0
         return -w / 2...(w / 2 + plus)
@@ -223,29 +224,35 @@ enum AgentMapChrome {
     /// Where a chain tab docks: the top of its rim, or, when the tab (`width` wide, centred)
     /// and the `trailing` points after it (its "+ Task") would cover another chain's ground or a
     /// pill already drawn, the nearest clear spot sideways along its top, so it never sits over
-    /// a neighbouring hollow. Stays put when no shift up to its own width is clear.
+    /// a neighbouring hollow. Slides smoothly away from the blocker in 2 pt steps so tabs don't
+    /// flip left↔right during zoom. Stays put when no shift up to its own width is clear.
     static func slide(_ tab: AgentMapScene.RimTab, at: CGPoint, width w: Double, trailing: Double, height h: Double,
                       scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
         let others = scene.grounds.filter { !$0.bounds.contains(rim.center) || !$0.path.contains(rim.center) }
-        func clear(_ p: CGPoint) -> Bool {
+        func blockerMidX(at p: CGPoint) -> Double? {
             let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
-            guard !taken.contains(where: { $0.intersects(box) }) else { return false }
+            if let hit = taken.first(where: { $0.intersects(box) }) { return hit.midX }
             let a = cam.toWorld(box.origin)
             let worldRect = CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)
             var worldPath: CGPath?
             for g in others where g.bounds.intersects(worldRect) {
                 let wp = worldPath ?? { let p = CGPath(rect: worldRect, transform: nil); worldPath = p; return p }()
-                if g.path.cgPath.intersects(wp) { return false }
+                if g.path.cgPath.intersects(wp) {
+                    return cam.toScreen(CGPoint(x: g.bounds.midX, y: g.bounds.midY)).x
+                }
             }
-            return true
+            return nil
         }
-        if clear(at) { return at }
-        // Slide along the tangent at the rim's top, not round the rim: the top is the hollow's
-        // highest point, so the tab never covers more of its own hollow than it does there.
-        for dx in stride(from: 8.0, through: w + trailing, by: 8) {
-            for p in [CGPoint(x: at.x - dx, y: at.y), CGPoint(x: at.x + dx, y: at.y)] where clear(p) { return p }
+        guard let hitX = blockerMidX(at: at) else { return at }
+        // Push away from the blocking obstacle first so small zoom changes keep the same side.
+        let preferred = hitX >= at.x ? -1.0 : 1.0
+        for dx in stride(from: 2.0, through: w + trailing, by: 2) {
+            for sign in [preferred, -preferred] {
+                let p = CGPoint(x: at.x + sign * dx, y: at.y)
+                if blockerMidX(at: p) == nil { return p }
+            }
         }
         return at
     }
@@ -263,9 +270,12 @@ enum AgentMapChrome {
         let plusPieces: [Piece] = [.text("+ Task", .system(size: 11, weight: .semibold), tabTitle.opacity(0.85))]
         let plusResolved = resolve(c, plusPieces, height: 20)
         let plusWidth = plusResolved.reduce(16) { $0 + $1.2 }
+        // Include slightly off-edge tabs in `taken` so panning a neighbour past the viewport edge
+        // does not abruptly snap an on-screen tab back to its default spot.
+        let dockView = view.insetBy(dx: -240, dy: -40)
         for tab in scene.rimTabs {
             let at = cam.toScreen(tab.at)
-            guard view.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
+            guard dockView.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
             let font = Font.system(size: tab.kind == .chain ? 12 : 11, weight: tab.kind == .hollow ? .medium : .semibold)
             let name = tab.text.count > 34 ? String(tab.text.prefix(33)) + "…" : tab.text
             var pieces: [Piece] = [.text((tab.kind == .subchain ? "↳ " : "") + name, font,
@@ -280,15 +290,22 @@ enum AgentMapChrome {
             let plusW = tab.kind == .chain && tab.chain != nil ? 6 + plusWidth : 0
             let dock = slide(tab, at: at, width: w, trailing: plusW, height: h,
                              scene: scene, camera: cam, taken: taken)
-            let rect = drawPill(&c, resolved, width: w, at: dock, height: h,
-                                edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
+            let rect = CGRect(x: dock.x - w / 2, y: dock.y - h / 2, width: w, height: h)
+            let visible = view.intersects(rect) || (plusW > 0 && view.intersects(CGRect(x: rect.maxX + 6, y: dock.y - 10, width: plusWidth, height: 20)))
+            if visible {
+                _ = drawPill(&c, resolved, width: w, at: dock, height: h,
+                             edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
+            }
             taken.append(rect)
-            if let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
+            if visible, let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
             if tab.kind == .chain, let slug = tab.chain {
-                let plus = drawPill(&c, plusResolved, width: plusWidth, at: CGPoint(x: rect.maxX + 6, y: dock.y),
-                                    height: 20, leading: true)
-                taken.append(plus)
-                shelfRects?.addTasks.append((plus, slug))
+                let plusRect = CGRect(x: rect.maxX + 6, y: dock.y - 10, width: plusWidth, height: 20)
+                if visible {
+                    _ = drawPill(&c, plusResolved, width: plusWidth, at: CGPoint(x: rect.maxX + 6, y: dock.y),
+                                 height: 20, leading: true)
+                    shelfRects?.addTasks.append((plusRect, slug))
+                }
+                taken.append(plusRect)
             }
         }
         for chip in scene.shelfChips {

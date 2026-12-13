@@ -235,4 +235,60 @@ import Testing
         #expect(at08.layout == at18.layout)
         #expect(at08.diameters == at18.diameters)
     }
+
+    @Test func zoomSweepIsContinuousAcrossCrowdedMapWithHeadersAndSolos() {
+        let bigTree: [PebbleNode] = (1...14).map { i in
+            Self.chain("c\(i)", workers: i % 4 == 0 ? 11 : 4,
+                       subchains: i % 3 == 0 ? [Self.chain("s\(i)", workers: 3)] : [])
+        } + (1...6).map { PebbleNode(id: "solo\($0)") }
+        let bigNecks = (1...14).filter { $0 % 3 == 0 }.map { ("s\($0)", "c\($0)") }
+        let layout = PebbleLayout.layout(bigTree)
+        var headers: [String: ClosedRange<Double>] = [:]
+        for i in 1...14 {
+            headers["c\(i)"] = -110.0...170.0
+            if i % 3 == 0 { headers["s\(i)"] = -85.0...115.0 }
+        }
+        let hollows = MapCompaction.hollows(from: layout, headers: headers)
+        let plan = MapCompaction.Plan(hollows: hollows, necks: bigNecks)
+        var prevZ = 0.06
+        var prev = plan.compact(zoom: prevZ)
+        var maxCenterJump = 0.0, maxShiftJump = 0.0, maxRadiusJump = 0.0, maxSeatJump = 0.0
+        var worstCenter = "", worstShift = "", worstRadius = "", worstSeat = ""
+        for step in 1...420 {
+            let z = 0.06 + Double(step) * 0.002
+            let cur = plan.compact(zoom: z)
+            let scale = z / prevZ
+            for (a, b) in zip(prev, cur) {
+                let dc = hypot(b.center.x - a.center.x, b.center.y - a.center.y)
+                if dc > maxCenterJump { maxCenterJump = dc; worstCenter = "\(b.id) at z=\(String(format: "%.3f", z)) dc=\(String(format: "%.2f", dc))" }
+                let dShift = hypot(b.center.x - a.center.x * scale, b.center.y - a.center.y * scale)
+                if dShift > maxShiftJump { maxShiftJump = dShift; worstShift = "\(b.id) at z=\(String(format: "%.3f", z)) dShift=\(String(format: "%.2f", dShift))" }
+                let dr = abs(b.radius - a.radius)
+                if dr > maxRadiusJump { maxRadiusJump = dr; worstRadius = "\(b.id) at z=\(String(format: "%.3f", z)) dr=\(String(format: "%.2f", dr))" }
+                for (sa, sb) in zip(a.seats, b.seats) {
+                    let ds = hypot((b.center.x + sb.offset.x) - (a.center.x + sa.offset.x),
+                                   (b.center.y + sb.offset.y) - (a.center.y + sa.offset.y))
+                    if ds > maxSeatJump { maxSeatJump = ds; worstSeat = "\(sb.id) at z=\(String(format: "%.3f", z)) ds=\(String(format: "%.2f", ds))" }
+                }
+            }
+            // Spot-check no pebble overlaps along the sweep.
+            if step % 20 == 0 {
+                let dots = cur.flatMap { h in
+                    h.seats.map { (id: $0.id, x: h.center.x + $0.offset.x, y: h.center.y + $0.offset.y, d: $0.diameter) }
+                }
+                for i in dots.indices {
+                    for j in (i + 1)..<dots.count {
+                        let d = hypot(dots[i].x - dots[j].x, dots[i].y - dots[j].y)
+                        #expect(d >= (dots[i].d + dots[j].d) / 2 - 1e-4, "\(dots[i].id)/\(dots[j].id) overlap at \(z)")
+                    }
+                }
+            }
+            prev = cur
+            prevZ = z
+        }
+        #expect(maxCenterJump < 12, "center jump: \(worstCenter)")
+        #expect(maxShiftJump < 8, "compaction shift jump: \(worstShift)")
+        #expect(maxRadiusJump < 4, "radius jump: \(worstRadius)")
+        #expect(maxSeatJump < 12, "seat jump: \(worstSeat)")
+    }
 }

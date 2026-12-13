@@ -508,7 +508,7 @@ final class AgentMapLayoutCache {
         var fallback: [PebbleCircle]
         var pad: Double
     }
-    private struct TopProject {
+    private struct TopProject: Equatable {
         var id: String
         var project: String
         var worldCenter: CGPoint
@@ -525,6 +525,7 @@ final class AgentMapLayoutCache {
         var shelves: [MapShelf.Host: MapShelf]
         var necks: [(String, String)]
         var hollows: [MapCompaction.Hollow]
+        var plan: MapCompaction.Plan
         var chainMembers: [String: Set<String>]
         var worldHollowById: [String: PebbleCircle]
         var groundSpecs: [GroundSpec]
@@ -544,7 +545,7 @@ final class AgentMapLayoutCache {
     private var inputs: Inputs?
     private var compactedScenes: [Double: AgentMapScene] = [:]
     private var compactedOrder: [Double] = []
-    private static let compactedLimit = 24
+    private static let compactedLimit = 48
     private var fits: [String: AgentMapCamera] = [:]
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
@@ -585,6 +586,12 @@ final class AgentMapLayoutCache {
             t.kind == .hollow ? nil : t.chain.flatMap { hollowOf[$0] }.map { ($0, AgentMapChrome.headerExtent(t)) }
         }, uniquingKeysWith: { a, _ in a })
         let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers)
+        let sameCompaction = inputs.map { prev in
+            prev.hollows == hollows
+                && prev.necks.count == necks.count
+                && zip(prev.necks, necks).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
+        } ?? false
+        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows, necks: necks)
         let worldHollowById = Dictionary(shown.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
         var groupsUnder: [String: [String]] = [:]
         for p in shown.pebbles where p.isGroup { groupsUnder[p.parent, default: []].append(p.id) }
@@ -603,14 +610,18 @@ final class AgentMapLayoutCache {
             return TopProject(id: p.id, project: key, worldCenter: p.center, diameter: p.diameter)
         }
         let hasTerritories = Set(topLevelProjects.map(\.project)).count > 1
+        let sameGeometry = sameCompaction
+            && inputs?.layout == shown
+            && inputs?.hasTerritories == hasTerritories
+            && inputs?.topLevelProjects == topLevelProjects
         inputs = Inputs(map: map, layout: shown, sessions: sessions, chains: chains, numbers: numbers,
                         attribution: attribution, groups: groups, shelves: shelves, necks: necks,
-                        hollows: hollows, chainMembers: chainMembers, worldHollowById: worldHollowById,
+                        hollows: hollows, plan: plan, chainMembers: chainMembers, worldHollowById: worldHollowById,
                         groundSpecs: groundSpecs, topLevelProjects: topLevelProjects,
                         hasTerritories: hasTerritories)
         compactedScenes = [:]
         compactedOrder = []
-        fits = [:]
+        if !sameGeometry { fits = [:] }
         return scene
     }
 
@@ -641,7 +652,7 @@ final class AgentMapLayoutCache {
 
     private func build(_ zoom: Double) -> AgentMapScene {
         guard let i = inputs else { return last?.scene ?? AgentMapScene() }
-        let c = MapCompaction.layout(i.layout, hollows: i.hollows, necks: i.necks, zoom: zoom)
+        let c = MapCompaction.layout(i.layout, plan: i.plan, zoom: zoom)
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
                              compacted: c.diameters, chainMembers: i.chainMembers)
@@ -654,7 +665,7 @@ final class AgentMapLayoutCache {
         let z = max(zoom, MapCompaction.compactZoom)
         if let cached = compactedScenes[z] { return cached.bounds }
         guard let i = inputs else { return last.scene.bounds }
-        let placed = MapCompaction.compact(i.hollows, necks: i.necks, zoom: z)
+        let placed = i.plan.compact(zoom: z)
         var hollowById: [String: PebbleCircle] = [:]
         hollowById.reserveCapacity(i.hollows.count)
         var circleFrom: [String: (from: PebbleCircle, to: PebbleCircle)] = [:]
@@ -725,24 +736,42 @@ final class AgentMapLayoutCache {
     }
 
     /// A point of the map at zoom `from` (in that zoom's compacted world units) carried to zoom
-    /// `to`: kept where it sits relative to the nearest hollow or pebble, grown as that grew. The
-    /// camera carries the point under the pointer through it, so a zoom never jumps.
+    /// `to` via inverse-distance-weighted (Shepard) interpolation over every hollow and seat
+    /// displacement. Exact at every hollow and pebble (zero drift under the cursor), C∞ smooth
+    /// across empty space (zero nearest-landmark Voronoi seam jumps or lever-arm amplification),
+    /// and computed directly from `MapCompaction.Plan` without building `AgentMapScene` hulls.
     func carry(_ p: CGPoint, from: Double, to: Double) -> CGPoint {
         guard min(from, to) < MapCompaction.identityZoom,
               max(from, to) > MapCompaction.compactZoom,
-              last != nil else { return p }
-        let a = compacted(from), b = compacted(to)
-        // The landmarks are the same in both: compaction moves geometry, never adds or drops it.
-        func marks(_ s: AgentMapScene, _ z: Double) -> [(CGPoint, Double)] {
-            s.hollows.map { ($0.center, $0.radius) }
-                + s.pebbles.map { ($0.center, $0.screenDiameter(AgentMapCamera(zoom: z)) / 2 / z) }
+              let i = inputs else { return p }
+        let za = min(max(from, MapCompaction.compactZoom), MapCompaction.identityZoom)
+        let zb = min(max(to, MapCompaction.compactZoom), MapCompaction.identityZoom)
+        if za == zb { return p }
+        let pa = i.plan.compact(zoom: za), pb = i.plan.compact(zoom: zb)
+        guard pa.count == pb.count else { return p }
+        var wx = 0.0, wy = 0.0, wSum = 0.0
+        func add(_ a: CGPoint, _ b: CGPoint) -> CGPoint? {
+            let dx = p.x - a.x, dy = p.y - a.y
+            let d2 = dx * dx + dy * dy
+            if d2 < 1e-9 { return b }
+            let w = 1.0 / d2
+            wx += w * (b.x - a.x)
+            wy += w * (b.y - a.y)
+            wSum += w
+            return nil
         }
-        let ma = marks(a, from), mb = marks(b, to)
-        guard ma.count == mb.count,
-              let i = ma.indices.min(by: { hypot(ma[$0].0.x - p.x, ma[$0].0.y - p.y) < hypot(ma[$1].0.x - p.x, ma[$1].0.y - p.y) })
-        else { return p }
-        let u = ma[i].1 > 0 ? mb[i].1 / ma[i].1 : 1
-        return CGPoint(x: mb[i].0.x + (p.x - ma[i].0.x) * u, y: mb[i].0.y + (p.y - ma[i].0.y) * u)
+        for (ha, hb) in zip(pa, pb) {
+            let ca = CGPoint(x: ha.center.x / za, y: ha.center.y / za)
+            let cb = CGPoint(x: hb.center.x / zb, y: hb.center.y / zb)
+            if let exact = add(ca, cb) { return exact }
+            for (sa, sb) in zip(ha.seats, hb.seats) {
+                let saPt = CGPoint(x: ca.x + sa.offset.x / za, y: ca.y + sa.offset.y / za)
+                let sbPt = CGPoint(x: cb.x + sb.offset.x / zb, y: cb.y + sb.offset.y / zb)
+                if let exact = add(saPt, sbPt) { return exact }
+            }
+        }
+        guard wSum > 0 else { return p }
+        return CGPoint(x: p.x + wx / wSum, y: p.y + wy / wSum)
     }
 
     /// About how much wider the compacted map at `zoom` is than today's, for the minimap's
@@ -894,9 +923,11 @@ struct AgentMapView: View {
     @State private var camera: AgentMapCamera?
     /// The camera easing toward `camera` after a travel (AgentMapMotion.swift).
     @State private var flight: CameraFlight?
+    private final class LiveSize { var value: CGSize = .zero }
     @State private var dragStart: CGPoint?
-    @State private var pinchStart: Double?
+    @State private var pinchStart: AgentMapCamera?
     @State private var panZoom = ChainGraphPanZoom()
+    @State private var liveMapSize = LiveSize()
     // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
     @State private var selected: String?
     @State private var hovered: String?
@@ -1060,6 +1091,7 @@ struct AgentMapView: View {
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
+            let _ = { liveMapSize.value = mapSize }()
             let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
             let scene = cache.compacted(cam.zoom)
             let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -1628,7 +1660,6 @@ struct AgentMapView: View {
                 && visible.contains(activeCam.toScreen(moves[p.session.id]?.position(at: now, to: p.center) ?? p.center))
         }.union(changes.keys).union(moves.keys).union(shakes.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
-        let fitted = { camera ?? cache.fit(in: f.size, insets: Self.insets) }
         let focus = ticketFocus ?? lit
         let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                           recentlyFinished: recentlyFinished, animate: !reduceMotion)
@@ -1701,18 +1732,17 @@ struct AgentMapView: View {
             .onEnded { _ in dragStart = nil })
         .simultaneousGesture(MagnifyGesture()
             .onChanged { v in
-                let start: Double
+                let start: AgentMapCamera
                 if let pinchStart {
                     start = pinchStart
                 } else {
                     let current = activeCamera(at: Date(), target: cam, in: f.size)
                     flight = nil
-                    pinchStart = current.zoom
-                    start = current.zoom
-                    if camera == nil { camera = current }
+                    pinchStart = current
+                    start = current
                 }
-                var next = camera ?? cam
-                next.setZoom(start * v.magnification, around: v.startLocation, carry: cache.carry)
+                var next = start
+                next.setZoom(start.zoom * v.magnification, around: v.startLocation, carry: cache.carry)
                 camera = next
             }
             .onEnded { _ in pinchStart = nil })
@@ -1735,14 +1765,15 @@ struct AgentMapView: View {
                 return
             }
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-            let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
+            let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
+            let id = Self.hit(v.location, scene: hitScene, camera: hitCam)?.session.id
             // Empty canvas tucks an open session rather than closing it.
             if id == nil { tuckSelected() } else { selected = id }
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {
                 if focusScope != nil, f.lens?.sessions.contains(id) != true { focusScope = nil }
-            } else if let c = Self.chainHit(v.location, scene: scene, camera: hitCam) {
+            } else if let c = Self.chainHit(v.location, scene: hitScene, camera: hitCam) {
                 focusScope = shift ? MapFocusScope.next(focusScope, click: .chains([c]), shift: true) : .chains([c])
             } else {
                 focusScope = nil
@@ -1750,13 +1781,14 @@ struct AgentMapView: View {
         })
         .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { v in
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-            if Self.hit(v.location, scene: scene, camera: hitCam) != nil {
+            let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
+            if Self.hit(v.location, scene: hitScene, camera: hitCam) != nil {
                 if let selected { open(selected) }
-            } else if Self.chainHit(v.location, scene: scene, camera: hitCam) == nil {
+            } else if Self.chainHit(v.location, scene: hitScene, camera: hitCam) == nil {
                 // Empty canvas: a new chain or session, in the territory clicked (juancode-tsoj.6).
                 let world = hitCam.toWorld(v.location)
                 compose(addTask: false, territory: AgentMapComposerModel.territory(
-                    at: world, in: scene.territories.map { ($0.project, $0.rect) }) ?? model.agentMapProject)
+                    at: world, in: hitScene.territories.map { ($0.project, $0.rect) }) ?? model.agentMapProject)
             }
         })
         .contextMenu {
@@ -1777,11 +1809,12 @@ struct AgentMapView: View {
             case let .active(p):
                 panZoom.pointer = p
                 let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-                let h = Self.hit(p, scene: scene, camera: hitCam)?.session.id
+                let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
+                let h = Self.hit(p, scene: hitScene, camera: hitCam)?.session.id
                 if h != hovered { hovered = h }
                 let l = h == nil ? truncatedLabels.labels.last { $0.rect.contains(p) } : nil
                 if l != hoveredLabel { hoveredLabel = l }
-                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: hitCam)
+                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: hitScene, camera: hitCam)
                 if c != hoveredChain { hoveredChain = c }
                 let pill = shelfRects.scope(p)
                 if pill != hoverScope { hoverScope = pill }
@@ -1796,15 +1829,19 @@ struct AgentMapView: View {
         .onAppear {
             focused = true
             panZoom.install(pan: { dx, dy in
-                var next = activeCamera(at: Date(), target: fitted(), in: f.size)
+                let size = liveMapSize.value
+                let target = camera ?? cache.fit(in: size, insets: Self.insets)
+                var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
                 next.offset.x += dx
                 next.offset.y += dy
                 camera = next
             }, zoomBy: { factor, at in
-                var next = activeCamera(at: Date(), target: fitted(), in: f.size)
+                let size = liveMapSize.value
+                let target = camera ?? cache.fit(in: size, insets: Self.insets)
+                var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
-                next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: f.size.width / 2, y: f.size.height / 2),
+                next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: size.width / 2, y: size.height / 2),
                              carry: cache.carry)
                 camera = next
             })
@@ -1942,30 +1979,67 @@ struct AgentMapView: View {
         let livePlan = covered
             ? AgentMapLiveActions.Plan(ids: [], working: [])
             : AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)
+        let flying = reduceMotion ? nil : flight.flatMap { $0.end > Date() ? $0 : nil }
         return base
             .overlay(alignment: .topLeading) {
-                let origins = f.scene.originAnchors.filter { showOriginTethers || f.lens?.origins.contains($0.id) == true }
-                if !origins.isEmpty {
-                    AgentMapOriginPillOverlay(
-                        anchors: origins,
-                        camera: f.cam,
-                        viewSize: f.size,
-                        highlightedOrigins: f.lens?.origins,
-                        toggleHighlight: { anchor in
-                            focusScope = MapFocusScope.next(focusScope, click: .origin(anchor.id))
-                            if focusScope != nil { show(anchor.sessions, f) }
-                            focused = true
-                        },
-                        hover: { anchor in hoverPill = anchor.map { .origin($0.id) } },
-                        openChat: { chatId in
-                            model.openAssistantChat?(chatId)
+                // World-anchored overlays follow an active CameraFlight frame-for-frame so pills,
+                // cues, and cards glide with their pebbles instead of teleporting ahead.
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: flying == nil || covered)) { timeline in
+                    let drawnCam = flying?.camera(at: timeline.date, to: f.cam, in: f.size) ?? f.cam
+                    let drawnScene = drawnCam.zoom == f.cam.zoom ? f.scene : cache.compacted(drawnCam.zoom)
+                    let drawnById: [String: AgentMapScene.Pebble] = drawnCam.zoom == f.cam.zoom
+                        ? f.byId
+                        : Dictionary(drawnScene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    let screenOf: (String) -> (center: CGPoint, radius: Double)? = { id in
+                        drawnById[id].map { (drawnCam.toScreen($0.center), $0.screenDiameter(drawnCam) / 2) }
+                    }
+                    let origins = drawnScene.originAnchors.filter { showOriginTethers || f.lens?.origins.contains($0.id) == true }
+                    ZStack(alignment: .topLeading) {
+                        if !origins.isEmpty {
+                            AgentMapOriginPillOverlay(
+                                anchors: origins,
+                                camera: drawnCam,
+                                viewSize: f.size,
+                                highlightedOrigins: f.lens?.origins,
+                                toggleHighlight: { anchor in
+                                    focusScope = MapFocusScope.next(focusScope, click: .origin(anchor.id))
+                                    if focusScope != nil { show(anchor.sessions, f) }
+                                    focused = true
+                                },
+                                hover: { anchor in hoverPill = anchor.map { .origin($0.id) } },
+                                openChat: { chatId in
+                                    model.openAssistantChat?(chatId)
+                                }
+                            )
                         }
-                    )
+                        AgentMapLiveCues(pebbles: drawnScene.pebbles, camera: drawnCam, viewport: Self.viewport(f.size), size: f.size,
+                                         selected: selected, live: live) { select($0, f); focused = true }
+                        if let pr, pr.tracked != nil, let w = pr.watcher, let at = screenOf(w) {
+                            selectedPrChip(pr)
+                                .offset(x: at.center.x + at.radius + 8 + AgentMapView.prChipGap, y: at.center.y - 11)
+                        }
+                        if let s = selected, let p = drawnById[s], p.session.status.state == .needsYou, let at = screenOf(s) {
+                            let pos = AgentMapQuestionCard.offset(
+                                pebbleCenter: at.center,
+                                pebbleRadius: at.radius,
+                                cardSize: questionCardSize,
+                                in: f.size
+                            )
+                            AgentMapQuestionCard(
+                                session: p.session,
+                                chain: f.nav.chains[s]?.last,
+                                maxWidth: max(260, f.size.width - 24),
+                                maxHeight: max(220, f.size.height - 96),
+                                store: $questionStore,
+                                openTerminal: { openTerminal(p.session.id) }
+                            )
+                            .id(p.session.id)
+                            .onGeometryChange(for: CGSize.self) { $0.size } action: { questionCardSize = $0 }
+                            .offset(x: pos.x, y: pos.y)
+                        }
+                    }
+                    .frame(width: f.size.width, height: f.size.height, alignment: .topLeading)
                 }
-            }
-            .overlay(alignment: .topLeading) {
-                AgentMapLiveCues(pebbles: f.scene.pebbles, camera: f.cam, viewport: Self.viewport(f.size), size: f.size,
-                                 selected: selected, live: live) { select($0, f); focused = true }
             }
             .overlay(alignment: .top) {
                 AgentMapLiveStrip(map: f.map, live: live, travel: { travel($0, f) },
@@ -1998,12 +2072,6 @@ struct AgentMapView: View {
                 }
                 .padding(.top, Self.barsHeight)
             }
-            .overlay(alignment: .topLeading) {
-                if let pr, pr.tracked != nil, let w = pr.watcher, let at = f.screen(w) {
-                    selectedPrChip(pr)
-                        .offset(x: at.center.x + at.radius + 8 + AgentMapView.prChipGap, y: at.center.y - 11)
-                }
-            }
             .overlay(alignment: .bottom) {
                 if let ask = hiddenAsk { hiddenBanner(ask).padding(.bottom, 64) }
             }
@@ -2016,27 +2084,6 @@ struct AgentMapView: View {
                         .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
                         .offset(x: l.rect.minX - 9, y: l.rect.maxY + 4).allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if let s = selected, let p = f.byId[s], p.session.status.state == .needsYou, let at = f.screen(s) {
-                    let pos = AgentMapQuestionCard.offset(
-                        pebbleCenter: at.center,
-                        pebbleRadius: at.radius,
-                        cardSize: questionCardSize,
-                        in: f.size
-                    )
-                    AgentMapQuestionCard(
-                        session: p.session,
-                        chain: f.nav.chains[s]?.last,
-                        maxWidth: max(260, f.size.width - 24),
-                        maxHeight: max(220, f.size.height - 96),
-                        store: $questionStore,
-                        openTerminal: { openTerminal(p.session.id) }
-                    )
-                    .id(p.session.id)
-                    .onGeometryChange(for: CGSize.self) { $0.size } action: { questionCardSize = $0 }
-                    .offset(x: pos.x, y: pos.y)
                 }
             }
             .overlay(alignment: .bottomLeading) {
