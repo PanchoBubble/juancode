@@ -198,6 +198,9 @@ pub trait SessionStore: Send + Sync {
 
     fn save_scrollback(&self, id: &str, cols: u16, rows: u16, bytes: &[u8]) -> Result<()>;
     fn scrollback(&self, id: &str) -> Result<Option<Scrollback>>;
+    /// Every stored scrollback row's grid, without its bytes: what a boot needs to
+    /// size each session's grid, in one query instead of one per row.
+    fn scrollback_grids(&self) -> Result<std::collections::HashMap<String, (u16, u16)>>;
 
     /// Append transcript records for one session and trim it back to `keep` (0 =
     /// unlimited), oldest first. Idempotent per `(session, seq)`: a record already
@@ -530,6 +533,18 @@ impl SessionStore for SqliteStore {
             )
             .optional()?;
         Ok(row)
+    }
+
+    fn scrollback_grids(&self) -> Result<std::collections::HashMap<String, (u16, u16)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT session_id, cols, rows FROM scrollback")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, i64>(1)? as u16, r.get::<_, i64>(2)? as u16),
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn append_transcript(&self, id: &str, rows: &[TranscriptRow], keep: usize) -> Result<()> {

@@ -385,6 +385,9 @@ struct LiveSession {
 
 struct Ring {
     bytes: Vec<u8>,
+    /// `false` while the bytes live only in the store: a hydrated row, or a stopped
+    /// session whose clean ring was evicted. [`SessionRegistry::ring`] reads them back.
+    loaded: bool,
     cap: usize,
     dirty: bool,
     last_flush: Instant,
@@ -398,10 +401,20 @@ impl Ring {
     fn new(cap: usize) -> Self {
         Self {
             bytes: Vec::new(),
+            loaded: true,
             cap,
             dirty: false,
             last_flush: Instant::now(),
             saved_grid: None,
+        }
+    }
+
+    /// A ring whose bytes stay in the store until something reads them.
+    fn stored(cap: usize, saved_grid: Option<(u16, u16)>) -> Self {
+        Self {
+            loaded: false,
+            saved_grid,
+            ..Self::new(cap)
         }
     }
 
@@ -412,6 +425,7 @@ impl Ring {
     /// behind for the next `attach` to replay.
     fn reset(&mut self) {
         self.bytes.clear();
+        self.loaded = true;
         self.dirty = true;
         self.saved_grid = None;
     }
@@ -643,15 +657,19 @@ impl SessionRegistry {
             })
             .unwrap_or_default();
         let mut adopted: Vec<(String, Arc<LiveSession>)> = Vec::new();
+        // Grids only: the bytes stay in the store until a client reads them
+        // (juancode-3rvh.1), since thousands of archived rows add up to hundreds of MB.
+        let grids = self.inner.store.scrollback_grids().unwrap_or_else(|e| {
+            warn!(error = %e, "could not read the stored scrollback grids");
+            HashMap::new()
+        });
         let mut sessions = self.lock_sessions();
         for mut meta in rows {
-            let scrollback = self.inner.store.scrollback(&meta.id).ok().flatten();
             // The pair exactly as stored, unknown included: it is what the row says,
             // and `flush_scrollback` compares against it to decide the row is stale.
-            let saved_grid = scrollback.as_ref().map(|s| (s.cols, s.rows));
-            let (mut cols, mut rows_) = scrollback
-                .as_ref()
-                .and_then(Scrollback::grid)
+            let saved_grid = grids.get(&meta.id).copied();
+            let (mut cols, mut rows_) = saved_grid
+                .filter(|g| *g != Scrollback::UNKNOWN_GRID)
                 .unwrap_or(self.inner.config.default_grid);
             // A pty carried across the exec is the authority on its own grid: it is
             // the size the CLI is still printing at, which the stored pair only
@@ -704,11 +722,7 @@ impl SessionRegistry {
                 meta.updated_at = now_ms();
                 let _ = self.inner.store.update(&meta);
             }
-            let mut ring = Ring::new(self.inner.config.scrollback_cap);
-            if let Some(Scrollback { bytes, .. }) = scrollback {
-                ring.bytes = bytes;
-                ring.saved_grid = saved_grid;
-            }
+            let ring = Ring::stored(self.inner.config.scrollback_cap, saved_grid);
             // A revive does not re-apply the model or the preset, which is what the
             // Swift core's revive does too: both are per-spawn knobs, and a resume
             // carries the conversation's own model. The row still records what the
@@ -917,8 +931,9 @@ impl SessionRegistry {
 
     pub fn scrollback(&self, id: &str) -> Option<String> {
         let live = self.get(id)?;
-        let ring = live.scrollback.lock().unwrap_or_else(|e| e.into_inner());
-        Some(String::from_utf8_lossy(&ring.bytes).to_string())
+        let text = String::from_utf8_lossy(&self.ring(id, &live).bytes).to_string();
+        self.evict_if_stopped(&live);
+        Some(text)
     }
 
     /// The grid this session's authority currently holds.
@@ -1211,10 +1226,8 @@ impl SessionRegistry {
         self.resize(id, owner, cols, rows);
         self.flush_scrollback(id, &live, true);
         let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let scrollback = {
-            let ring = live.scrollback.lock().unwrap_or_else(|e| e.into_inner());
-            String::from_utf8_lossy(&ring.bytes).to_string()
-        };
+        let scrollback = String::from_utf8_lossy(&self.ring(id, &live).bytes).to_string();
+        self.evict_if_stopped(&live);
         let replay_exit = if meta.status == SessionStatus::Exited {
             Some(meta.exit_code)
         } else {
@@ -2319,8 +2332,12 @@ impl SessionRegistry {
         self.publish_program_status(id, live, self.inner.terminal.program_status(id));
         drop(status_guard);
         {
-            let mut ring = live.scrollback.lock().unwrap_or_else(|e| e.into_inner());
-            ring.push(&bytes);
+            let mut ring = self.ring(id, live);
+            // An unreadable stored history is kept rather than overwritten by a ring
+            // that would start from this chunk.
+            if ring.loaded {
+                ring.push(&bytes);
+            }
         }
         self.flush_scrollback(id, live, false);
         let _ = self.inner.events.send(SessionEvent::Output {
@@ -2561,6 +2578,7 @@ impl SessionRegistry {
         // Persist before the grid goes: the bytes and the grid they were written at
         // have to land together or the replay has to guess.
         self.flush_scrollback(id, live, true);
+        self.evict_if_stopped(live);
         let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // `update`, not `upsert`: a delete stops the pty and drops the row before the
         // exit lands here, and an insert would bring the row back (juancode-j06t).
@@ -2676,9 +2694,16 @@ impl SessionRegistry {
     pub fn flush_all(&self) -> usize {
         // The map is cloned out before any store write so the lock is not held across
         // SQLite: an output chunk arriving mid-flush must be able to take it.
+        // A ring still in the store is clean by definition, so only loaded ones count.
         let live: Vec<(String, Arc<LiveSession>)> = self
             .lock_sessions()
             .iter()
+            .filter(|(_, live)| {
+                live.scrollback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .loaded
+            })
             .map(|(id, live)| (id.clone(), Arc::clone(live)))
             .collect();
         let n = live.len();
@@ -2716,6 +2741,15 @@ impl SessionRegistry {
             if !force && !regridded && !ring.due() {
                 return;
             }
+            // A regrid of bytes still in the store rewrites the stored bytes, not an
+            // empty ring.
+            if !ring.loaded {
+                drop(ring);
+                ring = self.ring(id, live);
+                if !ring.loaded {
+                    return;
+                }
+            }
             ring.dirty = false;
             ring.last_flush = Instant::now();
             ring.saved_grid = Some((cols, rows));
@@ -2741,7 +2775,7 @@ impl SessionRegistry {
 
     fn rebuild_replay_grid(&self, id: &str, live: &Arc<LiveSession>, cols: u16, rows: u16) {
         let bytes = {
-            let mut ring = live.scrollback.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ring = self.ring(id, live);
             // About to actually parse them at this grid, which is the one thing that
             // turns an imported ring's "no width recorded" into a width. Dropping the
             // marker lets the flush below write the pair it just made true.
@@ -2759,6 +2793,40 @@ impl SessionRegistry {
         // The bytes are now the picture at this grid, so the store has to say so
         // before anything else reads it back.
         self.flush_scrollback(id, live, true);
+        self.evict_if_stopped(live);
+    }
+
+    /// The session's ring with its bytes in memory, read back from the store if they
+    /// were left there. A failed read leaves it unloaded, so nothing writes a ring
+    /// that never held the stored history over that history.
+    fn ring<'a>(&self, id: &str, live: &'a LiveSession) -> std::sync::MutexGuard<'a, Ring> {
+        let mut ring = live.scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        if !ring.loaded {
+            match self.inner.store.scrollback(id) {
+                Ok(row) => {
+                    if let Some(row) = row {
+                        ring.saved_grid = Some((row.cols, row.rows));
+                        ring.bytes = row.bytes;
+                    }
+                    ring.loaded = true;
+                }
+                Err(e) => warn!(session = id, error = %e, "could not read stored scrollback"),
+            }
+        }
+        ring
+    }
+
+    /// Drop a stopped session's bytes once the store holds exactly them, so only
+    /// running sessions keep scrollback in RAM; the next reader loads it back.
+    fn evict_if_stopped(&self, live: &LiveSession) {
+        if live.pty.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return;
+        }
+        let mut ring = live.scrollback.lock().unwrap_or_else(|e| e.into_inner());
+        if ring.loaded && !ring.dirty {
+            ring.bytes = Vec::new();
+            ring.loaded = false;
+        }
     }
 
     fn screen_text(&self, id: &str) -> ScreenText {
