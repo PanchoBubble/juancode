@@ -509,7 +509,7 @@ extension AgentMapView {
         let shell = PebbleLayout.rim * s
         guard shell >= 7 else { return }
         let sc = CGPoint(x: c.x - d / 2 - shell * 0.2, y: c.y + d * 0.24)
-        PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true), at: sc, diameter: shell, pulse: nil)
+        PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true), at: sc, diameter: shell)
         ctx.draw(Text("»").font(.system(size: 13 * s, weight: .semibold)).foregroundColor(AgentMapStyle.label),
                  at: CGPoint(x: sc.x - shell * 0.15, y: c.y - d * 0.2), anchor: .center)
     }

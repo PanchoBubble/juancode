@@ -324,7 +324,7 @@ struct AgentMapQuestionCard: View {
     ) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Canvas { ctx, sz in
-                PebbleArt.draw(&ctx, status: session.status, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 20, pulse: nil)
+                PebbleArt.draw(&ctx, status: session.status, provider: session.provider, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 20)
             }
             .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 2) {

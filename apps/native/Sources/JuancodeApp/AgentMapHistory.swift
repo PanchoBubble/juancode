@@ -78,7 +78,7 @@ struct AgentMapHistoryPanel: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
                 Canvas { ctx, sz in
-                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 18, pulse: nil)
+                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 18)
                 }
                 .frame(width: 20, height: 20)
                 VStack(alignment: .leading, spacing: 1) {

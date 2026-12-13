@@ -35,7 +35,18 @@ struct ProviderIcon: View {
     var help: String? = nil
 
     private var label: String { Providers.spec(for: provider).label }
-    private var image: NSImage? { Self.iconsBundle.image(forResource: provider.rawValue) }
+    private var image: NSImage? { Self.templateImage(for: provider) }
+
+    private static var cache: [ProviderId: NSImage] = [:]
+
+    /// The provider's template mark, read from the bundle once; Canvas pebbles draw it every frame.
+    static func templateImage(for provider: ProviderId) -> NSImage? {
+        if let hit = cache[provider] { return hit }
+        guard let image = iconsBundle.image(forResource: provider.rawValue) else { return nil }
+        image.isTemplate = true
+        cache[provider] = image
+        return image
+    }
 
     var body: some View {
         if let image {

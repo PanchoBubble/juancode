@@ -5,7 +5,8 @@ import SwiftUI
 // One-shot pebble motion (juancode-l4im.13), frame 'States and motion' in
 // designs/pebbles-v2-fable.fig: a new Starting pebble settles into its seat once (320 ms),
 // a state change cross-fades (180 ms), a process end shrinks the pebble to its shell
-// (240 ms). The loops (halo breathes, beacon swells) live in `PebbleArt.draw`.
+// (240 ms), a pebble entering Failed shakes once (240 ms). The loops (orbiting arc, ripples,
+// creeping dashes, pulsing arcs) live in `PebbleArt.draw`.
 // Under Reduce Motion none of this is recorded: the swap is instant.
 
 /// Remembers each pebble's last status and world position so changes and seat shifts draw
@@ -57,6 +58,29 @@ final class PebbleMotion {
     private(set) var changes: [String: Change] = [:]
     private(set) var moves: [String: Move] = [:]
     private(set) var finishedAt: [String: Date] = [:]
+    /// When each pebble entered Failed, while its one-shot entry shake runs.
+    private(set) var shakes: [String: Date] = [:]
+
+    static let shakeDuration: TimeInterval = 0.24
+
+    /// 0…1 through a shake that started at `start`; nil before it or once it is over.
+    static func shakeProgress(since start: Date, at t: Date) -> Double? {
+        let p = t.timeIntervalSince(start) / shakeDuration
+        return p >= 0 && p < 1 ? p : nil
+    }
+
+    /// States whose pebble loops while visible, with no hover or selection needed.
+    static func loops(_ s: MapState) -> Bool {
+        s == .working || s == .needsYou || s == .starting || s == .stalled
+    }
+
+    /// Pebbles the ticking layer redraws for their loops: looping states that `isVisible`,
+    /// none under Reduce Motion, so an idle or still map keeps its timeline paused.
+    static func movingLayer(_ pebbles: [AgentMapScene.Pebble], reduceMotion: Bool,
+                            isVisible: (AgentMapScene.Pebble) -> Bool) -> Set<String> {
+        guard !reduceMotion else { return [] }
+        return Set(pebbles.filter { loops($0.session.status.state) && isVisible($0) }.map(\.session.id))
+    }
 
     static func isShell(_ s: MapStatus) -> Bool { s.processGone && (s.state == .done || s.state == .exited) }
 
@@ -70,6 +94,7 @@ final class PebbleMotion {
         let ends = changes.values.map { $0.start.addingTimeInterval($0.duration) }
             + moves.values.map { $0.start.addingTimeInterval($0.duration) }
             + finishedAt.values.map { $0.addingTimeInterval(Self.recentFinishDuration) }
+            + shakes.values.map { $0.addingTimeInterval(Self.shakeDuration) }
         return ends.filter { $0 > now }.min()
     }
 
@@ -83,10 +108,12 @@ final class PebbleMotion {
         changes = changes.filter { current[$0.key] != nil && $0.value.progress(at: now) != nil }
         moves = moves.filter { current[$0.key] != nil && $0.value.progress(at: now) != nil }
         finishedAt = finishedAt.filter { current[$0.key] != nil && now.timeIntervalSince($0.value) < Self.recentFinishDuration }
+        shakes = shakes.filter { current[$0.key] != nil && Self.shakeProgress(since: $0.value, at: now) != nil }
         if !animate {
             changes = [:]
             moves = [:]
             finishedAt = [:]
+            shakes = [:]
         }
         if let last, animate {
             for p in pebbles {
@@ -109,6 +136,7 @@ final class PebbleMotion {
                 guard old.status != status else { continue }
                 let kind: Change.Kind = !Self.isShell(old.status) && Self.isShell(status) ? .shrink : .fade
                 changes[id] = Change(kind: kind, from: old.status, start: now)
+                if status.state == .failed, old.status.state != .failed { shakes[id] = now }
                 let justFinished = (old.status.state != .done && status.state == .done)
                     || ((old.status.state == .working || old.status.state == .starting) && status.state == .exited)
                 if justFinished {
@@ -121,6 +149,7 @@ final class PebbleMotion {
         let ends = changes.values.map { $0.start.addingTimeInterval($0.duration) }
             + moves.values.map { $0.start.addingTimeInterval($0.duration) }
             + finishedAt.values.map { $0.addingTimeInterval(Self.recentFinishDuration) }
+            + shakes.values.map { $0.addingTimeInterval(Self.shakeDuration) }
         return ends.max()
     }
 }

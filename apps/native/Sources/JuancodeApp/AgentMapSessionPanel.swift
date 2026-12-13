@@ -215,8 +215,8 @@ struct AgentMapSessionPanel: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 Canvas { ctx, size in
-                    PebbleArt.draw(&ctx, status: session.status, at: CGPoint(x: size.width / 2, y: size.height / 2),
-                                   diameter: 26, pulse: nil)
+                    PebbleArt.draw(&ctx, status: session.status, provider: session.provider, at: CGPoint(x: size.width / 2, y: size.height / 2),
+                                   diameter: 26)
                 }
                 .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
@@ -494,10 +494,10 @@ struct AgentMapSessionPanel: View {
                         Button { select(s.id) } label: {
                             HStack(spacing: 8) {
                                 Canvas { ctx, size in
-                                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: size.width / 2, y: size.height / 2),
-                                                   diameter: 14, pulse: nil)
+                                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
+                                                   at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 16)
                                 }
-                                .frame(width: 18, height: 18)
+                                .frame(width: 20, height: 20)
                                 Text(s.title).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
                                 Spacer()
                                 if let pct = model.sessions.first(where: { $0.id == s.id })?.usage?.contextPercent {

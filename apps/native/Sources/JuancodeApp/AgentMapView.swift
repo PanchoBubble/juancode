@@ -67,6 +67,15 @@ enum AgentMapStyle {
     static let labelDim = Color.white.opacity(0.5)
     static let ink = Color(red: 0.11, green: 0.10, blue: 0.09)
     static let badge = Color(red: 0.23, green: 0.23, blue: 0.24)
+    /// v3 pebble inks (agents-at-work-v3-fable.fig): #F4F2EC provider mark, #ECE9E3 lead ring,
+    /// #161617 core, #3A2719 needs-you umber core, #1B1B1C badge glyph and outline.
+    static let providerInk = Color(red: 0.9569, green: 0.9490, blue: 0.9255)
+    static let leadRing = Color(red: 0.9255, green: 0.9137, blue: 0.8902)
+    static let core = Color(red: 22 / 255, green: 22 / 255, blue: 23 / 255)
+    static let needsCore = Color(red: 0.2275, green: 0.1529, blue: 0.0980)
+    static let badgeInk = Color(red: 27 / 255, green: 27 / 255, blue: 28 / 255)
+    /// Context use from which the hairline turns warm (Neon: earlier than 90%).
+    static let contextWarning = 0.85
 
     /// A project's quiet accent (juancode-l4im.60): the one place colour names something other
     /// than state, so it stays on ground edges, a project name and small dots, never a fill.
@@ -76,9 +85,9 @@ enum AgentMapStyle {
 
     static func color(_ s: MapState) -> Color {
         switch s {
-        case .working: Color(red: 0.91, green: 0.76, blue: 0.33)
+        case .working: Color(red: 0.9098, green: 0.7608, blue: 0.3294)  // #E8C254
         case .starting: Color(red: 0.32, green: 0.78, blue: 0.71)
-        case .needsYou: Color(red: 0.94, green: 0.59, blue: 0.37)
+        case .needsYou: Color(red: 0.9412, green: 0.5882, blue: 0.3686)  // #F0965E
         case .stalled: Color(red: 0.65, green: 0.55, blue: 0.91)
         case .failed: Color(red: 0.90, green: 0.44, blue: 0.48)
         case .done: Color(red: 0.48, green: 0.79, blue: 0.49)
@@ -98,113 +107,6 @@ enum AgentMapStyle {
         case .idle: "Idle"
         case .exited: "Exited"
         }
-    }
-}
-
-/// One pebble's drawing, shared by the map and the tally.
-enum PebbleArt {
-    /// Draws `status` as a pebble of `diameter` at `c`. `pulse` is 0…1 through the state's
-    /// motion cycle, nil for none (Reduce Motion, or no motion for this state).
-    static func draw(_ ctx: inout GraphicsContext, status: MapStatus, at c: CGPoint, diameter d: Double,
-                     pulse: Double?) {
-        let color = AgentMapStyle.color(status.state)
-        func circle(_ r: Double) -> Path { Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
-        let hollowForm = status.processGone && (status.state == .needsYou || status.state == .failed)
-        let outline = status.state == .exited
-        // Halo: the working pebble breathes; needs you swells and fades its beacon.
-        switch status.state {
-        case .working:
-            let breathe = pulse.map { 0.5 - 0.5 * cos($0 * 2 * .pi) } ?? 0.5
-            ctx.fill(circle(d / 2 * (1.22 + 0.12 * breathe)), with: .color(color.opacity(0.14 + 0.06 * breathe)))
-        case .needsYou:
-            // The beacon: a soft halo that swells out and fades once per cycle, over a still one
-            // (all that remains under Reduce Motion).
-            ctx.fill(circle(d / 2 * 1.32), with: .color(color.opacity(0.2)))
-            if let p = pulse {
-                ctx.fill(circle(d / 2 * (1.1 + 0.75 * p)), with: .color(color.opacity(0.3 * (1 - p) * (1 - p))))
-                ctx.stroke(circle(d / 2 * (1.1 + 0.75 * p)), with: .color(color.opacity(0.5 * (1 - p))), lineWidth: 1.5)
-            }
-        default: break
-        }
-        if hollowForm || outline {
-            ctx.fill(circle(d / 2), with: .color(AgentMapStyle.canvas))
-            ctx.stroke(circle(d / 2 - 0.75), with: .color(color), lineWidth: outline ? 1.2 : 1.6)
-        } else {
-            ctx.fill(circle(d / 2), with: .color(color))
-        }
-        glyph(&ctx, status, at: c, size: d * 0.42, color: hollowForm || outline ? color : AgentMapStyle.ink)
-    }
-
-    static func glyph(_ ctx: inout GraphicsContext, _ status: MapStatus, at c: CGPoint, size g: Double, color: Color) {
-        func pt(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: c.x + x * g, y: c.y + y * g) }
-        func poly(_ pts: [(Double, Double)]) -> Path {
-            var p = Path()
-            p.addLines(pts.map { pt($0.0, $0.1) })
-            p.closeSubpath()
-            return p
-        }
-        let line = max(1, g * 0.16)
-        let stroke = StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round)
-        switch status.state {
-        case .working:
-            ctx.fill(poly([(0.12, -0.55), (-0.34, 0.08), (-0.02, 0.08), (-0.12, 0.55), (0.34, -0.1), (0.02, -0.1)]),
-                     with: .color(color))
-        case .starting:
-            ctx.fill(poly([(-0.26, -0.42), (0.42, 0), (-0.26, 0.42)]), with: .color(color))
-        case .needsYou where status.terminal:
-            var p = Path()
-            p.addLines([pt(-0.4, -0.28), pt(-0.1, 0), pt(-0.4, 0.28)])
-            p.move(to: pt(0.02, 0.32)); p.addLine(to: pt(0.4, 0.32))
-            ctx.stroke(p, with: .color(color), style: stroke)
-        case .needsYou:
-            var p = Path()
-            p.move(to: pt(-0.26, -0.2))
-            p.addCurve(to: pt(0.28, -0.22), control1: pt(-0.24, -0.58), control2: pt(0.28, -0.6))
-            p.addCurve(to: pt(0, 0.16), control1: pt(0.28, 0.02), control2: pt(0, -0.02))
-            ctx.stroke(p, with: .color(color), style: stroke)
-            ctx.fill(Path(ellipseIn: CGRect(x: c.x - line * 0.65, y: pt(0, 0.42).y - line * 0.65,
-                                            width: line * 1.3, height: line * 1.3)), with: .color(color))
-        case .stalled:
-            for x in [-0.26, 0.1] {
-                ctx.fill(Path(roundedRect: CGRect(x: c.x + x * g, y: c.y - 0.4 * g, width: 0.16 * g, height: 0.8 * g),
-                              cornerRadius: 0.04 * g), with: .color(color))
-            }
-        case .failed:
-            var p = Path()
-            p.move(to: pt(-0.32, -0.32)); p.addLine(to: pt(0.32, 0.32))
-            p.move(to: pt(0.32, -0.32)); p.addLine(to: pt(-0.32, 0.32))
-            ctx.stroke(p, with: .color(color), style: stroke)
-        case .done:
-            var p = Path()
-            p.addLines([pt(-0.4, 0.02), pt(-0.12, 0.3), pt(0.42, -0.3)])
-            ctx.stroke(p, with: .color(color), style: stroke)
-        case .idle:
-            var p = Path()
-            p.move(to: pt(-0.36, 0)); p.addLine(to: pt(0.36, 0))
-            ctx.stroke(p, with: .color(color), style: stroke)
-        case .exited:
-            // A box with an arrow leaving it.
-            let thin = StrokeStyle(lineWidth: max(0.8, g * 0.11), lineCap: .round, lineJoin: .round)
-            var p = Path()
-            p.addLines([pt(0.05, -0.42), pt(-0.42, -0.42), pt(-0.42, 0.42), pt(0.05, 0.42)])
-            p.move(to: pt(-0.12, 0)); p.addLine(to: pt(0.46, 0))
-            p.move(to: pt(0.26, -0.2)); p.addLine(to: pt(0.46, 0)); p.addLine(to: pt(0.26, 0.2))
-            ctx.stroke(p, with: .color(color), style: thin)
-        }
-    }
-
-    /// The neutral fork badge a dispatcher carries on its rim; colour stays the state's.
-    static func forkBadge(_ ctx: inout GraphicsContext, on c: CGPoint, diameter d: Double) {
-        let r = max(4, d * 0.17)
-        let b = CGPoint(x: c.x, y: c.y - d / 2 - r * 0.25)
-        ctx.fill(Path(ellipseIn: CGRect(x: b.x - r - 1, y: b.y - r - 1, width: 2 * r + 2, height: 2 * r + 2)),
-                 with: .color(AgentMapStyle.canvas))
-        ctx.fill(Path(ellipseIn: CGRect(x: b.x - r, y: b.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.badge))
-        var y = Path()
-        y.move(to: CGPoint(x: b.x - r * 0.45, y: b.y - r * 0.45)); y.addLine(to: CGPoint(x: b.x, y: b.y))
-        y.addLine(to: CGPoint(x: b.x + r * 0.45, y: b.y - r * 0.45))
-        y.move(to: CGPoint(x: b.x, y: b.y)); y.addLine(to: CGPoint(x: b.x, y: b.y + r * 0.5))
-        ctx.stroke(y, with: .color(.white.opacity(0.85)), style: StrokeStyle(lineWidth: max(0.8, r * 0.22), lineCap: .round))
     }
 }
 
@@ -1276,15 +1178,16 @@ struct AgentMapView: View {
         let recentlyFinished = reduceMotion ? Set<String>() : motion.recentlyFinished(at: now)
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
         let activeCam = flying?.camera(at: now, to: cam, in: f.size) ?? cam
-        // Only what visibly moves ticks (juancode-3rvh.4): working and needs-you pebbles on screen,
+        // Only what visibly moves ticks (juancode-3rvh.4): looping pebbles (working, needs you,
+        // starting, stalled) on screen, a failed pebble's entry shake,
         // pebbles mid-transition, and animated link pulses redraw on the moving layer; the static
         // field and labels repaint only on a scene, camera or selection change, a flight, a focus
         // ease, or a pebble position shift. An idle map is completely paused.
         let visible = CGRect(origin: .zero, size: f.size).insetBy(dx: -80, dy: -80)
-        let moving: Set<String> = reduceMotion ? [] : Set(scene.pebbles.filter { p in
-            let pos = moves[p.session.id]?.position(at: now, to: p.center) ?? p.center
-            return (p.session.status.state == .working || p.session.status.state == .needsYou) && visible.contains(activeCam.toScreen(pos))
-        }.map(\.session.id)).union(changes.keys).union(moves.keys)
+        let shakes = motion.shakes
+        let moving = PebbleMotion.movingLayer(scene.pebbles, reduceMotion: reduceMotion) { p in
+            visible.contains(activeCam.toScreen(moves[p.session.id]?.position(at: now, to: p.center) ?? p.center))
+        }.union(changes.keys).union(moves.keys).union(shakes.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
         let originMembers = originFocus.flatMap { id in scene.originAnchors.first { $0.id == id }?.sessions }
@@ -1315,7 +1218,7 @@ struct AgentMapView: View {
                     Self.draw(&ctx, size: size, scene: scene,
                               camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
-                              hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes,
+                              hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
                               moves: moves, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
                               showOriginTethers: showOriginTethers, originFocus: originFocus)
@@ -1525,7 +1428,7 @@ struct AgentMapView: View {
                     let d = max(2 * at.radius, 12)
                     Color.clear.frame(width: d, height: d).position(at.center)
                         .accessibilityElement()
-                        .accessibilityLabel([s.role, s.title].compactMap { $0 }.joined(separator: ", "))
+                        .accessibilityLabel([Providers.spec(for: s.provider).label, s.role, s.title].compactMap { $0 }.joined(separator: ", "))
                         .accessibilityValue([AgentMapStyle.name(s.status.state) + (s.status.terminal ? " in the terminal" : ""),
                                              f.nav.chains[id]?.last, actionLabel(id)].compactMap { $0 }.joined(separator: ", "))
                         .accessibilityAddTraits(id == selected ? [.isButton, .isSelected] : .isButton)
@@ -1768,7 +1671,7 @@ struct AgentMapView: View {
                 HStack(spacing: 6) {
                     Canvas { ctx, size in
                         PebbleArt.draw(&ctx, status: MapStatus(state: .needsYou, processGone: false),
-                                       at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13, pulse: nil)
+                                       at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13)
                     }
                     .frame(width: 16, height: 16)
                     Text("Needs you").font(.system(size: 12))
@@ -2014,9 +1917,10 @@ struct AgentMapView: View {
         return Button(action: travel) {
             HStack(spacing: 7) {
                 Canvas { ctx, sz in
-                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 14, pulse: nil)
+                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
+                                   at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 16)
                 }
-                .frame(width: 16, height: 16)
+                .frame(width: 20, height: 20)
                 Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(amber).lineLimit(1)
                 if let chain { Text(chain).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1) }
                 Image(systemName: arrows[(i % 8 + 8) % 8]).font(.system(size: 10, weight: .semibold)).foregroundStyle(amber)
@@ -2050,6 +1954,7 @@ struct AgentMapView: View {
                      context: [String: Double], time: Double?, selected: String? = nil, hovered: String? = nil,
                      spotlight: MapState? = nil, watch: (session: String, prKey: String)? = nil,
                      focus: Set<String>? = nil, motion: [String: PebbleMotion.Change] = [:],
+                     shakes: [String: Date] = [:],
                      moves: [String: PebbleMotion.Move] = [:], flowPlan: LinkFlowPlan? = nil,
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
@@ -2119,11 +2024,9 @@ struct AgentMapView: View {
             var d = PebbleMotion.isShell(status) ? shellD : p.diameter * s
             let change = motion[p.session.id]
             let k = change?.progress(at: now)
-            let pulse: Double? = time.map { t in
-                let period = status.state == .needsYou ? 3.2 : 2.4
-                let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
-                return (t / period + phase).truncatingRemainder(dividingBy: 1)
-            }
+            let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
+            let lead = p.session.isDispatcher || p.session.role == "orchestrator"
+            let shake = shakes[p.session.id].flatMap { PebbleMotion.shakeProgress(since: $0, at: now) }
             let dims = { (f: Set<String>?) in f.map { !$0.contains(p.session.id) && status.state != .needsYou } == true }
             let ft = highlight.focus(at: now)
             let opacity = MapAttention.faded(status.state, spotlight: spotlight) ? 0.32
@@ -2139,28 +2042,31 @@ struct AgentMapView: View {
                     if change.kind == .shrink { d = p.diameter * s + (shellD - p.diameter * s) * k }
                     var old = pctx
                     old.opacity *= 1 - k
-                    if paint { PebbleArt.draw(&old, status: change.from, at: c, diameter: d, pulse: nil) }
+                    if paint {
+                        PebbleArt.draw(&old, status: change.from, provider: p.session.provider, lead: lead, at: c, diameter: d)
+                    }
                     art.opacity *= k
                 }
             }
             if paint {
-                PebbleArt.draw(&art, status: status, at: c, diameter: d,
-                               pulse: status.state == .working || status.state == .needsYou ? pulse : nil)
+                PebbleArt.draw(&art, status: status, provider: p.session.provider, lead: lead, at: c, diameter: d,
+                               time: PebbleMotion.loops(status.state) && !reduceMotion ? time : nil, phase: phase,
+                               shake: reduceMotion ? nil : shake)
             }
             if paint, p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
-            // The context hairline under every live session; it turns warm at 90%.
+            // The context hairline under every live session; it turns warm at 85%.
             var below = c.y + d / 2 + 4 * s
             if !status.processGone, let f = context[p.session.id] {
                 let w = d * 0.55, x = c.x - w / 2, h = max(1, 2 * s)
                 if paint {
                     pctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
                     pctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
-                              with: .color(f >= 0.9 ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
+                              with: .color(f >= AgentMapStyle.contextWarning ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
                 }
                 // Up close the figure sits beside the hairline ('States and motion', Context usage).
                 if labels, front {
                     pctx.draw(Text("\(Int((min(max(f, 0), 1) * 100).rounded()))%").font(.system(size: 9).monospacedDigit())
-                                .foregroundColor(f >= 0.9 ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim),
+                                .foregroundColor(f >= AgentMapStyle.contextWarning ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim),
                               at: CGPoint(x: x + w + 3, y: below + h / 2), anchor: .leading)
                 }
                 below += h
@@ -2387,19 +2293,31 @@ struct AgentMapTally: View {
     /// Narrowest: zero states drop out (the spotlit one stays so it can be cleared) and whole
     /// items wrap onto more rows rather than run under the minimap or off the map.
     var hideZero = false
+    @State private var showingKey = false
 
     var body: some View {
         Group {
             if hideZero {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4, alignment: .leading)],
-                          alignment: .leading, spacing: 4) { items }
+                          alignment: .leading, spacing: 4) { items; keyButton }
             } else {
-                HStack(spacing: names ? 14 : 8) { items }
+                HStack(spacing: names ? 14 : 8) { items; keyButton }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
+    }
+
+    /// Opens the Key: each state's ring form and colour side by side.
+    private var keyButton: some View {
+        Button { showingKey.toggle() } label: {
+            Text("Key").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                .padding(.horizontal, 4).padding(.vertical, 2).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).clickCursor().fixedSize()
+        .help("What each pebble's shape and colour mean")
+        .popover(isPresented: $showingKey, arrowEdge: .top) { AgentMapPebbleKey() }
     }
 
     @ViewBuilder private var items: some View {
@@ -2408,7 +2326,7 @@ struct AgentMapTally: View {
                     HStack(spacing: 6) {
                         Canvas { ctx, size in
                             PebbleArt.draw(&ctx, status: MapStatus(state: s, processGone: s == .exited),
-                                           at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13, pulse: nil)
+                                           at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13)
                         }
                         .frame(width: 18, height: 18)
                         if names {
@@ -2474,7 +2392,7 @@ struct AgentMapLinkKey: View {
             ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
         case .successor:
             PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true),
-                           at: CGPoint(x: 7, y: y), diameter: 11, pulse: nil)
+                           at: CGPoint(x: 7, y: y), diameter: 11)
             ctx.draw(Text("»").font(.system(size: 12, weight: .semibold)).foregroundColor(AgentMapStyle.label),
                      at: CGPoint(x: 19, y: y - 1), anchor: .center)
         case .prWatch:
@@ -2508,8 +2426,8 @@ private struct TopBarChip: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 10).frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(on ? 0.14 : 0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(on ? 0.45 : 0.1)))
+            .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(on ? 0.10 : 0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(on ? 0.50 : 0.1)))
     }
 }
 

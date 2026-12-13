@@ -36,14 +36,48 @@ import JuancodeWire
         let t0 = Date()
         let starting = scene(AgentMap(chains: [], unchained: [pebble("a", .working)], links: []))
         #expect(motion.update(starting.pebbles, now: t0, animate: true) == nil)
-        let failed = scene(AgentMap(chains: [], unchained: [pebble("a", .failed)], links: []))
-        let end = motion.update(failed.pebbles, now: t0, animate: true)
+        let idle = scene(AgentMap(chains: [], unchained: [pebble("a", .idle)], links: []))
+        let end = motion.update(idle.pebbles, now: t0, animate: true)
         #expect(end == t0.addingTimeInterval(0.18))
-        #expect(motion.update(failed.pebbles, now: t0.addingTimeInterval(0.2), animate: true) == nil)
+        #expect(motion.update(idle.pebbles, now: t0.addingTimeInterval(0.2), animate: true) == nil)
 
         let still = PebbleMotion()
         still.update(starting.pebbles, now: t0, animate: false)
-        #expect(still.update(failed.pebbles, now: t0, animate: false) == nil)
+        #expect(still.update(idle.pebbles, now: t0, animate: false) == nil)
+    }
+
+    /// Entering Failed shakes once for 240 ms and the wake covers it; a pebble already failed,
+    /// or any change under Reduce Motion, records no shake.
+    @Test func failedEntryShakesOnceThenEnds() {
+        let motion = PebbleMotion()
+        let t0 = Date()
+        let working = scene(AgentMap(chains: [], unchained: [pebble("a", .working)], links: []))
+        let failed = scene(AgentMap(chains: [], unchained: [pebble("a", .failed)], links: []))
+        motion.update(working.pebbles, now: t0, animate: true)
+        #expect(motion.update(failed.pebbles, now: t0, animate: true) == t0.addingTimeInterval(PebbleMotion.shakeDuration))
+        #expect(motion.shakes["a"] == t0)
+        #expect(abs((PebbleMotion.shakeProgress(since: t0, at: t0.addingTimeInterval(0.12)) ?? 0) - 0.5) < 1e-6)
+        #expect(motion.nextWake(after: t0.addingTimeInterval(0.2)) == t0.addingTimeInterval(PebbleMotion.shakeDuration))
+        motion.update(failed.pebbles, now: t0.addingTimeInterval(0.25), animate: true)
+        #expect(motion.shakes.isEmpty)
+        #expect(motion.nextWake(after: t0.addingTimeInterval(0.25)) == nil)
+
+        let still = PebbleMotion()
+        still.update(working.pebbles, now: t0, animate: false)
+        still.update(failed.pebbles, now: t0, animate: false)
+        #expect(still.shakes.isEmpty)
+    }
+
+    /// Working, needs you, starting and stalled loop whenever visible, with no selection; idle,
+    /// done, exited and failed never keep the timeline awake; Reduce Motion moves nothing.
+    @Test func movingLayerHoldsOnlyVisibleLoopsAndNothingUnderReduceMotion() {
+        let all = MapState.allCases.map { pebble($0.rawValue, $0) }
+        let s = scene(AgentMap(chains: [], unchained: all, links: []))
+        #expect(PebbleMotion.movingLayer(s.pebbles, reduceMotion: false) { _ in true }
+            == ["working", "needsYou", "starting", "stalled"])
+        #expect(PebbleMotion.movingLayer(s.pebbles, reduceMotion: false) { $0.session.id != "stalled" }
+            == ["working", "needsYou", "starting"])
+        #expect(PebbleMotion.movingLayer(s.pebbles, reduceMotion: true) { _ in true }.isEmpty)
     }
 
     /// The scene is cached (juancode-3rvh.4) but never stale: a state change alone, which moves

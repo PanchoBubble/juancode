@@ -7,8 +7,8 @@ import Testing
 @Suite struct AgentMapTests {
     private func meta(_ id: String, _ status: SessionStatus = .running, exit: Int? = nil,
                       dormant: Bool = false, parent: String? = nil, successorOf: String? = nil,
-                      delivery: String? = nil, at: Int = 1) -> SessionMeta {
-        SessionMeta(id: id, provider: .claude, cwd: "/tmp", title: id, status: status, exitCode: exit,
+                      delivery: String? = nil, at: Int = 1, provider: ProviderId = .claude) -> SessionMeta {
+        SessionMeta(id: id, provider: provider, cwd: "/tmp", title: id, status: status, exitCode: exit,
                     createdAt: at, updatedAt: at, cliSessionId: nil, skipPermissions: false,
                     worktreePath: nil, usage: nil, dormant: dormant, parentSessionId: parent,
                     promptDelivery: delivery.flatMap { try? JSONDecoder().decode(PromptDelivery.self, from: Data(#"{"state":"\#($0)","at":1}"#.utf8)) },
@@ -148,6 +148,21 @@ import Testing
         // Tidy repacks seats, never numbers; a relaunch reads the same ones back.
         relaunched.replace([MapSeats.origin: ["a": 1]])
         #expect(MapSeatStore(defaults: defaults).numbers(for: ids) == ["a": 1, "a1": 2, "b": 3, "b1": 4, "a2": 5])
+    }
+
+    /// A pebble carries its row's provider (its mark) and exit code; a member whose row is gone
+    /// falls back to Claude rather than drawing no mark.
+    @Test func aPebbleCarriesItsProviderAndExitCode() {
+        let rows = [meta("cx", provider: .codex), meta("crash", .exited, exit: 3, provider: .kimi)]
+        let chain = Chain(slug: "c", members: ["cx", "crash", "gone"].map { ChainMember(kind: .session, ref: $0) })
+        let map = AgentMap.build(sessions: rows, activities: ["cx": .busy], chains: ChainBook([chain]),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        let all = Dictionary((map.sessions + map.hidden).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        #expect(all["cx"]?.provider == .codex)
+        #expect(all["cx"]?.exitCode == nil)
+        #expect(all["crash"]?.provider == .kimi)
+        #expect(all["crash"]?.exitCode == 3)
+        #expect(all["gone"]?.provider == .claude)
     }
 
     @Test func theDefaultFieldIsLiveWorkAndHistoryKeepsTheRest() {

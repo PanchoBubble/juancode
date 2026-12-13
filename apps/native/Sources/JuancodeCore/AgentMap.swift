@@ -94,6 +94,10 @@ public struct MapSession: Equatable, Sendable, Identifiable {
     public var subchains: [MapChain]
     /// Originating Assistant chat for a top-level unchained group spawned from Assistant.
     public var origin: MapAssistantOrigin? = nil
+    /// The agent CLI it runs; its icon is the pebble's mark. Claude when the row is gone.
+    public var provider: ProviderId = .claude
+    /// The process's exit code once it ended, nil while it runs or when unknown.
+    public var exitCode: Int? = nil
 
     public var isDispatcher: Bool { !children.isEmpty || !subchains.isEmpty }
 
@@ -291,7 +295,8 @@ public struct AgentMap: Equatable, Sendable {
                 // A lead's successor may not be a chain member itself; it inherits the lineage's role.
                 role: line.reversed().lazy.compactMap { member[$0]?.role }.first, status: status,
                 predecessors: Array(line.dropLast()), children: kids,
-                subchains: (chainsUnder[headId] ?? []).map(mapChain))
+                subchains: (chainsUnder[headId] ?? []).map(mapChain),
+                provider: row?.provider ?? .claude, exitCode: row?.exitCode)
         }
 
         // `order`'s sessions (folded to lineage heads), each under its dispatcher when that
