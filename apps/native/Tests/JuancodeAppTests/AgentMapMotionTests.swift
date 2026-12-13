@@ -71,4 +71,18 @@ import JuancodeWire
         let mid = f.camera(at: f.start.addingTimeInterval(CameraFlight.duration / 2), to: to, in: size)
         #expect(mid.zoom > from.zoom && mid.zoom < to.zoom)
     }
+
+    /// Selection brackets and chain focus (juancode-l4im.59) ease to done and stay there, so the
+    /// timeline can pause; Reduce Motion (no start) is done at once.
+    @Test func highlightEaseEndsAndReduceMotionIsDone() {
+        let t0 = Date()
+        let d = HighlightEase.focusDuration
+        #expect(HighlightEase.progress(nil, t0, d) == 1)
+        #expect(HighlightEase.progress(.distantFuture, t0, d) == 0)
+        #expect(HighlightEase.progress(t0, t0, d) == 0)
+        let mid = HighlightEase.progress(t0, t0 + d / 2, d)
+        #expect(mid > 0.5 && mid < 1)
+        #expect(HighlightEase.progress(t0, t0 + d, d) == 1)
+        #expect(HighlightEase.progress(t0, t0 + 10, d) == 1)
+    }
 }

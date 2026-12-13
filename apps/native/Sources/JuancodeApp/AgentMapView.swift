@@ -583,6 +583,9 @@ struct AgentMapView: View {
     @State private var travelledFrom: AgentMapCamera?
     /// The chain a sidebar click flew to (slug): everything outside it fades, Esc undoes it (juancode-l4im.12).
     @State private var chainFocus: String?
+    /// When the selection and the chain focus last changed, for their eases (juancode-l4im.59).
+    @State private var selectionStamp: (id: String?, at: Date) = (nil, .distantPast)
+    @State private var focusStamp: (slug: String?, from: String?, at: Date) = (nil, nil, .distantPast)
     /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
@@ -723,6 +726,8 @@ struct AgentMapView: View {
         }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
+        .onChange(of: selected) { _, id in selectionStamp = (id, Date()) }
+        .onChange(of: chainFocus) { old, slug in focusStamp = (slug, old, Date()) }
         .onChange(of: selected, initial: true) { _, id in
             let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
             model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
@@ -744,6 +749,8 @@ struct AgentMapView: View {
             } else if let back = travelledFrom {
                 fly(to: back)
                 travelledFrom = nil
+                chainFocus = nil
+            } else if chainFocus != nil {
                 chainFocus = nil
             } else if ticketFocus != nil {
                 ticketFocus = nil
@@ -1047,9 +1054,21 @@ struct AgentMapView: View {
             (p.session.status.state == .working || p.session.status.state == .needsYou) && visible.contains(cam.toScreen(p.center))
         }.map(\.session.id)).union(changes.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
-        let wake = [motionEnds, landing, flying?.end].compactMap { $0 }.max()
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
         let focus = ticketFocus ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) }
+        // Eases (juancode-l4im.59): a stamp not yet caught up with its change starts at 0, not snapped.
+        let ease = { (stale: Bool, at: Date) -> Date? in reduceMotion ? nil : stale ? .distantFuture : at }
+        let selectedAt = ease(selectionStamp.id != selected, selectionStamp.at)
+        let focusAt = ticketFocus != nil ? nil : ease(focusStamp.slug != chainFocus, focusStamp.at)
+        let focusFrom = focusStamp.slug != chainFocus ? focusStamp.slug : focusStamp.from
+        let highlight = HighlightEase(selectedAt: selectedAt, focusAt: focusAt, focusChain: ticketFocus == nil ? chainFocus : nil,
+                                      fromChain: focusFrom,
+                                      from: focusFrom.map { MapNavigation.members(ofChain: $0, in: f.map) })
+        let selectionEasing = selectedAt.map { $0 > now - HighlightEase.selectDuration } ?? false
+        let focusEasing = focusAt.map { $0 > now - HighlightEase.focusDuration } ?? false
+        let wake = [motionEnds, landing, flying?.end,
+                    selectionEasing ? selectionStamp.at + HighlightEase.selectDuration : nil,
+                    focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.max()
         func layer(_ layer: Layer, ticking: Bool) -> some View {
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !ticking)) { timeline in
                 Canvas { ctx, size in
@@ -1057,14 +1076,14 @@ struct AgentMapView: View {
                               camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
                               spotlight: spotlight, watch: watch, focus: focus, motion: changes, now: timeline.date,
-                              truncated: truncatedLabels, layer: layer, moving: moving)
+                              truncated: truncatedLabels, layer: layer, moving: moving, highlight: highlight)
                 }
             }
         }
         return ZStack {
-            layer(.field, ticking: flying != nil || landing != nil)
+            layer(.field, ticking: flying != nil || landing != nil || focusEasing)
             layer(.moving, ticking: !moving.isEmpty)
-            layer(.top, ticking: flying != nil)
+            layer(.top, ticking: flying != nil || selectionEasing || focusEasing)
         }
         // Re-render once the last one-shot motion ends, so the timeline pauses again.
         .task(id: wake) {
@@ -1095,7 +1114,15 @@ struct AgentMapView: View {
             .onEnded { _ in pinchStart = nil })
         .simultaneousGesture(SpatialTapGesture().onEnded { v in
             focused = true
-            selected = Self.hit(v.location, scene: scene, camera: cam)?.session.id
+            let id = Self.hit(v.location, scene: scene, camera: cam)?.session.id
+            selected = id
+            // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
+            // clears it, a pebble outside the focused chain too (juancode-l4im.59).
+            if let id {
+                if let c = chainFocus, !MapNavigation.members(ofChain: c, in: f.map).contains(id) { chainFocus = nil }
+            } else {
+                chainFocus = Self.chainHit(v.location, scene: scene, camera: cam)
+            }
         })
         .simultaneousGesture(TapGesture(count: 2).onEnded { if let selected { open(selected) } })
         .contextMenu {
@@ -1756,7 +1783,8 @@ struct AgentMapView: View {
                      context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
                      watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil,
                      motion: [String: PebbleMotion.Change] = [:], now: Date = Date(),
-                     truncated: MapTruncatedLabels? = nil, layer: Layer = .all, moving: Set<String> = []) {
+                     truncated: MapTruncatedLabels? = nil, layer: Layer = .all, moving: Set<String> = [],
+                     highlight: HighlightEase = HighlightEase()) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
@@ -1764,6 +1792,13 @@ struct AgentMapView: View {
             let p = g.path.applying(world)
             ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
             ctx.stroke(p, with: .color(AgentMapStyle.groundEdge), lineWidth: 1)
+            // The focused chain's edge lights up with a short ping; the one it leaves fades out.
+            guard let slug = g.chain, slug == highlight.focusChain || slug == highlight.fromChain else { continue }
+            let t = highlight.focus(at: now), k = slug == highlight.focusChain ? t : 1 - t
+            ctx.stroke(p, with: .color(.white.opacity(0.32 * k)), lineWidth: 1.5)
+            if t < 1, slug == highlight.focusChain {
+                ctx.stroke(p, with: .color(.white.opacity(0.2 * (1 - t))), lineWidth: 1.5 + 8 * t)
+            }
         }
         for h in scene.hollows where back {
             let c = cam.toScreen(h.center), r = h.radius * cam.zoom
@@ -1805,8 +1840,10 @@ struct AgentMapView: View {
                 let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
                 return (t / period + phase).truncatingRemainder(dividingBy: 1)
             }
-            let opacity = MapAttention.faded(status.state, spotlight: spotlight)
-                || focus.map({ !$0.contains(p.session.id) && status.state != .needsYou }) == true ? 0.32 : 1.0
+            let dims = { (f: Set<String>?) in f.map { !$0.contains(p.session.id) && status.state != .needsYou } == true }
+            let ft = highlight.focus(at: now)
+            let opacity = MapAttention.faded(status.state, spotlight: spotlight) ? 0.32
+                : (dims(highlight.from) ? 0.32 : 1) * (1 - ft) + (dims(focus) ? 0.32 : 1) * ft
             pctx.opacity *= opacity
             var art = pctx
             if let change, let k {
@@ -1865,7 +1902,9 @@ struct AgentMapView: View {
                                      CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, opacity, isSelected))
             }
             if paint, !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
-            if front, isSelected || p.session.id == watch?.session { brackets(&ctx, around: c, diameter: d) }
+            if front, isSelected || p.session.id == watch?.session {
+                brackets(&ctx, around: c, diameter: d, progress: isSelected ? highlight.select(at: now) : 1)
+            }
         }
         guard front else { return }
         drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects, truncated: truncated,
@@ -1922,9 +1961,9 @@ struct AgentMapView: View {
     /// "01", "14", "137": the frame pads to two digits.
     static func seatNumber(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
 
-    /// Corner brackets that snap onto the selected pebble.
-    static func brackets(_ ctx: inout GraphicsContext, around c: CGPoint, diameter d: Double) {
-        let h = d / 2 + 6, arm = max(5, d * 0.22)
+    /// Corner brackets that close in onto the selected pebble as `progress` runs to 1.
+    static func brackets(_ ctx: inout GraphicsContext, around c: CGPoint, diameter d: Double, progress t: Double = 1) {
+        let h = d / 2 + 6 + 10 * (1 - t), arm = max(5, d * 0.22)
         var p = Path()
         for (sx, sy) in [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)] {
             let corner = CGPoint(x: c.x + sx * h, y: c.y + sy * h)
@@ -1932,7 +1971,30 @@ struct AgentMapView: View {
             p.addLine(to: corner)
             p.addLine(to: CGPoint(x: corner.x, y: corner.y - sy * arm))
         }
-        ctx.stroke(p, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        ctx.stroke(p, with: .color(.white.opacity(0.9 * t)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+    }
+}
+
+/// Where the selection brackets and the chain focus are in their eases (juancode-l4im.59).
+/// A nil start (Reduce Motion, or nothing to ease) is already done.
+struct HighlightEase {
+    static let selectDuration: TimeInterval = 0.22
+    static let focusDuration: TimeInterval = 0.32
+    var selectedAt: Date?
+    var focusAt: Date?
+    /// The chain focused now, and the one focused before it with its members, faded from.
+    var focusChain: String?
+    var fromChain: String?
+    var from: Set<String>?
+
+    func select(at now: Date) -> Double { Self.progress(selectedAt, now, Self.selectDuration) }
+    func focus(at now: Date) -> Double { Self.progress(focusAt, now, Self.focusDuration) }
+
+    /// Ease-out cubic over `duration` from `start`.
+    static func progress(_ start: Date?, _ now: Date, _ duration: TimeInterval) -> Double {
+        guard let start else { return 1 }
+        let x = min(max(now.timeIntervalSince(start) / duration, 0), 1)
+        return 1 - pow(1 - x, 3)
     }
 }
 
