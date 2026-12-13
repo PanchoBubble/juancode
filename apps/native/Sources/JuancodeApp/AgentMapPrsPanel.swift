@@ -1,3 +1,4 @@
+import AppKit
 import JuancodeCore
 import JuancodeWire
 import SwiftUI
@@ -66,6 +67,8 @@ struct AgentMapPrsPanel: View {
     @State private var trackText = ""
     @State private var trackError: String?
     @State private var trackBusy = false
+    /// The row whose Session popover is open (Today's `PrLine` draws it).
+    @State private var prSession: PrSessionTarget?
 
     var body: some View {
         let inScope = rows.filter(scope.contains)
@@ -111,8 +114,8 @@ struct AgentMapPrsPanel: View {
                         sectionTitle("Waiting", waiting.count)
                         VStack(spacing: 0) {
                             ForEach(Array(waiting.enumerated()), id: \.element.id) { i, r in
-                                if i > 0 { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1).padding(.horizontal, 12) }
-                                waitingRow(r)
+                                if i > 0 { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1).padding(.horizontal, 10) }
+                                line(r)
                             }
                         }
                         .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
@@ -129,7 +132,7 @@ struct AgentMapPrsPanel: View {
                             Button("Show all \(rows.count)") { scope = .all }
                                 .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
                         }
-                        ForEach(fyi) { fyiRow($0) }
+                        VStack(spacing: 0) { ForEach(fyi) { line($0) } }
                     }
                 }
                 .padding(16)
@@ -235,7 +238,7 @@ struct AgentMapPrsPanel: View {
     }
 
     private func facts(_ r: MapPrRow) -> String {
-        var parts = ["#\(r.pr.number)", r.row.repo]
+        var parts = [r.row.repo]
         if r.pr.unresolvedComments > 0 { parts.append("\(r.pr.unresolvedComments) comment\(r.pr.unresolvedComments == 1 ? "" : "s")") }
         if let w = r.watcherTitle { parts.append("watched by \(w)") }
         return parts.joined(separator: " · ")
@@ -256,13 +259,13 @@ struct AgentMapPrsPanel: View {
         let selected = r.id == selectedPr
         let ask = r.tracked?.notifications.last?.message
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(r.pr.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-                Spacer(minLength: 8)
+            // Today's row pieces (juancode-l4im.32): glyph, #number chip and title, facts, age.
+            HStack(spacing: 6) {
+                PrStatusGlyph(pr: r.pr)
+                PrNumberTitle(pr: r.pr, weight: .semibold).frame(maxWidth: .infinity, alignment: .leading)
                 if let (text, color) = ci(r.pr) { Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(color) }
-                if let age = prAgeLabel(r.pr.updatedAt) {
-                    Text(age).font(.system(size: 10).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
-                }
+                PrFacts(row: r.row, tracked: r.tracked, showsStatus: false)
+                if let age = prAgeLabel(r.pr.createdAt) { PrAge(age: age, updated: false) }
             }
             Text(facts(r)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
             Text("\(r.watcherTitle ?? "The watcher") \(ask.map { "asks: \($0)" } ?? "is waiting at a prompt")")
@@ -284,50 +287,21 @@ struct AgentMapPrsPanel: View {
         .id(r.id)
     }
 
-    private func waitingRow(_ r: MapPrRow) -> some View {
-        let selected = r.id == selectedPr
-        return HStack(alignment: .top, spacing: 10) {
-            PrStatusGlyph(pr: r.pr)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(r.pr.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-                Text(["#\(r.pr.number)", r.row.attentionLabel ?? ci(r.pr)?.0].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 3) {
-                if let age = prAgeLabel(r.pr.updatedAt) {
-                    Text(age).font(.system(size: 10).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
-                }
-                if let w = r.watcherTitle {
-                    Text(w).font(.system(size: 11)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-                }
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .contentShape(Rectangle())
-        .background(selected ? Color.white.opacity(0.06) : .clear)
-        .id(r.id)
-        .onTapGesture { selectedPr = r.id }
-        .contextMenu {
-            Button("Review") { review(r) }
-            Button("Open Terminal") { openTerminal(r) }.disabled(r.tracked == nil)
-            Button("Show on Map") { showOnMap(r) }.disabled(r.watcher == nil)
-        }
-        .accessibilityAddTraits(.isButton)
+    /// Waiting and FYI rows are Today's PR rows (juancode-l4im.32): a click selects, so the
+    /// map draws that PR's watch link; R, ↩ and G act on the selection.
+    private func line(_ r: MapPrRow) -> some View {
+        PrLine(row: r.row, stamp: r.pr.createdAt, knownTracked: r.tracked, session: $prSession, selected: r.id == selectedPr,
+               tap: { selectedPr = r.id }) { act($0, r) }
+            .id(r.id)
     }
 
-    private func fyiRow(_ r: MapPrRow) -> some View {
-        HStack(spacing: 8) {
-            Text("#\(r.pr.number) \(r.pr.title)").font(.system(size: 11)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-            Spacer(minLength: 8)
-            Text(r.row.attentionLabel ?? ci(r.pr)?.0 ?? (r.pr.draft ? "draft" : ""))
-                .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+    private func act(_ action: PrRowAction, _ r: MapPrRow) {
+        switch action {
+        case .review: review(r)
+        case .session, .newSession:
+            guard r.cwd != nil else { return }
+            prSession = PrSessionTarget(id: r.id, newSession: action == .newSession)
+        case .github: if let url = URL(string: r.pr.url) { NSWorkspace.shared.open(url) }
         }
-        .padding(.vertical, 2)
-        .background(r.id == selectedPr ? Color.white.opacity(0.06) : .clear)
-        .id(r.id)
-        .contentShape(Rectangle())
-        .onTapGesture { selectedPr = r.id }
-        .contextMenu { Button("Review") { review(r) } }
     }
 }

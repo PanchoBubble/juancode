@@ -373,8 +373,9 @@ struct PrSessionTarget: Equatable {
 
 /// One PR, one line: state · #number title · stack position · CI · threads · review ·
 /// the watching agent's badge. Hovered, an untracked row floats Review and Session over
-/// its facts; a click on the row opens it on GitHub (juancode-g41v).
-private struct PrLine: View {
+/// its facts; a click on the row opens it on GitHub (juancode-g41v). The map's PRs panel
+/// reuses it with its own selection and tap (juancode-l4im.32).
+struct PrLine: View {
     @Environment(AppModel.self) private var model
     let row: ViewerPr
     var merged = false
@@ -383,13 +384,19 @@ private struct PrLine: View {
     var stamp: String?
     /// The stamp is the updated age: drawn with a pencil and never orange.
     var updated = false
+    /// The watch when the caller already has it (the map lists watched PRs with no checkout).
+    var knownTracked: TrackedPr?
     @Binding var session: PrSessionTarget?
+    /// The map's selected PR; nil uses the panel's keyboard focus.
+    var selected: Bool?
+    /// A click on the row; nil opens it on GitHub.
+    var tap: (() -> Void)?
     let act: (PrRowAction) -> Void
     @State private var hovering = false
 
     private var pr: PullRequest { row.pr }
     private var cwd: String? { model.folder(forRepo: row.repo) }
-    private var tracked: TrackedPr? { cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
+    private var tracked: TrackedPr? { knownTracked ?? cwd.flatMap { model.trackedPr(cwd: $0, number: pr.number) } }
     private var dispatchingChat: String? {
         tracked.flatMap { model.chain(forSession: $0.sessionId) }.flatMap(model.dispatchingChat(of:))
     }
@@ -422,12 +429,12 @@ private struct PrLine: View {
             }
         }
         // The tap lives on a background layer so a press on Review/Session never reaches the row.
-        .background { Color.clear.contentShape(Rectangle()).onTapGesture { act(.github) } }
+        .background { Color.clear.contentShape(Rectangle()).onTapGesture { click() } }
         // The tap is a background gesture, so tell VoiceOver the row is a button (juancode-wu2t).
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { act(.github) }
+        .accessibilityAction { click() }
         .focusEffectDisabled()
-        .modifier(SelectableRowBackground(selected: model.panelNavigation.isFocused(.prs, row: row.id)))
+        .modifier(SelectableRowBackground(selected: selected ?? model.panelNavigation.isFocused(.prs, row: row.id)))
         .onHover { hovering = $0 }
         .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)" + prAgesHelp(pr))
         .contextMenu { menu }
@@ -435,6 +442,8 @@ private struct PrLine: View {
             PrSessionPopover(row: row, newSession: session?.newSession ?? false, cwd: cwd) { session = nil }
         }
     }
+
+    private func click() { if let tap { tap() } else { act(.github) } }
 
     private var actions: some View {
         HStack(spacing: 4) {
@@ -671,7 +680,7 @@ private struct DecisionCard: View {
 
 /// `#28194` in a chip with tabular digits, then the title; only the title truncates
 /// (docs/design/pr-row-meta option 2·B, owner's pick over the muted prefix).
-private struct PrNumberTitle: View {
+struct PrNumberTitle: View {
     let pr: PullRequest
     let weight: Font.Weight
 
@@ -692,7 +701,7 @@ private struct PrNumberTitle: View {
 
 /// The row's one age: opened by default, orange from two weeks; under Recently updated the
 /// updated age behind a pencil, under an hour a little brighter (pr-row-meta 2, 3, 5).
-private struct PrAge: View {
+struct PrAge: View {
     let age: String
     let updated: Bool
 

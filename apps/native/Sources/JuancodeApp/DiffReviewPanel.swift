@@ -343,7 +343,22 @@ struct DiffReviewPanel: View {
     /// with the pending count, and close.
     private var header: some View {
         HStack(spacing: 8) {
-            if let pr = prTarget?.pr {
+            if let pr = prTarget?.pr, fromMap {
+                Button { model.closeDiffReview() } label: {
+                    Text("‹ Map").font(.system(size: 11, weight: .medium)).padding(.horizontal, 4)
+                }
+                .buttonStyle(.bordered).controlSize(.small).clickCursor()
+                .help("Back to the map (q or esc): the PRs panel and #\(pr.number) stay selected")
+                Text(verbatim: "Review PR #\(pr.number)").font(.system(size: 12, weight: .semibold)).fixedSize()
+                Text(pr.title)
+                    .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 420, alignment: .leading)
+                    .help(pr.title)
+                if let snapshot {
+                    Text(snapshot.label)
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
+                }
+            } else if let pr = prTarget?.pr {
                 Image(systemName: "arrow.triangle.pull").font(.system(size: 11)).foregroundStyle(.secondary)
                 Text("#\(pr.number)").font(.system(size: 12)).foregroundStyle(.secondary)
                 Text(pr.title)
@@ -361,6 +376,12 @@ struct DiffReviewPanel: View {
             }
             if review.loading.contains(sessionId) { ProgressView().controlSize(.small) }
             Spacer(minLength: 8)
+            if fromMap {
+                agentMenu
+                    .padding(.horizontal, 6).frame(height: 22)
+                    .background(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.appHairline(0.14)))
+                mapSendButton
+            }
             overflowMenu
             let pending = allComments.count
             Button { toggleDrawer() } label: {
@@ -517,8 +538,8 @@ struct DiffReviewPanel: View {
                 }
             }
         } label: {
-            Text(agentMenuTitle).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 150)
+            Text(fromMap ? "Agent: \(agentMenuTitle)" : agentMenuTitle).font(.system(size: 10)).lineLimit(1)
+                .truncationMode(.middle).frame(maxWidth: fromMap ? 200 : 150)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -533,6 +554,79 @@ struct DiffReviewPanel: View {
             return title
         case .chooseSession: return "Choose session…"
         }
+    }
+
+    // MARK: - From the map (juancode-l4im.43)
+
+    /// A PR review opened over the Agents at work map, which stays mounted underneath:
+    /// '‹ Map', the agent picker and Send in the header, the 'From Agents at work' card under
+    /// the tree, and q or a single esc back to the map.
+    private var fromMap: Bool { model.showingAgentMap && prTarget != nil }
+
+    /// The session the review's agent notes go to: the PR's watcher unless the picker changed it.
+    private var recipient: SessionMeta? {
+        guard case .session(let id) = model.prReviewDelivery(sessionId) else { return nil }
+        return model.sessions.first { $0.id == id }
+    }
+
+    private var mapFooter: String? {
+        guard fromMap, let n = prTarget?.pr.number else { return nil }
+        return "]c/[c hunk · gt/gT file · r GitHub comment · s send · q or esc: back to the map, PRs panel and #\(n) still selected"
+    }
+
+    private var mapSendButton: some View {
+        let n = allComments.count
+        let to = recipient.map { " to \($0.title)" } ?? ""
+        return Button { sendReview() } label: {
+            Text(verbatim: "Send \(n)\(to)").font(.system(size: 11, weight: .semibold)).lineLimit(1)
+        }
+        .fixedSize()
+        .buttonStyle(.borderedProminent).controlSize(.small).clickCursor()
+        .disabled((n == 0 && !hasDraftText) || review.sending.contains(sessionId))
+        .help("Post the GitHub comments as one review, and queue the rest on the agent session (s)")
+    }
+
+    /// What the watcher is doing, in the card's words.
+    private var recipientState: String? {
+        guard let s = recipient else { return nil }
+        if s.status == .exited { return "exited" }
+        switch model.activity(s.id) {
+        case .waitingInput: return "still waiting on you in its terminal"
+        case .busy: return "working"
+        case .idle, nil: return "idle"
+        }
+    }
+
+    private var mapCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("FROM AGENTS AT WORK").font(.system(size: 9, weight: .semibold)).tracking(0.4).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                if let s = recipient { ProviderIcon(provider: s.provider, size: 11, tint: s.provider.brandColor) }
+                Text(verbatim: [recipient?.title ?? "No agent chosen",
+                                recipient.flatMap { model.chain(forSession: $0.id)?.name }].compactMap { $0 }
+                        .joined(separator: " · "))
+                    .font(.system(size: 11, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            }
+            if let state = recipientState {
+                Text(state).font(.system(size: 10))
+                    .foregroundStyle(model.activity(recipient?.id ?? "") == .waitingInput ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            }
+            HStack(spacing: 6) {
+                Button("Open terminal") {
+                    guard let id = recipient?.id else { return }
+                    model.closeDiffReview()
+                    model.agentMap(.terminal(id))
+                }
+                .disabled(recipient == nil)
+                Button("Back to map") { model.closeDiffReview() }
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.appPanel))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.appHairline(0.14)))
+        .padding(10)
     }
 
     /// Step to the next unresolved thread after the cursor, in file order then line
@@ -588,7 +682,11 @@ struct DiffReviewPanel: View {
         } else {
             HStack(spacing: 0) {
                 if treeShown {
-                    treePane.frame(width: CGFloat(treeWidth))
+                    VStack(spacing: 0) {
+                        treePane
+                        if fromMap { mapCard }
+                    }
+                    .frame(width: CGFloat(treeWidth))
                     DragResizeHandle(axis: .vertical, value: $treeWidth, min: 180, max: 640, invert: false)
                 }
                 diffPane.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1786,7 +1884,7 @@ struct DiffReviewPanel: View {
                     ? "⏎ / gcc add PR comment · C general comment · gt/gT file · ⌘R refresh · q close"
                     : focus == .tree
                         ? "⏎ open · r mark read · ⌃L diff · ••• all keys"
-                        : "gcc comment · ⏎ edit / open · dd delete · R read & next · s submit · ••• all keys")
+                        : mapFooter ?? "gcc comment · ⏎ edit / open · dd delete · R read & next · s submit · ••• all keys")
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
                 .lineLimit(1).truncationMode(.head)
         }
@@ -1965,6 +2063,11 @@ struct DiffReviewPanel: View {
             return true
         }
         guard let command = parser.feed(key, visual: isVisual && focus == .diff) else { return true }
+        // Over the map one esc goes back once nothing else is left to clear (juancode-l4im.43).
+        if fromMap, key == .escape, command == .escape, anchor == nil, !searchHighlighted {
+            model.closeDiffReview()
+            return true
+        }
         if command == .close, key == .escape {
             model.closeDiffReview()
             return true

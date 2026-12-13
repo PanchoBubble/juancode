@@ -698,9 +698,7 @@ struct AgentMapView: View {
             openTerminal: { r in
                 selectedPr = r.id
                 if let w = r.watcher, byId[w] != nil {
-                    prsOpen = false
-                    selected = w
-                    panelWidth = .work
+                    openTerminal(w)
                 } else if let t = r.tracked {
                     model.openTrackingSession(t)
                 }
@@ -786,6 +784,13 @@ struct AgentMapView: View {
     }
 
     /// Keyboard walks keep the selection in view; a click is already in view.
+    /// The session panel at work width on `id`'s terminal, in place of the PRs panel.
+    private func openTerminal(_ id: String) {
+        prsOpen = false
+        selected = id
+        panelWidth = .work
+    }
+
     private func select(_ id: String?, _ f: Frame) {
         selected = id
         if let id, !f.onScreen(id), let p = f.byId[id] { camera = f.cam.centred(on: p.center, in: f.size) }
@@ -1261,6 +1266,12 @@ struct AgentMapView: View {
         case .assistant:
             assistantOpen.toggle()
             if assistantOpen { prsOpen = false } else { focused = true }
+        case let .terminal(sessionId):
+            // A successor stands for its lineage, as everywhere on the map.
+            guard let id = f.map.sessions.first(where: { $0.id == sessionId || $0.predecessors.contains(sessionId) })?.id,
+                  let p = f.byId[id] else { return }
+            openTerminal(id)
+            if !f.onScreen(id) { camera = f.cam.centred(on: p.center, in: f.size) }
         case .designs:
             // Shown: back to the map. Else the last design reopens over it, or the rail's
             // Designs list opens to pick one (juancode-l4im.24 draws it as one canvas).
@@ -1697,6 +1708,8 @@ struct AgentMapTally: View {
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
 enum AgentMapCommand: Equatable {
     case find, needsYou, prs, designs, assistant
+    /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).
+    case terminal(String)
 }
 
 /// A top-bar button's chip: tinted when on.
