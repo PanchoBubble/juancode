@@ -107,6 +107,17 @@ public struct MapChain: Equatable, Sendable, Identifiable {
     public var id: String { slug }
 }
 
+/// Where a nested chain hangs: `MapSession.subchains` of `session` in `chain`, else `MapChain.subchains`.
+public struct MapChainHost: Equatable, Sendable {
+    public var chain: String
+    public var session: String?
+
+    public init(chain: String, session: String? = nil) {
+        self.chain = chain
+        self.session = session
+    }
+}
+
 public enum MapLinkKind: Equatable, Sendable {
     /// A session → session task handoff (open or historical; the record says which).
     case handoff(ChainHandoff)
@@ -131,6 +142,9 @@ public struct AgentMap: Equatable, Sendable {
     /// Sessions kept off the default field (juancode-l4im.28): unchained trees and root chains
     /// with nothing running, nothing asking the owner and nothing pinned back. History lists them.
     public var hidden: [MapSession] = []
+    /// Each nested chain's parent and the parent's member that dispatched its lead (nil when
+    /// none did), as the tree above places it; hidden chains included (the sidebar nests by it).
+    public var chainHosts: [String: MapChainHost] = [:]
 
     /// Every pebble, depth first.
     public var sessions: [MapSession] {
@@ -253,6 +267,7 @@ public struct AgentMap: Equatable, Sendable {
         }
 
         var chainSeen = Set<String>()
+        var hosts: [String: MapChainHost] = [:]
         func mapChain(_ chain: Chain) -> MapChain {
             chainSeen.insert(chain.slug)
             let sessionMembers = chain.members.filter { $0.kind == .session }
@@ -262,8 +277,13 @@ public struct AgentMap: Equatable, Sendable {
             var under: [String: [Chain]] = [:]
             var loose: [Chain] = []
             for child in chains where child.parent == chain.slug && !chainSeen.contains(child.slug) {
-                if let d = dispatcher(of: child), members.contains(d) { under[d, default: []].append(child) }
-                else { loose.append(child) }
+                if let d = dispatcher(of: child), members.contains(d) {
+                    under[d, default: []].append(child)
+                    hosts[child.slug] = MapChainHost(chain: chain.slug, session: d)
+                } else {
+                    loose.append(child)
+                    hosts[child.slug] = MapChainHost(chain: chain.slug)
+                }
             }
             let roots = tree(sessionMembers.map(\.ref), member: member, chainsUnder: under)
             // A chain named after its project, a hash or a uuid says nothing: show its lead's title.
@@ -326,6 +346,7 @@ public struct AgentMap: Equatable, Sendable {
         }
         var map = AgentMap(chains: mapped, unchained: unchained, links: links)
         map.hidden = hidden
+        map.chainHosts = hosts
         return map
     }
 }

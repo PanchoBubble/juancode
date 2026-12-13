@@ -168,6 +168,20 @@ import Testing
         #expect(map.tally[.exited] == 2)
     }
 
+    @Test func aNestedChainRecordsItsParentAndDispatchingMember() {
+        // juancode-l4im.53: the sidebar nests chain cards where the map hangs them, hidden ones too.
+        let rows = [meta("lead", .exited, exit: 0, at: 1), meta("w", .exited, exit: 0, parent: "lead", at: 2), meta("subLead", .exited, exit: 0, parent: "w", at: 3),
+                    meta("orphanLead", .exited, exit: 0, at: 4)]
+        let member = { (r: String) in ChainMember(kind: .session, ref: r) }
+        let book = ChainBook([Chain(slug: "p", members: [member("lead"), member("w")]),
+                              Chain(slug: "sub", members: [member("subLead")], parent: "p"),
+                              Chain(slug: "loose", members: [member("orphanLead")], parent: "p")])
+        let map = AgentMap.build(sessions: rows, activities: [:], chains: book, handoffs: [], trackedPrs: [],
+                                 questionAskers: [])
+        #expect(map.chainHosts == ["sub": MapChainHost(chain: "p", session: "w"), "loose": MapChainHost(chain: "p")])
+        #expect(map.chains.isEmpty)
+    }
+
     @Test func aChainNamedAfterAnIdShowsItsLeadsTitle() {
         let rows = [meta("lead"), meta("kid", parent: "lead")]
         let chain = Chain(slug: "c", name: "239316c0-4b57-4239-a587-84b103a87cca",

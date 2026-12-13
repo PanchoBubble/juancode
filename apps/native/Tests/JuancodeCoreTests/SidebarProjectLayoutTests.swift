@@ -88,4 +88,29 @@ import Testing
         #expect(p.active == ["A", "D"])
         #expect(p.idle == ["b", "c", "e"])
     }
+
+    /// juancode-l4im.53: a nested chain card draws inside its parent's, after its dispatching
+    /// member's subtree; a folded or absent parent leaves it a top-level card.
+    @Test func aNestedChainDrawsInsideItsParentUnderItsDispatcher() {
+        let hosts = ["pr": MapChainHost(chain: "relay", session: "w1"),
+                     "tail": MapChainHost(chain: "relay"),
+                     "deep": MapChainHost(chain: "pr", session: "x"),
+                     "far": MapChainHost(chain: "elsewhere", session: "z")]
+        let rows: [String: [(id: String, depth: Int)]] = [
+            "relay": [("lead", 0), ("w1", 1), ("w1kid", 2), ("w2", 1)], "pr": [("x", 0)]]
+        func nest(_ slugs: [String], folded: Set<String> = []) -> (tops: [String], inside: [String: [SidebarProjectLayout.NestedCard]]) {
+            SidebarProjectLayout.nestChains(slugs, hosts: hosts, open: { !folded.contains($0) },
+                                            members: { rows[$0] ?? [] })
+        }
+        let out = nest(["deep", "tail", "far", "relay", "pr"])
+        #expect(out.tops == ["far", "relay"])
+        #expect(out.inside["relay"] == [.init(slug: "pr", after: "w1kid"), .init(slug: "deep", after: "w1kid"),
+                                        .init(slug: "tail")])
+        // Parent folded: the child keeps its own card; the grandchild still nests in it.
+        let folded = nest(["relay", "pr", "deep"], folded: ["relay"])
+        #expect(folded.tops == ["relay", "pr"])
+        #expect(folded.inside["pr"] == [.init(slug: "deep", after: "x")])
+        // Parent ended or in another project (no card here): top-level.
+        #expect(nest(["pr", "tail"]).tops == ["pr", "tail"])
+    }
 }
