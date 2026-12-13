@@ -135,6 +135,36 @@ type Doc = {
 };
 
 const docs = new Map<string, Promise<Doc>>();
+/** An open doc costs 10-100+ MB of heap (populated graph + renders), and every worktree's copy
+ *  of a .fig is its own path, so the cache is bounded: least recently used out past the cap,
+ *  and any doc idle this long is dropped (juancode-3rvh.3). Safe because every edit is saved
+ *  inside its op: an evicted doc just reloads from disk on next use. */
+const MAX_OPEN_DOCS = 6;
+const DOC_IDLE_MS = 10 * 60_000;
+const idleTimers = new Map<string, NodeJS.Timeout>();
+
+function forgetDoc(path: string): void {
+  docs.delete(path);
+  clearTimeout(idleTimers.get(path));
+  idleTimers.delete(path);
+}
+
+/** Mark `path` as just used: newest in LRU order, idle clock restarted, oldest evicted. */
+function touchDoc(path: string, entry: Promise<Doc>): void {
+  docs.delete(path);
+  docs.set(path, entry);
+  clearTimeout(idleTimers.get(path));
+  idleTimers.set(
+    path,
+    setTimeout(() => {
+      if (docs.get(path) === entry) forgetDoc(path);
+    }, DOC_IDLE_MS).unref(),
+  );
+  for (const oldest of docs.keys()) {
+    if (docs.size <= MAX_OPEN_DOCS) break;
+    forgetDoc(oldest);
+  }
+}
 /** Per-file op chain: a tool call, its save and a render never interleave on one graph. */
 const queues = new Map<string, Promise<unknown>>();
 
@@ -174,11 +204,16 @@ async function doc(path: string): Promise<Doc> {
   if (cached) {
     const d = await cached.catch(() => null);
     const st = await stat(path);
-    if (d && d.mtimeMs === st.mtimeMs && d.size === st.size) return d;
+    if (d && d.mtimeMs === st.mtimeMs && d.size === st.size) {
+      touchDoc(path, cached);
+      return d;
+    }
   }
   const next = load(path);
-  docs.set(path, next);
-  next.catch(() => docs.delete(path));
+  touchDoc(path, next);
+  next.catch(() => {
+    if (docs.get(path) === next) forgetDoc(path);
+  });
   // Another editor saved it: the viewer refetches the whole doc (juancode-r9e3.1).
   if (cached)
     void next.then(
@@ -567,7 +602,7 @@ export async function addFrameComments(
     } catch (e) {
       // Nothing saved yet: core cannot delete a comment, so drop the graph and reopen the
       // file on next use, losing only this half-made batch (every other edit is saved).
-      docs.delete(abs);
+      forgetDoc(abs);
       throw e;
     }
     await writeRegions(abs, regions);
@@ -710,6 +745,6 @@ export async function ownerThreadNews(
 
 /** Drops every open doc (tests). */
 export function closeAllDesignDocs(): void {
-  docs.clear();
+  for (const path of [...docs.keys()]) forgetDoc(path);
   queues.clear();
 }

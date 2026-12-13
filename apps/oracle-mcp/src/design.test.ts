@@ -168,6 +168,21 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     expect(frames.some((f) => f.name === "Card")).toBe(true);
   });
 
+  it("a doc pushed out of the bounded open-doc cache reopens with its saved edits", async () => {
+    const text = (await callDesignTool(fig, "find_nodes", { type: "TEXT" })) as {
+      nodes: { id: string }[];
+    };
+    await callDesignTool(fig, "set_text", { id: text.nodes[0]!.id, text: "Kept past eviction" });
+    // More docs than the cache holds (worktree copies are separate paths), so `fig` is evicted.
+    for (let i = 0; i < 8; i++) {
+      const copy = join(project, "designs", `copy-${i}.fig`);
+      await copyFile(FIXTURE, copy);
+      await listFrames(copy);
+    }
+    const node = await callDesignTool(fig, "get_node", { id: text.nodes[0]!.id });
+    expect(JSON.stringify(node)).toContain("Kept past eviction");
+  });
+
   it("refuses paths that are not .fig", async () => {
     await expect(listFrames(join(project, "x.txt"))).rejects.toThrow(/not a \.fig/);
   });
