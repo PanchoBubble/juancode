@@ -210,6 +210,11 @@ struct AgentMapScene {
         var session: MapSession
         var center: CGPoint
         var diameter: Double
+        /// Its number on the map, depth first in dispatch order: the small figure above-left of
+        /// it up close, and "14 · Orchestrator" under a dispatcher (juancode-l4im.40).
+        var number = 0
+        /// It dispatched sessions that sit in its own hollow, which names it.
+        var hasHollow = false
     }
     struct Label {
         var text: String
@@ -270,9 +275,12 @@ struct AgentMapScene {
 
         var unchained = CGRect.null
         var unchainedCount = 0
+        let numbers = Dictionary(map.sessions.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: { a, _ in a })
+        let withHollow = Set(layout.hollows.filter { $0.visible && $0.size > 0 }.map(\.id))
         for p in layout.pebbles {
             guard let s = sessions[p.id] else { continue }  // a chain's own centre is no session
-            pebbles.append(Pebble(session: s, center: p.center, diameter: p.diameter))
+            pebbles.append(Pebble(session: s, center: p.center, diameter: p.diameter, number: numbers[s.id] ?? 0,
+                                  hasHollow: withHollow.contains(p.id)))
             grow(p.center, p.diameter)
             if p.parent == PebbleLayout.origin, !p.isGroup, chains[p.id] == nil {
                 unchained = unchained.union(CGRect(x: p.center.x - 21, y: p.center.y - 21, width: 42, height: 42))
@@ -1544,7 +1552,7 @@ struct AgentMapView: View {
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
         // Session labels wait until every pebble is drawn, so the placer knows them all.
-        var pebbleLabels: [(text: String, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
+        var pebbleLabels: [(text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
         var pebbleRects: [CGRect] = []
         // An archived session's seat stays reserved; a small ring says so until Tidy.
         for k in scene.kept {
@@ -1597,7 +1605,18 @@ struct AgentMapView: View {
                 pctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
                 pctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
                           with: .color(f >= 0.9 ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
+                // Up close the figure sits beside the hairline ('States and motion', Context usage).
+                if labels {
+                    pctx.draw(Text("\(Int((min(max(f, 0), 1) * 100).rounded()))%").font(.system(size: 9).monospacedDigit())
+                                .foregroundColor(f >= 0.9 ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim),
+                              at: CGPoint(x: x + w + 3, y: below + h / 2), anchor: .leading)
+                }
                 below += h
+            }
+            // Up close each pebble carries its number above-left ('Dispatch and handoff').
+            if labels, p.number > 0 {
+                pctx.draw(Text(Self.seatNumber(p.number)).font(.system(size: 9).monospacedDigit()).foregroundColor(AgentMapStyle.labelDim),
+                          at: CGPoint(x: c.x - d / 2 - 1, y: c.y - d / 2 + 1), anchor: .bottomTrailing)
             }
             let isSelected = p.session.id == selected
             // The whole pebble, its fork badge and a docked shell with its chevrons keep labels off.
@@ -1606,9 +1625,12 @@ struct AgentMapView: View {
                 let shell = PebbleLayout.rim * s
                 pebbleRects.append(CGRect(x: c.x - d / 2 - shell * 0.7, y: c.y - d * 0.3, width: shell, height: d * 0.3 + shell))
             }
-            // A dispatcher is named on its hollow at every zoom: one label per group.
-            if isSelected || labels && !p.session.isDispatcher {
-                pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title,
+            // A dispatcher with a hollow is named on it at every zoom; one whose children are all
+            // groups is named under its pebble, with its number and role ("14 · Orchestrator").
+            if isSelected || labels && !(p.session.isDispatcher && p.hasHollow) {
+                let detail = p.session.isDispatcher
+                    ? "\(Self.seatNumber(p.number)) · \((p.session.role ?? "dispatcher").capitalized)" : nil
+                pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title, detail,
                                      CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, pctx.opacity, isSelected))
             }
             if !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
@@ -1625,7 +1647,7 @@ struct AgentMapView: View {
     /// truncated, and one that still fits nowhere is left out (its pebble's hover shows it).
     static func drawLabels(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
                            pebbleRects: [CGRect],
-                           pebbleLabels: [(text: String, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
+                           pebbleLabels: [(text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
         var placer = MapLabelPlacer(obstacles: pebbleRects)
         func put(_ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
                  opacity: Double = 1) {
@@ -1655,10 +1677,13 @@ struct AgentMapView: View {
                 color: l.bold ? AgentMapStyle.label : AgentMapStyle.labelDim)
         }
         for l in pebbleLabels {
-            put(l.text, detail: nil, at: l.at, anchor: .top,
+            put(l.text, detail: l.detail, at: l.at, anchor: .top,
                 font: .system(size: 10.5, weight: l.bold ? .semibold : .regular), color: AgentMapStyle.label, opacity: l.opacity)
         }
     }
+
+    /// "01", "14", "137": the frame pads to two digits.
+    static func seatNumber(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
 
     /// Corner brackets that snap onto the selected pebble.
     static func brackets(_ ctx: inout GraphicsContext, around c: CGPoint, diameter d: Double) {
