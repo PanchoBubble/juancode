@@ -315,10 +315,6 @@ public enum Providers {
     }
 }
 
-public func isProviderId(_ value: String) -> Bool {
-    ProviderId(rawValue: value) != nil
-}
-
 // MARK: - Binary resolution
 
 /// Resolves a provider to the absolute binary path to spawn. Pulled out of the

@@ -80,15 +80,6 @@ public enum TrackEvent: Sendable, Equatable {
     case closed(String)
 }
 
-/// Result of classifying one poll: the advanced baseline + the events detected.
-public struct PrClassification: Sendable, Equatable {
-    public var snapshot: PrTrackSnapshot
-    public var events: [TrackEvent]
-    public init(snapshot: PrTrackSnapshot, events: [TrackEvent]) {
-        self.snapshot = snapshot; self.events = events
-    }
-}
-
 /// One PR under continuous watch: its identity, the agent session driving fixes,
 /// the diff baseline, and any outstanding decisions. The badge `state` is derived
 /// purely from CI status + open decisions.

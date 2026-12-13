@@ -36,8 +36,6 @@ func rawJSONResponse(_ data: Data, status: HTTPResponse.Status = .ok) -> Respons
     return Response(status: status, headers: headers, body: .init(byteBuffer: ByteBuffer(bytes: data)))
 }
 
-let jsonNullResponse = rawJSONResponse(Data("null".utf8))
-
 /// `ProcessError` is a `JuancodeCore` type since juancode-idza, so it costs the relay
 /// nothing. The `GitError` branch went with `Git.swift` and the Swift core
 /// (juancode-nqpm), and the `JuancodeServices` import with it.

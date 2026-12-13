@@ -69,33 +69,6 @@ public func attentionBubblesAboveManualOrder(_ attention: SessionAttention) -> B
     attention == .waitingInput
 }
 
-/// One session's inputs for the sidebar's stable "sink dead ones" order. `down`
-/// is true when the session is no longer live (exited, crashed, or reaped-while-
-/// idle/dormant); `createdAt` is ms-since-epoch and `id` is the stable tie-break.
-public struct SinkSortKey: Sendable, Equatable {
-    public var down: Bool
-    public var createdAt: Int
-    public var id: String
-
-    public init(down: Bool, createdAt: Int, id: String) {
-        self.down = down
-        self.createdAt = createdAt
-        self.id = id
-    }
-}
-
-/// Strict-weak ordering that keeps live sessions from churning as they work
-/// (juancode-05u): live sessions hold a fixed newest-first (`createdAt` desc)
-/// place, and only "down" (exited/dormant) sessions sink to the bottom. Unlike
-/// `smartSortPrecedes`, it reads no activity/attention/`updatedAt`, so a session
-/// flipping busy↔idle↔waiting never moves — it just re-glyphs in place. `id`
-/// breaks ties so bulk-spawned sessions (shared `createdAt`) stay deterministic.
-public func sinkDownPrecedes(_ a: SinkSortKey, _ b: SinkSortKey) -> Bool {
-    if a.down != b.down { return !a.down }
-    if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
-    return a.id < b.id
-}
-
 /// Keep crash orphans surfaced while they await restoration.
 public func restingAttention(
     _ attention: SessionAttention, crashOrphan: Bool
@@ -204,28 +177,6 @@ public func manualWithBubblePrecedes(_ a: ManualSortKey, _ b: ManualSortKey) -> 
     let bBubble = attentionBubblesAboveManualOrder(b.key.attention)
     if aBubble != bBubble { return aBubble }
     return manualRestingPrecedes(a, b)
-}
-
-/// The manual order to persist after the user drops `moved` at its new spot in
-/// the displayed list (`displayed` is the post-move on-screen order). Bubbled
-/// rows are only temporarily hoisted, so the new order derives from `resting`
-/// (the full group in resting order), not from what happened to be on screen:
-/// every other row keeps its resting slot, and the dragged row lands right after
-/// its nearest non-bubbled predecessor in the displayed list (at the front when
-/// it was dropped above every resting row). Dropping a bubbled row does place
-/// it — an explicit drag is the user choosing its slot.
-public func manualOrderAfterMove(
-    displayed: [String], resting: [String], bubbled: Set<String>, moved id: String
-) -> [String] {
-    guard let pos = displayed.firstIndex(of: id) else { return resting }
-    var order = resting.filter { $0 != id }
-    let predecessor = displayed[..<pos].last { !bubbled.contains($0) && $0 != id }
-    if let p = predecessor, let i = order.firstIndex(of: p) {
-        order.insert(id, at: i + 1)
-    } else {
-        order.insert(id, at: 0)
-    }
-    return order
 }
 
 /// Drop ids of deleted sessions (and projects left with no placed sessions) from
