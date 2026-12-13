@@ -81,8 +81,13 @@ struct AssistantGroup: View {
     @AppStorage("sidebar.assistantCollapsed") private var collapsed = false
     @State private var olderQuery = ""
     @State private var choosingProvider = false
+    @State private var showingActivity = false
     @State private var hoveredChat: String?
+    @State private var menuChat: String?
     @State private var dropTarget: String?
+    @State private var renaming: SessionMeta?
+    @State private var renameText = ""
+    @State private var confirmingDelete: SessionMeta?
     private static let recent = 5
     private static let rowHeight: CGFloat = 24
 
@@ -140,6 +145,15 @@ struct AssistantGroup: View {
                 .focusEffectDisabled()
                 .help(collapsed ? "Show assistant chats" : "Hide assistant chats")
                 .pointerCursor()
+                Button { showingActivity.toggle() } label: { ChatRowButton(icon: "list.bullet.rectangle") }
+                    .buttonStyle(.plain)
+                    .help("Activity: the Assistant's recent tool calls")
+                    .accessibilityLabel("Activity")
+                    .clickCursor()
+                    .popover(isPresented: $showingActivity, arrowEdge: .trailing) {
+                        AssistantActivityView(assistant: oracle.assistant)
+                            .fixesPopoverFirstClick()
+                    }
                 Button { choosingProvider = true } label: {
                     Text("+ Chat").font(.system(size: 10, weight: .medium))
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -183,6 +197,31 @@ struct AssistantGroup: View {
         .padding(.bottom, 4)
         .background(RoundedRectangle(cornerRadius: 8).fill(Self.cardFill))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.cardStroke, lineWidth: 1))
+        .alert("Rename chat", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }
+        )) {
+            TextField("Title", text: $renameText)
+            Button("Cancel", role: .cancel) { renaming = nil }
+            Button("Rename") {
+                if let target = renaming { model.rename(target.id, to: renameText) }
+                renaming = nil
+            }
+        }
+        .alert("Delete \"\(confirmingDelete.map { $0.title.isEmpty ? "New chat" : $0.title } ?? "chat")\"?", isPresented: Binding(
+            get: { confirmingDelete != nil },
+            set: { if !$0 { confirmingDelete = nil } }
+        ), presenting: confirmingDelete) { meta in
+            Button("Cancel", role: .cancel) { confirmingDelete = nil }
+            Button("Delete chat", role: .destructive) {
+                oracle.deleteOracle(meta.id)
+                confirmingDelete = nil
+            }
+        } message: { meta in
+            Text(model.isLive(meta.id)
+                 ? "This will terminate the running agent and discard the conversation and its scrollback for good."
+                 : "This will discard the conversation and its scrollback for good.")
+        }
     }
 
     /// The opened older chats, capped and filtered like a project's opened fold (design F).
@@ -252,6 +291,8 @@ struct AssistantGroup: View {
         let compaction = live ? oracle.compaction[chat.id]?.state : nil
         let compacting = compaction == .running
         let pct = compaction == .done ? nil : chat.usage?.contextPercent
+        let activeHover = hoveredChat == chat.id || menuChat == chat.id
+        let menuEntries = AssistantChatMenuEntry.entries(live: live, pinned: pinned)
         return Button { oracle.openAssistantChat(chat.id) } label: {
             HStack(spacing: 6) {
                 Group {
@@ -271,7 +312,7 @@ struct AssistantGroup: View {
                         .font(.system(size: 9)).foregroundStyle(SidebarStyle.textDim)
                 }
                 Spacer(minLength: 4)
-                if hoveredChat == chat.id {
+                if activeHover {
                     // The exact context figure, labelled by colour; the tooltip explains it.
                     if compacting {
                         compactingGlyph
@@ -281,14 +322,23 @@ struct AssistantGroup: View {
                             .foregroundStyle(SidebarStyle.contextColor(pct, live: live))
                             .lineLimit(1)
                     }
-                    // Buttons, not a context menu: the whole group is ONE List row, and
-                    // AppKit gives a row one menu, so every chat's menu hit the same chat.
                     rowButton(pinned ? "pin.slash" : "pin", pinned ? "Unpin chat" : "Pin chat") {
                         model.togglePinned(chat.id)
                     }
                     rowButton("xmark", "Close chat (⌘W): stops it, keeps its history") {
                         oracle.closeAssistantChat(chat.id)
                     }
+                    Button { menuChat = chat.id } label: { ChatRowButton(icon: "ellipsis") }
+                        .buttonStyle(.plain)
+                        .help("Chat actions")
+                        .accessibilityLabel("Chat actions")
+                        .clickCursor()
+                        .popover(isPresented: Binding(
+                            get: { menuChat == chat.id },
+                            set: { if !$0, menuChat == chat.id { menuChat = nil } }
+                        ), arrowEdge: .trailing) {
+                            chatMenuPopover(entries: menuEntries, chat: chat)
+                        }
                 } else if asks > 0 {
                     // One trailing mark, by priority: open questions › chain › context ring.
                     Text("\(asks)")
@@ -324,13 +374,18 @@ struct AssistantGroup: View {
             .padding(.horizontal, 8)
             .frame(height: Self.rowHeight)
             .background(RoundedRectangle(cornerRadius: 5)
-                .fill(selected ? Color.purple.opacity(0.22) : hoveredChat == chat.id ? Self.rowHover : Color.clear))
+                .fill(selected ? Color.purple.opacity(0.22) : activeHover ? Self.rowHover : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 2)
         .clickCursor()
         .onHover { hoveredChat = $0 ? chat.id : (hoveredChat == chat.id ? nil : hoveredChat) }
+        // Per-chat AppKit right-click menu: SwiftUI `.contextMenu` collapses onto the
+        // single enclosing List row, so every chat's menu used to hit the same chat.
+        .overlay(ChatRowContextMenu(entries: menuEntries) { action in
+            perform(action, on: chat)
+        })
         // Drag a chat onto another to reorder (persisted), like project headers.
         .overlay(alignment: .top) {
             Rectangle().fill(Color.accentColor).frame(height: 2).opacity(dropTarget == chat.id ? 1 : 0)
@@ -348,6 +403,50 @@ struct AssistantGroup: View {
             return true
         } isTargeted: { hovering in
             dropTarget = hovering ? chat.id : (dropTarget == chat.id ? nil : dropTarget)
+        }
+    }
+
+    private func chatMenuPopover(entries: [AssistantChatMenuEntry], chat: SessionMeta) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                switch entry {
+                case let .item(title, action, destructive):
+                    Button(title, role: destructive ? .destructive : nil) {
+                        perform(action, on: chat, fromPopover: true)
+                    }
+                case .separator:
+                    Divider().padding(.vertical, 2)
+                }
+            }
+        }
+        .buttonStyle(ChatMenuItemStyle { menuChat = nil })
+        .frame(minWidth: 180)
+        .padding(4)
+        .fixesPopoverFirstClick()
+    }
+
+    private func perform(_ action: AssistantChatAction, on chat: SessionMeta, fromPopover: Bool = false) {
+        switch action {
+        case .rename:
+            renameText = chat.title
+            renaming = chat
+        case .togglePin:
+            model.togglePinned(chat.id)
+        case .restart:
+            oracle.restartAgent(chat.id)
+        case .kill:
+            model.killSession(chat.id)
+        case .activity:
+            if fromPopover {
+                // Let the ⋯ popover finish dismissing before presenting the Activity popover.
+                DispatchQueue.main.async { showingActivity = true }
+            } else {
+                showingActivity = true
+            }
+        case .close:
+            oracle.closeAssistantChat(chat.id)
+        case .delete:
+            confirmingDelete = chat
         }
     }
 
@@ -419,5 +518,139 @@ private struct ShowPill: View {
             .background(Capsule().fill(Color.accentColor.opacity(hovering ? 0.18 : 0)))
             .contentShape(Capsule())
             .onHover { hovering = $0 }
+    }
+}
+
+/// Actions offered for one Assistant chat row (right-click context menu and hover ⋯ popover).
+enum AssistantChatAction: Equatable {
+    case rename
+    case togglePin
+    case restart
+    case kill
+    case activity
+    case close
+    case delete
+}
+
+/// One row of an Assistant chat's menu. Pure so both the AppKit right-click menu and the
+/// hover ⋯ popover render the exact same items and tests can verify them directly.
+enum AssistantChatMenuEntry: Equatable {
+    case item(title: String, action: AssistantChatAction, destructive: Bool = false)
+    case separator
+
+    static func entries(live: Bool, pinned: Bool) -> [AssistantChatMenuEntry] {
+        var out: [AssistantChatMenuEntry] = [
+            .item(title: "Rename…", action: .rename),
+            .item(title: pinned ? "Unpin" : "Pin", action: .togglePin),
+        ]
+        if live {
+            out.append(.item(title: "Restart Agent", action: .restart))
+            out.append(.item(title: "Kill Agent", action: .kill, destructive: true))
+        }
+        out.append(.separator)
+        out.append(.item(title: "Activity…", action: .activity))
+        out.append(.separator)
+        out.append(.item(title: "Close (keep history)", action: .close))
+        out.append(.item(title: "Delete…", action: .delete, destructive: true))
+        return out
+    }
+}
+
+private struct ChatMenuItemStyle: PrimitiveButtonStyle {
+    let dismiss: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            dismiss()
+            configuration.trigger()
+        } label: {
+            configuration.label
+                .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickCursor()
+    }
+}
+
+/// Transparent AppKit right-click (and Control-click) catcher that pops up a per-chat
+/// `NSMenu` directly on this row. Necessary because `AssistantGroup` is one row of the
+/// sidebar `List`, and SwiftUI `.contextMenu` collapses onto that single `NSTableRowView`.
+/// Claims hit-testing only for right-mouse / Control-left-mouse events so clicks, hovers,
+/// and drag-reorder pass straight through untouched.
+private struct ChatRowContextMenu: NSViewRepresentable {
+    let entries: [AssistantChatMenuEntry]
+    let onSelect: (AssistantChatAction) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        CatcherView(entries: entries, onSelect: onSelect)
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.entries = entries
+        nsView.onSelect = onSelect
+    }
+
+    final class CatcherView: NSView {
+        var entries: [AssistantChatMenuEntry]
+        var onSelect: (AssistantChatAction) -> Void
+        private var pendingActions: [AssistantChatAction] = []
+
+        init(entries: [AssistantChatMenuEntry], onSelect: @escaping (AssistantChatAction) -> Void) {
+            self.entries = entries
+            self.onSelect = onSelect
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not used from a nib") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent else { return nil }
+            let isContext = event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            guard isContext else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            presentMenu(with: event)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.modifierFlags.contains(.control) {
+                presentMenu(with: event)
+            } else {
+                super.mouseDown(with: event)
+            }
+        }
+
+        private func presentMenu(with event: NSEvent) {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            pendingActions = []
+            for entry in entries {
+                switch entry {
+                case let .item(title, action, _):
+                    let item = NSMenuItem(title: title, action: #selector(invoke(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.tag = pendingActions.count
+                    item.isEnabled = true
+                    pendingActions.append(action)
+                    menu.addItem(item)
+                case .separator:
+                    menu.addItem(.separator())
+                }
+            }
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
+
+        @objc private func invoke(_ sender: NSMenuItem) {
+            guard pendingActions.indices.contains(sender.tag) else { return }
+            onSelect(pendingActions[sender.tag])
+        }
     }
 }

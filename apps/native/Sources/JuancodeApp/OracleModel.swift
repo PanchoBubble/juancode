@@ -275,6 +275,33 @@ final class OracleModel {
         if oracleSessionId == id { oracleSessionId = nil }
     }
 
+    /// Permanently delete an Oracle session (Assistant chat menu → Delete): kill its pty,
+    /// drop its persisted row + scrollback, and remove any auto-created worktree — the
+    /// same full teardown the per-project sidebar's Delete does (`app.delete`). Unlike
+    /// `restartAgent` (kill ≠ delete, keeps it in the list to resume), this discards the
+    /// conversation for good. If the deleted Oracle was the active chat, repoint to the
+    /// next-most-recent Oracle *before* tearing it down so nothing renders a dead session.
+    func deleteOracle(_ id: String) {
+        if oracleSessionId == id {
+            oracleSessionId = oracleSessions.first { $0.id != id }?.id
+        }
+        chatOrder.removeAll { $0 == id }
+        app.delete(id)
+    }
+
+    /// Restart an Assistant chat's agent: stop its pty while keeping its persisted row so
+    /// the conversation stays in the list to resume later (kill ≠ delete), and spawn a
+    /// fresh chat on the same provider. Targets `id`, or the active chat when omitted.
+    func restartAgent(_ id: String? = nil) {
+        bootstrap()
+        guard ready else { return }
+        let target = id ?? oracleSessionId
+        let provider = target.flatMap { tid in oracleSessions.first { $0.id == tid }?.provider } ?? oracleProvider
+        if let target { app.liveSession(target)?.kill() }
+        if oracleSessionId == target { oracleSessionId = nil }
+        spawnAgent(provider: provider, open: true)
+    }
+
     private func spawnAgent(provider: ProviderId, seed: String = "", open: Bool = false) {
         // Counted so the chat shows "Starting Oracle…" rather than the start CTA
         // while the pty is coming up — a spawn costs real time here (fork+exec alone

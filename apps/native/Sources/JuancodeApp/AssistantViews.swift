@@ -174,6 +174,51 @@ struct AssistantViews: View {
     private func run(_ action: AssistantAction) { Task { await assistant.perform(action) } }
 }
 
+/// The trust gate's activity log, newest first: what the Assistant called and why it was allowed or denied.
+struct AssistantActivityView: View {
+    var assistant: AssistantModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Activity").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button { Task { await assistant.loadActivity() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless).help("Reload").accessibilityLabel("Reload").clickCursor()
+            }
+            if let error = assistant.activityError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else if assistant.activity.isEmpty {
+                Text("No tool calls yet.").font(.caption).foregroundStyle(.secondary)
+            }
+            List(Array(assistant.activity.enumerated()), id: \.offset) { _, entry in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(AssistantModel.date(entry.at)?.formatted(date: .omitted, time: .shortened) ?? entry.at)
+                            .monospacedDigit().foregroundStyle(.secondary)
+                        Text(entry.decision == "allow" ? "Allowed" : "Denied")
+                            .foregroundStyle(entry.decision == "allow" ? Color.secondary : Color.red)
+                        Text(entry.tool).lineLimit(1)
+                    }
+                    .font(.caption)
+                    Text(entry.summary).font(.system(size: 11, design: .monospaced)).lineLimit(2).textSelection(.enabled)
+                    Text(entry.why).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .listStyle(.plain)
+        }
+        .padding(12)
+        .frame(width: 440, height: 420)
+        // Live while open: the task is cancelled when the popover closes.
+        .task {
+            while !Task.isCancelled {
+                await assistant.loadActivity()
+                await Nap.ms(3000)
+            }
+        }
+    }
+}
+
 /// Where it came from, as small links named after the source; the cited excerpt is the tooltip.
 /// In a sheet a source the snapshot no longer carries is mentioned; in a row it is skipped.
 struct AssistantEvidence: View {

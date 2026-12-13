@@ -1,6 +1,14 @@
+import AppKit
 import Foundation
-import JuancodeCore
+import os
 import Testing
+import JuancodeClient
+import JuancodeCore
+import JuancodeDesktop
+import JuancodePersistence
+import JuancodeServer
+import JuancodeServices
+import JuancodeWire
 @testable import JuancodeApp
 
 @Suite struct AssistantGroupTests {
@@ -34,4 +42,251 @@ import Testing
         #expect(shortAge(now - 30 * 3_600_000, now: now) == "yest.")
         #expect(shortAge(now - 3 * 86_400_000, now: now) == "3 d")
     }
+
+    /// Live chats expose every re-homed dock/rail action; idle chats omit Restart and Kill;
+    /// pinned chats flip Pin → Unpin.
+    @Test func chatMenuEntriesMatchLiveAndPinnedState() {
+        let liveUnpinned = AssistantChatMenuEntry.entries(live: true, pinned: false)
+        let actions = liveUnpinned.compactMap { entry -> AssistantChatAction? in
+            if case let .item(_, action, _) = entry { return action }
+            return nil
+        }
+        #expect(actions == [.rename, .togglePin, .restart, .kill, .activity, .close, .delete])
+        #expect(liveUnpinned.contains(.item(title: "Pin", action: .togglePin)))
+        #expect(liveUnpinned.contains(.item(title: "Kill Agent", action: .kill, destructive: true)))
+        #expect(liveUnpinned.contains(.item(title: "Delete…", action: .delete, destructive: true)))
+
+        let livePinned = AssistantChatMenuEntry.entries(live: true, pinned: true)
+        #expect(livePinned.contains(.item(title: "Unpin", action: .togglePin)))
+
+        let idleUnpinned = AssistantChatMenuEntry.entries(live: false, pinned: false)
+        let idleActions = idleUnpinned.compactMap { entry -> AssistantChatAction? in
+            if case let .item(_, action, _) = entry { return action }
+            return nil
+        }
+        #expect(idleActions == [.rename, .togglePin, .activity, .close, .delete])
+    }
+
+    @MainActor @Test func deleteOracleRepointsActiveChatAndTearsDownSession() {
+        _ = NSApplication.shared
+        let controlDir = OraclePaths.controlDir
+        let newest = oracleMeta("o2", cwd: controlDir, createdAt: 200)
+        let older = oracleMeta("o1", cwd: controlDir, createdAt: 100)
+        let core = FakeOracleCore([newest, older])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        let savedOrder = oracle.chatOrder
+        defer { oracle.chatOrder = savedOrder }
+
+        oracle.chatOrder = ["o2", "o1"]
+        oracle.oracleSessionId = "o2"
+
+        oracle.deleteOracle("o2")
+
+        #expect(oracle.oracleSessionId == "o1")
+        #expect(!oracle.chatOrder.contains("o2"))
+        #expect(core.killedIds.withLock { $0 } == ["o2"])
+        #expect(core.deletedIds.withLock { $0 } == ["o2"])
+
+        // Deleting a non-active chat leaves oracleSessionId alone; deleting the last clears it.
+        oracle.deleteOracle("o1")
+        #expect(oracle.oracleSessionId == nil)
+        #expect(core.deletedIds.withLock { $0 } == ["o2", "o1"])
+    }
+
+    @MainActor @Test func restartAgentKillsTargetWithoutDeletingAndSpawnsFreshOnSameProvider() async {
+        _ = NSApplication.shared
+        let controlDir = OraclePaths.controlDir
+        let claudeChat = oracleMeta("o-claude", provider: .claude, cwd: controlDir, createdAt: 100)
+        let codexChat = oracleMeta("o-codex", provider: .codex, cwd: controlDir, createdAt: 200)
+        let core = FakeOracleCore([claudeChat, codexChat], liveIds: ["o-claude", "o-codex"])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        oracle.ready = true
+        oracle.oracleSessionId = "o-claude"
+
+        oracle.restartAgent("o-codex")
+        for _ in 0..<200 where oracle.startingAgents > 0 { await Nap.ms(10) }
+
+        // Target pty was killed, persisted row was kept (not deleted), and a fresh codex chat opened.
+        #expect(core.liveKillIds.withLock { $0 } == ["o-codex"])
+        #expect(core.deletedIds.withLock { $0 }.isEmpty)
+        let created = core.created.withLock { $0 }
+        #expect(created.count == 1)
+        #expect(created.first?.provider == ProviderId.codex)
+        #expect(created.first?.cwd == controlDir)
+        #expect(oracle.oracleSessionId == created.first?.id)
+    }
+
+    @MainActor @Test func restartAgentWithNoIdTargetsActiveChat() async {
+        _ = NSApplication.shared
+        let controlDir = OraclePaths.controlDir
+        let active = oracleMeta("o-active", provider: .opencode, cwd: controlDir, createdAt: 100)
+        let core = FakeOracleCore([active], liveIds: ["o-active"])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        oracle.ready = true
+        oracle.oracleSessionId = "o-active"
+
+        oracle.restartAgent()
+        for _ in 0..<200 where oracle.startingAgents > 0 { await Nap.ms(10) }
+
+        #expect(core.liveKillIds.withLock { $0 } == ["o-active"])
+        let created = core.created.withLock { $0 }
+        #expect(created.count == 1)
+        #expect(created.first?.provider == ProviderId.opencode)
+        #expect(oracle.oracleSessionId == created.first?.id)
+    }
+
+    private func oracleMeta(_ id: String, provider: ProviderId = .claude, cwd: String, createdAt: Int) -> SessionMeta {
+        SessionMeta(id: id, provider: provider, cwd: cwd, title: id, status: .running,
+                    exitCode: nil, createdAt: createdAt, updatedAt: createdAt, cliSessionId: nil,
+                    skipPermissions: true, worktreePath: nil, usage: nil)
+    }
+}
+
+private final class FakeLiveSession: LiveSession, @unchecked Sendable {
+    let meta: SessionMeta
+    var id: String { meta.id }
+    let isRunning = true
+    let activity: SessionActivity = .idle
+    let childPid: pid_t? = nil
+    private let onKill: @Sendable (String) -> Void
+
+    init(meta: SessionMeta, onKill: @escaping @Sendable (String) -> Void) {
+        self.meta = meta
+        self.onKill = onKill
+    }
+
+    func write(_ bytes: [UInt8]) {}
+    func write(_ text: String) {}
+    func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
+    func insert(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
+    func autoSubmit(_ text: String, onResult: (@Sendable (AutoSubmitOutcome) -> Void)?) {}
+    func kickQueue() {}
+    func resizeLocal(cols: Int, rows: Int) -> Bool { true }
+    func appliedGrid() -> (cols: Int, rows: Int)? { (80, 24) }
+    func releaseGrid(owner: String) {}
+    func gridOwner() -> String? { nil }
+    func onGridChange(_ listener: @escaping GridChangeListener) -> Cancel { {} }
+    func getScrollback() -> [UInt8] { [] }
+    func subscribeOutput(replay: Bool, _ listener: @escaping OutputListener) -> Cancel { {} }
+    func subscribeFromModelSeed(_ onBytes: @escaping OutputListener) -> Cancel { {} }
+    func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {}
+    func kill() { onKill(id) }
+    func markDormant() {}
+    func markDormant(reason: SessionSleepReason, audit: [String: String]) {}
+    func setTitle(_ title: String) {}
+    func setArchived(_ archived: Bool) {}
+    func onExit(_ listener: @escaping ExitListener) -> Cancel { {} }
+    func onActivity(_ listener: @escaping ActivityListener) -> Cancel { {} }
+    func onMetaChange(_ listener: @escaping MetaChangeListener) -> Cancel { {} }
+}
+
+private final class FakeOracleCore: CoreClient, @unchecked Sendable {
+    let info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: [])
+    let globalPause = GlobalPauseBook(storage: .memory())
+    let metas: OSAllocatedUnfairLock<[SessionMeta]>
+    let live: OSAllocatedUnfairLock<[String: FakeLiveSession]>
+    let killedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let liveKillIds = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let deletedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let created = OSAllocatedUnfairLock<[SessionMeta]>(initialState: [])
+
+    init(_ initial: [SessionMeta], liveIds: Set<String> = []) {
+        self.metas = OSAllocatedUnfairLock(initialState: initial)
+        self.live = OSAllocatedUnfairLock(initialState: [:])
+        let killLog = self.liveKillIds
+        let liveMap = self.live
+        var map: [String: FakeLiveSession] = [:]
+        for m in initial where liveIds.contains(m.id) {
+            map[m.id] = FakeLiveSession(meta: m) { id in
+                killLog.withLock { $0.append(id) }
+                _ = liveMap.withLock { $0.removeValue(forKey: id) }
+            }
+        }
+        let initialMap = map
+        self.live.withLock { $0 = initialMap }
+    }
+
+    private struct Refused: Error {}
+
+    func create(provider: ProviderId, cwd: String, cols: Int, rows: Int, opts: SpawnOptions,
+                worktree: SessionWorktree?, dispatchId: String?, initialInput: String?,
+                fromSessionId: String?, role: String?,
+                onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        let next = created.withLock { $0.count } + 1
+        let meta = SessionMeta(id: "spawned-\(next)", provider: provider, cwd: cwd, title: "spawned-\(next)",
+                               status: .running, exitCode: nil, createdAt: 1000 + next, updatedAt: 1000 + next,
+                               cliSessionId: nil, skipPermissions: opts.skipPermissions, worktreePath: nil, usage: nil)
+        let killLog = self.liveKillIds
+        let liveMap = self.live
+        let s = FakeLiveSession(meta: meta) { id in
+            killLog.withLock { $0.append(id) }
+            _ = liveMap.withLock { $0.removeValue(forKey: id) }
+        }
+        metas.withLock { $0.append(meta) }
+        created.withLock { $0.append(meta) }
+        live.withLock { $0[meta.id] = s }
+        return s
+    }
+
+    func createEditorSession(parent: SessionMeta, file: String?, line: Int?, cols: Int,
+                             rows: Int) throws -> any LiveSession { throw Refused() }
+    func resume(_ meta: SessionMeta, cols: Int, rows: Int,
+                priorScrollback: [UInt8]) throws -> any LiveSession { throw Refused() }
+    func restartFresh(_ meta: SessionMeta, cols: Int, rows: Int) throws -> any LiveSession { throw Refused() }
+    func setSkipPermissions(_ sessionId: String, skipPermissions: Bool, cols: Int,
+                            rows: Int) async throws -> any LiveSession { throw Refused() }
+    func kill(_ sessionId: String) {
+        killedIds.withLock { $0.append(sessionId) }
+        _ = live.withLock { $0.removeValue(forKey: sessionId) }
+    }
+    func liveSession(_ id: String) -> (any LiveSession)? { live.withLock { $0[id] } }
+    func liveSessions() -> [any LiveSession] { live.withLock { Array($0.values) } }
+    func onSessionCreated(_ listener: @escaping (any LiveSession) -> Void) -> () -> Void { {} }
+    func sessions() -> [SessionMeta] { metas.withLock { $0 } }
+    func recentSessions(perProject: Int, olderProjects: Set<String>, alsoIds: Set<String>) -> SessionLoad {
+        SessionLoad(sessions: sessions(), olderCounts: [:])
+    }
+    func session(_ id: String) -> SessionMeta? { metas.withLock { $0.first { $0.id == id } } }
+    func insertSession(_ meta: SessionMeta) { metas.withLock { $0.append(meta) } }
+    func updateSession(_ meta: SessionMeta, scrollback: [UInt8]) {}
+    func deleteSession(_ id: String) {
+        deletedIds.withLock { $0.append(id) }
+        metas.withLock { $0.removeAll { $0.id == id } }
+    }
+    func storedScrollback(_ id: String) -> [UInt8]? { nil }
+    func setTitle(_ id: String, title: String) {}
+    func setArchived(_ id: String, archived: Bool) {}
+    func setCliSessionId(_ id: String, cliSessionId: String) {}
+    func usedCliSessionIds() -> Set<String> { [] }
+    func searchSessions(_ query: String, limit: Int) -> [SearchHit] { [] }
+    func worktrees(cwd: String) async throws -> [Worktree] { [] }
+    func enforceSessionCap(projectKey: (String) -> String, keepIds: Set<String>) {}
+    func performMaintenance() throws -> GRDBStore.MaintenanceReport { throw Refused() }
+    func queueMessage(_ sessionId: String, text: String) -> QueuedMessage { QueuedMessage(text: text) }
+    func queuedMessages(_ sessionId: String) -> [QueuedMessage] { [] }
+    func dequeueMessage(_ sessionId: String, messageId: String) -> Bool { false }
+    func subscribeQueue(_ sessionId: String,
+                        _ listener: @escaping MessageQueue.Listener) -> @Sendable () -> Void { {} }
+    func openEditorPty(cwd: String, file: String, line: Int?, cols: Int, rows: Int) throws -> EphemeralPty { throw Refused() }
+    func openTerminalPty(cwd: String, cols: Int, rows: Int) throws -> EphemeralPty { throw Refused() }
+    func trackedPrs() async -> [TrackedPr] { [] }
+    func trackPr(_ pr: PullRequest, cwd: String, cols: Int, rows: Int,
+                 adoptSessionId: String?) async -> TrackedPr? { nil }
+    func untrackPr(_ trackedId: String) async {}
+    func resolveTrackNotification(trackedId: String, notificationId: String) async {}
+    func subscribeTrackedPrs(
+        _ onEvent: @escaping @Sendable (TrackedPrEvent) -> Void) async -> @Sendable () -> Void { {} }
+    var crashOrphanIds: Set<String> { [] }
+    var midTurnOrphanIds: Set<String> { [] }
+    func markDesktopActive() {}
+    func logSessionEvent(_ event: String, sessionId: String, project: String,
+                         fields: [String: String]) {}
+    func flushSessionLog() -> String { "" }
+    func setReaperIdleWindow(minutes: Int) async {}
+    func setReaperProtectedIds(_ ids: Set<String>) async {}
+    func shutdown() {}
+    func shutdownGracefully(timeout: TimeInterval) {}
 }
