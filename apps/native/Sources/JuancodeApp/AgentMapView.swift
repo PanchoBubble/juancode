@@ -310,11 +310,8 @@ struct AgentMapScene {
             (groupsUnder[id] ?? []).flatMap { [(id, $0)] + stems($0) }
         }
         for g in layout.grounds {
-            var hull = Self.hull(hollowById[g.id].map { [$0] } ?? g.hollows, pad: g.pad)
-            for (a, b) in stems(g.id) {
-                guard let ca = hollowById[a], let cb = hollowById[b] else { continue }
-                hull = hull.union(Self.hull([ca, cb], pad: g.pad))
-            }
+            let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
+            let hull = Self.ground(tree ?? g.hollows, pad: g.pad)
             grounds.append((hull, g.isChain))
             let r = hull.boundingRect
             box = box.union(r)
@@ -347,6 +344,58 @@ struct AgentMapScene {
 
     static func count(_ s: MapSession) -> Int { 1 + s.children.reduce(0) { $0 + count($1) } + s.subchains.reduce(0) { $0 + count($1) } }
     static func count(_ c: MapChain) -> Int { c.roots.reduce(0) { $0 + count($1) } + c.subchains.reduce(0) { $0 + count($1) } }
+
+    /// A ground that hugs its hollows (juancode-l4im.55): each hollow grown by `pad`, joined to
+    /// its neighbours by a fillet of radius `pad` (the closing of the discs), so no ground
+    /// reaches past the margin except to round a join. Hollows too far apart for that are joined
+    /// by the shortest necks that keep the ground one piece. The old convex hull of each pair
+    /// filled the whole notch between two hollows: the stray wedge.
+    static func ground(_ circles: [PebbleCircle], pad: Double) -> Path {
+        let discs = circles.map { (c: $0.center, r: $0.radius + pad) }
+        var path = Path()
+        for d in discs { path.addEllipse(in: CGRect(x: d.c.x - d.r, y: d.c.y - d.r, width: 2 * d.r, height: 2 * d.r)) }
+        let n = discs.count
+        guard n > 1 else { return path }
+        func dist(_ i: Int, _ j: Int) -> Double { hypot(discs[i].c.x - discs[j].c.x, discs[i].c.y - discs[j].c.y) }
+        func gap(_ i: Int, _ j: Int) -> Double { dist(i, j) - discs[i].r - discs[j].r }
+        var edges = Set<[Int]>()
+        for i in 0..<n { for j in i + 1..<n where gap(i, j) <= 2 * pad { edges.insert([i, j]) } }
+        // Prim's minimum spanning tree by gap, so a far group still joins by its shortest neck.
+        var joined: Set<Int> = [0]
+        while joined.count < n {
+            var best: (i: Int, j: Int)?
+            for i in joined { for j in 0..<n where !joined.contains(j) && gap(i, j) < best.map({ gap($0.i, $0.j) }) ?? .infinity { best = (i, j) } }
+            guard let (i, j) = best else { break }
+            edges.insert([min(i, j), max(i, j)])
+            joined.insert(j)
+        }
+        for e in edges {
+            let (a, b) = (discs[e[0]], discs[e[1]])
+            let d = dist(e[0], e[1])
+            guard d > abs(a.r - b.r) else { continue }  // one disc inside the other
+            // The fillet circles touch both discs: centred where the discs grown by f cross.
+            let f = max(pad, (d - a.r - b.r) / 2 + 1)
+            let (ra, rb) = (a.r + f, b.r + f)
+            let x = (d * d + ra * ra - rb * rb) / (2 * d), h = (ra * ra - x * x).squareRoot()
+            let u = CGPoint(x: (b.c.x - a.c.x) / d, y: (b.c.y - a.c.y) / d)
+            let m = CGPoint(x: a.c.x + u.x * x, y: a.c.y + u.y * x)
+            let p1 = CGPoint(x: m.x - u.y * h, y: m.y + u.x * h), p2 = CGPoint(x: m.x + u.y * h, y: m.y - u.x * h)
+            var quad = Path()
+            quad.addLines([a.c, p1, b.c, p2])
+            quad.closeSubpath()
+            var fillets = Path()
+            for p in [p1, p2] { fillets.addEllipse(in: CGRect(x: p.x - f, y: p.y - f, width: 2 * f, height: 2 * f)) }
+            path = path.union(quad.subtracting(fillets))
+        }
+        // Three mutual neighbours: fill the pocket between them, as the Overview frame does.
+        for e in edges { for k in e[1] + 1..<n where edges.contains([e[0], k]) && edges.contains([e[1], k]) {
+            var tri = Path()
+            tri.addLines([discs[e[0]].c, discs[e[1]].c, discs[k].c])
+            tri.closeSubpath()
+            path = path.union(tri)
+        } }
+        return path
+    }
 
     /// The convex hull of `circles` grown by `pad`, as a polygon fine enough to read as round.
     static func hull(_ circles: [PebbleCircle], pad: Double) -> Path {
