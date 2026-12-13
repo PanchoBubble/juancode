@@ -95,18 +95,31 @@ struct SidebarChainRow: View {
         .hintTarget(toggle)
         .pointerCursor()
         .help(node.fold == .forced ? "Held open: a member is selected" : "Chain \(name) — click to \(open ? "fold" : "open") it")
-        Button { model.openNewSessionInChain(slug: chain.slug) } label: {
+        // A click still starts a session; the menu adds a task for the lead (juancode-tsoj.6).
+        Menu {
+            Button("Add task for the lead…") { model.openMapComposer(.addTask(chain: chain.slug, selected: nil)) }
+            Button("New session in this chain…") { model.openNewSessionInChain(slug: chain.slug) }
+            Button("Show on map") {
+                if !model.showingAgentMap { model.openAgentMap() }
+                _ = model.pickOnAgentMap(.chain(chain.slug))
+            }
+        } label: {
             Image(systemName: "plus")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(SidebarStyle.chainBlue)
                 .frame(width: 20, height: 18)
                 .background(RoundedRectangle(cornerRadius: 4).fill(SidebarStyle.chainBlue.opacity(hovering ? 0.18 : 0.08)))
                 .contentShape(Rectangle())
+        } primaryAction: {
+            model.openNewSessionInChain(slug: chain.slug)
         }
+        .menuStyle(.button)
         .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .pointerCursor()
         .disabled(!chain.isActive)
-        .help("Start a new session in this chain")
+        .help("Start a new session in this chain; hold for Add task for the lead")
         .accessibilityLabel("New session in chain \(name)")
         .padding(.trailing, 2)
         // juancode-hd99.2: the chain view is one click away, not buried in the context menu.
@@ -141,6 +154,8 @@ struct SidebarChainRow: View {
         .contextMenu {
             Button("Open Chain View") { model.openChain(slug: chain.slug) }
             Button("New Session in This Chain") { model.openNewSessionInChain(slug: chain.slug) }
+                .disabled(!chain.isActive)
+            Button("Add Task for the Lead…") { model.openMapComposer(.addTask(chain: chain.slug, selected: nil)) }
                 .disabled(!chain.isActive)
             Button(chain.pinnedAt == nil ? "Pin" : "Unpin") {
                 Task { await model.setChainPinned(chain.slug, chain.pinnedAt == nil) }

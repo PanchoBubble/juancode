@@ -76,6 +76,10 @@ final class MapShelfRects {
     /// Chain rim tabs and project territory pills, for the focus lens's click and hover.
     var tabs: [(rect: CGRect, scope: MapFocusScope)] = []
     var territories: [(rect: CGRect, scope: MapFocusScope)] = []
+    /// Each chain rim tab's "+ Task" (juancode-tsoj.6): opens the composer aimed at that chain.
+    var addTasks: [(rect: CGRect, chain: String)] = []
+
+    func addTask(_ p: CGPoint) -> String? { addTasks.last { $0.rect.contains(p) }?.chain }
 
     func scope(_ p: CGPoint) -> MapFocusScope? {
         tabs.last { $0.rect.contains(p) }?.scope ?? territories.last { $0.rect.contains(p) }?.scope
@@ -185,6 +189,7 @@ enum AgentMapChrome {
         var taken: [CGRect] = []
         shelfRects?.chips = []
         shelfRects?.tabs = []
+        shelfRects?.addTasks = []
         var c = ctx
         c.addFilter(.shadow(color: AgentMapStyle.canvas.opacity(0.8), radius: 3))
         for tab in scene.rimTabs {
@@ -202,6 +207,12 @@ enum AgentMapChrome {
                             edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
             taken.append(rect)
             if let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
+            if tab.kind == .chain, let slug = tab.chain {
+                let plus = pill(&c, [.text("+ Task", .system(size: 11, weight: .semibold), tabTitle.opacity(0.85))],
+                                at: CGPoint(x: rect.maxX + 6, y: at.y), height: 20, leading: true)
+                taken.append(plus)
+                shelfRects?.addTasks.append((plus, slug))
+            }
         }
         for chip in scene.shelfChips {
             let at = cam.toScreen(chip.at)

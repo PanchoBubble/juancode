@@ -428,11 +428,12 @@ extension View {
 @MainActor
 func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleModel) {
     switch action {
+    // On the map, ⌘N and ⌘⇧N open its work composer (juancode-tsoj.6).
     case .newSessionSameProject:
-        model.cloneSelectedSession()
+        if model.showingAgentMap { model.agentMap(.compose(addTask: false)) } else { model.cloneSelectedSession() }
     case .newSessionSplit: model.quickNewSplitSession()
     case .newSessionSheet:
-        model.quickNewSession()
+        if model.showingAgentMap { model.agentMap(.compose(addTask: true)) } else { model.quickNewSession() }
     case .jumpPalette: model.showingJumpPalette = true
     // On the map, ⌘P is its PRs (juancode-l4im.26).
     case .quickOpen: if model.showingAgentMap { model.agentMap(.prs) } else { model.openQuickOpen() }

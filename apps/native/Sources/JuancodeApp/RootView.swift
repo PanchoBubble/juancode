@@ -161,6 +161,7 @@ private struct WindowContent: View {
             NewSessionSheet()
         }
         .sheet(item: $model.newSessionInChain) { NewSessionInChainSheet(target: $0) }
+        .sheet(item: $model.mapComposer) { AgentMapWorkComposer(target: $0) }
         .sheet(isPresented: $model.showingPromptPalette) {
             PromptPaletteView()
         }

@@ -2416,6 +2416,8 @@ final class AppModel {
     /// The chain panel's "New session in chain": `NewSessionPopover` with Chain preset and
     /// `parent` (a session id) as the session it hangs under. Shown as a sheet by RootView.
     var newSessionInChain: NewSessionInChain?
+    /// The map's work composer (AgentMapWorkComposer.swift), shown as a sheet by RootView.
+    var mapComposer: MapComposerTarget?
 
     func openNewSessionInChain(chain: Chain, parent: String) {
         guard let meta = sessions.first(where: { $0.id == parent }) else { return }

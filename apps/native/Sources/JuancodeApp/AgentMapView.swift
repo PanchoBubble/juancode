@@ -1416,6 +1416,11 @@ struct AgentMapView: View {
                 if chip.expanded { expandedShelves.subtract(chip.hosts) } else { expandedShelves.formUnion(chip.hosts) }
                 return
             }
+            if let slug = shelfRects.addTask(v.location) {
+                let mine = selected.flatMap { model.chain(of: .session, ref: $0)?.slug == slug ? $0 : nil }
+                model.openMapComposer(.addTask(chain: slug, selected: mine))
+                return
+            }
             // A chain's rim tab or a project's territory pill toggles its focus; Shift adds a chain.
             let shift = NSEvent.modifierFlags.contains(.shift)
             if let pill = shelfRects.scope(v.location) {
@@ -1436,10 +1441,28 @@ struct AgentMapView: View {
                 focusScope = nil
             }
         })
-        .simultaneousGesture(TapGesture(count: 2).onEnded { if let selected { open(selected) } })
+        .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { v in
+            let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
+            if Self.hit(v.location, scene: scene, camera: hitCam) != nil {
+                if let selected { open(selected) }
+            } else if Self.chainHit(v.location, scene: scene, camera: hitCam) == nil {
+                // Empty canvas: a new chain or session, in the territory clicked (juancode-tsoj.6).
+                let world = hitCam.toWorld(v.location)
+                compose(addTask: false, territory: AgentMapComposerModel.territory(
+                    at: world, in: scene.territories.map { ($0.project, $0.rect) }) ?? model.agentMapProject)
+            }
+        })
         .contextMenu {
             if let slug = hoveredChain, model.chains.active.contains(where: { $0.slug == slug }) {
-                Button("New Session in This Chain") { model.openNewSessionInChain(slug: slug) }
+                if let id = hovered {
+                    Button("New Child Session…") { model.openMapComposer(.startInChain(session: id, sibling: false)) }
+                    Button("New Sibling Session…") { model.openMapComposer(.startInChain(session: id, sibling: true)) }
+                } else {
+                    Button("New Session in This Chain") { model.openNewSessionInChain(slug: slug) }
+                }
+                Button("Add Task for the Lead…") {
+                    model.openMapComposer(.addTask(chain: slug, selected: hovered))
+                }
             }
         }
         .onContinuousHover { phase in
@@ -1856,6 +1879,9 @@ struct AgentMapView: View {
                 .padding(.leading, 2)
             Spacer(minLength: 12)
             AgentMapLiveOnlyToggle(liveOnly: $liveOnly)
+            topButton("+ New", key: "⌘N", on: false, help: "Start a chain or session; ⌘⇧N adds a task to the focused chain") {
+                compose(addTask: false)
+            }
             searchButton
             Button { run(.needsYou, f) } label: {
                 HStack(spacing: 6) {
@@ -1997,6 +2023,7 @@ struct AgentMapView: View {
         case .prs: toggle(.prs)
         case .assistant: toggle(.assistant)
         case .showAssistant: panel = .assistant
+        case let .compose(addTask): compose(addTask: addTask)
         case .tickets: toggle(.tickets)
         case let .terminal(sessionId):
             // A successor stands for its lineage, as everywhere on the map.
@@ -2013,6 +2040,27 @@ struct AgentMapView: View {
                 panel = .designs
                 if model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
             }
+        }
+    }
+
+    /// The work composer aimed at what the map shows: Flow A for the focused chain on ⌘⇧N,
+    /// Flow B beside a selected chained pebble, else Flow C in the focused or filtered project.
+    private func compose(addTask: Bool, territory: String? = nil) {
+        let chainOfSelected = selected.flatMap { model.chain(of: .session, ref: $0)?.slug }
+        var focusedChain: String?, focusedProject: String?
+        switch focusScope {
+        case let .chains(c) where c.count == 1: focusedChain = c.first
+        case let .project(p): focusedProject = p
+        default: break
+        }
+        if addTask, let slug = focusedChain ?? chainOfSelected {
+            model.openMapComposer(.addTask(chain: slug, selected: chainOfSelected == slug ? selected : nil))
+        } else if territory == nil, let s = selected, chainOfSelected != nil {
+            model.openMapComposer(.startInChain(session: s, sibling: NSEvent.modifierFlags.contains(.option)))
+        } else {
+            let fallback = model.newSessionTarget().map { projectCwd(for: $0.cwd) } ?? Config.defaultCwd
+            model.openMapComposer(.new(project: AgentMapComposerModel.project(
+                territory: territory ?? focusedProject, filter: model.agentMapProject, fallback: fallback)))
         }
     }
 
@@ -2613,6 +2661,9 @@ enum AgentMapCommand: Equatable {
     case go(MapFind.Hit)
     /// Opens the Assistant tab without toggling it shut (⌃Space and the sidebar's Assistant rows).
     case showAssistant
+    /// ⌘N / the top bar's + New open the work composer; ⌘⇧N (`addTask`) adds a task to the
+    /// focused chain (juancode-tsoj.6).
+    case compose(addTask: Bool)
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).
     case terminal(String)
 }
