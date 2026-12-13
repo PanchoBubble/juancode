@@ -312,16 +312,6 @@ private struct QuestionReply {
     var failure: String?
 }
 
-struct AssistantQuestionCard: View {
-    let question: ChainHandoff
-    @State private var reply = QuestionReply()
-
-    var body: some View {
-        ChainQuestionDetail(question: QuestionItem(question), reply: $reply, insidePanel: false)
-            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
 private struct ChainQuestionDetail: View {
     @Environment(AppModel.self) private var model
     let question: QuestionItem

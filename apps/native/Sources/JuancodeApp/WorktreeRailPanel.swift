@@ -41,26 +41,6 @@ struct WorktreeRailPanel: View {
     }
 }
 
-/// The rail header's accessory: the selected checkout's live +/− under the current
-/// comparison, quiet when there is nothing.
-struct WorktreeRailAccessory: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if let ctx = model.worktreeContext,
-           let files = model.diffReview.snapshot(ctx.sessionId)?.files, !files.isEmpty {
-            let add = files.reduce(0) { $0 + $1.additions }
-            let del = files.reduce(0) { $0 + $1.deletions }
-            HStack(spacing: 3) {
-                Text("+\(compactCount(add))").foregroundStyle(.green)
-                Text("−\(compactCount(del))").foregroundStyle(.red)
-            }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .help("\(files.count) changed file\(files.count == 1 ? "" : "s")")
-        }
-    }
-}
-
 private struct WorktreeViewer: View {
     @Environment(AppModel.self) private var model
     let context: WorktreeContext

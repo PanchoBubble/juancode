@@ -274,15 +274,16 @@ import Testing
         let queue = MessageQueue()
         let s = try await liveIdleSession(
             log: log, transcript: tallMessage, extraSetup: "stty -echo", queue: queue)
+        s.queueAcceptMs = 800
         defer { s.kill() }
 
         queue.add(s.id, text: tallMessage)
         s.kickQueue()
 
         #expect(await poll { count("paste", in: log) >= 1 }, "the paste never reached the fake CLI")
-        // Generous window: an Enter sent off stale text would arrive right after the
-        // land budget expires, so waiting well past it is the whole assertion.
-        _ = await poll(15.0) { count("enter", in: log) > 0 }
+        // Generous window past `queueAcceptMs`: an Enter sent off stale text would arrive
+        // right away or as the land budget expires.
+        _ = await poll(2.5) { count("enter", in: log) > 0 }
         #expect(count("enter", in: log) == 0)
         // Undelivered means still queued, to be retried on the next idle edge.
         #expect(!queue.list(s.id).isEmpty)

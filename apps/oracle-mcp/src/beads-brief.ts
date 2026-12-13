@@ -79,7 +79,13 @@ export interface BeadsBinding {
 /** Inputs must already be canonical; unsupported routing/configuration fails closed.
  * env supplies inherited PATH/HOME/TMPDIR and is checked for Beads overrides.
  */
-export async function bindBeadsBrief(binding: BeadsBinding, env: NodeJS.ProcessEnv) {
+export async function bindBeadsBrief(
+  binding: BeadsBinding,
+  env: NodeJS.ProcessEnv,
+  options?: { readTimeoutMs?: number; depBatchSize?: number },
+) {
+  const readTimeoutMs = options?.readTimeoutMs ?? 15000;
+  const depBatchSize = options?.depBatchSize ?? 100;
   // Reject overrides rather than quietly serving a different database than the operator expects.
   if (Object.keys(env).some((key) => /^(BEADS|BD|DOLT)_/.test(key))) {
     throw new Error("Remove Beads environment overrides before binding the reader");
@@ -188,7 +194,7 @@ export async function bindBeadsBrief(binding: BeadsBinding, env: NodeJS.ProcessE
       {
         cwd: project,
         env: childEnv,
-        timeout: 15000,
+        timeout: readTimeoutMs,
         maxBuffer: 8 * 1024 * 1024,
         killSignal: "SIGKILL",
       },
@@ -221,8 +227,8 @@ export async function bindBeadsBrief(binding: BeadsBinding, env: NodeJS.ProcessE
       }
       const selected = all.slice(0, limits.issues);
       const dependencies: z.infer<typeof edges> = [];
-      for (let offset = 0; offset < selected.length; offset += 100) {
-        const ids = selected.slice(offset, offset + 100).map((r) => r.id);
+      for (let offset = 0; offset < selected.length; offset += depBatchSize) {
+        const ids = selected.slice(offset, offset + depBatchSize).map((r) => r.id);
         const result = await read(["dep", "list", ...ids]);
         // bd returns target tickets for one ID, but source/target edges for multiple IDs.
         dependencies.push(

@@ -78,8 +78,3 @@ export function registerDesignEventRoute(app: Express): void {
     });
   });
 }
-
-/** Tests: forget the replay buffer. */
-export function resetDesignEventsForTest(): void {
-  last.clear();
-}

@@ -182,6 +182,7 @@ final class RustCoreClientTests: XCTestCase {
         let daemon = QueueDaemon()
         daemon.swallowQueueMessage = true
         try await withQueueDaemon(daemon) { core in
+            core.queueWriteTimeout = 0.25
             let start = Date()
             do {
                 _ = try await core.queueMessageConfirmed("s-1", text: "unanswered")
@@ -191,8 +192,8 @@ final class RustCoreClientTests: XCTestCase {
             }
             // It waited rather than failing on the way out, and it did not wait forever.
             let waited = Date().timeIntervalSince(start)
-            XCTAssertGreaterThan(waited, 1)
-            XCTAssertLessThan(waited, 20)
+            XCTAssertGreaterThan(waited, 0.15)
+            XCTAssertLessThan(waited, 5)
             XCTAssertTrue(core.queuedMessages("s-1").isEmpty)
         }
     }
@@ -220,6 +221,7 @@ final class RustCoreClientTests: XCTestCase {
         let daemon = QueueDaemon()
         daemon.swallowSubscribeQueue = true
         try await withQueueDaemon(daemon) { core in
+            core.queueWriteTimeout = 0.25
             do {
                 _ = try await core.queueMessageConfirmed("s-1", text: "no baseline")
                 XCTFail("a write with no snapshot to confirm against must not report success")

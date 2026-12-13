@@ -107,13 +107,14 @@ final class RustCoreSearchTests: XCTestCase {
         let daemon = SearchDaemon()
         daemon.swallowSearch = true
         try await withSearchDaemon(daemon) { core in
+            core.searchTimeout = 0.25
             let local = try XCTUnwrap(core.session("s-dispatched"))
             core.updateSession(local, scrollback: Array("the reaper is awake".utf8))
 
             let started = Date()
             let hits = await Task.detached { core.searchSessions("reaper", limit: 50) }.value
             XCTAssertEqual(hits.map(\.meta.id), ["s-dispatched"])
-            XCTAssertLessThan(Date().timeIntervalSince(started), 20,
+            XCTAssertLessThan(Date().timeIntervalSince(started), 5,
                               "a search waits out its budget, it does not hang")
         }
     }

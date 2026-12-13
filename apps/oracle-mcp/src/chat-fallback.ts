@@ -17,9 +17,6 @@ import { delimiter, join, resolve } from "node:path";
 export type FallbackProvider = "codex" | "kimi";
 export type ChatProvider = "claude" | FallbackProvider;
 
-/** Order a Telegram turn tries providers in. */
-export const CHAT_PROVIDER_ORDER: readonly ChatProvider[] = ["claude", "codex", "kimi"];
-
 export const PROVIDER_LABEL: Record<ChatProvider, string> = {
   claude: "Claude",
   codex: "GPT (Codex)",

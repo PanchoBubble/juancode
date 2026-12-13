@@ -1120,6 +1120,10 @@ public final class Session: @unchecked Sendable {
         static let retryBackoffMs = [3_000, 6_000, 10_000]
     }
 
+    /// Tunable per-session only so tests can exercise land-budget expiry without waiting
+    /// out the full production window.
+    var queueAcceptMs = Queue.acceptMs
+
     /// The wait before retry number `attempt` (1-based) of the same message.
     static func queueRetryDelayMs(attempt: Int) -> Int {
         let steps = Queue.retryBackoffMs
@@ -1287,7 +1291,7 @@ public final class Session: @unchecked Sendable {
                 pastedQueuedFooter = before
             }
         }
-        _ = await waitUntil(maxMs: Queue.acceptMs, pollMs: Queue.pollMs) {
+        _ = await waitUntil(maxMs: queueAcceptMs, pollMs: Queue.pollMs) {
             !self.isRunning || self.queuedLanded(head: head, tail: tail, before: before)
         }
         guard isRunning, queuedLanded(head: head, tail: tail, before: before) else { return false }

@@ -314,7 +314,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// 857-session store it answers in ~0.4s warm and up to 3s on the first search
     /// after a start, when the pages are still cold. Timing out is not an error — it
     /// degrades to exactly the search this client had before the frame existed.
-    private static let searchTimeout: TimeInterval = 6.0
+    var searchTimeout: TimeInterval = 6.0
     /// How long boot waits for the first `sessions` snapshot. Long enough for the
     /// daemon to serialise a few hundred rows, short enough that an unresponsive core
     /// costs a late sidebar rather than a launch.
@@ -328,7 +328,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// publishes the snapshot inside the same enqueue that mints the row, so this is
     /// one round trip and not any real work — a budget that ran out means the write did
     /// not happen, and the user is told so.
-    private static let queueWriteTimeout: TimeInterval = 5.0
+    var queueWriteTimeout: TimeInterval = 5.0
 
     /// The capability behind `editQueuedConfirmed`.
     ///
@@ -727,11 +727,11 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         }
         connection.send(["type": "searchSessions", "query": query,
                          "limit": limit, "requestId": requestId])
-        let hits = waiter.wait(timeout: Self.searchTimeout)
+        let hits = waiter.wait(timeout: self.searchTimeout)
         lock.withLock { searchWaiters[requestId] = nil }
         if hits == nil {
             NSLog("juancode: the \(backendName) core did not answer a search within "
-                  + "\(Int(Self.searchTimeout))s; falling back to the sessions this "
+                  + "\(Int(self.searchTimeout))s; falling back to the sessions this "
                   + "Mac has opened")
         }
         return hits
@@ -802,7 +802,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         lock.withLock { queueFrameWaiters[sessionId, default: []].append(waiter) }
         ensureQueueSubscription(sessionId)
         let expiry = Task { [weak waiter] in
-            await Nap.ms(Int(Self.queueWriteTimeout * 1000))
+            await Nap.ms(Int(self.queueWriteTimeout * 1000))
             waiter?.expire()
         }
         let landed = await waiter.landed()
@@ -837,13 +837,13 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             throw QueueWriteError(
                 sessionId: sessionId,
                 reason: "the \(backendName) core did not answer subscribeQueue within "
-                    + "\(Int(Self.queueWriteTimeout))s, so nothing was queued")
+                    + "\(Int(self.queueWriteTimeout))s, so nothing was queued")
         }
         let write = QueueWrite(text: text, knownIds: Set(baseline.map(\.id)))
         lock.withLock { queueWrites[sessionId, default: []].append(write) }
         connection.send(["type": "queueMessage", "sessionId": sessionId, "text": text])
         let expiry = Task { [weak write] in
-            await Nap.ms(Int(Self.queueWriteTimeout * 1000))
+            await Nap.ms(Int(self.queueWriteTimeout * 1000))
             write?.timeOut()
         }
         let answer = await write.answer()
@@ -862,7 +862,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             throw QueueWriteError(
                 sessionId: sessionId,
                 reason: "the \(backendName) core did not confirm it within "
-                    + "\(Int(Self.queueWriteTimeout))s")
+                    + "\(Int(self.queueWriteTimeout))s")
         }
     }
 
@@ -944,7 +944,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         connection.send(["type": "editQueued", "sessionId": sessionId,
                          "messageId": messageId, "text": text])
         let expiry = Task { [weak write] in
-            await Nap.ms(Int(Self.queueWriteTimeout * 1000))
+            await Nap.ms(Int(self.queueWriteTimeout * 1000))
             write?.timeOut()
         }
         let answer = await write.answer()
@@ -963,7 +963,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             throw QueueWriteError(
                 sessionId: sessionId,
                 reason: "the \(backendName) core did not confirm the edit within "
-                    + "\(Int(Self.queueWriteTimeout))s")
+                    + "\(Int(self.queueWriteTimeout))s")
         }
     }
 

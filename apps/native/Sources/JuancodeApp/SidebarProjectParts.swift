@@ -43,17 +43,6 @@ extension View {
     func projectRail(top: Bool = false) -> some View { modifier(ProjectRail(top: top)) }
 }
 
-/// A whole project body in one container (outside a List): rail + content with the design's gap.
-struct ProjectRailBody<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SidebarStyle.railGap, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .projectRail(top: true)
-    }
-}
-
 /// The hairline between one project and the next.
 struct ProjectDivider: View {
     var body: some View {

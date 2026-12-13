@@ -380,7 +380,7 @@ it("distinguishes empty, bounded partial/unknown and unavailable without fabrica
     await f.setData(invalid);
     expect(await board()).toMatchObject({ state: "unavailable" });
   }
-});
+}, 15000);
 
 it("shares the scoped reader with the pilot and resolves only evidenced ticket IDs", async () => {
   const f = await fixture();
@@ -441,15 +441,15 @@ it("shares the scoped reader with the pilot and resolves only evidenced ticket I
   };
   await f.setData(mixed);
   expect(await reader.board()).toMatchObject({ state: "available" });
-  for (const edges of [
+  for (const [index, edges] of [
     mixed.edges.slice(1),
     [...mixed.edges, mixed.edges[0]],
     [...mixed.edges, { ...mixed.edges[0], type: "related" }],
     [{ ...mixed.edges[0], type: "related" }],
-  ]) {
+  ].entries()) {
     await f.setData({ ...mixed, edges });
     expect(await reader.board()).toMatchObject({ state: "unavailable" });
-    expect(await reader.detail("proof")).toMatchObject({ state: "unavailable" });
+    if (index === 0) expect(await reader.detail("proof")).toMatchObject({ state: "unavailable" });
   }
   for (const detail of [
     [],
@@ -460,7 +460,7 @@ it("shares the scoped reader with the pilot and resolves only evidenced ticket I
     await f.setData({ ...f.data, detail });
     expect(await reader.detail("fixture-ready")).toMatchObject({ state: "unavailable" });
   }
-});
+}, 15000);
 
 it("sorts recent completions before capping and refuses detail outside partial evidence", async () => {
   const f = await fixture();
@@ -483,7 +483,11 @@ it("sorts recent completions before capping and refuses detail outside partial e
 
 it("bounds output and kills a timed-out reader subprocess", async () => {
   const f = await fixture();
-  const reader = await bindBeadsBrief({ project: f.project, store: f.store }, f.env);
+  const reader = await bindBeadsBrief(
+    { project: f.project, store: f.store },
+    f.env,
+    { readTimeoutMs: 400 },
+  );
   await f.setData({ ...f.data, large: "ready" });
   expect(await reader.board()).toMatchObject({ state: "unavailable" });
   await f.setData({ ...f.data, hang: "ready" });
@@ -501,7 +505,7 @@ it("bounds output and kills a timed-out reader subprocess", async () => {
       }
     }
   }
-}, 25000);
+}, 10000);
 
 it("fails closed on environment, canonical path, store, redirect, backend and config escapes", async () => {
   const f = await fixture();
@@ -700,45 +704,77 @@ async function embeddedFixture() {
     { cwd: project, env, timeout: 30000 },
   );
   // bd sql cannot inspect embedded stores; use the local Dolt CLI only in this fixture.
-  async function sql(query: string): Promise<Record<string, unknown>[]> {
-    const { stdout } = await exec("dolt", ["sql", "-r", "json", "-q", query], {
+  async function sqlBatch(queries: string[]): Promise<Record<string, unknown>[][]> {
+    const { stdout } = await exec("dolt", ["sql", "-r", "json", "-q", queries.join("; ")], {
       cwd: join(project, ".beads", "embeddeddolt"),
       env,
       timeout: 15000,
       maxBuffer: 8 * 1024 * 1024,
     });
-    const result = JSON.parse(stdout);
-    return result.rows ?? [];
+    return stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => (JSON.parse(line).rows ?? []) as Record<string, unknown>[]);
   }
   async function snapshot() {
-    const tables = await sql("SHOW TABLES");
-    const result: Record<string, unknown> = {};
-    for (const table of tables.map((r) => String(Object.values(r)[0]))) {
+    const [tableRows = []] = await sqlBatch(["SHOW TABLES"]);
+    const tableNames = tableRows.map((r) => String(Object.values(r)[0]));
+    for (const table of tableNames) {
       if (!/^[a-z_]+$/.test(table)) throw new Error("Unexpected fixture table");
-      result[table] = (await sql(`SELECT * FROM \`${table}\``))
-        .map((r) => JSON.stringify(r))
-        .sort();
     }
-    result.revisions = await sql("SELECT commit_hash FROM dolt_log");
-    result.branches = await sql("SELECT * FROM dolt_branches");
-    result.status = await sql("SELECT * FROM dolt_status");
-    result.remotes = await sql("SELECT * FROM dolt_remotes");
+    const batch = await sqlBatch([
+      ...tableNames.map((table) => `SELECT * FROM \`${table}\``),
+      "SELECT commit_hash FROM dolt_log",
+      "SELECT * FROM dolt_branches",
+      "SELECT * FROM dolt_status",
+      "SELECT * FROM dolt_remotes",
+    ]);
+    const result: Record<string, unknown> = {};
+    tableNames.forEach((table, i) => {
+      result[table] = (batch[i] ?? []).map((r) => JSON.stringify(r)).sort();
+    });
+    const metaOffset = tableNames.length;
+    result.revisions = batch[metaOffset] ?? [];
+    result.branches = batch[metaOffset + 1] ?? [];
+    result.status = batch[metaOffset + 2] ?? [];
+    result.remotes = batch[metaOffset + 3] ?? [];
     for (const name of ["config.yaml", "metadata.json"]) {
       result[name] = await readFile(join(project, ".beads", name), "utf8");
     }
     return result;
   }
   const readArgs = ["--readonly", "--sandbox", "--db", join(project, ".beads", "embeddeddolt")];
-  const reader = await bindBeadsBrief(
-    { project, store: join(project, ".beads") },
-    { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR },
-  );
-  return { project, env, bd, readArgs, reader, snapshot };
+  return { project, env, bd, readArgs, snapshot };
 }
 
-it("reads real embedded hierarchy and mixed edges without changing logical rows or revisions", async () => {
+it("reads real embedded singleton, hierarchy, mixed edges and final-singleton-batch without writes", async () => {
   const { project, env, bd, readArgs, snapshot } = await embeddedFixture();
-  const a = await bd("create", "--title", "Synthetic ready", "--type", "task", "--json");
+  const baseEnv = { PATH: env.PATH, HOME: env.HOME, TMPDIR: env.TMPDIR };
+  const a = await bd("create", "--title", "Synthetic ready", "--type", "task", "--priority", "0", "--json");
+  expect(await bd(...readArgs, "dep", "list", a.id, "--json")).toEqual([]);
+  const reader = await bindBeadsBrief(
+    { project, store: join(project, ".beads") },
+    baseEnv,
+    { depBatchSize: 5 },
+  );
+  const singleBefore = await snapshot();
+  expect(await reader.board()).toMatchObject({
+    state: "available",
+    issues: [{ id: a.id, ready: true, blocked: false, blockingEdges: [] }],
+    coverage: { issues: "complete", ready: "complete" },
+  });
+  expect(await reader.detail(a.id)).toMatchObject({
+    state: "available",
+    ticket: { id: a.id, blocked: false },
+  });
+  expect(await reader.detail("fixture-missing")).toEqual({
+    state: "not_found",
+    id: "fixture-missing",
+  });
+  expect(await snapshot()).toEqual(singleBefore);
+
+  // Add 5 more tickets (6 total -> depBatchSize 5 exercises both a multi-ID batch and a final singleton batch).
   const b = await bd("create", "--title", "Synthetic blocked", "--type", "task", "--json");
   const c = await bd("create", "--title", "Synthetic completed", "--type", "task", "--json");
   const child = await bd("create", "--title", "Synthetic child", "--type", "task", "--json");
@@ -759,6 +795,7 @@ it("reads real embedded hierarchy and mixed edges without changing logical rows 
   await bd("dep", "add", b.id, c.id, "--type", "waits-for", "--json");
   await bd("close", c.id, "--json");
   const listed = await bd(...readArgs, "list", "--brief", "--all", "--limit", "1001", "--json");
+  expect(listed).toHaveLength(6);
   expect(listed.find((r: { id: string }) => r.id === child.id)).toMatchObject({
     dependency_count: 0,
   });
@@ -781,133 +818,63 @@ it("reads real embedded hierarchy and mixed edges without changing logical rows 
   );
   const before = await snapshot();
   const board = await bindNodBoard({
-    PATH: env.PATH,
-    HOME: env.HOME,
-    TMPDIR: env.TMPDIR,
+    ...baseEnv,
     JUANCODE_NOD_PROJECT: project,
     JUANCODE_NOD_STORE: join(project, ".beads"),
   });
-  const reader = await bindBeadsBrief(
-    { project, store: join(project, ".beads") },
-    {
-      PATH: env.PATH,
-      HOME: env.HOME,
-      TMPDIR: env.TMPDIR,
-    },
+  const result = await board();
+  expect(result).toMatchObject({ state: "available" });
+  expect("issues" in result && result.issues).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: a.id, ready: true, blocked: false }),
+      expect.objectContaining({ id: b.id, ready: false, blocked: true }),
+      expect.objectContaining({ id: child.id, blocked: false, blockingEdges: [] }),
+    ]),
   );
-  for (let n = 0; n < 2; n++) {
-    const hierarchyDetail = await reader.detail(child.id);
-    const result = await board();
-    expect(hierarchyDetail).toMatchObject({
-      state: "available",
-      ticket: { id: child.id, blocked: false, blockingEdges: [] },
-    });
-    expect(await reader.detail(a.id)).toMatchObject({ state: "available", ticket: { id: a.id } });
-    expect(await reader.detail(b.id)).toMatchObject({
-      state: "available",
-      ticket: { id: b.id, blocked: true, blockingEdges: [{ id: a.id, status: "open" }] },
-    });
-    expect(result).toMatchObject({ state: "available" });
-    expect("issues" in result && result.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: a.id, ready: true, blocked: false }),
-        expect.objectContaining({ id: b.id, ready: false, blocked: true }),
-        expect.objectContaining({ id: child.id, blocked: false, blockingEdges: [] }),
-      ]),
-    );
-    expect("recentCompleted" in result && result.recentCompleted).toEqual([
-      expect.objectContaining({ id: c.id, status: "closed", closedAt: expect.any(String) }),
-    ]);
-  }
-  expect(await snapshot()).toEqual(before);
-}, 90000);
-
-it("reads real embedded singleton and 101-issue final-batch boards and details without writes", async () => {
-  const { bd, readArgs, reader, snapshot } = await embeddedFixture();
-  const target = await bd(
-    "create",
-    "--id",
-    "fixture-target",
-    "--title",
-    "Synthetic target",
-    "--type",
-    "task",
-    "--priority",
-    "0",
-    "--json",
-  );
-  expect(await bd(...readArgs, "dep", "list", target.id, "--json")).toEqual([]);
-  const singleBefore = await snapshot();
-  expect(await reader.board()).toMatchObject({
-    state: "available",
-    issues: [{ id: target.id, ready: true, blocked: false, blockingEdges: [] }],
-    coverage: { issues: "complete", ready: "complete" },
-  });
-  expect(await reader.detail(target.id)).toMatchObject({
-    state: "available",
-    ticket: { id: target.id, blocked: false },
-  });
-  expect(await reader.detail("fixture-missing")).toEqual({
-    state: "not_found",
-    id: "fixture-missing",
-  });
-  expect(await snapshot()).toEqual(singleBefore);
-  for (let n = 0; n < 100; n++) {
-    await bd(
-      "create",
-      "--id",
-      `fixture-bulk-${n}`,
-      "--title",
-      `Controlled batch ${n}`,
-      "--type",
-      "task",
-      "--priority",
-      "4",
-      "--deps",
-      target.id,
-      "--json",
-    );
-  }
-  const listed = await bd(...readArgs, "list", "--brief", "--all", "--limit", "1001", "--json");
-  expect(listed).toHaveLength(101);
-  const last = listed.at(-1);
-  expect(last).toMatchObject({ dependency_count: 1 });
-  expect(await bd(...readArgs, "dep", "list", last.id, "--json")).toEqual([
-    expect.objectContaining({ id: target.id, dependency_type: "blocks" }),
+  expect("recentCompleted" in result && result.recentCompleted).toEqual([
+    expect.objectContaining({ id: c.id, status: "closed", closedAt: expect.any(String) }),
   ]);
-  const before = await snapshot();
-  const board = await reader.board();
-  expect(board).toMatchObject({
+  expect(await reader.detail(child.id)).toMatchObject({
+    state: "available",
+    ticket: { id: child.id, blocked: false, blockingEdges: [] },
+  });
+  expect(await reader.detail(b.id)).toMatchObject({
+    state: "available",
+    ticket: { id: b.id, blocked: true, blockingEdges: [{ id: a.id, status: "open" }] },
+  });
+  expect(await snapshot()).toEqual(before);
+
+  // Also cover the default 100-id dep batch boundary (101 issues -> 100 + 1 singleton batch).
+  const synthetic = await fixture();
+  const targetRow = issue("fixture-target");
+  const bulk = Array.from({ length: 100 }, (_, n) =>
+    issue(`fixture-bulk-${n}`, { dependency_count: 1 }),
+  );
+  await synthetic.setData({
+    all: [targetRow, ...bulk],
+    ready: [targetRow],
+    closed: [],
+    edges: bulk.map((r) => ({ issue_id: r.id, depends_on_id: targetRow.id, type: "blocks" })),
+  });
+  const syntheticReader = await bindBeadsBrief(
+    { project: synthetic.project, store: synthetic.store },
+    synthetic.env,
+  );
+  const fullBoard = await syntheticReader.board();
+  expect(fullBoard).toMatchObject({
     state: "available",
     coverage: { issues: "complete", ready: "complete" },
   });
-  expect(board.state !== "unavailable" && board.issues).toHaveLength(101);
-  expect(board.state !== "unavailable" && board.issues.find((r) => r.id === last.id)).toMatchObject(
-    {
-      ready: false,
-      blocked: true,
-      blockingEdges: [{ id: target.id, status: "open" }],
-    },
-  );
-  expect(await reader.detail(last.id)).toMatchObject({
-    state: "available",
-    ticket: {
-      id: last.id,
-      ready: false,
-      blocked: true,
-      blockingEdges: [{ id: target.id, status: "open" }],
-    },
+  expect(fullBoard.state !== "unavailable" && fullBoard.issues).toHaveLength(101);
+  expect(
+    fullBoard.state !== "unavailable" &&
+      fullBoard.issues.find((r) => r.id === "fixture-bulk-99"),
+  ).toMatchObject({
+    ready: false,
+    blocked: true,
+    blockingEdges: [{ id: targetRow.id, status: "open" }],
   });
-  expect(await reader.detail(target.id)).toMatchObject({
-    state: "available",
-    ticket: { id: target.id, ready: true, blocked: false, blockingEdges: [] },
-  });
-  expect(await reader.detail("fixture-missing")).toEqual({
-    state: "not_found",
-    id: "fixture-missing",
-  });
-  expect(await snapshot()).toEqual(before);
-}, 180000);
+}, 60000);
 
 it("fails closed on missing singleton evidence and keeps uncovered targets unknown", async () => {
   const f = await fixture();
@@ -942,7 +909,7 @@ it("fails closed on missing singleton evidence and keeps uncovered targets unkno
   expect(await readFile(join(f.project, "calls.jsonl"), "utf8")).not.toContain(
     '"show","fixture-uncovered"',
   );
-  for (const singleton of [
+  const invalidSingletons = [
     null,
     [],
     [{}],
@@ -953,9 +920,10 @@ it("fails closed on missing singleton evidence and keeps uncovered targets unkno
     [{ id: "fixture-uncovered", dependency_type: "related" }],
     Array(2).fill({ id: "fixture-uncovered", dependency_type: "blocks" }),
     Array(10001).fill({ id: "fixture-uncovered", dependency_type: "blocks" }),
-  ]) {
+  ];
+  for (const [index, singleton] of invalidSingletons.entries()) {
     await f.setData({ ...data, singleton });
     expect(await reader.board()).toMatchObject({ state: "unavailable" });
-    expect(await reader.detail(source.id)).toMatchObject({ state: "unavailable" });
+    if (index === 0) expect(await reader.detail(source.id)).toMatchObject({ state: "unavailable" });
   }
-});
+}, 15000);

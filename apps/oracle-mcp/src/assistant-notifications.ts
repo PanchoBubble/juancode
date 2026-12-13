@@ -24,7 +24,6 @@ const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 /** The one global quiet-hours setting (service state key `quietHours`). */
 export const QUIET_HOURS_KEY = "quietHours";
 export const quietHoursSchema = z.object({ start: hhmm, end: hhmm, timezone: z.string() }).strict();
-export type QuietHours = z.infer<typeof quietHoursSchema>;
 
 /** Global quiet hours; until they are set, the brief schedule's quiet hours stand in. */
 export function ownerQuietNow(store: AssistantStore, assistantId: string, now: number): boolean {

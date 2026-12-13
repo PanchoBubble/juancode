@@ -33,7 +33,6 @@
     "fmt:check": "prettier --check .",
     "test": "pnpm --recursive --if-present test",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
-    "postinstall": "node scripts/fix-node-pty-perms.mjs",
     "prepare": "husky"
   },
   "devDependencies": {

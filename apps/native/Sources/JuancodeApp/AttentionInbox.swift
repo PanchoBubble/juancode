@@ -1,18 +1,6 @@
 import SwiftUI
 import JuancodeCore
 
-struct AttentionButton: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        if model.supportsAttention {
-            Button { model.showingAttention = true } label: {
-                Label("Inbox \(model.activeAttention.count)", systemImage: "tray")
-            }
-            .help("Open the session attention inbox")
-        }
-    }
-}
-
 struct AttentionInbox: View {
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model

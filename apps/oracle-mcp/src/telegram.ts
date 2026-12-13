@@ -701,12 +701,13 @@ async function handlePauseCommand(chatId: number, deps: TelegramDeps): Promise<v
     await deps.send(chatId, "⚠️ This core has no global pause. Use the desktop button.");
     return;
   }
-  const before = deps.pause.paused() ?? [];
+  const previous = deps.pause.paused();
+  const before = previous ?? [];
   if (!deps.pause.all()) {
     await deps.send(chatId, "⚠️ Could not reach the desktop to pause.");
     return;
   }
-  const after = await settledPauseState(deps);
+  const after = await settledPauseState(deps, previous);
   const slept = after.filter((id) => !before.includes(id)).length;
   await deps.send(
     chatId,
@@ -724,7 +725,8 @@ async function handlePlayCommand(chatId: number, deps: TelegramDeps): Promise<vo
     await deps.send(chatId, "⚠️ This core has no global pause. Use the desktop button.");
     return;
   }
-  const before = deps.pause.paused() ?? [];
+  const previous = deps.pause.paused();
+  const before = previous ?? [];
   if (before.length === 0) {
     await deps.send(chatId, "▶️ Nothing is paused.");
     return;
@@ -733,7 +735,7 @@ async function handlePlayCommand(chatId: number, deps: TelegramDeps): Promise<vo
     await deps.send(chatId, "⚠️ Could not reach the desktop to play.");
     return;
   }
-  await settledPauseState(deps);
+  await settledPauseState(deps, previous);
   await deps.send(
     chatId,
     `▶️ Waking ${before.length} session${before.length === 1 ? "" : "s"}. ` +
@@ -747,15 +749,18 @@ async function handlePlayCommand(chatId: number, deps: TelegramDeps): Promise<vo
  *  the same shape `sleepSession` has — so a reply sent immediately would quote the
  *  set from before the frame landed. Bounded: a slow or silent endpoint costs a
  *  slightly stale count, never a hung command. */
-async function settledPauseState(deps: TelegramDeps, timeoutMs = 1500): Promise<string[]> {
-  const started = deps.pause.paused();
+async function settledPauseState(
+  deps: TelegramDeps,
+  previous: string[] | null,
+  timeoutMs = 1500,
+): Promise<string[]> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 50));
+  while (true) {
     const now = deps.pause.paused();
-    if (now !== started) return now ?? [];
+    if (now !== previous) return now ?? [];
+    if (Date.now() >= deadline) return now ?? [];
+    await new Promise((r) => setTimeout(r, 50));
   }
-  return deps.pause.paused() ?? [];
 }
 
 /** The shared "one message to the Oracle" turn: working indicator, backend call,

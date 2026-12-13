@@ -192,14 +192,20 @@ import JuancodeCore
         let tools = try #require(VideoCompressJob.locateTools())
         let source = dir.appendingPathComponent("long.mov")
         _ = try await ProcessRunner.run(tools.ffmpeg, [
-            "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=3000x2000:rate=30:duration=60",
+            "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=20",
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", source.path,
         ], timeout: 300)
 
         let job = VideoCompressJob(input: source, settings: .init(quality: .sharper))
-        let task = Task { try await job.run { _ in } }
-        try await Task.sleep(nanoseconds: 1_500_000_000)
-        job.cancel()
+        let task = Task {
+            try await job.run { _ in
+                job.cancel()
+            }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            job.cancel()
+        }
         await #expect(throws: VideoCompressError.cancelled) { try await task.value }
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["long.mov"])
     }
