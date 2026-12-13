@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
-import { deliverSessionNotification } from "./notification-delivery.ts";
+import { deliverSessionNotification, hasQueuedMessages } from "./notification-delivery.ts";
 
 describe("notification queue acceptance", () => {
   let server: WebSocketServer;
@@ -67,5 +67,12 @@ describe("notification queue acceptance", () => {
     await expect(deliverSessionNotification("parent", "event text")).rejects.toThrow(
       "before acknowledgement",
     );
+  });
+  it("reports whether a session currently has queued messages", async () => {
+    expect(await hasQueuedMessages("parent")).toBe(false);
+    mode = "already-queued";
+    expect(await hasQueuedMessages("parent")).toBe(true);
+    mode = "disconnect";
+    expect(await hasQueuedMessages("parent")).toBe(false);
   });
 });

@@ -112,6 +112,7 @@ import {
 } from "./notification-tools.ts";
 import { sessionLiveness, sessionNotifications } from "./session-notifications.ts";
 import { startStallWatchdog } from "./stall-watchdog.ts";
+import { startLoopWakeupCron } from "./loop-wakeup.ts";
 import { readDispatchResults, startDispatchResultsWatcher } from "./dispatch-results.ts";
 import {
   onSessionExit,
@@ -1806,6 +1807,7 @@ app.listen(port, host, (error?: Error) => {
     (subscriptionId, sessionId, text) =>
       notifications.raise(subscriptionId, sessionId, "stalled", text),
   );
+  startLoopWakeupCron(notifications);
   const recover = async () => {
     // Replays only queue outbox rows; the one flush at the end reuses the snapshot
     // below instead of listing every session once per replayed exit.

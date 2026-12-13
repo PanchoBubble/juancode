@@ -769,11 +769,11 @@ describe("applyHandoffFrame", () => {
     book = applyHandoffFrame(book, { type: "handoff", handoff: record("h2") });
     book = applyHandoffFrame(book, {
       type: "handoff",
-      handoff: { ...record("h1", "closed"), closureReason: "yes" },
+      handoff: { ...record("h1", "closed"), closureReason: "yes", delivery: "not_sent" },
     });
-    expect(book?.map((h) => [h.id, h.state, h.closureReason])).toEqual([
-      ["h1", "closed", "yes"],
-      ["h2", "pending", undefined],
+    expect(book?.map((h) => [h.id, h.state, h.closureReason, h.delivery])).toEqual([
+      ["h1", "closed", "yes", "not_sent"],
+      ["h2", "pending", undefined, "sent"],
     ]);
     expect(applyHandoffFrame(book, { type: "chains", chains: [] })).toBeNull();
   });

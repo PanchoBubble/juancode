@@ -25,7 +25,7 @@ use juancoded_cordis::contribution::ContributionRegistry;
 use juancoded_cordis::plugins::QueueChanged;
 use juancoded_cordis::services::queue::{Content, QueueApi, QueueError, QueueSnapshot};
 use juancoded_cordis::services::transcripts::{TranscriptAppended, TranscriptBatch};
-use juancoded_core::chain::{ChainMemberKind, ChainState, Handoff};
+use juancoded_core::chain::{ChainMemberKind, ChainState, Handoff, HandoffDelivery};
 use juancoded_core::heavy::HeavyQueueSnapshot;
 use juancoded_core::model::{now_ms, PromptDelivery, PromptDeliveryState, ProviderId, SessionMeta};
 use juancoded_persistence::review_store::ReviewStore;
@@ -2636,10 +2636,19 @@ fn handle_client_message(
             // it: the answer goes to the asker through its queue, which lands it on the
             // next idle and never over a draft. Only the call that closed it queues, so
             // the native inbox and a Telegram reply racing each other deliver once.
+            // Mark delivery=sent once queued to a running asker; if the asker is not
+            // running yet, delivery stays not_sent so the loop wake-up cron can recover.
             if let (Ok(Some(closed)), Some(queue)) = (&outcome, queue) {
-                if let Some(asker) = closed.answer_recipient() {
-                    if sessions.meta(asker).is_some() {
-                        queue.enqueue(asker, Content::text(reason.clone()), "handoff");
+                if closed.delivery != HandoffDelivery::Sent {
+                    if let Some(asker) = closed.answer_recipient() {
+                        if sessions.is_running(asker) {
+                            queue.enqueue(asker, Content::text(reason.clone()), "handoff");
+                            if let Some(engine) = chains {
+                                if let Err(code) = engine.mark_handoff_delivered(&handoff_id) {
+                                    warn!(handoff = %handoff_id, code, "could not mark handoff answer delivered");
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3892,6 +3901,125 @@ mod tests {
             .map(|o| o.content.as_text().unwrap_or("<keys>").to_string())
             .collect();
         assert_eq!(queued, vec!["Option B".to_string()]);
+        let after = chains.handoffs().unwrap();
+        assert_eq!(
+            after.iter().find(|h| h.id == "q1").unwrap().delivery,
+            HandoffDelivery::Sent
+        );
+        assert_eq!(
+            after.iter().find(|h| h.id == "update").unwrap().delivery,
+            HandoffDelivery::NotSent
+        );
+
+        // Non-Claude providers (e.g. cursor) also queue once and mark delivery=sent;
+        // a non-running asker does neither so delivery stays not_sent for recovery.
+        let cursor_asker = wire
+            .sessions()
+            .create(CreateRequest {
+                provider: ProviderId::Cursor,
+                cwd: "/tmp".into(),
+                cols: 80,
+                rows: 24,
+                skip_permissions: false,
+                model: None,
+                preset: None,
+                isolate_worktree: false,
+                worktree_name: None,
+                checkout_branch: None,
+                dispatch_id: None,
+                owner: 1,
+            })
+            .expect("create cursor")
+            .id;
+        chains
+            .create_handoff(Handoff {
+                id: "q-cursor".into(),
+                chain_slug: "ask".into(),
+                source: HandoffOwner::Session(cursor_asker.clone()),
+                target: HandoffOwner::Human,
+                beads_issue: None,
+                summary: "❓ Continue with cursor?".into(),
+                created_at: 0,
+                updated_at: 0,
+                state: HandoffState::Pending,
+                closure_reason: None,
+                predecessor_id: None,
+                successor_id: None,
+                evidence_ref: None,
+                delivery: HandoffDelivery::NotSent,
+            })
+            .unwrap();
+        wire.step(
+            ClientMessage::CloseHandoff {
+                handoff_id: "q-cursor".into(),
+                reason: "Yes, ship it".into(),
+                request_id: None,
+            },
+            &mut fanout,
+        );
+        let cursor_queued: Vec<String> = wire
+            .queue()
+            .snapshot(&cursor_asker)
+            .items
+            .iter()
+            .map(|o| o.content.as_text().unwrap_or("<keys>").to_string())
+            .collect();
+        assert_eq!(cursor_queued, vec!["Yes, ship it".to_string()]);
+        assert_eq!(
+            chains
+                .handoffs()
+                .unwrap()
+                .iter()
+                .find(|h| h.id == "q-cursor")
+                .unwrap()
+                .delivery,
+            HandoffDelivery::Sent
+        );
+
+        let exited_asker = wire.session();
+        chains
+            .create_handoff(Handoff {
+                id: "q-exited".into(),
+                chain_slug: "ask".into(),
+                source: HandoffOwner::Session(exited_asker.clone()),
+                target: HandoffOwner::Human,
+                beads_issue: None,
+                summary: "❓ Still awake?".into(),
+                created_at: 0,
+                updated_at: 0,
+                state: HandoffState::Pending,
+                closure_reason: None,
+                predecessor_id: None,
+                successor_id: None,
+                evidence_ref: None,
+                delivery: HandoffDelivery::NotSent,
+            })
+            .unwrap();
+        wire.sessions().kill(&exited_asker).unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while wire.sessions().is_running(&exited_asker) {
+            assert!(tokio::time::Instant::now() < deadline, "never exited");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        wire.step(
+            ClientMessage::CloseHandoff {
+                handoff_id: "q-exited".into(),
+                reason: "Answer while asleep".into(),
+                request_id: None,
+            },
+            &mut fanout,
+        );
+        assert!(wire.queue().snapshot(&exited_asker).items.is_empty());
+        assert_eq!(
+            chains
+                .handoffs()
+                .unwrap()
+                .iter()
+                .find(|h| h.id == "q-exited")
+                .unwrap()
+                .delivery,
+            HandoffDelivery::NotSent
+        );
     }
 
     #[tokio::test]

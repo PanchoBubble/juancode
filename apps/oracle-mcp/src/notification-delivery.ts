@@ -119,3 +119,44 @@ export function withdrawSessionNotifications(
     });
   });
 }
+
+/** Whether `sessionId` currently has any pending message in its daemon steering queue.
+ *  Resolves false on timeout, error, or a core without `queue` capability. */
+export function hasQueuedMessages(sessionId: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(nativeWsUrl());
+    const finish = (pending: boolean) => {
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.close();
+      resolve(pending);
+    };
+    const timer = setTimeout(() => finish(false), 3000);
+    socket.on("error", () => finish(false));
+    socket.on("close", () => finish(false));
+    socket.on("message", (data) => {
+      let frame: Record<string, unknown>;
+      try {
+        frame = JSON.parse(data.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (frame.type === "serverInfo") {
+        if (!Array.isArray(frame.capabilities) || !frame.capabilities.includes("queue")) {
+          finish(false);
+          return;
+        }
+        socket.send(JSON.stringify({ type: "subscribeQueue", sessionId }));
+      } else if (
+        frame.type === "queue" &&
+        frame.sessionId === sessionId &&
+        Array.isArray(frame.items)
+      ) {
+        finish(frame.items.length > 0);
+      } else if (frame.type === "error" && frame.sessionId === sessionId) {
+        finish(false);
+      }
+    });
+  });
+}
