@@ -127,7 +127,7 @@ struct AgentMapDesignsPanel: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 12)
-                DesignChatPanel(shown: shown, selected: $pin)
+                DesignChatPanel(shown: shown, selected: $pin, mapStyle: true)
                 Text("click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
                     .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                     .padding(.horizontal, 16).padding(.bottom, 10)
@@ -239,6 +239,7 @@ struct AgentMapDesignsPanel: View {
 
     private func stateCard(_ shown: ShownDesignFrame, _ screen: DesignScreen, _ s: DesignFrame) -> some View {
         let current = s.id == shown.frame.id
+        let pins = DesignChatPins.onCanvas(store.chats[shown.path] ?? [], draft: store.drafts[shown.path], frame: s.id)
         return Button {
             store.shown = ShownDesignFrame(project: shown.project, path: shown.path, docName: shown.docName, frame: s, screen: screen)
         } label: {
@@ -254,6 +255,10 @@ struct AgentMapDesignsPanel: View {
                     Text(screen.stateName(s)).fontWeight(current ? .semibold : .regular).foregroundStyle(AgentMapStyle.label)
                 }
                 .font(.system(size: 10.5)).lineLimit(1).frame(width: 70, alignment: .leading)
+                .overlay(alignment: .bottomTrailing) {
+                    // The pins on this state, numbered as on the canvas and in the chat.
+                    HStack(spacing: -4) { ForEach(pins.prefix(2)) { DesignPinBadge(number: $0.number, state: $0.state) } }
+                }
             }
             .padding(6).contentShape(Rectangle())
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(current ? 0.08 : 0.03)))
@@ -262,7 +267,7 @@ struct AgentMapDesignsPanel: View {
         }
         .buttonStyle(.plain).clickCursor()
         .help("\(screen.name) / \(screen.stateName(s))")
-        .accessibilityLabel("\(screen.name), \(screen.stateName(s))")
+        .accessibilityLabel("\(screen.name), \(screen.stateName(s))" + (pins.isEmpty ? "" : ", \(pins.count) pin\(pins.count == 1 ? "" : "s")"))
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 

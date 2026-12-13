@@ -207,6 +207,9 @@ struct DesignChatPanel: View {
     @Environment(AppModel.self) private var model
     let shown: ShownDesignFrame
     @Binding var selected: String?
+    /// The agents map's Designs tab (juancode-l4im.56, frame 'Designs open'): the owner's turn
+    /// as a bubble, pins as chips with their state, a plain message box. Elsewhere unchanged.
+    var mapStyle = false
     @State private var showAll = false
     @State private var linking: String?
     @FocusState private var focus: String?
@@ -232,8 +235,10 @@ struct DesignChatPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let session = target {
-                header(session.meta)
-                Divider()
+                if !mapStyle {
+                    header(session.meta)
+                    Divider()
+                }
                 messages(session.meta)
                 composer(session.meta).padding(10)
             } else {
@@ -387,6 +392,11 @@ struct DesignChatPanel: View {
 
     @ViewBuilder private func entry(_ e: DesignChatEntry, _ s: SessionMeta) -> some View {
         switch e.kind {
+        case "owner" where mapStyle:
+            ownerEntry(e, s).padding(10)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.16)))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.3)))
+                .padding(.leading, 36)
         case "owner": ownerEntry(e, s)
         case "agent": agentEntry(e)
         default: editEntry(e)
@@ -399,15 +409,19 @@ struct DesignChatPanel: View {
 
     private func ownerEntry(_ e: DesignChatEntry, _ s: SessionMeta) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("You").font(.system(size: 11.5, weight: .semibold))
-                if let to = e.to, to != s.id {
-                    Text("to \(sessionTitle(to))").font(.system(size: 10)).foregroundStyle(.secondary)
+            if !mapStyle {
+                HStack {
+                    Text("You").font(.system(size: 11.5, weight: .semibold))
+                    if let to = e.to, to != s.id {
+                        Text("to \(sessionTitle(to))").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    time(e.at)
                 }
-                Spacer()
-                time(e.at)
+            } else if let to = e.to, to != s.id {
+                Text("to \(sessionTitle(to))").font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            if !e.text.isEmpty {
+            if !e.text.isEmpty && !mapStyle {
                 Text(e.text).font(.system(size: 11.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Array(e.pins.enumerated()), id: \.element.key) { i, p in
@@ -415,6 +429,9 @@ struct DesignChatPanel: View {
                 let id = original?.id ?? e.id + "|" + p.key
                 pinRow(id: id, number: original?.number ?? i + 1, state: original?.state ?? p.state ?? "open",
                        text: p.text, quote: p.quote == true, frameId: p.frameId)
+            }
+            if !e.text.isEmpty && mapStyle {
+                Text(e.text).font(.system(size: 11.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             switch e.state {
             case "failed": retryBox(e, reason: e.reason)
@@ -446,18 +463,48 @@ struct DesignChatPanel: View {
     private func pinRow(id: String, number: Int, state: String, text: String, quote: Bool = false,
                         frameId: String, trailing: AnyView? = nil) -> some View {
         Button { select(id, frameId) } label: {
-            HStack(alignment: .top, spacing: 8) {
-                DesignPinBadge(number: number, state: state, quote: quote)
-                Text(text.isEmpty ? "(no note)" : text).font(.system(size: 11.5))
-                    .foregroundStyle(state == "question" ? Color.orange : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                if let trailing { trailing }
+            if mapStyle {
+                pinChip(number: number, state: state, text: text, quote: quote, frameId: frameId, trailing: trailing)
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    DesignPinBadge(number: number, state: state, quote: quote)
+                    Text(text.isEmpty ? "(no note)" : text).font(.system(size: 11.5))
+                        .foregroundStyle(state == "question" ? Color.orange : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    if let trailing { trailing }
+                }
+                .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
+                .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : .clear))
             }
-            .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : .clear))
         }
         .buttonStyle(.plain).clickCursor()
         .help(frameId == shown.frame.id ? "Show this pin" : "Show this pin on \(store.frameName(path, frameId) ?? "its frame")")
+    }
+
+    /// A pin as the frame draws it: its number and frame in a capsule, the state tag, then the note.
+    private func pinChip(number: Int, state: String, text: String, quote: Bool, frameId: String,
+                         trailing: AnyView?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    DesignPinBadge(number: number, state: state, quote: quote)
+                    Text(store.frameName(path, frameId) ?? "Frame").font(.system(size: 11)).lineLimit(1)
+                        .padding(.trailing, 4)
+                }
+                .padding(3).background(Capsule().fill(Color.black.opacity(0.2)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16)))
+                if state == "addressed" || state == "question" {
+                    Text(state).font(.system(size: 10.5)).foregroundStyle(state == "addressed" ? Color.green : .orange)
+                }
+                Spacer(minLength: 0)
+                if let trailing { trailing }
+            }
+            if !text.isEmpty {
+                Text(text).font(.system(size: 11.5)).foregroundStyle(state == "question" ? Color.orange : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func select(_ id: String, _ frameId: String) {
@@ -541,7 +588,8 @@ struct DesignChatPanel: View {
                 .font(.system(size: 10.5, weight: .medium))
                 ForEach(Array(d.pins.enumerated()), id: \.element.key) { i, p in draftPinRow(p, number: i + 1) }
             }
-            TextField(n > 0 ? "Add a message…" : "Message \(s.title)…", text: Binding(
+            TextField(n > 0 ? "Add a message…" : mapStyle ? "Message \(s.title), or click the canvas to drop a pin"
+                          : "Message \(s.title)…", text: Binding(
                 get: { draft.text }, set: { v in store.editDraft(path) { $0.text = v } }), axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(2...6)
                 .focused($focus, equals: "text")
@@ -563,7 +611,8 @@ struct DesignChatPanel: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(n > 0 ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.3)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(n > 0 ? Color.accentColor.opacity(0.6)
+                                                         : mapStyle ? Color.white.opacity(0.12) : Color.secondary.opacity(0.3)))
     }
 
     private func sendLabel(_ d: DesignDraft) -> String {
