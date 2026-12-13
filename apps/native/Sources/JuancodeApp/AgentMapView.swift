@@ -235,6 +235,19 @@ struct AgentMapScene {
         /// The project its detail names, which tints that line (juancode-l4im.60).
         var project: String?
     }
+    struct OriginAnchor: Equatable, Identifiable {
+        var origin: MapAssistantOrigin
+        /// World position of the purple Assistant origin pill.
+        var position: CGPoint
+        /// World positions on spawned chain/group rims the dotted tether threads connect to.
+        var targets: [CGPoint]
+        /// Every session id spawned by this origin (for click-to-highlight focus).
+        var sessions: Set<String>
+        /// Number of spawned top-level chains/groups currently shown.
+        var spawnedCount: Int
+
+        var id: String { origin.id }
+    }
 
     var pebbles: [Pebble] = []
     /// Dispatcher hollows with seats, in world coordinates.
@@ -247,6 +260,8 @@ struct AgentMapScene {
     var grounds: [(path: Path, isChain: Bool, chain: String?, project: String?)] = []
     /// Chain names, hollow names and "Unchained · n".
     var labels: [Label] = []
+    /// Purple Assistant origin pills and their tether targets, in world coordinates.
+    var originAnchors: [OriginAnchor] = []
     var bounds: CGRect = .zero
     /// Dispatch stems, dispatcher → its groups' rims (AgentMapLinks.swift).
     var stems: [Stem] = []
@@ -284,9 +299,11 @@ struct AgentMapScene {
     /// them in dispatch order. `attribution`: each session's project (`MapProjects.attribution`),
     /// empty when the map shows one project and naming it would be clutter.
     init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
-         numbers: [String: Int]? = nil, attribution: [String: String] = [:]) {
+         numbers: [String: Int]? = nil, attribution: [String: String] = [:],
+         groups: [MapProjects.Group] = []) {
         // A group's project: its lead's, or for a chain centred on itself, its first member's.
         func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
+        let chainGroupBySlug = Dictionary(groups.compactMap { g in g.chainSlug.map { ($0, g) } }, uniquingKeysWith: { a, _ in a })
         let topLevel = Set(layout.pebbles.filter { $0.parent == PebbleLayout.origin }.map(\.id))
         var labels: [Label] = []
         var box = CGRect.null
@@ -331,25 +348,78 @@ struct AgentMapScene {
         func stems(_ id: String) -> [(String, String)] {
             (groupsUnder[id] ?? []).flatMap { [(id, $0)] + stems($0) }
         }
+        var originBuckets: [String: (origin: MapAssistantOrigin, targets: [CGPoint], sessions: Set<String>)] = [:]
+        var originOrder: [String] = []
+        func recordOrigin(_ origin: MapAssistantOrigin, target: CGPoint, members: Set<String>) {
+            if var bucket = originBuckets[origin.id] {
+                bucket.targets.append(target)
+                bucket.sessions.formUnion(members)
+                originBuckets[origin.id] = bucket
+            } else {
+                originOrder.append(origin.id)
+                originBuckets[origin.id] = (origin, [target], members)
+            }
+        }
+        var groundRectById: [String: CGRect] = [:]
         for g in layout.grounds {
             let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
             let hull = Self.ground(tree ?? g.hollows, pad: g.pad)
             grounds.append((hull, g.isChain, chains[g.id]?.slug, project(g.id)))
             let r = hull.boundingRect
+            groundRectById[g.id] = r
             box = box.union(r)
             if let c = chains[g.id] {
                 let n = Self.count(c)
                 // Above the chain's ground, as in the Overview frame, so it never sits on a hollow.
                 let top = CGPoint(x: hollowById[g.id]?.center.x ?? r.midX, y: r.minY - 6)
-                // Chain and project (juancode-l4im.50), so a reader knows where the work belongs;
-                // the project only while the map shows several (juancode-l4im.60).
+                // Chain and repo project (never "oracle"), plus concise multi-repo breakdown for cross-repo chains.
                 let owner = project(g.id)
-                let named = owner != nil && !c.project.isEmpty && c.project != c.name
-                labels.append(Label(text: named ? "\(c.name) · \(c.project)" : c.name,
-                                    detail: "\(n) session\(n == 1 ? "" : "s")",
+                let group = chainGroupBySlug[c.slug]
+                let repoLabel = owner.map(MapProjects.name)
+                    ?? (group?.project.map(MapProjects.name) ?? (c.project.isEmpty ? nil : c.project))
+                let named = owner != nil && repoLabel != nil && repoLabel != c.name
+                let countText = "\(n) session\(n == 1 ? "" : "s")"
+                let detail = group?.multiRepoSummary.map { "\(countText) · \($0)" } ?? countText
+                labels.append(Label(text: named ? "\(c.name) · \(repoLabel!)" : c.name,
+                                    detail: detail,
                                     at: top, anchor: .bottom, bold: true, project: owner))
+                if let origin = c.origin {
+                    let members = group.map { Set($0.sessions) } ?? MapNavigation.members(ofChain: c.slug, in: map)
+                    recordOrigin(origin, target: CGPoint(x: top.x, y: r.minY), members: members)
+                }
             }
         }
+        func sessionIds(_ s: MapSession) -> Set<String> {
+            var set: Set<String> = [s.id]
+            for child in s.children { set.formUnion(sessionIds(child)) }
+            for sub in s.subchains { set.formUnion(MapNavigation.members(ofChain: sub.slug, in: map)) }
+            return set
+        }
+        for p in layout.pebbles where p.parent == PebbleLayout.origin && chains[p.id] == nil {
+            guard let s = sessions[p.id], let origin = s.origin else { continue }
+            let r = groundRectById[p.id] ?? CGRect(x: p.center.x - p.diameter / 2, y: p.center.y - p.diameter / 2,
+                                                   width: p.diameter, height: p.diameter)
+            recordOrigin(origin, target: CGPoint(x: r.midX, y: r.minY), members: sessionIds(s))
+        }
+        var placedAnchors: [OriginAnchor] = []
+        for id in originOrder {
+            guard let bucket = originBuckets[id], !bucket.targets.isEmpty else { continue }
+            let minX = bucket.targets.map(\.x).min() ?? 0
+            let maxX = bucket.targets.map(\.x).max() ?? 0
+            let minY = bucket.targets.map(\.y).min() ?? 0
+            var pos = CGPoint(x: (minX + maxX) / 2, y: minY - (bucket.targets.count > 1 ? 66 : 56))
+            while placedAnchors.contains(where: { abs($0.position.x - pos.x) < 160 && abs($0.position.y - pos.y) < 30 }) {
+                pos.y -= 34
+            }
+            placedAnchors.append(OriginAnchor(
+                origin: bucket.origin,
+                position: pos,
+                targets: bucket.targets,
+                sessions: bucket.sessions,
+                spawnedCount: bucket.targets.count
+            ))
+        }
+        self.originAnchors = placedAnchors
         if unchainedCount > 0 {
             labels.append(Label(text: "Unchained · \(unchainedCount)",
                                 at: CGPoint(x: unchained.midX, y: unchained.minY - 14), anchor: .bottom, bold: false))
@@ -462,13 +532,13 @@ final class AgentMapLayoutCache {
     private var layout: PebbleLayoutResult?
     /// The last scene and the map and filter it came from: hulls and labels are rebuilt only
     /// when one of them changes, never on a body pass that changed neither (juancode-3rvh.4).
-    private var last: (map: AgentMap, kept: [Int]?, attribution: [String: String], scene: AgentMapScene)?
+    private var last: (map: AgentMap, kept: [Int]?, attribution: [String: String], groups: [MapProjects.Group], scene: AgentMapScene)?
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
     func scene(for map: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
-               attribution: [String: String] = [:]) -> AgentMapScene {
+               attribution: [String: String] = [:], groups: [MapProjects.Group] = []) -> AgentMapScene {
         let kept = keep.map { (0..<(map.chains.count + map.unchained.count)).filter($0) }
-        if let last, last.kept == kept, last.attribution == attribution, last.map == map { return last.scene }
+        if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map { return last.scene }
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
         if nodes != tree || layout == nil {
             let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks)
@@ -480,8 +550,9 @@ final class AgentMapLayoutCache {
         // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
         let shown = keep.map { layout!.keeping(nodes, where: $0) } ?? layout!
         let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains,
-                                  numbers: store.numbers(for: map.sessions.map(\.id)), attribution: attribution)
-        last = (map, kept, attribution, scene)
+                                  numbers: store.numbers(for: map.sessions.map(\.id)),
+                                  attribution: attribution, groups: groups)
+        last = (map, kept, attribution, groups, scene)
         return scene
     }
 
@@ -616,6 +687,12 @@ struct AgentMapView: View {
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
     /// The link key strip (juancode-l4im.38); L toggles it.
     @AppStorage("agentMap.linkKey") private var linkKey = true
+    /// Purple Assistant origin pills and dotted tether threads on the canvas.
+    @AppStorage("agentMap.originTethers") private var showOriginTethers = true
+    /// Follow the repo of the session selected in the sidebar.
+    @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
+    /// Assistant chat id whose spawned chains are highlighted by clicking its origin pill.
+    @State private var originFocus: String?
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     // The PRs panel (juancode-l4im.9).
@@ -665,6 +742,8 @@ struct AgentMapView: View {
         var size: CGSize
         /// Each pebble's project while the map shows several (juancode-l4im.60).
         var attribution: [String: String] = [:]
+        /// Top-level project & origin groups for accurate picker/header counts.
+        var groups: [MapProjects.Group] = []
 
         func onScreen(_ id: String) -> Bool {
             byId[id].map { AgentMapView.viewport(size).contains(cam.toScreen($0.center)) } ?? false
@@ -677,11 +756,15 @@ struct AgentMapView: View {
     var body: some View {
         let map = model.agentMap
         let project = model.agentMapProject
+        let origin = model.agentMapOrigin
         let groups = model.agentMapProjectGroups(map)
+        let shown = MapProjects.showing(map, groups: groups, project: project, origin: origin)
         // Whose project each pebble is (juancode-l4im.60), only on All projects: a filter already says it.
         let attribution = project == nil ? MapProjects.attribution(groups) : [:]
-        let scene = cache.scene(for: map, store: model.mapSeats, keep: project.map { p in { groups[$0].project == p } },
-                                attribution: attribution)
+        let filtering = project != nil || origin != nil
+        let scene = cache.scene(for: map, store: model.mapSeats,
+                                keep: filtering ? { groups[$0].matches(project: project, origin: origin) } : nil,
+                                attribution: attribution, groups: groups)
         let nav = MapNavigation(map)
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         GeometryReader { outer in
@@ -709,9 +792,9 @@ struct AgentMapView: View {
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
-            let f = Frame(map: map, shown: MapProjects.showing(map, groups: groups, project: project), scene: scene, nav: nav, byId: byId,
+            let f = Frame(map: map, shown: shown, scene: scene, nav: nav, byId: byId,
                           cam: camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets), size: mapSize,
-                          attribution: attribution)
+                          attribution: attribution, groups: groups)
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth)
@@ -833,6 +916,8 @@ struct AgentMapView: View {
                     chainFocus = nil
                 } else if chainFocus != nil {
                     chainFocus = nil
+                } else if originFocus != nil {
+                    originFocus = nil
                 } else if ticketFocus != nil {
                     ticketFocus = nil
                     pickedTicket = nil
@@ -851,6 +936,12 @@ struct AgentMapView: View {
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
         .onChange(of: selected) { _, id in selectionStamp = (id, Date()) }
         .onChange(of: chainFocus) { old, slug in focusStamp = (slug, old, Date()) }
+        .onChange(of: model.agentMapSidebarProject) { _, next in
+            if followSidebarProject, let next { model.agentMapProject = next }
+        }
+        .onChange(of: followSidebarProject) { _, on in
+            if on, let next = model.agentMapSidebarProject { model.agentMapProject = next }
+        }
         .onChange(of: selected, initial: true) { _, id in
             let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
             model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
@@ -1196,7 +1287,8 @@ struct AgentMapView: View {
         }.map(\.session.id)).union(changes.keys).union(moves.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
-        let focus = ticketFocus ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) }
+        let originMembers = originFocus.flatMap { id in scene.originAnchors.first { $0.id == id }?.sessions }
+        let focus = ticketFocus ?? originMembers ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) }
         let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                           recentlyFinished: recentlyFinished, animate: !reduceMotion)
         let hasVisibleFlow = !reduceMotion && (
@@ -1206,9 +1298,9 @@ struct AgentMapView: View {
         // Eases (juancode-l4im.59): a stamp not yet caught up with its change starts at 0, not snapped.
         let ease = { (stale: Bool, at: Date) -> Date? in reduceMotion ? nil : stale ? .distantFuture : at }
         let selectedAt = ease(selectionStamp.id != selected, selectionStamp.at)
-        let focusAt = ticketFocus != nil ? nil : ease(focusStamp.slug != chainFocus, focusStamp.at)
+        let focusAt = (ticketFocus != nil || originMembers != nil) ? nil : ease(focusStamp.slug != chainFocus, focusStamp.at)
         let focusFrom = focusStamp.slug != chainFocus ? focusStamp.slug : focusStamp.from
-        let highlight = HighlightEase(selectedAt: selectedAt, focusAt: focusAt, focusChain: ticketFocus == nil ? chainFocus : nil,
+        let highlight = HighlightEase(selectedAt: selectedAt, focusAt: focusAt, focusChain: (ticketFocus == nil && originMembers == nil) ? chainFocus : nil,
                                       fromChain: focusFrom,
                                       from: focusFrom.map { MapNavigation.members(ofChain: $0, in: f.map) })
         let selectionEasing = selectedAt.map { $0 > now - HighlightEase.selectDuration } ?? false
@@ -1225,7 +1317,8 @@ struct AgentMapView: View {
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
                               hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes,
                               moves: moves, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
-                              layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion)
+                              layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
+                              showOriginTethers: showOriginTethers, originFocus: originFocus)
                 }
             }
         }
@@ -1286,7 +1379,9 @@ struct AgentMapView: View {
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {
                 if let c = chainFocus, !MapNavigation.members(ofChain: c, in: f.map).contains(id) { chainFocus = nil }
+                if let o = originFocus, scene.originAnchors.first(where: { $0.id == o })?.sessions.contains(id) != true { originFocus = nil }
             } else {
+                originFocus = nil
                 chainFocus = Self.chainHit(v.location, scene: scene, camera: hitCam)
             }
         })
@@ -1347,12 +1442,17 @@ struct AgentMapView: View {
             model.agentMapSidebarRequest = nil
             follow(pick, f)
         }
-        // A new project filter: hidden groups just leave. Only when nothing it shows is in
+        // A new project or origin filter: hidden groups just leave. Only when nothing it shows is in
         // view does the camera fit what is left (juancode-l4im.27).
         .onChange(of: model.agentMapProject) { _, _ in
             hiddenAsk = nil
             if let s = selected, f.byId[s] == nil { selected = nil }
-            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; chainFocus = nil }
+            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; chainFocus = nil; originFocus = nil }
+        }
+        .onChange(of: model.agentMapOrigin) { _, _ in
+            hiddenAsk = nil
+            if let s = selected, f.byId[s] == nil { selected = nil }
+            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; chainFocus = nil; originFocus = nil }
         }
     }
 
@@ -1399,6 +1499,7 @@ struct AgentMapView: View {
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
             Button("Reveal") {
                 hiddenAsk = nil
+                followSidebarProject = false
                 model.revealOnAgentMap(ask.id)
             }
             .buttonStyle(.plain).font(.system(size: 12, weight: .semibold))
@@ -1441,6 +1542,36 @@ struct AgentMapView: View {
         // The PR picked in the PRs panel ends the breadcrumb and gets a chip by its watcher (juancode-l4im.21).
         let pr = selectedPr.flatMap { id in prRows(scene: f.scene, nav: f.nav).first { $0.id == id } }
         return base
+            .overlay(alignment: .topLeading) {
+                if showOriginTethers, !f.scene.originAnchors.isEmpty {
+                    AgentMapOriginPillOverlay(
+                        anchors: f.scene.originAnchors,
+                        camera: f.cam,
+                        viewSize: f.size,
+                        highlightedOrigin: originFocus,
+                        toggleHighlight: { anchor in
+                            if originFocus == anchor.id {
+                                originFocus = nil
+                            } else {
+                                chainFocus = nil
+                                originFocus = anchor.id
+                                if !anchor.sessions.contains(where: f.onScreen) {
+                                    let box = f.scene.pebbles.filter { anchor.sessions.contains($0.session.id) }
+                                        .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
+                                    if !box.isNull {
+                                        if travelledFrom == nil { travelledFrom = f.cam }
+                                        fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
+                                    }
+                                }
+                            }
+                            focused = true
+                        },
+                        openChat: { chatId in
+                            model.openAssistantChat?(chatId)
+                        }
+                    )
+                }
+            }
             .overlay(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let s = selected ?? pr?.watcher,
@@ -1506,7 +1637,7 @@ struct AgentMapView: View {
                             edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
                         }
                     }
-                    if chainFocus != nil {
+                    if chainFocus != nil || originFocus != nil {
                         HStack(spacing: 8) {
                             Text("esc").font(.system(size: 10, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
                             Text("back to the whole map").font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.label)
@@ -1612,12 +1743,15 @@ struct AgentMapView: View {
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
         func sub(_ s: MapSession) -> Int { chainCount(s.subchains) + s.children.reduce(0) { $0 + sub($1) } }
         let unchained = map.unchained.reduce(0) { $0 + AgentMapScene.count($1) }
-        let n = map.sessions.count
+        let filtering = model.agentMapProject != nil || model.agentMapOrigin != nil
+        let n = filtering
+            ? MapProjects.sessionCount(in: f.groups, project: model.agentMapProject, origin: model.agentMapOrigin)
+            : map.sessions.count
         // Needs you counts every request: the rail lists them all whatever the filter.
         let asks = f.map.tally[.needsYou] ?? 0
         // A filter says so: "3 of 200 sessions" beside the project pill (juancode-l4im.52).
         let all = f.map.sessions.count
-        let scope = model.agentMapProject != nil
+        let scope = filtering
             ? "\(n) of \(all) session\(all == 1 ? "" : "s")"
             : "\(n) session\(n == 1 ? "" : "s")"
         let tab = panel ?? (model.designs.shown != nil ? .designs : nil)
@@ -1664,40 +1798,17 @@ struct AgentMapView: View {
     }
 
     private func projectFilterMenu(_ f: Frame) -> some View {
-        let counts = MapProjects.counts(model.agentMapProjectGroups(f.map))
-        let picked = model.agentMapProject
-        let items = agentMapProjectFilterItems(counts: counts, picked: picked)
-        let title = picked.map(MapProjects.name) ?? "All projects"
-        return Menu {
-            ForEach(items, id: \.project) { item in
-                if item.project != nil, item == items.dropFirst().first { Divider() }
-                Button { model.agentMapProject = item.targetProject } label: {
-                    if item.selected { Image(systemName: "checkmark") }
-                    Text(item.menuLabel)
-                }
+        AgentMapProjectPicker(
+            groups: f.groups,
+            project: Binding(get: { model.agentMapProject }, set: { model.agentMapProject = $0 }),
+            origin: Binding(get: { model.agentMapOrigin }, set: { model.agentMapOrigin = $0 }),
+            showOriginTethers: $showOriginTethers,
+            followSidebar: $followSidebarProject,
+            sidebarProject: model.agentMapSidebarProject,
+            fallbackOriginTitle: { id in
+                model.sessions.first { $0.id == id }?.title
             }
-        } label: {
-            HStack(spacing: 6) {
-                if let picked {
-                    Circle().fill(AgentMapStyle.project(picked)).frame(width: 6, height: 6)
-                }
-                Text(title)
-                    .font(.system(size: 12, weight: picked != nil ? .semibold : .regular))
-                    .foregroundStyle(AgentMapStyle.label)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(AgentMapStyle.labelDim)
-            }
-            .modifier(TopBarChip(on: picked != nil, tint: picked.map(AgentMapStyle.project) ?? .white))
-            .fixedSize()
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .clickCursor()
-        .help(picked.map { "Filtered to \($0)" } ?? "Filter the map by project")
-        .accessibilityLabel("Project filter: \(title)")
+        )
     }
 
     private func topButton(_ title: String, key: String, on: Bool, help: String, action: @escaping () -> Void) -> some View {
@@ -1942,7 +2053,8 @@ struct AgentMapView: View {
                      moves: [String: PebbleMotion.Move] = [:], flowPlan: LinkFlowPlan? = nil,
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
-                     reduceMotion: Bool = false) {
+                     reduceMotion: Bool = false, showOriginTethers: Bool = true,
+                     originFocus: String? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
@@ -1959,6 +2071,10 @@ struct AgentMapView: View {
             if t < 1, slug == highlight.focusChain {
                 ctx.stroke(p, with: .color(.white.opacity(0.2 * (1 - t))), lineWidth: 1.5 + 8 * t)
             }
+        }
+        if back, showOriginTethers, !scene.originAnchors.isEmpty {
+            AgentMapOriginTethers.draw(&ctx, anchors: scene.originAnchors, camera: cam,
+                                       highlightedOrigin: originFocus, view: view)
         }
         for h in scene.hollows where back {
             let c = cam.toScreen(h.center), r = h.radius * cam.zoom

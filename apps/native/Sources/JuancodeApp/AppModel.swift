@@ -6396,7 +6396,8 @@ final class AppModel {
         let map = AgentMap.build(sessions: key.sessions, activities: key.activities, chains: key.chains,
                                  handoffs: key.handoffs.handoffs, trackedPrs: Array(key.tracked.values),
                                  questionAskers: key.askers, stuck: key.stuck,
-                                 acknowledgedFailures: key.acknowledged, pinned: key.pinned)
+                                 acknowledgedFailures: key.acknowledged, pinned: key.pinned,
+                                 oracleControlDir: OraclePaths.controlDir)
         agentMapMemo = (key, map)
         return map
     }
@@ -6417,28 +6418,60 @@ final class AppModel {
     let mapSeats = MapSeatStore()
 
     /// The sidebar's project filter on the map (juancode-l4im.27): a repo root, nil for All
-    /// projects. Kept across launches.
-    var agentMapProject: String? = UserDefaults.standard.string(forKey: "agentMap.project") {
+    /// projects. Kept across launches; clears a stale persisted Oracle control-dir value.
+    var agentMapProject: String? = {
+        let stored = UserDefaults.standard.string(forKey: "agentMap.project")
+        return stored.flatMap { MapProjects.isControlPath($0, controlDir: OraclePaths.controlDir) ? nil : $0 }
+    }() {
         didSet { UserDefaults.standard.set(agentMapProject, forKey: "agentMap.project") }
     }
 
-    /// The map's top-level groups with their projects, for the filter and its counts.
-    func agentMapProjectGroups(_ map: AgentMap) -> [MapProjects.Group] {
-        let roots = Dictionary(sessions.map { ($0.id, repoRoot(forSession: $0)) }, uniquingKeysWith: { a, _ in a })
-        return MapProjects.groups(map) { roots[$0] }
+    /// Optional origin facet filter on the map ("Started from": an Assistant chat or By hand).
+    var agentMapOrigin: MapProjects.OriginFilter?
+
+    /// The repo root of the session currently selected in the sidebar (excluding Assistant chats),
+    /// used when "Follow the project selected in the sidebar" is enabled.
+    var agentMapSidebarProject: String? {
+        let id = agentMapSidebarSession ?? selection
+        guard let id, let meta = liveSession(id)?.meta ?? core.session(id),
+              !MapProjects.isControlPath(meta.cwd, controlDir: OraclePaths.controlDir) else { return nil }
+        let root = repoRoot(forSession: meta)
+        return MapProjects.isControlPath(root, controlDir: OraclePaths.controlDir) ? nil : root
     }
 
-    /// The project a filtered-out pebble belongs to, nil when the filter shows it.
+    /// The map's top-level groups with their repo projects and Assistant origins, excluding the
+    /// Oracle control dir so Assistant chats never attribute descendant repo work to "oracle".
+    func agentMapProjectGroups(_ map: AgentMap) -> [MapProjects.Group] {
+        let controlDir = OraclePaths.controlDir
+        var roots: [String: String] = [:]
+        var oracleIds: Set<String> = []
+        for s in sessions {
+            if MapProjects.isControlPath(s.cwd, controlDir: controlDir) {
+                oracleIds.insert(s.id)
+                continue
+            }
+            let root = repoRoot(forSession: s)
+            if MapProjects.isControlPath(root, controlDir: controlDir) {
+                oracleIds.insert(s.id)
+            } else {
+                roots[s.id] = root
+            }
+        }
+        return MapProjects.groups(map, controlDir: controlDir, isOracle: { oracleIds.contains($0) }) { roots[$0] }
+    }
+
+    /// The project a filtered-out pebble belongs to, nil when the active filters show it.
     func agentMapHiddenProject(_ sessionId: String) -> String? {
-        guard agentMapProject != nil else { return nil }
+        guard agentMapProject != nil || agentMapOrigin != nil else { return nil }
         let groups = agentMapProjectGroups(agentMap)
-        guard MapProjects.hidden(groups, showing: agentMapProject).contains(sessionId) else { return nil }
+        guard MapProjects.hidden(groups, showing: agentMapProject, origin: agentMapOrigin).contains(sessionId) else { return nil }
         return groups.first { $0.sessions.contains(sessionId) }?.project ?? ""
     }
 
-    /// Reveal (juancode-l4im.27): back to All projects, then travel to the pebble that was hidden.
+    /// Reveal (juancode-l4im.27): back to All projects and all origins, then travel to the hidden pebble.
     func revealOnAgentMap(_ sessionId: String) {
         agentMapProject = nil
+        agentMapOrigin = nil
         agentMapFocusRequest = sessionId
     }
 

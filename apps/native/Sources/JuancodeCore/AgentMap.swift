@@ -64,6 +64,18 @@ public struct MapStatus: Equatable, Sendable {
     }
 }
 
+/// The Assistant chat that spawned a top-level chain or unchained group on the map,
+/// kept separate from the repo project where the work runs.
+public struct MapAssistantOrigin: Equatable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+
+    public init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
 /// One pebble: a session, or the head of a context-succession lineage.
 public struct MapSession: Equatable, Sendable, Identifiable {
     /// The live session this pebble stands for: the lineage's latest successor.
@@ -80,6 +92,8 @@ public struct MapSession: Equatable, Sendable, Identifiable {
     public var children: [MapSession]
     /// Chains whose orchestrator this session dispatched.
     public var subchains: [MapChain]
+    /// Originating Assistant chat for a top-level unchained group spawned from Assistant.
+    public var origin: MapAssistantOrigin? = nil
 
     public var isDispatcher: Bool { !children.isEmpty || !subchains.isEmpty }
 
@@ -96,13 +110,15 @@ public struct MapSession: Equatable, Sendable, Identifiable {
 public struct MapChain: Equatable, Sendable, Identifiable {
     public var slug: String
     public var name: String
-    /// The repo most of its sessions work in (a worktree counts as its repo), "" when unknown.
+    /// The repo most of its non-oracle sessions work in (a worktree counts as its repo), "" when unknown.
     public var project: String = ""
     /// Top-level sessions: the lead and any member with no recorded dispatcher in the
     /// chain. A loose member never gets a manufactured dispatcher.
     public var roots: [MapSession]
     /// Nested chains with no recorded dispatcher among this chain's sessions.
     public var subchains: [MapChain]
+    /// Originating Assistant chat when this chain was spawned from an Assistant chat.
+    public var origin: MapAssistantOrigin? = nil
 
     public var id: String { slug }
 }
@@ -187,9 +203,10 @@ public struct AgentMap: Equatable, Sendable {
                              chains book: ChainBook, handoffs: [ChainHandoff],
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
                              stuck: Set<String> = [], acknowledgedFailures: Set<String> = [],
-                             pinned: Set<String> = []) -> AgentMap {
+                             pinned: Set<String> = [], oracleControlDir: String? = nil) -> AgentMap {
         let rows = sessions.filter { $0.kind == .agent && !$0.archived }
         let meta = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let allMeta = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
 
         // Context succession: fold each lineage onto its latest session.
         var successor: [String: String] = [:]
@@ -203,8 +220,31 @@ public struct AgentMap: Equatable, Sendable {
         }
         func lineage(_ headId: String) -> [String] {  // oldest first, ending at headId
             var out = [headId], seen: Set<String> = [headId]
-            while let old = meta[out[0]]?.successorOf, seen.insert(old).inserted { out.insert(old, at: 0) }
+            while let old = (meta[out[0]] ?? allMeta[out[0]])?.successorOf, seen.insert(old).inserted { out.insert(old, at: 0) }
             return out
+        }
+        func isOracle(_ id: String) -> Bool {
+            guard let row = allMeta[id] else { return false }
+            return MapProjects.isControlPath(row.cwd, controlDir: oracleControlDir)
+        }
+        func oracleOrigin(_ id: String) -> MapAssistantOrigin {
+            let h = head(id)
+            let row = allMeta[h] ?? allMeta[id]
+            let title = MapSession.shownTitle([row?.title], role: nil, cwd: nil)
+            return MapAssistantOrigin(id: h, title: title == "Session" ? "Assistant" : title)
+        }
+        /// Walks dispatch ancestry (including context-succession lineages) to find the
+        /// originating Assistant chat, if any.
+        func assistantOrigin(ofSession id: String) -> MapAssistantOrigin? {
+            var cur: String? = head(id)
+            var seen: Set<String> = []
+            while let c = cur, seen.insert(c).inserted {
+                let line = lineage(c)
+                if let o = line.first(where: isOracle) { return oracleOrigin(o) }
+                let parent = line.lazy.compactMap { allMeta[$0]?.parentSessionId }.first
+                cur = parent.map(head)
+            }
+            return nil
         }
         // A lineage hangs off whoever dispatched its first session, so a successor (which
         // often records no parent of its own) keeps its predecessor's hollow and seat.
@@ -302,25 +342,54 @@ public struct AgentMap: Equatable, Sendable {
                 }
             }
             let roots = tree(sessionMembers.map(\.ref), member: member, chainsUnder: under)
+            let subchains = loose.filter { !chainSeen.contains($0.slug) }.map(mapChain)
             // A chain named after its project, a hash or a uuid says nothing: show its lead's title.
             let lead = roots.first
-            func project(_ id: String) -> String? {
-                meta[id].map { URL(fileURLWithPath: projectCwd(for: $0.cwd)).lastPathComponent }
+            func firstNonOracle(_ s: MapSession) -> MapSession? {
+                if !isOracle(s.id) { return s }
+                return s.children.lazy.compactMap(firstNonOracle).first
+                    ?? s.subchains.lazy.compactMap { $0.roots.lazy.compactMap(firstNonOracle).first }.first
             }
-            let name = ChainFold.displayName(chain.name, project: lead.flatMap { project($0.id) } ?? "",
-                                             firstMemberTitle: lead?.title)
-            // The project most members work in; the lead's breaks a tie.
-            let counts = Dictionary(sessionMembers.compactMap { project($0.ref) }.map { ($0, 1) }, uniquingKeysWith: +)
-            let leadProject = lead.flatMap { project($0.id) }
+            let workLead = roots.lazy.compactMap(firstNonOracle).first
+            func project(_ id: String) -> String? {
+                guard let row = meta[id], !MapProjects.isControlPath(row.cwd, controlDir: oracleControlDir) else { return nil }
+                return URL(fileURLWithPath: projectCwd(for: row.cwd)).lastPathComponent
+            }
+            // The project most non-oracle members work in; the non-oracle lead's breaks a tie.
+            var counts = Dictionary(sessionMembers.compactMap { project($0.ref) }.map { ($0, 1) }, uniquingKeysWith: +)
+            if counts.isEmpty {
+                func allIds(_ s: MapSession) -> [String] { [s.id] + s.children.flatMap(allIds) + s.subchains.flatMap(allChainIds) }
+                func allChainIds(_ c: MapChain) -> [String] { c.roots.flatMap(allIds) + c.subchains.flatMap(allChainIds) }
+                let desc = roots.flatMap(allIds) + subchains.flatMap(allChainIds)
+                counts = Dictionary(desc.compactMap(project).map { ($0, 1) }, uniquingKeysWith: +)
+            }
+            let leadProject = workLead.flatMap { project($0.id) }
             let main = counts.sorted { (-$0.value, $0.key == leadProject ? 0 : 1, $0.key) < (-$1.value, $1.key == leadProject ? 0 : 1, $1.key) }.first?.key
+            let nameLead = workLead ?? lead
+            let name = ChainFold.displayName(chain.name, project: main ?? leadProject ?? "",
+                                             firstMemberTitle: nameLead?.title)
+            let hasWork = workLead != nil || subchains.contains { !$0.project.isEmpty }
+            let origin: MapAssistantOrigin? = hasWork
+                ? (roots.lazy.compactMap { assistantOrigin(ofSession: $0.id) }.first
+                    ?? sessionMembers.lazy.compactMap { assistantOrigin(ofSession: $0.ref) }.first)
+                : nil
             return MapChain(slug: chain.slug, name: name, project: main ?? "", roots: roots,
-                            subchains: loose.filter { !chainSeen.contains($0.slug) }.map(mapChain))
+                            subchains: subchains, origin: origin)
         }
 
         let roots = chains.filter { c in c.parent.flatMap { book[$0] }?.isActive != true }
         var mapped = roots.map(mapChain)
         let free = rows.filter { !chained.contains(head($0.id)) }
+        func hasNonOracle(_ s: MapSession) -> Bool {
+            !isOracle(s.id) || s.children.contains(where: hasNonOracle)
+                || s.subchains.contains { $0.roots.contains(where: hasNonOracle) }
+        }
         var unchained = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
+            .map { root -> MapSession in
+                var s = root
+                if hasNonOracle(s) { s.origin = assistantOrigin(ofSession: s.id) }
+                return s
+            }
 
         // The default field is live work (juancode-l4im.28): a root chain or unchained tree stays
         // whole while anything in it runs, asks the owner or was pinned back; finished members

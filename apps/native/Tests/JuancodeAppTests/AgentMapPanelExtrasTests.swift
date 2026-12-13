@@ -109,6 +109,18 @@ import Testing
         #expect(stale.last?.targetProject == nil)
     }
 
+    /// Top-bar project chip shows "All projects · N repos" when >1 repo is live, or the active
+    /// repo and/or Started-from origin facet.
+    @Test func projectChipTitleShowsRepoCountAndOriginFacet() {
+        #expect(agentMapProjectChipTitle(project: nil, origin: nil, originTitle: nil, repoCount: 0) == "All projects")
+        #expect(agentMapProjectChipTitle(project: nil, origin: nil, originTitle: nil, repoCount: 1) == "All projects")
+        #expect(agentMapProjectChipTitle(project: nil, origin: nil, originTitle: nil, repoCount: 3) == "All projects · 3 repos")
+        #expect(agentMapProjectChipTitle(project: "/w/juancode", origin: nil, originTitle: nil, repoCount: 3) == "juancode")
+        #expect(agentMapProjectChipTitle(project: nil, origin: .byHand, originTitle: nil, repoCount: 2) == "By hand")
+        #expect(agentMapProjectChipTitle(project: nil, origin: .assistant("o1"), originTitle: "Plan v3", repoCount: 2) == "From Plan v3")
+        #expect(agentMapProjectChipTitle(project: "/w/juancode", origin: .byHand, originTitle: nil, repoCount: 2) == "juancode · By hand")
+    }
+
     /// Map PRs panel sorting: `.needsYou` stays grouped; every other `PrSort` flat-sorts
     /// in-scope and FYI rows with `needsYou` pinned on top and `navigationOrder` matching display.
     @Test func mapPrSectionsSortAcrossAllPrSortCases() {
