@@ -47,8 +47,7 @@ struct AgentMapPanelTabs: View {
             }
             HStack(spacing: 4) {
                 Text("esc").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).padding(4) }
-                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+                MapCloseButton(action: close).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                     .help("Close the panel (Esc)").accessibilityLabel("Close the panel")
             }
         }
@@ -63,6 +62,25 @@ struct AgentMapPanelTabs: View {
         case .assistant: "Assistant"
         case .tickets: "Tickets"
         }
+    }
+}
+
+/// The map's × button. A `.plain` button hit-tests only the glyph's opaque strokes, so a bare
+/// `xmark` missed most clicks (juancode-map-designs-close); this one takes the whole square.
+struct MapCloseButton: View {
+    var glyph: CGFloat = 11
+    var side: CGFloat = 26
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: glyph, weight: .semibold))
+                .frame(width: side, height: side)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(hover ? 0.1 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hover = $0 }
     }
 }
 
@@ -113,6 +131,12 @@ struct AgentMapDesignsPanel: View {
                 Text("Scope").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                 MapScopeChip(title: "Edited on this map · \(mineCount)", on: !all) { allProjects = false }
                 MapScopeChip(title: "All projects · \(allCount)", on: all) { allProjects = true }
+                Spacer(minLength: 4)
+                if store.unseenCount > 0 {
+                    Button("Mark all seen") { store.markAllSeen() }
+                        .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
+                        .help("Clear the New and Updated marks on every design doc")
+                }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
             ScrollView {
@@ -245,6 +269,7 @@ struct AgentMapDesignsPanel: View {
 
     /// Opens the doc's first frame over the map; its other states are one click away below.
     private func open(_ project: String, _ doc: DesignDoc) {
+        store.markSeen(doc.path) // even when it is already shown or its frames have not loaded
         if store.shown?.path == doc.path { return }
         guard let screen = (store.pages[doc.path] ?? []).lazy.flatMap({ DesignScreen.group($0.frames) }).first,
               let frame = screen.states.first else { return }

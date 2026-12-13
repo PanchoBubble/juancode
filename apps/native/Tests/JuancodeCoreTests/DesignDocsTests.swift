@@ -162,4 +162,47 @@ import Testing
         #expect(markedA)
         #expect(relaunched.unseenCount(in: docs) == 0)
     }
+
+    @Test func checkoutMtimeBumpOnUnchangedBytesStaysSeen() {
+        var state = DesignSeenState()
+        let v1 = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 100, contentHash: "h1")
+        state.reconcile(project: "/p", docs: [v1])
+        // A rebase rewrites the same bytes: newer mtime, same hash.
+        let rebased = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 500, contentHash: "h1")
+        #expect(!state.isUnseen(rebased))
+        state.reconcile(project: "/p", docs: [rebased])
+        #expect(state.seen[rebased.path] == 500)
+        // New bytes are unseen again.
+        let edited = DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 600, contentHash: "h2")
+        #expect(state.isUnseen(edited))
+        // An older sidecar without hashes falls back to mtime.
+        #expect(state.isUnseen(DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 700)))
+
+        // A doc seen before hashes existed learns its hash on the next listing, then survives a bump.
+        var legacy = DesignSeenState(seen: ["/p/designs/b.fig": 100], baselinedProjects: ["/p"])
+        legacy.reconcile(project: "/p", docs: [DesignDoc(path: "/p/designs/b.fig", name: "b.fig", mtimeMs: 100, contentHash: "hb")])
+        #expect(!legacy.isUnseen(DesignDoc(path: "/p/designs/b.fig", name: "b.fig", mtimeMs: 900, contentHash: "hb")))
+    }
+
+    @Test func markAllSeenClearsEveryUnseenDoc() {
+        var state = DesignSeenState(baselinedProjects: ["/p", "/q"])
+        let docs = [
+            "/p": [DesignDoc(path: "/p/designs/a.fig", name: "a.fig", mtimeMs: 1, contentHash: "x")],
+            "/q": [DesignDoc(path: "/q/designs/b.fig", name: "b.fig", mtimeMs: 2)],
+        ]
+        #expect(state.unseenCount(in: docs) == 2)
+        let marked = state.markAllSeen(in: docs)
+        #expect(marked && state.unseenCount(in: docs) == 0)
+        let markedAgain = state.markAllSeen(in: docs)
+        #expect(!markedAgain)
+    }
+
+    @Test func worktreesFoldIntoTheirMainCheckout() {
+        #expect(mainCheckoutFolder("/w/juancode-worktrees/slot-22") == "/w/juancode")
+        #expect(mainCheckoutFolder("/w/juancode-worktrees/slot-22/apps/native") == "/w/juancode")
+        #expect(mainCheckoutFolder("/w/luma-core/.claude/worktrees/projects-header") == "/w/luma-core")
+        #expect(mainCheckoutFolder("/w/juancode") == "/w/juancode")
+        #expect(mainCheckoutFolder("/w/juancode-worktrees") == "/w/juancode-worktrees")
+    }
+
 }

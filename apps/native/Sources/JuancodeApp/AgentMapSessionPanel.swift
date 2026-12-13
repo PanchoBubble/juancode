@@ -244,8 +244,8 @@ struct AgentMapSessionPanel: View {
                 }
                 .buttonStyle(.plain).clickCursor()
                 .help("Tuck it to the map's edge; it keeps running (⌘. or click the map)")
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
-                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+                MapCloseButton(action: close)
+                    .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                     .help("Close the panel (⌘W)")
             }
             if unchained { soloNote }

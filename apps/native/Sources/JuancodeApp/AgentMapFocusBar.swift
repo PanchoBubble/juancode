@@ -43,8 +43,8 @@ struct AgentMapFocusBar: View {
             .font(.system(size: 11.5).monospacedDigit())
             divider
             Text("esc clears").font(.system(size: 10, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
-            Button(action: clear) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+            MapCloseButton(glyph: 10, side: 22, action: clear)
+                .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                 .help("Clear focus").accessibilityLabel("Clear focus")
         }
         .padding(.horizontal, 12).padding(.vertical, 6)

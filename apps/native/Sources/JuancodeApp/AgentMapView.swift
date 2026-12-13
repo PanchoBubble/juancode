@@ -1339,6 +1339,7 @@ struct AgentMapView: View {
 
     /// Closing the panel closes an open design with it: back to the map as it was left.
     private func closePanel() {
+        if panel == .prs { selectedPr = nil } // one click closes the PR pick with its panel
         panel = nil
         model.designs.shown = nil
         focused = true
@@ -1942,8 +1943,8 @@ struct AgentMapView: View {
             .buttonStyle(.plain).font(.system(size: 12, weight: .semibold))
             .foregroundStyle(AgentMapStyle.color(.needsYou)).clickCursor()
             .help("Show all projects and travel there")
-            Button { hiddenAsk = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Dismiss")
+            MapCloseButton(glyph: 10, side: 22) { hiddenAsk = nil }
+                .foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Dismiss")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
@@ -2475,8 +2476,8 @@ struct AgentMapView: View {
         HStack(spacing: 6) {
             Text("#\(r.pr.number) \(r.pr.title)").font(.system(size: 11, weight: .semibold)).lineLimit(1)
                 .foregroundStyle(AgentMapStyle.label).frame(maxWidth: 220)
-            Button { selectedPr = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
-                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+            MapCloseButton(glyph: 9, side: 20) { selectedPr = nil }
+                .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                 .help("Drop the PR pick").accessibilityLabel("Drop the PR pick")
         }
         .padding(.horizontal, 8).frame(height: 22)

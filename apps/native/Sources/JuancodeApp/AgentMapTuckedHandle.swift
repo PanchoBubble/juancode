@@ -168,8 +168,8 @@ struct AgentMapTuckedHandle: View {
                 Text(s.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                Button { dismiss(s.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
-                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
+                MapCloseButton(glyph: 9, side: 20) { dismiss(s.id) }
+                    .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                     .help("Close: take it off the edge").accessibilityLabel("Close \(s.title)")
             }
             Text([s.provider.rawValue, AgentMapTuckStyle.cue(s, tool: tool(s.id))].joined(separator: " · "))

@@ -24,7 +24,7 @@ struct AgentMapHistoryPanel: View {
                 Spacer()
                 Text("\(history.count) sessions · \(history.archived.count) archived")
                     .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain)
+                MapCloseButton(glyph: 13, action: close)
                     .foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Close History")
             }
             .padding(14)

@@ -3,6 +3,7 @@
 // native app reads and the `design_*` MCP tools agents edit with; every edit is saved back
 // to the file atomically. Core (~237MB incl. CanvasKit WASM) is imported on first use only.
 
+import { createHash } from "node:crypto";
 import { open, readdir, stat, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
@@ -244,7 +245,25 @@ async function save(d: Doc): Promise<void> {
 
 /** `mtimeMs` is the doc's change signal (juancode-g6gr): every save, ours or another
  *  editor's, moves it, so a viewer polling this list refetches only what changed. */
-export type DesignDocEntry = { path: string; name: string; mtimeMs: number };
+export type DesignDocEntry = { path: string; name: string; mtimeMs: number; contentHash?: string };
+
+/** Bytes hash by path, kept while `mtimeMs`+`size` hold: a git checkout that rewrites
+ *  unchanged bytes moves `mtimeMs` but not `contentHash`, so the viewer keeps it read
+ *  (juancode-map-designs-close). */
+const contentHashes = new Map<string, { mtimeMs: number; size: number; hash: string }>();
+
+async function contentHash(
+  path: string,
+  st: { mtimeMs: number; size: number },
+): Promise<string | undefined> {
+  const known = contentHashes.get(path);
+  if (known && known.mtimeMs === st.mtimeMs && known.size === st.size) return known.hash;
+  const bytes = await readFile(path).catch(() => null);
+  if (!bytes) return undefined;
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  contentHashes.set(path, { mtimeMs: st.mtimeMs, size: st.size, hash });
+  return hash;
+}
 
 /** The `.fig` files under `<project>/designs/`, recursively. No core load. */
 export async function listDesignDocs(project: string): Promise<DesignDocEntry[]> {
@@ -256,7 +275,15 @@ export async function listDesignDocs(project: string): Promise<DesignDocEntry[]>
       .map(async (e) => {
         const path = join(e.parentPath, e.name);
         const st = await stat(path).catch(() => null); // deleted between readdir and stat
-        return st ? [{ path, name: path.slice(root.length + 1), mtimeMs: st.mtimeMs }] : [];
+        if (!st) return [];
+        const hash = await contentHash(path, st);
+        const doc: DesignDocEntry = {
+          path,
+          name: path.slice(root.length + 1),
+          mtimeMs: st.mtimeMs,
+        };
+        if (hash) doc.contentHash = hash;
+        return [doc];
       }),
   );
   return docs.flat().sort((a, b) => a.name.localeCompare(b.name));

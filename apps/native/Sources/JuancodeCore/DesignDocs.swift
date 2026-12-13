@@ -11,6 +11,8 @@ public struct DesignDoc: Decodable, Sendable, Equatable, Identifiable {
     public var mtimeMs: Double
     /// The juancode session that last ran a design tool on it with `fromSessionId`.
     public var sessionId: String? = nil
+    /// The file's bytes hash; older sidecars omit it.
+    public var contentHash: String? = nil
     public var id: String { path }
 }
 
@@ -284,15 +286,20 @@ public struct DesignChatSent: Decodable, Sendable {
 public struct DesignSeenState: Sendable, Equatable {
     public private(set) var seen: [String: Double]
     public private(set) var baselinedProjects: Set<String>
+    /// Each seen doc's `contentHash` at that time: a git checkout that rewrites unchanged bytes
+    /// moves `mtimeMs` but not the hash, so the doc stays seen.
+    public private(set) var seenHashes: [String: String]
 
-    public init(seen: [String: Double] = [:], baselinedProjects: Set<String> = []) {
+    public init(seen: [String: Double] = [:], baselinedProjects: Set<String> = [], seenHashes: [String: String] = [:]) {
         self.seen = seen
         self.baselinedProjects = baselinedProjects
+        self.seenHashes = seenHashes
     }
 
     public func isUnseen(_ doc: DesignDoc) -> Bool {
         guard let mtime = seen[doc.path] else { return true }
-        return doc.mtimeMs > mtime
+        guard doc.mtimeMs > mtime else { return false }
+        return doc.contentHash == nil || seenHashes[doc.path] != doc.contentHash
     }
 
     public func isNew(_ doc: DesignDoc) -> Bool {
@@ -311,23 +318,37 @@ public struct DesignSeenState: Sendable, Equatable {
         let isBaseline = baselinedProjects.insert(project).inserted
         if isBaseline { changed = true }
         for doc in docs {
-            if doc.path == shownPath {
-                if seen[doc.path] != doc.mtimeMs {
-                    seen[doc.path] = doc.mtimeMs
-                    changed = true
-                }
-            } else if isBaseline, seen[doc.path] == nil {
-                seen[doc.path] = doc.mtimeMs
-                changed = true
+            if doc.path == shownPath || (isBaseline && seen[doc.path] == nil) || (seen[doc.path] != nil && !isUnseen(doc)) {
+                // Shown, baseline-seeded, or already seen: track its current mtime and hash, so
+                // the hash is known before the next checkout bumps the mtime.
+                if markSeen(doc) { changed = true }
             }
         }
         return changed
     }
 
     @discardableResult
-    public mutating func markSeen(path: String, mtimeMs: Double) -> Bool {
-        guard seen[path] != mtimeMs else { return false }
-        seen[path] = mtimeMs
-        return true
+    public mutating func markSeen(_ doc: DesignDoc) -> Bool {
+        markSeen(path: doc.path, mtimeMs: doc.mtimeMs, contentHash: doc.contentHash)
+    }
+
+    @discardableResult
+    public mutating func markSeen(path: String, mtimeMs: Double, contentHash: String? = nil) -> Bool {
+        var changed = false
+        if seen[path] != mtimeMs {
+            seen[path] = mtimeMs
+            changed = true
+        }
+        if let contentHash, seenHashes[path] != contentHash {
+            seenHashes[path] = contentHash
+            changed = true
+        }
+        return changed
+    }
+
+    /// Marks every listed doc seen. Returns `true` if anything changed.
+    @discardableResult
+    public mutating func markAllSeen(in docs: [String: [DesignDoc]]) -> Bool {
+        docs.values.joined().reduce(false) { changed, doc in markSeen(doc) || changed }
     }
 }

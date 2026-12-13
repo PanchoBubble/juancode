@@ -11,7 +11,9 @@ import JuancodeClient
 extension AppModel {
     /// Every project a session lives in, archived ones too: the Designs tab lists them
     /// all, so a design needs no open session in its project.
-    var designProjects: [String] { Array(Set(sessions.map { repoRoot(forSession: $0) })).sorted() }
+    /// Worktrees fold into their main checkout: their `designs/` are copies of it, and each
+    /// copy would count its docs unseen again (juancode-map-designs-close).
+    var designProjects: [String] { Array(Set(sessions.map { mainCheckoutFolder(repoRoot(forSession: $0)) })).sorted() }
 }
 
 /// The frame drawn large in the main area.
@@ -46,11 +48,13 @@ final class DesignsStore {
     var shown: ShownDesignFrame? { didSet { if let path = shown?.path { markSeen(path) } } }
     private static let seenKey = "designs.seenMtimeMs"
     private static let baselinedKey = "designs.baselinedProjects"
+    private static let hashesKey = "designs.seenContentHashes"
     /// Each doc's `mtimeMs` when the owner last looked at it, plus which projects have had
     /// their initial baseline load. Kept across launches.
     private(set) var seenState = DesignSeenState(
         seen: UserDefaults.standard.dictionary(forKey: DesignsStore.seenKey) as? [String: Double] ?? [:],
-        baselinedProjects: Set(UserDefaults.standard.stringArray(forKey: DesignsStore.baselinedKey) ?? [])
+        baselinedProjects: Set(UserDefaults.standard.stringArray(forKey: DesignsStore.baselinedKey) ?? []),
+        seenHashes: UserDefaults.standard.dictionary(forKey: DesignsStore.hashesKey) as? [String: String] ?? [:]
     )
     var seen: [String: Double] { seenState.seen }
     /// Doc path → the session the owner picked to get its comments (juancode-khpn.1).
@@ -92,11 +96,17 @@ final class DesignsStore {
     private func persistSeenState() {
         UserDefaults.standard.set(seenState.seen, forKey: Self.seenKey)
         UserDefaults.standard.set(Array(seenState.baselinedProjects).sorted(), forKey: Self.baselinedKey)
+        UserDefaults.standard.set(seenState.seenHashes, forKey: Self.hashesKey)
     }
 
-    private func markSeen(_ path: String) {
-        guard let mtime = version(path), seenState.markSeen(path: path, mtimeMs: mtime) else { return }
+    /// Opening a doc (its header or any frame) marks it seen at its current version.
+    func markSeen(_ path: String) {
+        guard let doc = doc(path), seenState.markSeen(doc) else { return }
         persistSeenState()
+    }
+
+    func markAllSeen() {
+        if seenState.markAllSeen(in: docs) { persistSeenState() }
     }
 
     /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
@@ -396,6 +406,11 @@ struct DesignsRailPanel: View {
                                 .focused($searchFocused)
                                 .onExitCommand { query = ""; searching = false }
                         } else {
+                            if store.unseenCount > 0 {
+                                Button("Mark all seen") { store.markAllSeen() }
+                                    .buttonStyle(.borderless).font(.system(size: 11)).clickCursor()
+                                    .help("Clear the unseen marks on every design doc")
+                            }
                             Spacer(minLength: 0)
                         }
                         Button {
@@ -555,7 +570,7 @@ struct DesignsRailPanel: View {
         if !searching || count > 0 {
             let open = searching || store.expandedDocs.contains(doc.path) || store.shown?.path == doc.path
             Button {
-                if open { store.expandedDocs.remove(doc.path) } else { store.expandedDocs.insert(doc.path) }
+                if open { store.expandedDocs.remove(doc.path) } else { store.expandedDocs.insert(doc.path); store.markSeen(doc.path) }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: open ? "chevron.down" : "chevron.right")

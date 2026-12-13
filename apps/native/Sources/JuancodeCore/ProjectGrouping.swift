@@ -20,6 +20,16 @@ public func projectCwd(for cwd: String) -> String {
     return parent.deletingLastPathComponent().appendingPathComponent(repoBase).path
 }
 
+/// A linked worktree's main checkout by path convention: `<repo>-worktrees/<slot>/…` and
+/// `<repo>/.claude/worktrees/<name>/…` fold to `<repo>`; any other path comes back as is.
+public func mainCheckoutFolder(_ path: String) -> String {
+    if let r = path.range(of: "/.claude/worktrees/") { return String(path[..<r.lowerBound]) }
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    guard let i = parts.lastIndex(where: { $0.count > "-worktrees".count && $0.hasSuffix("-worktrees") }),
+          i + 1 < parts.count, !parts[i + 1].isEmpty else { return path }
+    return (parts[..<i] + [parts[i].dropLast("-worktrees".count)]).joined(separator: "/")
+}
+
 /// Shared by Oracles and Projects: newest creation first, independent of provider,
 /// activity, pinning, or last update. IDs break ties for simultaneous spawns.
 public func sessionCreationPrecedes(_ a: SessionMeta, _ b: SessionMeta) -> Bool {

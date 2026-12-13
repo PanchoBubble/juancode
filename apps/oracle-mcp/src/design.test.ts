@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,8 +36,19 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
 
   it("lists the project's .fig docs, their frames, and renders a frame to PNG", async () => {
     expect(await listDesignDocs(project)).toEqual([
-      { path: fig, name: "app/card.fig", mtimeMs: (await stat(fig)).mtimeMs },
+      {
+        path: fig,
+        name: "app/card.fig",
+        mtimeMs: (await stat(fig)).mtimeMs,
+        contentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
     ]);
+    // A checkout rewriting the same bytes moves mtimeMs but not contentHash.
+    const [first] = await listDesignDocs(project);
+    await utimes(fig, new Date(), new Date(Date.now() + 60_000));
+    const [touched] = await listDesignDocs(project);
+    expect(touched!.mtimeMs).not.toBe(first!.mtimeMs);
+    expect(touched!.contentHash).toBe(first!.contentHash);
     const pages = await listFrames(fig);
     const card = pages[0]!.frames.find((f) => f.name === "Card")!;
     expect(card).toMatchObject({ width: 200, height: 120 });
@@ -60,7 +71,9 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     expect((await stat(fig)).size).toBeGreaterThan(sizeBefore / 2); // whole file, not a fragment
     expect(await renderFrame(fig, card.id, 1)).not.toEqual(before);
     // The viewer's change signal moved with the save.
-    expect((await listDesignDocs(project))[0]!.mtimeMs).not.toBe(listed!.mtimeMs);
+    const relisted = (await listDesignDocs(project))[0]!;
+    expect(relisted.mtimeMs).not.toBe(listed!.mtimeMs);
+    expect(relisted.contentHash).not.toBe(listed!.contentHash);
 
     closeAllDesignDocs(); // reopen from disk
     const reread = (await callDesignTool(fig, "find_nodes", { type: "TEXT" })) as {
