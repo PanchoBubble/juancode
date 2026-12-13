@@ -214,7 +214,7 @@ struct AgentMapScene {
         var at: CGPoint
         var anchor: UnitPoint
         var bold: Bool
-        /// A group's name outside its hollow; it gives way to the dispatcher's own label up close.
+        /// A group's name outside its hollow: whose cell it is.
         var hollow = false
     }
 
@@ -280,10 +280,11 @@ struct AgentMapScene {
         for h in layout.hollows where h.visible && h.size > 0 {
             hollows.append(h.circle)
             grow(h.circle.center, h.circle.radius)
-            // A hollow is named by its dispatcher, outside its rim at the upper left.
-            if let s = sessions[h.id], chains[h.id] == nil {
+            // A hollow says whose cell it is (juancode-l4im.50): its dispatcher's role and title,
+            // outside its rim at the upper left. A chain's lead names its hollow too.
+            if let s = sessions[h.id] {
                 let a = 1.25 * Double.pi
-                labels.append(Label(text: s.title,
+                labels.append(Label(text: Self.cellName(s, leads: chains[h.id]),
                                     at: CGPoint(x: h.circle.center.x + cos(a) * (h.circle.radius + 6),
                                                 y: h.circle.center.y + sin(a) * (h.circle.radius + 6)),
                                     anchor: .bottomTrailing, bold: false, hollow: true))
@@ -310,7 +311,9 @@ struct AgentMapScene {
                 let n = Self.count(c)
                 // Above the chain's ground, as in the Overview frame, so it never sits on a hollow.
                 let top = CGPoint(x: hollowById[g.id]?.center.x ?? r.midX, y: r.minY - 6)
-                labels.append(Label(text: c.name, detail: "\(n) session\(n == 1 ? "" : "s")",
+                // Chain and project (juancode-l4im.50), so a reader knows where the work belongs.
+                labels.append(Label(text: c.project.isEmpty || c.project == c.name ? c.name : "\(c.name) · \(c.project)",
+                                    detail: "\(n) session\(n == 1 ? "" : "s")",
                                     at: top, anchor: .bottom, bold: true))
             }
         }
@@ -322,6 +325,13 @@ struct AgentMapScene {
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
         self.stems = Self.stems(layout)
         links = map.links
+    }
+
+    /// Whose cell a hollow is: "lead · Relay recovery", "implementer · Storage"; the title alone
+    /// when the dispatcher has no role. A chain's lead is its lead, whatever its member role says.
+    static func cellName(_ s: MapSession, leads chain: MapChain? = nil) -> String {
+        guard let role = chain != nil ? "orchestrator" : s.role, !role.isEmpty else { return s.title }
+        return "\(role == "orchestrator" ? "lead" : role) · \(s.title)"
     }
 
     static func count(_ s: MapSession) -> Int { 1 + s.children.reduce(0) { $0 + count($1) } + s.subchains.reduce(0) { $0 + count($1) } }
@@ -1507,8 +1517,8 @@ struct AgentMapView: View {
             }
             let isSelected = p.session.id == selected
             pebbleRects.append(CGRect(x: c.x - d * 0.42, y: c.y - d * 0.42, width: d * 0.84, height: d * 0.84))
-            // A dispatcher's group is named outside its hollow until session labels show.
-            if labels || isSelected {
+            // A dispatcher is named on its hollow at every zoom: one label per group.
+            if isSelected || labels && !p.session.isDispatcher {
                 pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title,
                                      CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, pctx.opacity, isSelected))
             }
@@ -1528,7 +1538,6 @@ struct AgentMapView: View {
                            pebbleRects: [CGRect],
                            pebbleLabels: [(text: String, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
         var placer = MapLabelPlacer(obstacles: pebbleRects)
-        let sessionLabels = cam.zoom >= AgentMapCamera.labelZoom
         func put(_ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
                  opacity: Double = 1) {
             let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(AgentMapStyle.labelDim)) }
@@ -1548,8 +1557,8 @@ struct AgentMapView: View {
         let ordered = scene.labels.filter(\.bold) + scene.labels.filter { !$0.bold && !$0.hollow }
             + scene.labels.filter(\.hollow)
         for l in ordered {
-            // Chain names show at every zoom; group names once there is room, until session labels take over.
-            guard l.bold || cam.zoom >= 0.3, !(l.hollow && sessionLabels) else { continue }
+            // Chain names show at every zoom; group names once there is room.
+            guard l.bold || cam.zoom >= 0.3 else { continue }
             let at = cam.toScreen(l.at)
             guard view.contains(at) else { continue }
             put(l.text, detail: l.detail, at: at, anchor: l.anchor,

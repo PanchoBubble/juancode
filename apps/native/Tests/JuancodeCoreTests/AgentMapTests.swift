@@ -137,6 +137,12 @@ import Testing
         let map = AgentMap.build(sessions: rows, activities: ["lead": .busy], chains: ChainBook([chain]),
                                  handoffs: [], trackedPrs: [], questionAskers: [])
         #expect(map.chains.first?.name == "lead")
+        // juancode-l4im.50: the chain also says which project it belongs to; a worktree counts as its repo.
+        var wt = rows
+        for i in wt.indices { wt[i].cwd = "/w/juancode-worktrees/slot-\(i)" }
+        let named = AgentMap.build(sessions: wt, activities: ["lead": .busy], chains: ChainBook([chain]),
+                                   handoffs: [], trackedPrs: [], questionAskers: [])
+        #expect(named.chains.first?.project == "juancode")
     }
 
     @Test func labelsNeverOverlapEachOtherOrPebbles() {

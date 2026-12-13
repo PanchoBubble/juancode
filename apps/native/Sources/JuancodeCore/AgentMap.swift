@@ -87,6 +87,8 @@ public struct MapSession: Equatable, Sendable, Identifiable {
 public struct MapChain: Equatable, Sendable, Identifiable {
     public var slug: String
     public var name: String
+    /// The repo most of its sessions work in (a worktree counts as its repo), "" when unknown.
+    public var project: String = ""
     /// Top-level sessions: the lead and any member with no recorded dispatcher in the
     /// chain. A loose member never gets a manufactured dispatcher.
     public var roots: [MapSession]
@@ -257,9 +259,16 @@ public struct AgentMap: Equatable, Sendable {
             let roots = tree(sessionMembers.map(\.ref), member: member, chainsUnder: under)
             // A chain named after its project, a hash or a uuid says nothing: show its lead's title.
             let lead = roots.first
-            let project = lead.flatMap { meta[$0.id] }.map { URL(fileURLWithPath: $0.cwd).lastPathComponent } ?? ""
-            let name = ChainFold.displayName(chain.name, project: project, firstMemberTitle: lead?.title)
-            return MapChain(slug: chain.slug, name: name, roots: roots,
+            func project(_ id: String) -> String? {
+                meta[id].map { URL(fileURLWithPath: projectCwd(for: $0.cwd)).lastPathComponent }
+            }
+            let name = ChainFold.displayName(chain.name, project: lead.flatMap { project($0.id) } ?? "",
+                                             firstMemberTitle: lead?.title)
+            // The project most members work in; the lead's breaks a tie.
+            let counts = Dictionary(sessionMembers.compactMap { project($0.ref) }.map { ($0, 1) }, uniquingKeysWith: +)
+            let leadProject = lead.flatMap { project($0.id) }
+            let main = counts.sorted { (-$0.value, $0.key == leadProject ? 0 : 1, $0.key) < (-$1.value, $1.key == leadProject ? 0 : 1, $1.key) }.first?.key
+            return MapChain(slug: chain.slug, name: name, project: main ?? "", roots: roots,
                             subchains: loose.filter { !chainSeen.contains($0.slug) }.map(mapChain))
         }
 
