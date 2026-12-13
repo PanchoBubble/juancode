@@ -15,7 +15,8 @@ import JuancodeWire
 // The terminal is the Sessions view's own `GhosttyLive` on the same live session, so every
 // keystroke takes the one input path the Sessions view uses. While the panel hosts it,
 // `AppModel.agentMapTerminalHost` hides that session's pooled pane underneath, so one
-// session never has two live surfaces driving its grid.
+// session never has two live surfaces driving its grid. Pop out (juancode-l4im.25) moves the
+// terminal to its own window (`SessionPopOuts`) and leaves a 'Bring back' placeholder here.
 
 /// The panel's three snap widths. The map keeps its zoom and position; only its width changes.
 enum AgentMapPanelWidth: CaseIterable {
@@ -125,6 +126,7 @@ struct AgentMapSessionPanel: View {
     @State private var fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
 
     private var meta: SessionMeta? { model.sessions.first { $0.id == session.id } }
+    private var poppedOut: Bool { model.sessionPopOuts.poppedOut.contains(session.id) }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -265,7 +267,7 @@ struct AgentMapSessionPanel: View {
                 .buttonStyle(.plain).clickCursor()
             }
             Spacer()
-            if tab == .terminal, model.liveSession(session.id) != nil {
+            if tab == .terminal, !poppedOut, model.liveSession(session.id) != nil {
                 if width == .peek {
                     Text("read-only until you click in").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                 } else {
@@ -291,10 +293,16 @@ struct AgentMapSessionPanel: View {
     @ViewBuilder private var content: some View {
         switch tab {
         case .terminal:
-            AgentMapTerminal(sessionId: session.id, interactive: width != .peek, focusToken: focusTerminal)
+            Group {
+                if poppedOut {
+                    PoppedOutPlaceholder(sessionId: session.id)
+                } else {
+                    AgentMapTerminal(sessionId: session.id, interactive: width != .peek, focusToken: focusTerminal)
+                }
+            }
                 .overlay {
                     // Peek is read-only: a click in moves to Work and hands the terminal the keyboard.
-                    if width == .peek {
+                    if width == .peek, !poppedOut {
                         Color.clear.contentShape(Rectangle()).onTapGesture { width = .work }.clickCursor()
                     }
                 }
@@ -345,6 +353,17 @@ struct AgentMapSessionPanel: View {
                             .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.92)))
                     }
                     .buttonStyle(.plain).clickCursor().help("Open it in Sessions (Return on the map)")
+                    if !poppedOut, TerminalBackend.shared.useGhostty, model.liveSession(session.id) != nil {
+                        Button {
+                            let id = session.id, title = session.title
+                            model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
+                        } label: {
+                            Text("Pop out").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                                .padding(.horizontal, 18).padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+                        }
+                        .buttonStyle(.plain).clickCursor().help("Move this terminal into its own window")
+                    }
                     if meta?.kind == .agent, model.isLive(session.id) {
                         Button { confirmingHandoff = true } label: {
                             Text(model.handoffsInFlight.contains(session.id) ? "Handing off…" : "Hand off…")

@@ -4298,9 +4298,10 @@ struct SessionContainer: View {
                     // passive: focus requests go to the selected one only, and a click
                     // into it makes it the selection.
                     let isPartner = partnerSession != nil && entry.session === partnerSession
-                    // The map's session panel hosting this session hides it here (juancode-l4im.7).
+                    // The map's session panel or a popped-out window hosting this session hides it
+                    // here (juancode-l4im.7, juancode-l4im.25).
                     let visible = ((entry.session === current && agentShown) || isPartner)
-                        && entry.sessionId != model.agentMapTerminalHost
+                        && model.sessionPopOuts.owner(of: entry.sessionId, mapPanelHost: model.agentMapTerminalHost) == .pool
                     let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
                     // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
                     if let session = entry.live {
@@ -4324,6 +4325,9 @@ struct SessionContainer: View {
                     }
                 }
                 if current == nil { nonLivePane(meta).frame(width: size.width, height: size.height) }
+                if current != nil, agentShown, model.sessionPopOuts.poppedOut.contains(meta.id) {
+                    PoppedOutPlaceholder(sessionId: meta.id).frame(width: size.width, height: size.height)
+                }
                 if let partnerId, partnerSession == nil, let partner,
                    let partnerMeta = model.sessions.first(where: { $0.id == partnerId }) {
                     nonLivePane(partnerMeta)

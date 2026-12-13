@@ -6157,6 +6157,8 @@ final class AppModel {
     }
 
     @ObservationIgnored let questionsWindow = ChainQuestionsWindow()
+    /// Sessions popped out of the map panel into their own windows (juancode-l4im.25).
+    @ObservationIgnored let sessionPopOuts = SessionPopOuts()
 
     /// Start the toolbar count fresh once, keeping earlier questions in their chains.
     private let questionBadgeStart: Int = {
