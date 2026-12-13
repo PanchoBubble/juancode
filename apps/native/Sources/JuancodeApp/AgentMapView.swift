@@ -585,6 +585,11 @@ struct AgentMapView: View {
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
     @State private var panelWidth = AgentMapPanelWidth.work
+    /// The open session panel's tab, for `sessionTabOf` only, so a resumed session gets its own back.
+    @State private var sessionTab = AgentMapSessionPanel.Tab.terminal
+    @State private var sessionTabOf: String?
+    /// Sessions tucked to the map's edge by a canvas click (AgentMapTuckedHandle.swift).
+    @State private var tucks = AgentMapTucks()
     /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
     /// The link key strip (juancode-l4im.38); L toggles it.
@@ -699,7 +704,8 @@ struct AgentMapView: View {
                           attribution: attribution, groups: groups)
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
-            let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth)
+            let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
+                                                  tucked: tucks.ids)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
@@ -767,6 +773,19 @@ struct AgentMapView: View {
                         .transition(.move(edge: .trailing))
                         .zIndex(2)
                 }
+                let tucked = tucks.ids.compactMap { byId[$0]?.session }
+                if !tucked.isEmpty, pebble == nil, pw < total {
+                    // On the map's trailing edge, which is an open side panel's leading seam.
+                    AgentMapTuckedHandle(sessions: tucked,
+                                         pullWidth: panelWidth.width(in: room, free: panelFreeWidth),
+                                         tool: actionLabel, resume: { resume($0) }, dismiss: { tucks.close($0) },
+                                         hover: { hovered = $0 })
+                        .frame(maxHeight: .infinity, alignment: .center)
+                        .padding(.top, top)
+                        .offset(x: -tw)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .zIndex(2.5)
+                }
                 if pw < total {
                     header(f)
                         .frame(maxWidth: .infinity)
@@ -828,15 +847,21 @@ struct AgentMapView: View {
                 } else if panel != nil {
                     closePanel()
                 } else if selected != nil {
-                    selected = nil
+                    tuckSelected()
                 } else {
                     model.showingAgentMap = false
                 }
             }
         }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
+        // Archived or removed sessions leave the edge.
+        .onChange(of: Set(map.sessions.map(\.id))) { _, ids in tucks.reconcile(liveIds: ids) }
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
-        .onChange(of: selected) { _, id in selectionStamp = (id, Date()) }
+        .onChange(of: selected) { _, id in
+            selectionStamp = (id, Date())
+            // An open session is off the edge, however it was opened.
+            if let id { tucks.close(id) }
+        }
         .onChange(of: chainFocus) { old, slug in focusStamp = (slug, old, Date()) }
         .onChange(of: model.agentMapSidebarProject) { _, next in
             if followSidebarProject, let next { model.agentMapProject = next }
@@ -1043,6 +1068,8 @@ struct AgentMapView: View {
             siblings: siblings,
             siblingsTitle: "\(parent.flatMap { nav.titles[$0] } ?? "Unchained") · \(siblings.count)",
             width: $panelWidth,
+            tab: Binding(get: { sessionTabOf == s.id ? sessionTab : .terminal },
+                         set: { sessionTab = $0; sessionTabOf = s.id }),
             minimap: panelWidth == .focus && !scene.pebbles.isEmpty
                 ? AnyView(AgentMapMinimap(scene: scene, camera: cam, viewSize: mapSize) {
                     fly(to: cam.centred(on: $0, in: mapSize), from: cam, in: mapSize)
@@ -1052,6 +1079,7 @@ struct AgentMapView: View {
             backToMap: {
                 focused = true
             },
+            tuck: tuckSelected,
             close: { selected = nil },
             deferResize: deferResize)
             .id(s.id)
@@ -1083,6 +1111,28 @@ struct AgentMapView: View {
         model.designs.shown = nil
         selected = id
         panelWidth = .work
+    }
+
+    /// Slides the open session panel to the map's edge, remembering its tab and width.
+    /// Only the panel goes: the session, its pty and its terminal surface keep running.
+    private func tuckSelected() {
+        guard let s = selected else { return }
+        tucks.tuck(s, panel: AgentMapTuckedPanel(tab: sessionTabOf == s ? sessionTab : .terminal, width: panelWidth))
+        selected = nil
+        focused = true
+    }
+
+    /// Reopens a tucked session as it was left; an open session panel takes its place on the edge.
+    private func resume(_ id: String) {
+        guard let remembered = tucks.resume(id) else { return }
+        if selected != nil, selected != id { tuckSelected() }
+        // The Assistant and Designs take the session panel's place; make room for it.
+        if panel == .assistant || panel == .designs || (panel == nil && model.designs.shown != nil) { closePanel() }
+        selected = id
+        panelWidth = remembered.width
+        sessionTab = remembered.tab
+        sessionTabOf = id
+        hovered = nil
     }
 
     private func select(_ id: String?, _ f: Frame) {
@@ -1144,6 +1194,10 @@ struct AgentMapView: View {
             linkKey.toggle()
             return .handled
         default: break
+        }
+        if key == .return, selected == nil, let top = tucks.ids.first(where: { f.byId[$0] != nil }) {
+            resume(top)
+            return .handled
         }
         guard let s = selected, f.byId[s] != nil else {
             // Nothing selected: the first request, else the first pebble.
@@ -1277,7 +1331,8 @@ struct AgentMapView: View {
             focused = true
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
             let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
-            selected = id
+            // Empty canvas tucks an open session rather than closing it.
+            if id == nil { tuckSelected() } else { selected = id }
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {

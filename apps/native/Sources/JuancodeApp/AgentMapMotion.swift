@@ -204,6 +204,8 @@ struct AgentMapPanelMotion: Equatable {
     var sessionOpen: Bool
     var tab: MapPanelTab?
     var panelWidth: AgentMapPanelWidth
+    /// The tucked edge tabs, so a tuck, resume or dismiss slides them in and out.
+    var tucked: [String] = []
 
     static func animation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: duration)
@@ -214,6 +216,8 @@ struct AgentMapPanelMotion: Equatable {
     /// defers PTY resize until the animation settles instead of spamming SIGWINCH.
     func defersTerminalResize(from previous: AgentMapPanelMotion?, reduceMotion: Bool) -> Bool {
         guard !reduceMotion, sessionOpen, let previous, previous.sessionOpen else { return false }
-        return previous != self
+        var settled = previous
+        settled.tucked = tucked
+        return settled != self
     }
 }

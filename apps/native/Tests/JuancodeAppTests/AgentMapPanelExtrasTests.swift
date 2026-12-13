@@ -17,6 +17,7 @@ import Testing
         #expect(key("[", cmd: false) == nil)
         #expect(key("]", other: true) == nil)  // ⌃⌘] is the chain-tab shortcut
         #expect(key("k") == nil)
+        #expect(key("w") == .close)
         #expect(AgentMapPanelWidth.work.next == .focus && AgentMapPanelWidth.focus.next == .work)
     }
 

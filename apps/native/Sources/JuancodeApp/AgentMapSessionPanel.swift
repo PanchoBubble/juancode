@@ -109,7 +109,7 @@ enum AgentMapPanelWidth: CaseIterable {
 /// The panel keys the design names (juancode-l4im.20): ⌘[ ⌘] siblings, ⌘↑ the dispatcher,
 /// ⌘\ the panel width. Nothing else is taken from the terminal.
 enum AgentMapPanelKey: Equatable {
-    case previousSibling, nextSibling, dispatcher, cycleWidth
+    case previousSibling, nextSibling, dispatcher, cycleWidth, close
 
     init?(command: Bool, otherModifiers: Bool, key: String?, upArrow: Bool) {
         guard command, !otherModifiers else { return nil }
@@ -118,6 +118,7 @@ enum AgentMapPanelKey: Equatable {
         case "[": self = .previousSibling
         case "]": self = .nextSibling
         case "\\": self = .cycleWidth
+        case "w": self = .close
         default: return nil
         }
     }
@@ -143,16 +144,20 @@ struct AgentMapSessionPanel: View {
     let siblings: [MapSession]
     let siblingsTitle: String
     @Binding var width: AgentMapPanelWidth
+    /// Owned by the map so a tucked session resumes on the tab it was left on.
+    @Binding var tab: Tab
     /// Focus's minimap; nil elsewhere.
     let minimap: AnyView?
     let select: (String) -> Void
-    /// ⌘. and '‹ Map': hand the keyboard back to the map.
+    /// '‹ Map': hand the keyboard back to the map.
     let backToMap: () -> Void
+    /// ⌘. and 'Tuck ›': slide the panel to the map's edge; the session keeps running.
+    let tuck: () -> Void
+    /// 'x' and ⌘W: close it for real, off the edge too.
     let close: () -> Void
     /// True while the enclosing map panel is animating a width/height change.
     var deferResize: Bool = false
 
-    @State private var tab: Tab = .terminal
     /// Bumped to move the keyboard into the terminal when returning to Terminal or switching sessions.
     @State private var focusTerminal = 0
     @State private var confirmingHandoff = false
@@ -180,8 +185,8 @@ struct AgentMapSessionPanel: View {
         .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
         .clipped()
         .background {
-            // ⌘. returns to the map; Esc stays with the CLI.
-            Button("Back to the map", action: backToMap).keyboardShortcut(".", modifiers: .command)
+            // ⌘. tucks the panel and returns to the map; Esc stays with the CLI.
+            Button("Tuck the panel", action: tuck).keyboardShortcut(".", modifiers: .command)
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .onAppear { model.agentMapPanelKeys = (session.id, handle) }
@@ -206,6 +211,7 @@ struct AgentMapSessionPanel: View {
             select(siblings[(i + step + siblings.count) % siblings.count].id)
         case .dispatcher: dispatcher.map(select)
         case .cycleWidth: width = width.next
+        case .close: close()
         }
     }
 
@@ -231,9 +237,16 @@ struct AgentMapSessionPanel: View {
                 Spacer(minLength: 8)
                 contextBar.frame(width: 140)
                 widthPicker
+                Button(action: tuck) {
+                    Text("Tuck ›").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 6).stroke(AgentMapStyle.groundEdge))
+                }
+                .buttonStyle(.plain).clickCursor()
+                .help("Tuck it to the map's edge; it keeps running (⌘. or click the map)")
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
                     .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                    .help("Close the panel (Esc on the map)")
+                    .help("Close the panel (⌘W)")
             }
             if unchained { soloNote }
         }
