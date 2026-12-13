@@ -62,6 +62,9 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     private var running: Bool
     private var scrollback: [UInt8] = []
     private let scrollbackLimit: Int
+    /// The CLI's last DECTCEM (`ESC[?25l`/`h`). TUIs hide the cursor once at startup,
+    /// so trimming the ring drops it and a replay showed a stray block cursor.
+    private var cursorHidden = false
 
     private var nextToken = 1
     private var outputListeners: [Int: OutputListener] = [:]
@@ -255,7 +258,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         let (token, replayBytes): (Int, [UInt8]) = lock.withLock {
             let t = claimToken()
             outputListeners[t] = listener
-            return (t, replay ? scrollback : [])
+            return (t, replay ? replayBytes() : [])
         }
         if !replayBytes.isEmpty { listener(replayBytes) }
         return { [weak self] in
@@ -277,7 +280,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {
         let bytes: [UInt8]? = lock.withLock {
             if let grid, let acked, acked != grid { return nil }
-            return scrollback
+            return replayBytes()
         }
         guard let bytes, !bytes.isEmpty else { return }
         onBytes(bytes)
@@ -402,6 +405,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     func apply(attachedScrollback bytes: [UInt8], meta: SessionMeta) {
         let listeners: [OutputListener] = lock.withLock {
+            cursorHidden = DECTCEM.hidden(after: bytes) ?? false
             scrollback = trimmed(bytes)
             storedMeta = meta
             running = meta.status == .running
@@ -416,6 +420,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     func apply(output bytes: [UInt8]) {
         let listeners: [OutputListener] = lock.withLock {
+            cursorHidden = DECTCEM.hidden(after: scrollback.suffix(5) + bytes) ?? cursorHidden
             scrollback = trimmed(scrollback + bytes)
             return Array(outputListeners.values)
         }
@@ -539,6 +544,12 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         }
     }
 
+    /// The ring plus the cursor state it may have trimmed away. Caller holds `lock`.
+    private func replayBytes() -> [UInt8] {
+        guard cursorHidden, !scrollback.isEmpty else { return scrollback }
+        return scrollback + DECTCEM.hide
+    }
+
     private func trimmed(_ bytes: [UInt8]) -> [UInt8] {
         guard bytes.count > scrollbackLimit else { return bytes }
         return Array(bytes.suffix(scrollbackLimit))
@@ -570,5 +581,25 @@ private final class Latch: @unchecked Sendable {
             fired = true
             return true
         }
+    }
+}
+
+/// DECTCEM, the cursor-visibility mode (`ESC[?25l` hides, `ESC[?25h` shows).
+enum DECTCEM {
+    static let hide: [UInt8] = Array("\u{1B}[?25l".utf8)
+    static let show: [UInt8] = Array("\u{1B}[?25h".utf8)
+
+    /// Whether the last DECTCEM in `bytes` hid the cursor; nil when there is none.
+    /// shortcut: only the plain form, not one combined with other modes (`?1049;25l`),
+    /// which none of the CLIs we host emit; widen it if one starts to.
+    static func hidden<C: Collection>(after bytes: C) -> Bool? where C.Element == UInt8 {
+        let a = Array(bytes)
+        guard a.count >= hide.count else { return nil }
+        for i in stride(from: a.count - hide.count, through: 0, by: -1) where a[i] == 0x1B {
+            let s = a[i..<(i + hide.count)]
+            if s.elementsEqual(hide) { return true }
+            if s.elementsEqual(show) { return false }
+        }
+        return nil
     }
 }

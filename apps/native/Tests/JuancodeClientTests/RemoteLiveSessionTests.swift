@@ -461,6 +461,23 @@ final class RemoteLiveSessionTests: XCTestCase {
         session.apply(output: Array("0123456789".utf8))
         XCTAssertEqual(String(decoding: session.getScrollback(), as: UTF8.self), "23456789")
     }
+
+    /// A TUI hides the cursor once at startup; once the capped ring has trimmed that
+    /// away, a seed must still land with the cursor hidden, not a stray block cursor.
+    func testSeedKeepsTheHiddenCursorTheRingTrimmedAway() {
+        let session = RemoteLiveSession(meta: meta(), running: true, transport: FakeTransport(),
+                                        clientId: nil, scrollbackLimit: 16)
+        session.apply(output: Array("\u{1B}[?2".utf8))
+        session.apply(output: Array("5l".utf8) + Array(repeating: UInt8(ascii: "x"), count: 32))
+        let seeded = Recorder<String>()
+        _ = session.subscribeFromModelSeed { seeded.record(text($0)) }
+        XCTAssertEqual(seeded.all, [String(repeating: "x", count: 16) + "\u{1B}[?25l"])
+
+        session.apply(output: Array("\u{1B}[?25h".utf8))
+        let shown = Recorder<String>()
+        _ = session.subscribeOutput(replay: true) { shown.record(text($0)) }
+        XCTAssertFalse(shown.all.joined().hasSuffix("\u{1B}[?25l"))
+    }
 }
 
 /// Collects what a listener was handed, off whatever thread it ran on.
