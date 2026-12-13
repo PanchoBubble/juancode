@@ -150,6 +150,14 @@ struct CompressVideoSheet: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
             }
+            HStack {
+                Text("Speed").font(.system(size: 12)).frame(width: 70, alignment: .leading)
+                Slider(value: $settings.speed, in: VideoCompressSettings.speedRange, step: 0.125)
+                Text("\(settings.speed, format: .number)×").font(.system(size: 12).monospacedDigit())
+                    .frame(width: 44, alignment: .trailing)
+                    .onTapGesture(count: 2) { settings.speed = 1 }
+            }
+            .help("0.125× to 5×. Audio is retimed too, pitch kept. Double-click the value to reset to 1×")
             if case .done = phase, let lastInput {
                 Button("Compress again with these settings") { start(lastInput) }
                     .controlSize(.small).clickCursor()

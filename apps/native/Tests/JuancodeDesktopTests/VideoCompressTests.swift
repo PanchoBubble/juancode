@@ -48,6 +48,24 @@ import JuancodeCore
         #expect(value(of: "-crf", in: sharp) == "23")
     }
 
+    @Test func speedRetimesVideoAndAudioAndIsNotPersisted() {
+        let talk = VideoProbe(duration: 10, width: 1280, height: 720, fps: 30, hasAudio: true)
+        let fast = args(.init(fps: .source, speed: 5), probe: talk)
+        // 5× of 30 fps would be 150 fps; "Source" caps it back at the source's 30.
+        #expect(value(of: "-vf", in: fast) == "setpts=PTS/5.0,scale='min(1920,trunc(iw/2)*2)':-2,fps=30")
+        #expect(value(of: "-af", in: fast) == "atempo=5.0")
+        let slow = args(.init(speed: 0.125), probe: talk)
+        #expect(value(of: "-vf", in: slow)?.hasPrefix("setpts=PTS/0.125,") == true)
+        #expect(value(of: "-af", in: slow) == "atempo=0.5,atempo=0.5,atempo=0.5")
+        #expect(!args(.init(keepAudio: false, speed: 2), probe: talk).contains("-af"))
+        #expect(!args(.init(), probe: talk).contains("-af"))
+        #expect(VideoCompressSettings(speed: 9).speed == 5)
+
+        let defaults = UserDefaults(suiteName: "speed-\(UUID().uuidString)")!
+        VideoCompressSettings(speed: 3).save(to: defaults)
+        #expect(VideoCompressSettings.load(from: defaults).speed == 1)
+    }
+
     @Test func neverRaisesTheFrameRateAboveTheSource() {
         // A 24 fps source asked for 30 keeps its 24: no fps filter at all.
         let film = VideoProbe(duration: 10, width: 1280, height: 720, fps: 24, hasAudio: true)

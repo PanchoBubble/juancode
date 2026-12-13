@@ -82,13 +82,21 @@ public struct VideoCompressSettings: Codable, Equatable, Sendable {
     public var fps: FPS = .thirty
     /// true = keep the audio track (AAC 96k); false = strip it (`-an`).
     public var keepAudio: Bool = true
+    /// Playback speed, 0.125…5 (1 = unchanged). Per video, so not persisted: left out of
+    /// `CodingKeys`, it comes back as 1 every time the tool opens.
+    public var speed: Double = 1
+
+    private enum CodingKeys: String, CodingKey { case maxWidth, quality, fps, keepAudio }
+
+    public static let speedRange: ClosedRange<Double> = 0.125...5
 
     public init(maxWidth: MaxWidth = .w1920, quality: Quality = .balanced,
-                fps: FPS = .thirty, keepAudio: Bool = true) {
+                fps: FPS = .thirty, keepAudio: Bool = true, speed: Double = 1) {
         self.maxWidth = maxWidth
         self.quality = quality
         self.fps = fps
         self.keepAudio = keepAudio
+        self.speed = min(max(speed, Self.speedRange.lowerBound), Self.speedRange.upperBound)
     }
 
     public static let defaultsKey = "juancode.compressVideo.settings"
@@ -163,8 +171,14 @@ public enum FFmpegArguments {
     /// partial name and renames, so `-f mp4` is explicit.
     public static func build(input: String, output: String, settings: VideoCompressSettings,
                              probe: VideoProbe) -> [String] {
-        var filters = [scaleFilter(settings.maxWidth)]
-        if let fps = fpsFilter(settings.fps, sourceFPS: probe.fps) { filters.append(fps) }
+        let speed = settings.speed
+        var filters: [String] = []
+        if speed != 1 { filters.append("setpts=PTS/\(speed)") }
+        filters.append(scaleFilter(settings.maxWidth))
+        // Retiming multiplies the frame rate (5× of 60 fps = 300 fps), so "Source" caps at the
+        // source's own rate once the speed changes.
+        let cap = settings.fps.cap ?? (speed != 1 ? probe.fps : nil)
+        if let fps = fpsFilter(cap: cap, sourceFPS: probe.fps.map { $0 * speed }) { filters.append(fps) }
 
         var args = [
             "-hide_banner", "-nostdin", "-loglevel", "error",
@@ -179,6 +193,7 @@ public enum FFmpegArguments {
             "-sn", "-dn",
         ]
         if settings.keepAudio {
+            if speed != 1 { args += ["-af", atempoChain(speed)] }
             args += ["-c:a", "aac", "-b:a", "96k"]
         } else {
             args += ["-an"]
@@ -199,10 +214,19 @@ public enum FFmpegArguments {
     /// The `fps` filter, or nil when the output should simply keep the source's rate:
     /// "source" always does, and a cap at or above the source's rate must never raise it.
     /// An unknown source rate is capped, since that can only ever lower it.
-    static func fpsFilter(_ fps: VideoCompressSettings.FPS, sourceFPS: Double?) -> String? {
-        guard let cap = fps.cap else { return nil }
+    static func fpsFilter(cap: Double?, sourceFPS: Double?) -> String? {
+        guard let cap else { return nil }
         if let sourceFPS, sourceFPS <= cap + 0.01 { return nil }
-        return "fps=\(Int(cap))"
+        return "fps=\(String(format: "%g", cap))"
+    }
+
+    /// `atempo` takes 0.5…100 per instance, so slower than 0.5× chains halvings
+    /// (0.125 → `atempo=0.5,atempo=0.5,atempo=0.5`). Pitch is preserved.
+    static func atempoChain(_ speed: Double) -> String {
+        var rest = speed, parts: [String] = []
+        while rest < 0.5 { parts.append("atempo=0.5"); rest /= 0.5 }
+        parts.append("atempo=\(rest)")
+        return parts.joined(separator: ",")
     }
 }
 
@@ -372,7 +396,9 @@ public final class VideoCompressJob: @unchecked Sendable {
 
         let args = FFmpegArguments.build(input: input.path, output: partial.path,
                                          settings: settings, probe: probe)
-        try await encode(ffmpeg: tools.ffmpeg, args: args, duration: probe.duration, onProgress: onProgress)
+        // Progress counts output time, which the speed stretches or shrinks.
+        try await encode(ffmpeg: tools.ffmpeg, args: args, duration: probe.duration.map { $0 / settings.speed },
+                         onProgress: onProgress)
         if isCancelled { throw VideoCompressError.cancelled }
 
         let output = try Self.place(partial, nextTo: input)
