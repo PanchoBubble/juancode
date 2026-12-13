@@ -6478,6 +6478,15 @@ final class AppModel {
         return slug
     }
 
+    /// Start a chain named after `session` with it as the only member, so it leads the chain
+    /// (juancode-l4im.39). Returns the routing ID, or nil when either write failed.
+    @discardableResult
+    func startChain(fromSession session: SessionMeta) async -> String? {
+        guard let slug = await createChain(named: session.title),
+              await setChain(slug, for: .session, ref: session.id) else { return nil }
+        return slug
+    }
+
     /// Start an empty UUID chain called `name`. Returns its routing ID, or nil when the write failed.
     func createChain(named name: String) async -> String? {
         let slug = UUID().uuidString.lowercased()

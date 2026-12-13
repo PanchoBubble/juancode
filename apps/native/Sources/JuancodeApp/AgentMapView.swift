@@ -508,6 +508,9 @@ struct AgentMapView: View {
     // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
     @State private var selected: String?
     @State private var hovered: String?
+    /// The truncated label under the pointer, shown in full (juancode-l4im.48).
+    @State private var hoveredLabel: MapTruncatedLabels.Label?
+    @State private var truncatedLabels = MapTruncatedLabels()
     /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
     @State private var action: (id: String, value: MapCurrentAction?)?
     /// A state picked in the tally: the others fade to 32%, except Needs you.
@@ -863,7 +866,8 @@ struct AgentMapView: View {
         let mapSize = CGSize(width: total - AgentMapPanelWidth.work.width(in: total), height: height)
         let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
         return AgentMapSessionPanel(
-            session: s, crumb: nav.crumb(s.id), dispatcher: parent, siblings: siblings,
+            session: s, crumb: nav.crumb(s.id), dispatcher: parent, unchained: parent == nil && nav.chains[s.id] == nil,
+            siblings: siblings,
             siblingsTitle: "\(parent.flatMap { nav.titles[$0] } ?? "Unchained") · \(siblings.count)",
             width: $panelWidth,
             minimap: panelWidth == .focus && !scene.pebbles.isEmpty
@@ -984,7 +988,7 @@ struct AgentMapView: View {
                           camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
                           time: moving ? t : nil, selected: selected, spotlight: spotlight, watch: watch,
                           focus: ticketFocus ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) },
-                          motion: changes, now: timeline.date)
+                          motion: changes, now: timeline.date, truncated: truncatedLabels)
             }
         }
         // Re-render once the last one-shot motion ends, so the timeline pauses again.
@@ -1025,9 +1029,12 @@ struct AgentMapView: View {
                 panZoom.pointer = p
                 let h = Self.hit(p, scene: scene, camera: cam)?.session.id
                 if h != hovered { hovered = h }
+                let l = h == nil ? truncatedLabels.labels.last { $0.rect.contains(p) } : nil
+                if l != hoveredLabel { hoveredLabel = l }
             case .ended:
                 panZoom.pointer = nil
                 hovered = nil
+                hoveredLabel = nil
             }
         }
         .onAppear {
@@ -1180,6 +1187,12 @@ struct AgentMapView: View {
             .overlay(alignment: .topLeading) {
                 if let h = hovered, h != selected, let p = f.byId[h], let at = f.screen(h) {
                     hoverChip(p.session).offset(x: at.center.x + at.radius + 8, y: at.center.y - 18).allowsHitTesting(false)
+                } else if let l = hoveredLabel {
+                    Text(l.text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                        .fixedSize().padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
+                        .offset(x: l.rect.minX - 9, y: l.rect.maxY + 4).allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -1631,7 +1644,8 @@ struct AgentMapView: View {
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
                      context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
                      watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil,
-                     motion: [String: PebbleMotion.Change] = [:], now: Date = Date()) {
+                     motion: [String: PebbleMotion.Change] = [:], now: Date = Date(),
+                     truncated: MapTruncatedLabels? = nil) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         for g in scene.grounds {
@@ -1732,7 +1746,7 @@ struct AgentMapView: View {
             if !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
             if isSelected || p.session.id == watch?.session { brackets(&ctx, around: c, diameter: d) }
         }
-        drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects,
+        drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects, truncated: truncated,
                    pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.
         drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
@@ -1742,9 +1756,10 @@ struct AgentMapView: View {
     /// first, then "Unchained", group names, and session labels; one that fits nowhere is
     /// truncated, and one that still fits nowhere is left out (its pebble's hover shows it).
     static func drawLabels(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
-                           pebbleRects: [CGRect],
+                           pebbleRects: [CGRect], truncated: MapTruncatedLabels? = nil,
                            pebbleLabels: [(text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
         var placer = MapLabelPlacer(obstacles: pebbleRects)
+        truncated?.labels = []
         func put(_ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
                  opacity: Double = 1) {
             let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(AgentMapStyle.labelDim)) }
@@ -1758,6 +1773,7 @@ struct AgentMapView: View {
                 c.opacity = opacity
                 c.draw(main, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY), anchor: UnitPoint(x: anchor.x, y: 0))
                 if let sub { c.draw(sub, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY + m.height), anchor: UnitPoint(x: anchor.x, y: 0)) }
+                if t != text { truncated?.labels.append(.init(text: text, rect: r)) }
                 return
             }
         }
@@ -1793,6 +1809,13 @@ struct AgentMapView: View {
         }
         ctx.stroke(p, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
     }
+}
+
+/// Labels the last draw truncated, with their full text, for the hover (juancode-l4im.48).
+/// A plain box, not observed: the draw fills it without asking for another draw.
+final class MapTruncatedLabels {
+    struct Label: Equatable { let text: String; let rect: CGRect }
+    var labels: [Label] = []
 }
 
 /// Zoom out, the level, zoom in, Fit: steps by √φ. The designs canvas over the map

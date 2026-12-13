@@ -131,6 +131,8 @@ struct AgentMapSessionPanel: View {
     let crumb: [String]
     /// The pebble that dispatched this one, for ⌘↑.
     let dispatcher: String?
+    /// No chain and no dispatcher: the panel says so and offers to start a chain (juancode-l4im.39).
+    let unchained: Bool
     /// Pebbles around the same dispatcher, this one included, for Focus's list.
     let siblings: [MapSession]
     let siblingsTitle: String
@@ -147,6 +149,7 @@ struct AgentMapSessionPanel: View {
     @State private var focusTerminal = 0
     @State private var draft = AgentMapPeekDraft()
     @State private var confirmingHandoff = false
+    @State private var startingChain = false
     @State private var fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
 
     private var meta: SessionMeta? { model.sessions.first { $0.id == session.id } }
@@ -226,8 +229,43 @@ struct AgentMapSessionPanel: View {
                 }
                 contextBar
             }
+            if unchained { soloNote }
         }
         .padding(16)
+    }
+
+    private var soloNote: some View {
+        let started = meta.map { Date(timeIntervalSince1970: Double($0.createdAt) / 1000) }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("No chain. No dispatcher.").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+            if let started {
+                Text("Started by you \(Calendar.current.isDateInToday(started) ? "at" : "on") "
+                     + started.formatted(date: Calendar.current.isDateInToday(started) ? .omitted : .abbreviated, time: .shortened) + ".")
+                    .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+    }
+
+    @ViewBuilder private var startChainButton: some View {
+        if unchained, let meta {
+            VStack(spacing: 6) {
+                Button {
+                    startingChain = true
+                    Task { await model.startChain(fromSession: meta); startingChain = false }
+                } label: {
+                    Text(startingChain ? "Starting a chain…" : "Start a chain from this session")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
+                }
+                .buttonStyle(.plain).clickCursor().disabled(startingChain)
+                .help("Make a chain named after this session, with it as the lead")
+                Text("It stays a bare pebble until it dispatches someone.")
+                    .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+        }
     }
 
     private var facts: String {
@@ -418,6 +456,7 @@ struct AgentMapSessionPanel: View {
                     }
                     Spacer()
                 }
+                startChainButton
             }
             HStack {
                 Text(width == .peek ? "← → siblings · ↑ dispatcher · ↩ open in Sessions"
