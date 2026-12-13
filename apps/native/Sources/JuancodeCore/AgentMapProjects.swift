@@ -45,6 +45,24 @@ public enum MapProjects {
         return out
     }
 
+    /// Which project each pebble belongs to, for attribution on the canvas (juancode-l4im.60):
+    /// its top-level group's, so a whole chain reads as one project. Empty when the map holds
+    /// at most one project, where saying it on every group would only be clutter.
+    public static func attribution(_ groups: [Group]) -> [String: String] {
+        guard Set(groups.compactMap(\.project)).count > 1 else { return [:] }
+        var out: [String: String] = [:]
+        for g in groups { if let p = g.project { for s in g.sessions { out[s] = p } } }
+        return out
+    }
+
+    /// A project's accent hue in 0..<1, stable across launches (FNV-1a over its name, not
+    /// `hashValue`, which is seeded per process), so the canvas and the sidebar agree.
+    public static func hue(_ project: String) -> Double {
+        var h: UInt32 = 2_166_136_261
+        for b in name(project).utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
+        return Double(h % 360) / 360
+    }
+
     public static func name(_ project: String) -> String {
         let last = (project as NSString).lastPathComponent
         return last.isEmpty ? project : last

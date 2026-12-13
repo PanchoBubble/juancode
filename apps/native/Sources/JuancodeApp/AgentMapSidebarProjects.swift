@@ -9,6 +9,8 @@ struct AgentMapSidebarProjects: View {
 
     var body: some View {
         let counts = MapProjects.counts(model.agentMapProjectGroups(model.agentMap))
+        // The map's project accents (juancode-l4im.60) show only where it draws them: All projects, several on the map.
+        let accents = model.agentMapProject == nil && counts.count > 1
         let picked = model.agentMapProject
         VStack(alignment: .leading, spacing: 1) {
             Text("PROJECTS").font(.system(size: 10, weight: .semibold)).tracking(1)
@@ -16,7 +18,9 @@ struct AgentMapSidebarProjects: View {
                 .padding(.horizontal, 4).padding(.bottom, 5)
             row("All projects", count: nil, on: picked == nil) { model.agentMapProject = nil }
             ForEach(counts, id: \.project) { c in
-                row(MapProjects.name(c.project), count: c.count, on: picked == c.project) { model.agentMapProject = c.project }
+                row(MapProjects.name(c.project), count: c.count, on: picked == c.project, accent: accents ? c.project : nil) {
+                    model.agentMapProject = c.project
+                }
                     .help(c.project)
             }
             // A remembered project with nothing on the map still shows, so the filter can be undone.
@@ -29,8 +33,8 @@ struct AgentMapSidebarProjects: View {
         .accessibilityLabel("Projects on the map")
     }
 
-    private func row(_ title: String, count: Int?, on: Bool, action: @escaping () -> Void) -> some View {
-        ProjectFilterRow(title: title, count: count, on: on, action: action)
+    private func row(_ title: String, count: Int?, on: Bool, accent: String? = nil, action: @escaping () -> Void) -> some View {
+        ProjectFilterRow(title: title, count: count, on: on, accent: accent, action: action)
     }
 }
 
@@ -38,12 +42,14 @@ private struct ProjectFilterRow: View {
     let title: String
     let count: Int?
     let on: Bool
+    let accent: String?
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: SidebarStyle.rowSpacing) {
+                if let accent { ProjectAccentLabel(project: accent, showsName: false) }
                 Text(title).font(.system(size: 12, weight: on ? .semibold : .regular))
                     .foregroundStyle(SidebarStyle.textStrong).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)

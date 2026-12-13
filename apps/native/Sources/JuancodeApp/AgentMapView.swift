@@ -68,6 +68,12 @@ enum AgentMapStyle {
     static let ink = Color(red: 0.11, green: 0.10, blue: 0.09)
     static let badge = Color(red: 0.23, green: 0.23, blue: 0.24)
 
+    /// A project's quiet accent (juancode-l4im.60): the one place colour names something other
+    /// than state, so it stays on ground edges, a project name and small dots, never a fill.
+    static func project(_ project: String) -> Color {
+        Color(hue: MapProjects.hue(project), saturation: 0.42, brightness: 0.86)
+    }
+
     static func color(_ s: MapState) -> Color {
         switch s {
         case .working: Color(red: 0.91, green: 0.76, blue: 0.33)
@@ -224,6 +230,8 @@ struct AgentMapScene {
         var bold: Bool
         /// A group's name outside its hollow: whose cell it is.
         var hollow = false
+        /// The project its detail names, which tints that line (juancode-l4im.60).
+        var project: String?
     }
 
     var pebbles: [Pebble] = []
@@ -233,7 +241,8 @@ struct AgentMapScene {
     var kept: [CGPoint] = []
     /// Grounds as hull paths, outermost first; `isChain` for a root chain's, `chain` the
     /// slug of the chain whose ground it is.
-    var grounds: [(path: Path, isChain: Bool, chain: String?)] = []
+    /// `project` is its top-level group's, set only while the map shows several (juancode-l4im.60).
+    var grounds: [(path: Path, isChain: Bool, chain: String?, project: String?)] = []
     /// Chain names, hollow names and "Unchained · n".
     var labels: [Label] = []
     var bounds: CGRect = .zero
@@ -270,9 +279,13 @@ struct AgentMapScene {
     init() {}
 
     /// `numbers`: each session's stored pebble number (`MapSeatStore.numbers`); nil numbers
-    /// them in dispatch order.
+    /// them in dispatch order. `attribution`: each session's project (`MapProjects.attribution`),
+    /// empty when the map shows one project and naming it would be clutter.
     init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
-         numbers: [String: Int]? = nil) {
+         numbers: [String: Int]? = nil, attribution: [String: String] = [:]) {
+        // A group's project: its lead's, or for a chain centred on itself, its first member's.
+        func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
+        let topLevel = Set(layout.pebbles.filter { $0.parent == PebbleLayout.origin }.map(\.id))
         var labels: [Label] = []
         var box = CGRect.null
         func grow(_ c: CGPoint, _ r: Double) { box = box.union(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
@@ -299,10 +312,12 @@ struct AgentMapScene {
             // outside its rim at the upper left. A chain's lead names its hollow too.
             if let s = sessions[h.id] {
                 let a = 1.25 * Double.pi
-                labels.append(Label(text: Self.cellName(s, leads: chains[h.id]),
+                // An unchained group has no chain header, so its own name says its project.
+                let owner = chains[h.id] == nil && topLevel.contains(h.id) ? project(h.id) : nil
+                labels.append(Label(text: Self.cellName(s, leads: chains[h.id]), detail: owner.map(MapProjects.name),
                                     at: CGPoint(x: h.circle.center.x + cos(a) * (h.circle.radius + 6),
                                                 y: h.circle.center.y + sin(a) * (h.circle.radius + 6)),
-                                    anchor: .bottomTrailing, bold: false, hollow: true))
+                                    anchor: .bottomTrailing, bold: false, hollow: true, project: owner))
             }
         }
         // A ground follows its dispatch tree: the hull of each group's hollow with its
@@ -316,17 +331,20 @@ struct AgentMapScene {
         for g in layout.grounds {
             let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
             let hull = Self.ground(tree ?? g.hollows, pad: g.pad)
-            grounds.append((hull, g.isChain, chains[g.id]?.slug))
+            grounds.append((hull, g.isChain, chains[g.id]?.slug, project(g.id)))
             let r = hull.boundingRect
             box = box.union(r)
             if let c = chains[g.id] {
                 let n = Self.count(c)
                 // Above the chain's ground, as in the Overview frame, so it never sits on a hollow.
                 let top = CGPoint(x: hollowById[g.id]?.center.x ?? r.midX, y: r.minY - 6)
-                // Chain and project (juancode-l4im.50), so a reader knows where the work belongs.
-                labels.append(Label(text: c.project.isEmpty || c.project == c.name ? c.name : "\(c.name) · \(c.project)",
+                // Chain and project (juancode-l4im.50), so a reader knows where the work belongs;
+                // the project only while the map shows several (juancode-l4im.60).
+                let owner = project(g.id)
+                let named = owner != nil && !c.project.isEmpty && c.project != c.name
+                labels.append(Label(text: named ? "\(c.name) · \(c.project)" : c.name,
                                     detail: "\(n) session\(n == 1 ? "" : "s")",
-                                    at: top, anchor: .bottom, bold: true))
+                                    at: top, anchor: .bottom, bold: true, project: owner))
             }
         }
         if unchainedCount > 0 {
@@ -441,12 +459,13 @@ final class AgentMapLayoutCache {
     private var layout: PebbleLayoutResult?
     /// The last scene and the map and filter it came from: hulls and labels are rebuilt only
     /// when one of them changes, never on a body pass that changed neither (juancode-3rvh.4).
-    private var last: (map: AgentMap, kept: [Int]?, scene: AgentMapScene)?
+    private var last: (map: AgentMap, kept: [Int]?, attribution: [String: String], scene: AgentMapScene)?
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
-    func scene(for map: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil) -> AgentMapScene {
+    func scene(for map: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
+               attribution: [String: String] = [:]) -> AgentMapScene {
         let kept = keep.map { (0..<(map.chains.count + map.unchained.count)).filter($0) }
-        if let last, last.kept == kept, last.map == map { return last.scene }
+        if let last, last.kept == kept, last.attribution == attribution, last.map == map { return last.scene }
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
         if nodes != tree || layout == nil {
             let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks)
@@ -458,8 +477,8 @@ final class AgentMapLayoutCache {
         // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
         let shown = keep.map { layout!.keeping(nodes, where: $0) } ?? layout!
         let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains,
-                                  numbers: store.numbers(for: map.sessions.map(\.id)))
-        last = (map, kept, scene)
+                                  numbers: store.numbers(for: map.sessions.map(\.id)), attribution: attribution)
+        last = (map, kept, attribution, scene)
         return scene
     }
 
@@ -635,6 +654,8 @@ struct AgentMapView: View {
         var byId: [String: AgentMapScene.Pebble]
         var cam: AgentMapCamera
         var size: CGSize
+        /// Each pebble's project while the map shows several (juancode-l4im.60).
+        var attribution: [String: String] = [:]
 
         func onScreen(_ id: String) -> Bool {
             byId[id].map { AgentMapView.viewport(size).contains(cam.toScreen($0.center)) } ?? false
@@ -647,8 +668,11 @@ struct AgentMapView: View {
     var body: some View {
         let map = model.agentMap
         let project = model.agentMapProject
-        let groups = project == nil ? [] : model.agentMapProjectGroups(map)
-        let scene = cache.scene(for: map, store: model.mapSeats, keep: project.map { p in { groups[$0].project == p } })
+        let groups = model.agentMapProjectGroups(map)
+        // Whose project each pebble is (juancode-l4im.60), only on All projects: a filter already says it.
+        let attribution = project == nil ? MapProjects.attribution(groups) : [:]
+        let scene = cache.scene(for: map, store: model.mapSeats, keep: project.map { p in { groups[$0].project == p } },
+                                attribution: attribution)
         let nav = MapNavigation(map)
         let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
         GeometryReader { outer in
@@ -666,7 +690,8 @@ struct AgentMapView: View {
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let f = Frame(map: map, shown: MapProjects.showing(map, groups: groups, project: project), scene: scene, nav: nav, byId: byId,
-                          cam: camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets), size: mapSize)
+                          cam: camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets), size: mapSize,
+                          attribution: attribution)
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
             HStack(spacing: 0) {
@@ -1299,7 +1324,7 @@ struct AgentMapView: View {
             }
             .overlay(alignment: .topLeading) {
                 if let h = hovered, h != selected, let p = f.byId[h], let at = f.screen(h) {
-                    hoverChip(p.session).offset(x: at.center.x + at.radius + 8, y: at.center.y - 18).allowsHitTesting(false)
+                    hoverChip(p.session, project: f.attribution[p.session.id]).offset(x: at.center.x + at.radius + 8, y: at.center.y - 18).allowsHitTesting(false)
                 } else if let l = hoveredLabel {
                     Text(l.text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                         .fixedSize().padding(.horizontal, 9).padding(.vertical, 6)
@@ -1665,9 +1690,12 @@ struct AgentMapView: View {
     }
 
     /// Names the hovered session, its state and its latest tool. No delay, no motion.
-    private func hoverChip(_ s: MapSession) -> some View {
+    private func hoverChip(_ s: MapSession, project: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
+            if let project {
+                ProjectAccentLabel(project: project).font(.system(size: 10.5))
+            }
             Text([AgentMapStyle.name(s.status.state), s.role].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
             if let tool = actionLabel(s.id) {
@@ -1791,7 +1819,7 @@ struct AgentMapView: View {
         for g in scene.grounds where back {
             let p = g.path.applying(world)
             ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
-            ctx.stroke(p, with: .color(AgentMapStyle.groundEdge), lineWidth: 1)
+            ctx.stroke(p, with: .color(g.project.map { AgentMapStyle.project($0).opacity(0.3) } ?? AgentMapStyle.groundEdge), lineWidth: 1)
             // The focused chain's edge lights up with a short ping; the one it leaves fades out.
             guard let slug = g.chain, slug == highlight.focusChain || slug == highlight.fromChain else { continue }
             let t = highlight.focus(at: now), k = slug == highlight.focusChain ? t : 1 - t
@@ -1922,8 +1950,8 @@ struct AgentMapView: View {
         var placer = MapLabelPlacer(obstacles: pebbleRects)
         truncated?.labels = []
         func put(_ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
-                 opacity: Double = 1) {
-            let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(AgentMapStyle.labelDim)) }
+                 opacity: Double = 1, detailColor: Color = AgentMapStyle.labelDim) {
+            let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(detailColor)) }
             let subSize = sub?.measure(in: CGSize(width: 1000, height: 100)) ?? .zero
             for t in [text] + MapLabelPlacer.shorter(text) {
                 let main = ctx.resolve(Text(t).font(font).foregroundColor(color))
@@ -1950,7 +1978,8 @@ struct AgentMapView: View {
             guard view.contains(at) else { continue }
             put(l.text, detail: l.detail, at: at, anchor: l.anchor,
                 font: .system(size: l.bold ? 13 : 12, weight: l.bold ? .semibold : .medium),
-                color: l.bold ? AgentMapStyle.label : AgentMapStyle.label.opacity(0.8))
+                color: l.bold ? AgentMapStyle.label : AgentMapStyle.label.opacity(0.8),
+                detailColor: l.project.map { AgentMapStyle.project($0).opacity(0.85) } ?? AgentMapStyle.labelDim)
         }
         for l in pebbleLabels {
             put(l.text, detail: l.detail, at: l.at, anchor: .top,
@@ -2220,5 +2249,21 @@ private struct TopBarChip: ViewModifier {
             .padding(.horizontal, 10).frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(on ? 0.14 : 0.05)))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(on ? 0.45 : 0.1)))
+    }
+}
+
+/// A project's dot and name in its accent (juancode-l4im.60): the hover chip and the sidebar's
+/// project rows, so the map's ground edges read against the list.
+struct ProjectAccentLabel: View {
+    let project: String
+    var showsName = true
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(AgentMapStyle.project(project)).frame(width: 6, height: 6)
+            if showsName { Text(MapProjects.name(project)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Project \(MapProjects.name(project))")
     }
 }

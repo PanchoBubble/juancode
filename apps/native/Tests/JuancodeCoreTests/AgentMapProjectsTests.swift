@@ -30,6 +30,13 @@ import Testing
         #expect(MapProjects.showing(map, groups: groups, project: "/w/juancode").sessions.map(\.id) == ["solo"])
         #expect(MapProjects.showing(map, groups: groups, project: "/w/relay-kit").sessions.map(\.id) == ["lead", "kid"])
         #expect(MapProjects.showing(map, groups: groups, project: nil) == map)
+        // Attribution (juancode-l4im.60): every pebble carries its group's project, the kid too.
+        #expect(MapProjects.attribution(groups) == ["lead": "/w/relay-kit", "kid": "/w/relay-kit", "solo": "/w/juancode"])
+        #expect(MapProjects.attribution(groups.filter { $0.project != "/w/relay-kit" }).isEmpty)
+        // One project, one hue, whatever the checkout path; launches agree because the hash is fixed.
+        #expect(MapProjects.hue("/w/juancode") == MapProjects.hue("/other/juancode"))
+        #expect(MapProjects.hue("/w/juancode") != MapProjects.hue("/w/relay-kit"))
+        #expect((0..<1).contains(MapProjects.hue("/w/relay-kit")))
     }
 
     @Test func filteringKeepsEverySeatWhereItWas() {
