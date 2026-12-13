@@ -40,9 +40,19 @@ struct SidebarChainRow: View {
         if node.fold != .forced { toggle() }
     }
 
+    /// Members (nested chains included) asking the owner, by the map's own states, so the card
+    /// and the map's Needs you rail agree (juancode-l4im.53, frame 'Chains in sidebar').
+    private var needsYouCount: Int {
+        let map = model.agentMap
+        let members = MapNavigation.members(ofChain: chain.slug, in: map)
+        guard !members.isEmpty else { return 0 }
+        return map.sessions.filter { members.contains($0.id) && $0.status.state == .needsYou }.count
+    }
+
     var body: some View {
         let progress = chainPanelRow(chain, live: model.rightPanelLive).progress
         let name = displayName ?? chain.name
+        let asks = needsYouCount
         // Not `.disabled` when held open: that would grey the name.
         HStack(spacing: 0) {
         Button(action: click) {
@@ -64,6 +74,7 @@ struct SidebarChainRow: View {
                 }
                 Spacer(minLength: 0)
                 if !open { FoldStrip(strip: node.strip) }
+                if asks > 0 { NeedsYouCount(count: asks) }
                 if progress.total > 0 {
                     if open { ChainCardProgress(done: progress.done, total: progress.total) }
                     Text("\(progress.done)/\(progress.total)")
@@ -132,5 +143,23 @@ struct FoldStrip: View {
             }
             .fixedSize()
         }
+    }
+}
+
+/// A chain card's count of members asking the owner: an amber dot and the number.
+private struct NeedsYouCount: View {
+    let count: Int
+
+    var body: some View {
+        let amber = AgentMapStyle.color(.needsYou)
+        HStack(spacing: 3) {
+            Circle().fill(amber).frame(width: 6, height: 6)
+            Text("\(count)").font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(amber)
+        }
+        .padding(.horizontal, 5).frame(height: 15)
+        .background(Capsule().fill(amber.opacity(0.16)))
+        .fixedSize()
+        .help("\(count) waiting for you")
+        .accessibilityLabel("\(count) waiting for you")
     }
 }
