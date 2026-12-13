@@ -65,6 +65,17 @@ import Testing
         #expect(AgentMapPanelWidth.focus.width(in: total, free: 700) == total)
     }
 
+    /// PRs or Tickets beside the session panel (juancode-l4im.61): the session panel sizes in
+    /// what the side panel leaves, and takes all of it rather than leave a sliver of map.
+    @Test func sessionPanelBesideASidePanel() {
+        let side = AgentMapPanelWidth.peekWidth
+        #expect(AgentMapPanelWidth.work.width(in: 1364, free: 0, beside: side) == 521)  // map 322
+        #expect(AgentMapPanelWidth.work.width(in: 1100, free: 0, beside: side) == 579)  // map collapsed
+        #expect(AgentMapPanelWidth.work.width(in: 1364, free: 700, beside: side) == 843 - AgentMapPanelWidth.mapStrip)
+        #expect(AgentMapPanelWidth.focus.width(in: 1364, free: 0, beside: side) == 843)
+        #expect(AgentMapPanelWidth.work.width(in: 400, free: 0, beside: side) == 0)
+    }
+
     /// A file dropped on any terminal types the same text: quoted paths and a space.
     @Test func dropTypesQuotedPaths() {
         #expect(terminalDropText(["/tmp/a.png", "/tmp/my shot.png"]) == "/tmp/a.png '/tmp/my shot.png' ")

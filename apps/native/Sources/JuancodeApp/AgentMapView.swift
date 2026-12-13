@@ -678,12 +678,19 @@ struct AgentMapView: View {
         GeometryReader { outer in
             // One right panel (juancode-l4im.41): a tab, else the session panel (juancode-l4im.7)
             // on selection. An open design keeps its Designs tab beside it (juancode-l4im.46).
+            // PRs and Tickets open beside the session panel, pushing it left (juancode-l4im.61).
             let design = model.designs.shown
             let tab = panel ?? (design != nil ? .designs : nil)
-            let pebble = tab != nil ? nil : selected.flatMap { byId[$0] }?.session
+            let beside = tab == .prs || tab == .tickets
+            let pebble = tab != nil && !beside ? nil : selected.flatMap { byId[$0] }?.session
             let total = outer.size.width
-            let pw = tab == .assistant ? min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
-                : tab != nil ? min(AgentMapPanelWidth.peekWidth, total) : pebble == nil ? 0 : panelWidth.width(in: total, free: panelFreeWidth)
+            let tw = tab == .assistant ? min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
+                : tab != nil ? min(AgentMapPanelWidth.peekWidth, total) : 0
+            // What the session panel may take: the whole window, or what the side panel leaves.
+            let room = total - tw
+            let sw = pebble == nil ? 0 : tab == nil ? panelWidth.width(in: total, free: panelFreeWidth)
+                : panelWidth.width(in: total, free: panelFreeWidth, beside: tw)
+            let pw = tw + sw
             let prs = tab == .prs || selectedPr != nil ? prRows(scene: scene, nav: nav) : []
             let watch = selectedPr.flatMap { id in prs.first { $0.id == id } }.flatMap { r in
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
@@ -711,32 +718,33 @@ struct AgentMapView: View {
                     }
                     .frame(width: mapSize.width)
                 }
-                if let tab {
-                    rightPanel(tab, prs: prs, f: f)
-                        .frame(width: pw)
-                        .padding(.top, top)
-                        .overlay(alignment: .leading) {
-                            if tab == .assistant {
-                                DragResizeHandle(axis: .vertical,
-                                                 value: Binding(get: { pw }, set: { assistantWidth = $0 }),
-                                                 min: min(AgentMapPanelWidth.peekWidth, total), max: total, previewOnly: true)
-                                    .offset(x: -7)
-                            }
-                        }
-                } else if let pebble {
+                if let pebble, sw > 0 {
                     sessionPanel(pebble, nav: nav, scene: scene, byId: byId, total: total, height: outer.size.height - top)
-                        .frame(width: pw)
+                        .frame(width: sw)
                         .padding(.top, top)
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
-                                             value: Binding(get: { pw }, set: { w in
-                                                 let landed = AgentMapPanelWidth.settle(w, in: total)
+                                             value: Binding(get: { sw }, set: { w in
+                                                 let landed = AgentMapPanelWidth.settle(w, in: room)
                                                  if let free = landed.free { panelFreeWidth = free }
                                                  else if landed.mode == .work { panelFreeWidth = 0 }
                                                  panelWidth = landed.mode
                                              }),
-                                             min: min(AgentMapPanelWidth.minFree, total), max: total, previewOnly: true)
+                                             min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
                                 .offset(x: -7)
+                        }
+                }
+                if let tab {
+                    rightPanel(tab, prs: prs, f: f)
+                        .frame(width: tw)
+                        .padding(.top, top)
+                        .overlay(alignment: .leading) {
+                            if tab == .assistant {
+                                DragResizeHandle(axis: .vertical,
+                                                 value: Binding(get: { tw }, set: { assistantWidth = $0 }),
+                                                 min: min(AgentMapPanelWidth.peekWidth, total), max: total, previewOnly: true)
+                                    .offset(x: -7)
+                            }
                         }
                 }
             }

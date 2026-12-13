@@ -72,6 +72,15 @@ enum AgentMapPanelWidth: CaseIterable {
         return min(max(free, min(Self.minFree, total)), max(min(Self.minFree, total), total - Self.mapStrip))
     }
 
+    /// The panel's width beside a PRs or Tickets panel `side` wide (juancode-l4im.61): it sizes
+    /// within what the side panel leaves, and takes all of that, the map collapsed, when the map
+    /// would be narrower than its strip.
+    func width(in total: Double, free: Double, beside side: Double) -> Double {
+        let room = max(0, total - side)
+        let w = width(in: room, free: free)
+        return room - w < Self.mapStrip ? room : w
+    }
+
     /// ⌘\ toggles Work and Focus.
     var next: AgentMapPanelWidth { self == .work ? .focus : .work }
 }
