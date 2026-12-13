@@ -254,7 +254,7 @@ final class GhosttyHostView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let paths = droppedPaths(sender)
         guard let onDrop, !paths.isEmpty else { return false }
-        onDrop(paths.map(shellQuote).joined(separator: " ") + " ")
+        onDrop(terminalDropText(paths))
         return true
     }
 

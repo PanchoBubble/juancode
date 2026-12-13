@@ -494,6 +494,8 @@ struct AgentMapView: View {
     @State private var historyHollow: String?
     @FocusState private var focused: Bool
     @State private var panelWidth = AgentMapPanelWidth.peek
+    /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
+    @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
     // The PRs panel (juancode-l4im.9): it takes the session panel's place while open.
     @State private var prsOpen = false
     @State private var prScope: MapPrScope?
@@ -541,7 +543,7 @@ struct AgentMapView: View {
             let pebble = prsOpen || assistantOpen ? nil : selected.flatMap { byId[$0] }?.session
             let total = outer.size.width
             let pw = prsOpen ? min(AgentMapPanelWidth.peekWidth, total)
-                : assistantOpen ? assistantWidth.width(in: total) : pebble == nil ? 0 : panelWidth.width(in: total)
+                : assistantOpen ? assistantWidth.width(in: total) : pebble == nil ? 0 : panelWidth.width(in: total, free: panelFreeWidth)
             let prs = prsOpen || selectedPr != nil ? prRows(scene: scene, nav: nav) : []
             let watch = selectedPr.flatMap { id in prs.first { $0.id == id } }.flatMap { r in
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
@@ -577,8 +579,13 @@ struct AgentMapView: View {
                         .frame(width: pw)
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
-                                             value: Binding(get: { pw }, set: { panelWidth = .snap($0, in: total) }),
-                                             min: AgentMapPanelWidth.peek.width(in: total), max: total, previewOnly: true)
+                                             value: Binding(get: { pw }, set: { w in
+                                                 let landed = AgentMapPanelWidth.settle(w, in: total)
+                                                 if let free = landed.free { panelFreeWidth = free }
+                                                 else if landed.mode == .work { panelFreeWidth = 0 }
+                                                 panelWidth = landed.mode
+                                             }),
+                                             min: min(AgentMapPanelWidth.minFree, total), max: total, previewOnly: true)
                                 .offset(x: -7)
                         }
                 }

@@ -817,8 +817,7 @@ final class TerminalHostView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let paths = droppedPaths(sender)
         guard let onDrop, !paths.isEmpty else { return false }
-        // Trailing space so the user can keep typing after the inserted path(s).
-        onDrop(paths.map(shellQuote).joined(separator: " ") + " ")
+        onDrop(terminalDropText(paths))
         return true
     }
 
@@ -836,6 +835,12 @@ extension TerminalView: JuancodeTerminalResponder {}
 func shellQuote(_ path: String) -> String {
     if path.range(of: "[^A-Za-z0-9_./-]", options: .regularExpression) == nil { return path }
     return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+/// What a file drop types into a terminal: the shell-quoted paths, then a space so the
+/// user can keep typing. Every terminal drop target uses it, so they all insert the same.
+func terminalDropText(_ paths: [String]) -> String {
+    paths.map(shellQuote).joined(separator: " ") + " "
 }
 
 /// Apply the global terminal font-zoom level to a SwiftTerm surface (juancode-fry),

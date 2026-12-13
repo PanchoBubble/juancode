@@ -51,6 +51,30 @@ enum AgentMapPanelWidth: CaseIterable {
         allCases.min { abs($0.width(in: total) - width) < abs($1.width(in: total) - width) } ?? .peek
     }
 
+    /// The narrowest free width: about 60 columns of terminal plus the panel's padding.
+    static let minFree = 480.0
+    /// The narrowest map a free width leaves; wider than that, the drag is Focus.
+    static let mapStrip = 240.0
+    /// How close a release must come to Peek, Work or Focus to snap to it.
+    static let snapDistance = 28.0
+
+    /// Where a divider drag released at `width` lands (juancode-l4im.37): a snap width
+    /// when it comes near one, else a free width, which is Work at that size.
+    static func settle(_ width: Double, in total: Double) -> (mode: AgentMapPanelWidth, free: Double?) {
+        let w = min(max(width, min(minFree, total)), total)
+        let near = snap(w, in: total)
+        if abs(near.width(in: total) - w) <= snapDistance { return (near, nil) }
+        if total - w < mapStrip { return (.focus, nil) }
+        return (.work, w)
+    }
+
+    /// The panel's width: Work at the owner's free width when there is one, kept within
+    /// the limits as the window changes size.
+    func width(in total: Double, free: Double) -> Double {
+        guard self == .work, free > 0 else { return width(in: total) }
+        return min(max(free, min(Self.minFree, total)), max(min(Self.minFree, total), total - Self.mapStrip))
+    }
+
     /// ⌘\ steps Peek → Work → Focus → Peek.
     var next: AgentMapPanelWidth {
         switch self {
@@ -306,6 +330,9 @@ struct AgentMapSessionPanel: View {
                         Color.clear.contentShape(Rectangle()).onTapGesture { width = .work }.clickCursor()
                     }
                 }
+                // The terminal's own host takes file drops; this catches the ones that land on
+                // the panel around it instead (Peek's click-in cover), with the same result.
+                .dropDestination(for: URL.self) { urls, _ in dropFiles(urls) }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8)
                     .stroke(width == .peek ? AgentMapStyle.groundEdge : Color.white.opacity(0.35)))
@@ -314,6 +341,13 @@ struct AgentMapSessionPanel: View {
         case .details:
             details
         }
+    }
+
+    private func dropFiles(_ urls: [URL]) -> Bool {
+        let paths = urls.filter(\.isFileURL).map(\.path)
+        guard !poppedOut, !paths.isEmpty, let live = model.liveSession(session.id) else { return false }
+        live.write(terminalDropText(paths))
+        return true
     }
 
     private var details: some View {

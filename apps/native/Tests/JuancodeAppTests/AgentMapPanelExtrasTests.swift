@@ -50,4 +50,24 @@ import Testing
         #expect(key("k") == nil)
         #expect(AgentMapPanelWidth.peek.next == .work && AgentMapPanelWidth.focus.next == .peek)
     }
+
+    /// The divider (juancode-l4im.37): near Peek, Work or Focus it snaps; elsewhere it keeps
+    /// the width as Work, never below a usable terminal nor leaving less than a map strip.
+    @Test func dividerSnapsNearWidthsAndKeepsAnyOther() {
+        let total = 1364.0  // Work 843 | 521
+        #expect(AgentMapPanelWidth.settle(530, in: total) == (.peek, nil))
+        #expect(AgentMapPanelWidth.settle(830, in: total) == (.work, nil))
+        #expect(AgentMapPanelWidth.settle(1350, in: total) == (.focus, nil))
+        #expect(AgentMapPanelWidth.settle(700, in: total) == (.work, 700))
+        #expect(AgentMapPanelWidth.settle(1200, in: total) == (.focus, nil))  // map would be under the strip
+        #expect(AgentMapPanelWidth.settle(300, in: total) == (.work, AgentMapPanelWidth.minFree))
+        #expect(AgentMapPanelWidth.work.width(in: total, free: 700) == 700)
+        #expect(AgentMapPanelWidth.work.width(in: 900, free: 800) == 900 - AgentMapPanelWidth.mapStrip)
+        #expect(AgentMapPanelWidth.peek.width(in: total, free: 700) == 521)
+    }
+
+    /// A file dropped on any terminal types the same text: quoted paths and a space.
+    @Test func dropTypesQuotedPaths() {
+        #expect(terminalDropText(["/tmp/a.png", "/tmp/my shot.png"]) == "/tmp/a.png '/tmp/my shot.png' ")
+    }
 }
