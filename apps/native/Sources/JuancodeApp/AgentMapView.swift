@@ -522,6 +522,8 @@ struct AgentMapView: View {
     @State private var panelWidth = AgentMapPanelWidth.peek
     /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
+    /// The link key strip (juancode-l4im.38); L toggles it.
+    @AppStorage("agentMap.linkKey") private var linkKey = true
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     // The PRs panel (juancode-l4im.9).
@@ -599,7 +601,7 @@ struct AgentMapView: View {
                     ZStack {
                         overlays(f, canvas(f, watch: watch).focusable().focused($focused).focusEffectDisabled()
                             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete, .tab, Self.backTab,
-                                               "=", "+", "-", "0"]) {
+                                               "=", "+", "-", "0", "l"]) {
                                 key($0, f)
                             })
                         // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
@@ -931,6 +933,9 @@ struct AgentMapView: View {
         case "0":
             camera = nil
             return .handled
+        case "l":
+            linkKey.toggle()
+            return .handled
         default: break
         }
         guard let s = selected, f.byId[s] != nil else {
@@ -1209,6 +1214,13 @@ struct AgentMapView: View {
                         .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
                         .clickCursor().help("Exited and failed sessions with nothing live; Show on map brings one back")
                     }
+                    // Same narrowing as the tally below: names drop before anything squeezes.
+                    if linkKey {
+                        ViewThatFits(in: .horizontal) {
+                            AgentMapLinkKey()
+                            AgentMapLinkKey(names: false)
+                        }
+                    }
                     // Names drop before the row squeezes (the owner saw letters stacked one per line).
                     ViewThatFits(in: .horizontal) {
                         AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
@@ -1217,8 +1229,8 @@ struct AgentMapView: View {
                     }
                 }
                 .padding(16)
-                // Clear of the zoom pill and minimap in the bottom-right corner.
-                .frame(maxWidth: max(0, f.size.width - 200), alignment: .leading)
+                .frame(maxWidth: Self.legendSpace(f.size.width).width, alignment: .leading)
+                .padding(.bottom, Self.legendSpace(f.size.width).lift)
             }
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: 8) {
@@ -1529,6 +1541,12 @@ struct AgentMapView: View {
         .padding(.horizontal, 9).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
+    }
+
+    /// The bottom-left stack's room: beside the minimap and zoom pill (200 pt wide), or on a
+    /// map too narrow for that, the full width lifted over them (juancode-l4im.38).
+    static func legendSpace(_ mapWidth: Double) -> (width: Double, lift: Double) {
+        mapWidth - 200 >= 300 ? (mapWidth - 200, 0) : (mapWidth, 146)
     }
 
     /// A request outside the viewport: one click travels there, Esc comes back.
@@ -1870,11 +1888,25 @@ struct AgentMapTally: View {
     var spotlight: Binding<MapState?> = .constant(nil)
     /// False on a narrow map: glyph and count only (the name stays in help and VoiceOver).
     var names = true
-    /// Narrower still: zero states drop out (the spotlit one stays so it can be cleared).
+    /// Narrowest: zero states drop out (the spotlit one stays so it can be cleared) and whole
+    /// items wrap onto more rows rather than run under the minimap or off the map.
     var hideZero = false
 
     var body: some View {
-        HStack(spacing: names ? 14 : 8) {
+        Group {
+            if hideZero {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4, alignment: .leading)],
+                          alignment: .leading, spacing: 4) { items }
+            } else {
+                HStack(spacing: names ? 14 : 8) { items }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
+    }
+
+    @ViewBuilder private var items: some View {
             ForEach(MapState.allCases.filter { !hideZero || (tally[$0] ?? 0) > 0 || spotlight.wrappedValue == $0 }, id: \.self) { s in
                 Button { spotlight.wrappedValue = spotlight.wrappedValue == s ? nil : s } label: {
                     HStack(spacing: 6) {
@@ -1901,10 +1933,57 @@ struct AgentMapTally: View {
                 .accessibilityLabel("\(AgentMapStyle.name(s)) \(tally[s] ?? 0)")
                 .accessibilityAddTraits(spotlight.wrappedValue == s ? .isSelected : [])
             }
+    }
+}
+
+/// The link kinds' key ('Dispatch and handoff' frame's Link key, juancode-l4im.38), drawn
+/// with the map's own strokes from AgentMapLinks.swift. L toggles it.
+struct AgentMapLinkKey: View {
+    /// False on a narrow map: swatches only (the name stays in help and VoiceOver).
+    var names = true
+
+    private enum Kind: String, CaseIterable { case dispatch = "Dispatch", handoff = "Task handoff",
+                                                   successor = "Context successor", prWatch = "PR watch" }
+
+    var body: some View {
+        HStack(spacing: names ? 14 : 10) {
+            ForEach(Kind.allCases, id: \.self) { k in
+                HStack(spacing: 6) {
+                    Canvas { ctx, size in Self.swatch(&ctx, k, size) }.frame(width: 28, height: 14)
+                    if names { Text(k.rawValue).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim) }
+                }
+                .fixedSize().help(k.rawValue)
+                .accessibilityElement(children: .ignore).accessibilityLabel("\(k.rawValue) link")
+            }
+            if names {
+                Text("L legend").font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim.opacity(0.7)).fixedSize()
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
+        .help("Link kinds (L hides)")
+    }
+
+    private static func swatch(_ ctx: inout GraphicsContext, _ k: Kind, _ size: CGSize) {
+        let y = size.height / 2, ink = AgentMapView.linkInk
+        var line = Path()
+        line.move(to: CGPoint(x: 1, y: y))
+        line.addLine(to: CGPoint(x: size.width - 3, y: y))
+        switch k {
+        case .dispatch:
+            ctx.stroke(line, with: .color(ink), lineWidth: 1)
+            ctx.fill(Path(ellipseIn: CGRect(x: size.width - 5, y: y - 2, width: 4, height: 4)), with: .color(.white.opacity(0.85)))
+        case .handoff:
+            ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+        case .successor:
+            PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true),
+                           at: CGPoint(x: 7, y: y), diameter: 11, pulse: nil)
+            ctx.draw(Text("»").font(.system(size: 12, weight: .semibold)).foregroundColor(AgentMapStyle.label),
+                     at: CGPoint(x: 19, y: y - 1), anchor: .center)
+        case .prWatch:
+            ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.1, 4]))
+        }
     }
 }
 

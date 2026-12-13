@@ -55,7 +55,7 @@ extension AgentMapScene {
 }
 
 extension AgentMapView {
-    private static let linkInk = Color.white.opacity(0.55)
+    static let linkInk = Color.white.opacity(0.55)
 
     /// A gentle arc from `a` to `b`; `bow` is the sideways bulge as a share of the length.
     private static func arc(_ a: CGPoint, _ b: CGPoint, bow: Double) -> (path: Path, at: (Double) -> CGPoint) {
