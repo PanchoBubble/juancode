@@ -2,16 +2,17 @@ import JuancodeCore
 import JuancodeWire
 import SwiftUI
 
-// Map links (juancode-l4im.5): dispatch stems, task handoffs, context successors and PR
-// watches, all neutral so anything coloured is a session. None of them moves a pebble: a
-// successor already sits in its predecessor's seat (MapSession.seatKey) and a handoff is
-// only a route between two seats. Design: 'Dispatch and handoff', 'Lead handover',
-// 'States and motion' in designs/pebbles-v2-fable.fig.
+// Map links (juancode-l4im.5): dispatch stems (both group hollows and
+// leaf children), task handoffs, context successors and PR watches. Static curves stay on
+// the field layer; animated directional flow pulses run on the ticking moving layer so an
+// idle map still pauses cleanly and Reduce Motion disables looping particles.
 
 extension AgentMapScene {
-    /// A dispatch stem: from a dispatcher's pebble to the rim of a group it dispatched
-    /// (or to the group's pebble when it has no leaf hollow), in world coordinates.
-    struct Stem {
+    /// A dispatch connector: from a dispatcher to a direct child (either a dispatched group
+    /// hollow/pebble outside its rim, or a leaf child sitting inside its hollow), in world coordinates.
+    struct Stem: Equatable {
+        var fromId: String
+        var toId: String
         var from: CGPoint
         /// The dispatcher pebble's radius; it scales with the pebbles, not the zoom.
         var fromRadius: Double
@@ -22,20 +23,40 @@ extension AgentMapScene {
         var toRadius: Double
         /// `to` is a hollow's rim, which scales with the zoom like the hollow itself.
         var toHollow: Bool
+        /// True for a dispatched sub-group outside the hollow, false for a leaf child inside it.
+        var isGroup: Bool
+        /// Project key for subtle accent tinting when multiple projects are shown.
+        var project: String? = nil
     }
 
-    static func stems(_ layout: PebbleLayoutResult) -> [Stem] {
+    static func stems(_ layout: PebbleLayoutResult, sessions: [String: MapSession],
+                      attribution: [String: String] = [:]) -> [Stem] {
         let byId = Dictionary(layout.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let hollows = Dictionary(layout.hollows.filter { $0.visible && $0.size > 0 }.map { ($0.id, $0.circle) },
                                  uniquingKeysWith: { a, _ in a })
-        return layout.pebbles.compactMap { g in
-            // Chains on the origin, and groups under a chain centre with no pebble, hang off nobody.
-            guard g.isGroup, g.parent != PebbleLayout.origin, let d = byId[g.parent] else { return nil }
-            let own = hollows[d.id]
-            var stem = hollows[g.id].map { Stem(from: d.center, fromRadius: d.diameter / 2, to: $0.center, toRadius: $0.radius, toHollow: true) }
-                ?? Stem(from: d.center, fromRadius: d.diameter / 2, to: g.center, toRadius: g.diameter / 2, toHollow: false)
-            if let own { (stem.from, stem.fromRadius, stem.fromHollow) = (own.center, own.radius, true) }
-            return stem
+        return layout.pebbles.compactMap { p in
+            // Chains on the origin, and members under a chain centre with no pebble, hang off nobody.
+            guard p.parent != PebbleLayout.origin, let d = byId[p.parent],
+                  let fromSession = sessions[d.id], let toSession = sessions[p.id] else { return nil }
+            let project = attribution[toSession.id] ?? attribution[fromSession.id]
+            if p.isGroup {
+                let own = hollows[d.id]
+                var stem = hollows[p.id].map {
+                    Stem(fromId: fromSession.id, toId: toSession.id,
+                         from: d.center, fromRadius: d.diameter / 2,
+                         to: $0.center, toRadius: $0.radius, toHollow: true,
+                         isGroup: true, project: project)
+                } ?? Stem(fromId: fromSession.id, toId: toSession.id,
+                          from: d.center, fromRadius: d.diameter / 2,
+                          to: p.center, toRadius: p.diameter / 2, toHollow: false,
+                          isGroup: true, project: project)
+                if let own { (stem.from, stem.fromRadius, stem.fromHollow) = (own.center, own.radius, true) }
+                return stem
+            }
+            return Stem(fromId: fromSession.id, toId: toSession.id,
+                        from: d.center, fromRadius: d.diameter / 2, fromHollow: false,
+                        to: p.center, toRadius: p.diameter / 2, toHollow: false,
+                        isGroup: false, project: project)
         }
     }
 
@@ -54,30 +75,240 @@ extension AgentMapScene {
     }
 }
 
+/// Emphasis and directional pulse plan for every dispatch stem and handoff on the map.
+/// Pure and deterministic so tests can verify upstream/downstream highlighting, flow
+/// directions, idle pausing, and Reduce Motion directly.
+struct LinkFlowPlan: Equatable {
+    enum Direction: Equatable { case forward, reverse }
+    enum Emphasis: Equatable { case normal, highlighted, dimmed }
+
+    struct StemFlow: Equatable {
+        var emphasis: Emphasis
+        /// Directional travelling pulse along the stem; nil when idle or under Reduce Motion.
+        var direction: Direction?
+        var period: Double
+        var pulses: Int
+        /// Optional state colour for the pulse bead; nil uses neutral bright white.
+        var state: MapState?
+    }
+
+    struct HandoffFlow: Equatable {
+        var emphasis: Emphasis
+        var continuous: Bool
+        var period: Double
+        var pulses: Int
+    }
+
+    var stems: [StemFlow]
+    var handoffs: [String: HandoffFlow]
+    var hasLoopingFlow: Bool
+
+    private struct Edge: Hashable { let from: String; let to: String }
+
+    static func build(scene: AgentMapScene, focusId: String?, chainFocus: Set<String>?,
+                      recentlyFinished: Set<String>, animate: Bool) -> LinkFlowPlan {
+        let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var parentOf: [String: String] = [:]
+        var childrenOf: [String: [String]] = [:]
+        for st in scene.stems {
+            parentOf[st.toId] = st.fromId
+            childrenOf[st.fromId, default: []].append(st.toId)
+        }
+
+        var highlighted = Set<Edge>()
+        if let focusId {
+            // Upstream dispatcher chain.
+            var cur = focusId
+            var seenUp: Set<String> = [focusId]
+            while let p = parentOf[cur], seenUp.insert(p).inserted {
+                highlighted.insert(Edge(from: p, to: cur))
+                cur = p
+            }
+            // Downstream dispatched children (full subtree).
+            var queue = [focusId]
+            var seenDown: Set<String> = [focusId]
+            while !queue.isEmpty {
+                let node = queue.removeFirst()
+                for child in childrenOf[node] ?? [] where seenDown.insert(child).inserted {
+                    highlighted.insert(Edge(from: node, to: child))
+                    queue.append(child)
+                }
+            }
+        } else if let chainFocus {
+            for st in scene.stems where chainFocus.contains(st.fromId) && chainFocus.contains(st.toId) {
+                highlighted.insert(Edge(from: st.fromId, to: st.toId))
+            }
+        }
+
+        let hasFocus = focusId != nil || chainFocus != nil
+        var anyLoop = false
+
+        let stemFlows: [StemFlow] = scene.stems.map { st in
+            let isHighlighted = highlighted.contains(Edge(from: st.fromId, to: st.toId))
+            let emphasis: Emphasis = isHighlighted ? .highlighted : (hasFocus ? .dimmed : .normal)
+            let childState = byId[st.toId]?.session.status.state
+
+            var dir: Direction?
+            var period = 2.6
+            var tint: MapState?
+            switch childState {
+            case .working:
+                dir = .forward; period = 2.6; tint = .working
+            case .starting:
+                dir = .forward; period = 1.8; tint = .starting
+            case .needsYou:
+                dir = .reverse; period = 2.2; tint = .needsYou
+            default:
+                if recentlyFinished.contains(st.toId) {
+                    dir = .reverse; period = 2.4; tint = .done
+                }
+            }
+
+            if isHighlighted && dir == nil {
+                // Highlighted incident links show clear directional flow even when the endpoint is idle/done.
+                dir = childState == .done ? .reverse : .forward
+                period = 2.2
+                tint = childState == .done ? .done : nil
+            }
+
+            let pulses = dir == nil ? 0 : (isHighlighted ? 2 : 1)
+            if !animate {
+                return StemFlow(emphasis: emphasis, direction: nil, period: period, pulses: 0, state: tint)
+            }
+            if dir != nil { anyLoop = true }
+            return StemFlow(emphasis: emphasis, direction: dir, period: period, pulses: pulses, state: tint)
+        }
+
+        var handoffFlows: [String: HandoffFlow] = [:]
+        for l in scene.links {
+            guard case let .handoff(h) = l.kind else { continue }
+            let incident = focusId.map { l.from == $0 || l.to == $0 }
+                ?? (chainFocus.map { $0.contains(l.from) && $0.contains(l.to) } ?? false)
+            let emphasis: Emphasis = incident ? .highlighted : (hasFocus ? .dimmed : .normal)
+            let continuous = animate && h.isOpen && (h.delivery == .sent || incident)
+            let pulses = continuous ? (incident ? 2 : 1) : 0
+            let period = incident ? 2.2 : 3.0
+            if continuous { anyLoop = true }
+            handoffFlows[h.id] = HandoffFlow(emphasis: emphasis, continuous: continuous, period: period, pulses: pulses)
+        }
+
+        return LinkFlowPlan(stems: stemFlows, handoffs: handoffFlows, hasLoopingFlow: anyLoop)
+    }
+
+    /// True when at least one looping flow intersects `visible`, so off-screen flows never wake the timeline.
+    func hasVisibleLoopingFlow(scene: AgentMapScene, camera cam: AgentMapCamera, visible: CGRect,
+                               moves: [String: PebbleMotion.Move], now: Date) -> Bool {
+        guard hasLoopingFlow else { return false }
+        for (st, flow) in zip(scene.stems, stems) where flow.direction != nil && flow.pulses > 0 {
+            let a = cam.toScreen(st.fromHollow ? st.from : (moves[st.fromId]?.position(at: now, to: st.from) ?? st.from))
+            let b = cam.toScreen(st.toHollow ? st.to : (moves[st.toId]?.position(at: now, to: st.to) ?? st.to))
+            let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+                .insetBy(dx: -40, dy: -40)
+            if visible.intersects(box) { return true }
+        }
+        let at = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for l in scene.links {
+            guard case let .handoff(h) = l.kind, handoffs[h.id]?.continuous == true,
+                  let pa = at[l.from], let pb = at[l.to] else { continue }
+            let a = cam.toScreen(moves[pa.session.id]?.position(at: now, to: pa.center) ?? pa.center)
+            let b = cam.toScreen(moves[pb.session.id]?.position(at: now, to: pb.center) ?? pb.center)
+            let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+                .insetBy(dx: -40, dy: -40)
+            if visible.intersects(box) { return true }
+        }
+        return false
+    }
+}
+
 extension AgentMapView {
     static let linkInk = Color.white.opacity(0.55)
 
+    private struct ArcRoute {
+        var path: Path
+        var a: CGPoint
+        var k: CGPoint
+        var b: CGPoint
+
+        func at(_ t: Double) -> CGPoint {
+            let u = 1 - t
+            return CGPoint(x: u * u * a.x + 2 * u * t * k.x + t * t * b.x,
+                           y: u * u * a.y + 2 * u * t * k.y + t * t * b.y)
+        }
+
+        func tangent(_ t: Double) -> CGVector {
+            let dx = 2 * (1 - t) * (k.x - a.x) + 2 * t * (b.x - k.x)
+            let dy = 2 * (1 - t) * (k.y - a.y) + 2 * t * (b.y - k.y)
+            let len = max(hypot(dx, dy), 0.001)
+            return CGVector(dx: dx / len, dy: dy / len)
+        }
+
+        var bounds: CGRect {
+            CGRect(x: min(a.x, k.x, b.x), y: min(a.y, k.y, b.y),
+                   width: max(a.x, k.x, b.x) - min(a.x, k.x, b.x),
+                   height: max(a.y, k.y, b.y) - min(a.y, k.y, b.y))
+        }
+    }
+
     /// A gentle arc from `a` to `b`; `bow` is the sideways bulge as a share of the length.
-    private static func arc(_ a: CGPoint, _ b: CGPoint, bow: Double) -> (path: Path, at: (Double) -> CGPoint) {
+    private static func arc(_ a: CGPoint, _ b: CGPoint, bow: Double) -> ArcRoute {
         let dx = b.x - a.x, dy = b.y - a.y
         let k = CGPoint(x: (a.x + b.x) / 2 - dy * bow, y: (a.y + b.y) / 2 + dx * bow)
         var p = Path()
         p.move(to: a)
         p.addQuadCurve(to: b, control: k)
-        return (p, { t in
-            let u = 1 - t
-            return CGPoint(x: u * u * a.x + 2 * u * t * k.x + t * t * b.x, y: u * u * a.y + 2 * u * t * k.y + t * t * b.y)
-        })
+        return ArcRoute(path: p, a: a, k: k, b: b)
     }
 
-    private static func dot(_ ctx: inout GraphicsContext, _ c: CGPoint, r: Double, filled: Bool = true) {
+    private static func dot(_ ctx: inout GraphicsContext, _ c: CGPoint, r: Double,
+                            color: Color = .white.opacity(0.85), filled: Bool = true) {
         let rect = CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
         if filled {
-            ctx.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.85)))
+            ctx.fill(Path(ellipseIn: rect), with: .color(color))
         } else {
             ctx.fill(Path(ellipseIn: rect), with: .color(AgentMapStyle.canvas))
-            ctx.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(0.7)), lineWidth: 1)
+            ctx.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: 1)
         }
+    }
+
+    /// A small directional chevron on a highlighted curve (stays readable under Reduce Motion).
+    private static func chevron(_ ctx: inout GraphicsContext, on route: ArcRoute, at t: Double,
+                                forward: Bool, size: Double, color: Color) {
+        let p = route.at(t)
+        let dir = route.tangent(t)
+        let fx = forward ? dir.dx : -dir.dx
+        let fy = forward ? dir.dy : -dir.dy
+        let nx = -fy, ny = fx
+        var path = Path()
+        path.move(to: CGPoint(x: p.x - fx * size + nx * size * 0.72, y: p.y - fy * size + ny * size * 0.72))
+        path.addLine(to: CGPoint(x: p.x + fx * size * 0.35, y: p.y + fy * size * 0.35))
+        path.addLine(to: CGPoint(x: p.x - fx * size - nx * size * 0.72, y: p.y - fy * size - ny * size * 0.72))
+        ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+    }
+
+    /// A soft glowing pulse bead with a short comet tail travelling along `route`.
+    private static func drawPulse(_ ctx: inout GraphicsContext, on route: ArcRoute, at t: Double,
+                                  forward: Bool, radius r: Double, color: Color, brightness: Double) {
+        let edge = min(1.0, min(t, 1 - t) * 5.0)
+        guard edge > 0.02 else { return }
+        let step = forward ? -0.045 : 0.045
+        // Short fading tail behind the bead.
+        for (idx, alpha) in [(2, 0.22), (1, 0.45)] {
+            let tt = t + step * Double(idx)
+            guard tt > 0.01 && tt < 0.99 else { continue }
+            let tr = r * (idx == 1 ? 0.78 : 0.54)
+            let tp = route.at(tt)
+            ctx.fill(Path(ellipseIn: CGRect(x: tp.x - tr, y: tp.y - tr, width: 2 * tr, height: 2 * tr)),
+                     with: .color(color.opacity(alpha * edge * brightness)))
+        }
+        let head = route.at(t)
+        let glowR = r * 2.2
+        ctx.fill(Path(ellipseIn: CGRect(x: head.x - glowR, y: head.y - glowR, width: 2 * glowR, height: 2 * glowR)),
+                 with: .color(color.opacity(0.24 * edge * brightness)))
+        ctx.fill(Path(ellipseIn: CGRect(x: head.x - r, y: head.y - r, width: 2 * r, height: 2 * r)),
+                 with: .color(color.opacity(0.95 * edge * brightness)))
+        let coreR = r * 0.48
+        ctx.fill(Path(ellipseIn: CGRect(x: head.x - coreR, y: head.y - coreR, width: 2 * coreR, height: 2 * coreR)),
+                 with: .color(.white.opacity(0.85 * edge * brightness)))
     }
 
     /// `from` moved `by` toward `to`.
@@ -86,40 +317,190 @@ extension AgentMapView {
         return CGPoint(x: from.x + (to.x - from.x) / len * r, y: from.y + (to.y - from.y) / len * r)
     }
 
-    /// Dispatch stems and task handoffs, over the hollows and under the pebbles.
-    static func drawLinks(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera,
-                          time: Double?, selected: String?) {
+    private static func stemRoute(_ st: AgentMapScene.Stem, camera cam: AgentMapCamera,
+                                  moves: [String: PebbleMotion.Move], now: Date) -> ArcRoute? {
         let s = cam.pebbleScale
-        for st in scene.stems {
-            let a = cam.toScreen(st.from), b = cam.toScreen(st.to)
-            let start = toward(a, b, by: st.fromHollow ? st.fromRadius * cam.zoom : st.fromRadius * s)
-            let end = toward(b, a, by: st.toHollow ? st.toRadius * cam.zoom : st.toRadius * s)
-            guard hypot(end.x - start.x, end.y - start.y) > 4 else { continue }
-            ctx.stroke(arc(start, end, bow: 0.06).path, with: .color(linkInk), lineWidth: 1)
-            dot(&ctx, end, r: max(1.5, 2.5 * s))
+        let fromW = st.fromHollow ? st.from : (moves[st.fromId]?.position(at: now, to: st.from) ?? st.from)
+        let toW = st.toHollow ? st.to : (moves[st.toId]?.position(at: now, to: st.to) ?? st.to)
+        let a = cam.toScreen(fromW), b = cam.toScreen(toW)
+        let pad = st.isGroup ? 0.0 : 2.0 * s
+        let rFrom = st.fromHollow ? st.fromRadius * cam.zoom : st.fromRadius * s + pad
+        let rTo = st.toHollow ? st.toRadius * cam.zoom : st.toRadius * s + pad
+        let dist = hypot(b.x - a.x, b.y - a.y)
+        guard dist > rFrom + rTo + 3 else { return nil }
+        let start = toward(a, b, by: rFrom)
+        let end = toward(b, a, by: rTo)
+        return arc(start, end, bow: st.isGroup ? 0.06 : 0.11)
+    }
+
+    private static func handoffRoute(_ pa: AgentMapScene.Pebble, _ pb: AgentMapScene.Pebble,
+                                     camera cam: AgentMapCamera, moves: [String: PebbleMotion.Move],
+                                     now: Date) -> ArcRoute? {
+        let s = cam.pebbleScale
+        let a = cam.toScreen(moves[pa.session.id]?.position(at: now, to: pa.center) ?? pa.center)
+        let b = cam.toScreen(moves[pb.session.id]?.position(at: now, to: pb.center) ?? pb.center)
+        let rA = pa.diameter * s / 2 + 3 * s
+        let rB = pb.diameter * s / 2 + 3 * s
+        guard hypot(b.x - a.x, b.y - a.y) > rA + rB + 4 else { return nil }
+        return arc(toward(a, b, by: rA), toward(b, a, by: rB), bow: 0.15)
+    }
+
+    /// Deterministic per-link phase offset in 0..<1 so sibling pulses move organically.
+    private static func phaseOffset(_ a: String, _ b: String) -> Double {
+        var h: UInt64 = 14695981039346656037
+        for byte in a.utf8 { h = (h ^ UInt64(byte)) &* 1099511628211 }
+        h = (h ^ 0x3A) &* 1099511628211
+        for byte in b.utf8 { h = (h ^ UInt64(byte)) &* 1099511628211 }
+        return Double(h % 1000) / 1000.0
+    }
+
+    /// Static dispatch connectors (group stems + leaf children) and handoff arcs, drawn on the
+    /// field layer over hollows and under pebbles.
+    static func drawLinks(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera,
+                          selected: String?, hovered: String? = nil, flowPlan: LinkFlowPlan,
+                          moves: [String: PebbleMotion.Move] = [:], now: Date = Date(),
+                          animated: Bool = true, view: CGRect? = nil) {
+        let s = cam.pebbleScale
+        let focus = hovered ?? selected
+
+        for (st, flow) in zip(scene.stems, flowPlan.stems) {
+            guard let route = stemRoute(st, camera: cam, moves: moves, now: now) else { continue }
+            if let view, !view.intersects(route.bounds.insetBy(dx: -12, dy: -12)) { continue }
+
+            let baseColor: Color = {
+                if flow.emphasis == .highlighted {
+                    if let state = flow.state { return AgentMapStyle.color(state) }
+                    if let project = st.project { return AgentMapStyle.project(project) }
+                    return .white
+                }
+                if let project = st.project { return AgentMapStyle.project(project) }
+                if let state = flow.state { return AgentMapStyle.color(state) }
+                return .white
+            }()
+
+            let strokeOpacity: Double
+            let lineWidth: Double
+            switch flow.emphasis {
+            case .highlighted:
+                strokeOpacity = st.isGroup ? 0.85 : 0.78
+                lineWidth = st.isGroup ? 1.7 : 1.4
+            case .normal:
+                let active = flow.state != nil
+                strokeOpacity = st.isGroup ? (active ? 0.52 : 0.40) : (active ? 0.34 : 0.20)
+                lineWidth = st.isGroup ? 1.1 : 0.95
+            case .dimmed:
+                strokeOpacity = st.isGroup ? 0.16 : 0.09
+                lineWidth = st.isGroup ? 1.0 : 0.85
+            }
+
+            ctx.stroke(route.path, with: .color(baseColor.opacity(strokeOpacity)),
+                       style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+
+            if st.isGroup || flow.emphasis == .highlighted {
+                let dotR = max(1.4, (flow.emphasis == .highlighted ? 2.8 : 2.3) * s)
+                let dotOpacity = flow.emphasis == .highlighted ? 0.95 : (flow.emphasis == .dimmed ? 0.25 : 0.75)
+                dot(&ctx, route.b, r: dotR, color: baseColor.opacity(dotOpacity))
+            } else {
+                let dotR = max(1.1, 1.6 * s)
+                dot(&ctx, route.b, r: dotR, color: baseColor.opacity(strokeOpacity * 1.35))
+            }
+
+            if flow.emphasis == .highlighted {
+                let isForward = (flow.direction ?? (flow.state == .needsYou || flow.state == .done ? .reverse : .forward)) == .forward
+                chevron(&ctx, on: route, at: isForward ? 0.56 : 0.44, forward: isForward,
+                        size: max(3.5, 5.0 * s), color: baseColor.opacity(0.9))
+            }
         }
 
         let at = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let nowMs = time.map { Int(Date(timeIntervalSinceReferenceDate: $0).timeIntervalSince1970 * 1000) }
         for l in scene.links {
             guard case let .handoff(h) = l.kind, let pa = at[l.from], let pb = at[l.to] else { continue }
-            // Closed handoffs are history: only for the selection, faded.
-            if !h.isOpen, selected != l.from, selected != l.to { continue }
-            let a = cam.toScreen(pa.center), b = cam.toScreen(pb.center)
-            let start = toward(a, b, by: pa.diameter * s / 2 + 3), end = toward(b, a, by: pb.diameter * s / 2 + 3)
-            guard hypot(end.x - start.x, end.y - start.y) > 6 else { continue }
+            // Closed handoffs are history: only for the selection/hover, faded.
+            if !h.isOpen, focus != l.from, focus != l.to, selected != l.from, selected != l.to { continue }
+            guard let route = handoffRoute(pa, pb, camera: cam, moves: moves, now: now) else { continue }
+            if let view, !view.intersects(route.bounds.insetBy(dx: -12, dy: -12)) { continue }
+
+            let hf = flowPlan.handoffs[h.id]
+            let emphasis = hf?.emphasis ?? .normal
             var lctx = ctx
-            if !h.isOpen { lctx.opacity = 0.3 }
-            let route = arc(start, end, bow: 0.15)
-            lctx.stroke(route.path, with: .color(linkInk), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
-            guard h.isOpen else { continue }
-            // The dot travels once on send, then rests mid-route; unsent stays outlined.
-            var t = 0.5
-            if h.delivery == .sent, let nowMs, case let age = nowMs - h.updatedAt,
-               (0..<AgentMapScene.handoffTravel).contains(age) {
-                t = Double(age) / Double(AgentMapScene.handoffTravel)
+            if !h.isOpen {
+                lctx.opacity = 0.3
+            } else if emphasis == .dimmed {
+                lctx.opacity = 0.28
             }
-            dot(&lctx, route.at(t), r: max(2, 3 * s), filled: h.delivery == .sent)
+            let strokeColor: Color = emphasis == .highlighted ? .white.opacity(0.88) : linkInk
+            let lineWidth: Double = emphasis == .highlighted ? 1.6 : 1.2
+            lctx.stroke(route.path, with: .color(strokeColor), style: StrokeStyle(lineWidth: lineWidth, dash: [5, 4]))
+
+            guard h.isOpen else { continue }
+            if emphasis == .highlighted {
+                chevron(&lctx, on: route, at: 0.56, forward: true, size: max(3.5, 5.0 * s), color: strokeColor)
+            }
+            // Unsent handoffs show an outlined resting dot; under Reduce Motion sent handoffs rest at midpoint.
+            if h.delivery != .sent || !animated {
+                dot(&lctx, route.at(0.5), r: max(2, 3 * s), color: strokeColor, filled: h.delivery == .sent)
+            }
+        }
+    }
+
+    /// Animated directional flow pulses along active stems and open handoffs, drawn on the
+    /// ticking moving layer so the static field layer stays paused while pulses run.
+    static func drawLinkFlows(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera,
+                              time: Double, flowPlan: LinkFlowPlan,
+                              moves: [String: PebbleMotion.Move] = [:], now: Date = Date(),
+                              view: CGRect? = nil) {
+        let s = cam.pebbleScale
+
+        for (st, flow) in zip(scene.stems, flowPlan.stems) {
+            guard let dir = flow.direction, flow.pulses > 0, flow.period > 0 else { continue }
+            guard let route = stemRoute(st, camera: cam, moves: moves, now: now) else { continue }
+            if let view, !view.intersects(route.bounds.insetBy(dx: -16, dy: -16)) { continue }
+
+            let color: Color = flow.state.map(AgentMapStyle.color)
+                ?? (st.project.map(AgentMapStyle.project) ?? .white)
+            let brightness: Double = switch flow.emphasis {
+            case .highlighted: 1.0
+            case .normal: st.isGroup ? 0.85 : 0.72
+            case .dimmed: 0.30
+            }
+            let r = max(1.6, (flow.emphasis == .highlighted ? 3.1 : (st.isGroup ? 2.5 : 2.1)) * s)
+            let basePhase = phaseOffset(st.fromId, st.toId)
+
+            for i in 0..<flow.pulses {
+                let raw = (time / flow.period + basePhase + Double(i) / Double(flow.pulses))
+                    .truncatingRemainder(dividingBy: 1)
+                let p = raw < 0 ? raw + 1 : raw
+                let t = dir == .forward ? p : 1 - p
+                drawPulse(&ctx, on: route, at: t, forward: dir == .forward, radius: r, color: color, brightness: brightness)
+            }
+        }
+
+        let at = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let nowMs = Int(Date(timeIntervalSinceReferenceDate: time).timeIntervalSince1970 * 1000)
+        for l in scene.links {
+            guard case let .handoff(h) = l.kind, h.isOpen, let pa = at[l.from], let pb = at[l.to] else { continue }
+            guard let route = handoffRoute(pa, pb, camera: cam, moves: moves, now: now) else { continue }
+            if let view, !view.intersects(route.bounds.insetBy(dx: -16, dy: -16)) { continue }
+
+            let hf = flowPlan.handoffs[h.id]
+            let emphasis = hf?.emphasis ?? .normal
+            let brightness = emphasis == .highlighted ? 1.0 : (emphasis == .dimmed ? 0.3 : 0.85)
+
+            if h.delivery == .sent, case let age = nowMs - h.updatedAt,
+               (0..<AgentMapScene.handoffTravel).contains(age) {
+                let t = Double(age) / Double(AgentMapScene.handoffTravel)
+                drawPulse(&ctx, on: route, at: t, forward: true, radius: max(2.2, 3.2 * s),
+                          color: .white, brightness: brightness)
+            } else if let hf, hf.continuous, hf.pulses > 0, hf.period > 0 {
+                let basePhase = phaseOffset(l.from, l.to)
+                let r = max(1.8, (emphasis == .highlighted ? 3.0 : 2.4) * s)
+                for i in 0..<hf.pulses {
+                    let raw = (time / hf.period + basePhase + Double(i) / Double(hf.pulses))
+                        .truncatingRemainder(dividingBy: 1)
+                    let p = raw < 0 ? raw + 1 : raw
+                    drawPulse(&ctx, on: route, at: p, forward: true, radius: r, color: .white, brightness: brightness)
+                }
+            }
         }
     }
 
@@ -138,14 +519,15 @@ extension AgentMapView {
 
     /// Dotted PR watch links, only while the watcher is selected: one chip per tracked PR.
     static func drawPrWatch(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, selected: String?,
-                            only: String? = nil) {
+                            only: String? = nil, moves: [String: PebbleMotion.Move] = [:], now: Date = Date()) {
         guard let selected, let p = scene.pebbles.first(where: { $0.session.id == selected }) else { return }
         let prs = scene.links.compactMap { l -> Int? in
             guard l.from == selected, case let .prWatch(key, number) = l.kind, only == nil || key == only else { return nil }
             return number
         }
         guard !prs.isEmpty else { return }
-        let c = cam.toScreen(p.center), r = p.diameter * cam.pebbleScale / 2 + 8
+        let worldCenter = moves[p.session.id]?.position(at: now, to: p.center) ?? p.center
+        let c = cam.toScreen(worldCenter), r = p.diameter * cam.pebbleScale / 2 + 8
         for (i, n) in prs.enumerated() {
             let y = c.y + (Double(i) - Double(prs.count - 1) / 2) * 28
             let chip = CGRect(x: c.x + r + prChipGap, y: y - 11, width: 52, height: 22)

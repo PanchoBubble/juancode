@@ -221,6 +221,8 @@ struct AgentMapScene {
         var number = 0
         /// It dispatched sessions that sit in its own hollow, which names it.
         var hasHollow = false
+        /// Its dispatcher's session id, if it was dispatched by another pebble on the map.
+        var parentId: String? = nil
     }
     struct Label {
         var text: String
@@ -296,8 +298,9 @@ struct AgentMapScene {
         let withHollow = Set(layout.hollows.filter { $0.visible && $0.size > 0 }.map(\.id))
         for p in layout.pebbles {
             guard let s = sessions[p.id] else { continue }  // a chain's own centre is no session
+            let parentId = p.parent == PebbleLayout.origin ? nil : sessions[p.parent]?.id
             pebbles.append(Pebble(session: s, center: p.center, diameter: p.diameter, number: numbers[s.id] ?? 0,
-                                  hasHollow: withHollow.contains(p.id)))
+                                  hasHollow: withHollow.contains(p.id), parentId: parentId))
             grow(p.center, p.diameter)
             if p.parent == PebbleLayout.origin, !p.isGroup, chains[p.id] == nil {
                 unchained = unchained.union(CGRect(x: p.center.x - 21, y: p.center.y - 21, width: 42, height: 42))
@@ -353,7 +356,7 @@ struct AgentMapScene {
         }
         self.labels = labels
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
-        self.stems = Self.stems(layout)
+        self.stems = Self.stems(layout, sessions: sessions, attribution: attribution)
         links = map.links
     }
 
@@ -751,11 +754,45 @@ struct AgentMapView: View {
             }
             .overlay(alignment: .top) { if pw < total { header(f) } }
             // The map keeps its zoom and position as the panel opens, snaps or closes:
-            // a fitted view is pinned at the width it had.
-            .onChange(of: pw) { old, _ in
-                guard camera == nil, old < total else { return }
-                camera = AgentMapCamera.fit(scene.bounds, in: CGSize(width: total - old, height: outer.size.height),
-                                            insets: Self.insets)
+            // a fitted view is pinned at the width it had; if opening/widening a panel covers
+            // the selected pebble, ease it back into the visible map area.
+            .onChange(of: pw) { old, new in
+                var baseCam = camera
+                if baseCam == nil, old < total {
+                    baseCam = AgentMapCamera.fit(scene.bounds, in: CGSize(width: total - old, height: outer.size.height),
+                                                 insets: Self.insets)
+                    camera = baseCam
+                }
+                guard new > old, new < total, let s = selected, let p = byId[s] else { return }
+                let newSize = CGSize(width: max(0, total - new), height: outer.size.height)
+                let currentTarget = baseCam ?? AgentMapCamera.fit(scene.bounds, in: newSize, insets: Self.insets)
+                if !Self.viewport(newSize).contains(currentTarget.toScreen(p.center)) {
+                    fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize)
+                }
+            }
+            // Esc steps back: from a travelled-to request to the old view, then off the
+            // selection, then off the map.
+            .onExitCommand {
+                if historyHollow != nil {
+                    historyHollow = nil
+                } else if let back = travelledFrom {
+                    fly(to: back, from: f.cam, in: f.size)
+                    travelledFrom = nil
+                    chainFocus = nil
+                } else if chainFocus != nil {
+                    chainFocus = nil
+                } else if ticketFocus != nil {
+                    ticketFocus = nil
+                    pickedTicket = nil
+                } else if selectedPr != nil {
+                    selectedPr = nil
+                } else if panel != nil {
+                    closePanel()
+                } else if selected != nil {
+                    selected = nil
+                } else {
+                    model.showingAgentMap = false
+                }
             }
         }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
@@ -778,30 +815,6 @@ struct AgentMapView: View {
         .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } else { panZoom.pointer = nil } }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         .environment(\.colorScheme, .dark)
-        // Esc steps back: from a travelled-to request to the old view, then off the
-        // selection, then off the map.
-        .onExitCommand {
-            if historyHollow != nil {
-                historyHollow = nil
-            } else if let back = travelledFrom {
-                fly(to: back)
-                travelledFrom = nil
-                chainFocus = nil
-            } else if chainFocus != nil {
-                chainFocus = nil
-            } else if ticketFocus != nil {
-                ticketFocus = nil
-                pickedTicket = nil
-            } else if selectedPr != nil {
-                selectedPr = nil
-            } else if panel != nil {
-                closePanel()
-            } else if selected != nil {
-                selected = nil
-            } else {
-                model.showingAgentMap = false
-            }
-        }
     }
 
     /// The queue the rail's PRs panel shows, each row placed on the map through its watch link.
@@ -933,7 +946,7 @@ struct AgentMapView: View {
                 selectedPr = r.id
                 guard let w = r.watcher, let p = byId[w] else { return }
                 let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
-                camera = cam.centred(on: p.center, in: mapSize)
+                fly(to: cam.centred(on: p.center, in: mapSize), from: cam, in: mapSize)
                 focused = true
             },
             track: { text in
@@ -963,7 +976,7 @@ struct AgentMapView: View {
                     guard let p = byId[id] else { return }
                     selected = id
                     let cam = camera ?? AgentMapCamera.fit(scene.bounds, in: mapSize, insets: Self.insets)
-                    if mapSize.width > 0 { camera = cam.centred(on: p.center, in: mapSize) }
+                    if mapSize.width > 0 { fly(to: cam.centred(on: p.center, in: mapSize), from: cam, in: mapSize) }
                 }),
             tabs: tabs(.assistant))
     }
@@ -982,7 +995,9 @@ struct AgentMapView: View {
             siblingsTitle: "\(parent.flatMap { nav.titles[$0] } ?? "Unchained") · \(siblings.count)",
             width: $panelWidth,
             minimap: panelWidth == .focus && !scene.pebbles.isEmpty
-                ? AnyView(AgentMapMinimap(scene: scene, camera: cam, viewSize: mapSize) { camera = cam.centred(on: $0, in: mapSize) })
+                ? AnyView(AgentMapMinimap(scene: scene, camera: cam, viewSize: mapSize) {
+                    fly(to: cam.centred(on: $0, in: mapSize), from: cam, in: mapSize)
+                })
                 : nil,
             select: { selected = $0 },
             backToMap: {
@@ -1004,7 +1019,7 @@ struct AgentMapView: View {
         if f.size.width > 0 {
             var next = f.cam
             next.zoom = max(next.zoom, 1)
-            fly(to: next.centred(on: p.center, in: f.size), from: f.cam)
+            fly(to: next.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
         }
         selected = id
         focused = true
@@ -1021,14 +1036,32 @@ struct AgentMapView: View {
 
     private func select(_ id: String?, _ f: Frame) {
         selected = id
-        if let id, !f.onScreen(id), let p = f.byId[id] { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam) }
+        if let id, !f.onScreen(id), let p = f.byId[id] {
+            fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
+        }
     }
 
-    /// Moves the camera with a short flight from `from` (the camera on screen), or at once
-    /// under Reduce Motion. Pan, pinch and the zoom pill stay direct.
-    private func fly(to next: AgentMapCamera, from: AgentMapCamera? = nil) {
-        if !reduceMotion, let from = from ?? camera, from != next { flight = CameraFlight(from: from, start: Date()) }
+    /// The camera currently drawn on screen (including any active flight).
+    private func activeCamera(at now: Date, target: AgentMapCamera, in size: CGSize) -> AgentMapCamera {
+        guard !reduceMotion, let flight, flight.end > now else { return target }
+        return flight.camera(at: now, to: target, in: size)
+    }
+
+    /// Moves the camera with a smooth cubic ease-out flight starting from the current on-screen
+    /// camera (even mid-flight), or at once under Reduce Motion. Pan and pinch stay direct.
+    private func fly(to next: AgentMapCamera, from currentTarget: AgentMapCamera, in size: CGSize,
+                     duration: TimeInterval = CameraFlight.duration) {
+        flight = CameraFlight.chain(from: flight, currentTarget: currentTarget, to: next,
+                                    in: size, at: Date(), animate: !reduceMotion, duration: duration)
         camera = next
+    }
+
+    /// Flies smoothly to Fit while keeping `camera == nil` so window resizes keep auto-fitting.
+    private func flyToFit(_ f: Frame) {
+        let target = AgentMapCamera.fit(f.scene.bounds, in: f.size, insets: Self.insets)
+        flight = CameraFlight.chain(from: flight, currentTarget: f.cam, to: target,
+                                    in: f.size, at: Date(), animate: !reduceMotion)
+        camera = nil
     }
 
     /// ⇧Tab arrives as backtab rather than tab with ⇧.
@@ -1049,10 +1082,12 @@ struct AgentMapView: View {
         // The zoom pill from the keyboard: = or + in, - out, 0 fits.
         switch key {
         case "=", "+", "-":
-            f.cam.stepped(key != "-", in: f.size).map { camera = $0 }
+            f.cam.stepped(key != "-", in: f.size).map {
+                fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration)
+            }
             return .handled
         case "0":
-            camera = nil
+            flyToFit(f)
             return .handled
         case "l":
             linkKey.toggle()
@@ -1088,18 +1123,28 @@ struct AgentMapView: View {
         let now = Date()
         let motionEnds = motion.update(scene.pebbles, now: now, animate: !reduceMotion)
         let changes = motion.changes
+        let moves = motion.moves
+        let recentlyFinished = reduceMotion ? Set<String>() : motion.recentlyFinished(at: now)
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
-        // Only what visibly moves ticks (juancode-3rvh.4): working and needs-you pebbles on screen
-        // and pebbles mid-transition redraw on their own layer; the field and the labels above
-        // repaint only on a scene, camera or selection change, a flight or a travelling handoff.
-        // An idle map is paused.
+        let activeCam = flying?.camera(at: now, to: cam, in: f.size) ?? cam
+        // Only what visibly moves ticks (juancode-3rvh.4): working and needs-you pebbles on screen,
+        // pebbles mid-transition, and animated link pulses redraw on the moving layer; the static
+        // field and labels repaint only on a scene, camera or selection change, a flight, a focus
+        // ease, or a pebble position shift. An idle map is completely paused.
         let visible = CGRect(origin: .zero, size: f.size).insetBy(dx: -80, dy: -80)
         let moving: Set<String> = reduceMotion ? [] : Set(scene.pebbles.filter { p in
-            (p.session.status.state == .working || p.session.status.state == .needsYou) && visible.contains(cam.toScreen(p.center))
-        }.map(\.session.id)).union(changes.keys)
+            let pos = moves[p.session.id]?.position(at: now, to: p.center) ?? p.center
+            return (p.session.status.state == .working || p.session.status.state == .needsYou) && visible.contains(activeCam.toScreen(pos))
+        }.map(\.session.id)).union(changes.keys).union(moves.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
         let fitted = { camera ?? AgentMapCamera.fit(scene.bounds, in: f.size, insets: Self.insets) }
         let focus = ticketFocus ?? chainFocus.map { MapNavigation.members(ofChain: $0, in: f.map) }
+        let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
+                                          recentlyFinished: recentlyFinished, animate: !reduceMotion)
+        let hasVisibleFlow = !reduceMotion && (
+            flowPlan.hasVisibleLoopingFlow(scene: scene, camera: activeCam, visible: visible, moves: moves, now: now)
+                || (flying != nil && flowPlan.hasLoopingFlow)
+        )
         // Eases (juancode-l4im.59): a stamp not yet caught up with its change starts at 0, not snapped.
         let ease = { (stale: Bool, at: Date) -> Date? in reduceMotion ? nil : stale ? .distantFuture : at }
         let selectedAt = ease(selectionStamp.id != selected, selectionStamp.at)
@@ -1110,29 +1155,31 @@ struct AgentMapView: View {
                                       from: focusFrom.map { MapNavigation.members(ofChain: $0, in: f.map) })
         let selectionEasing = selectedAt.map { $0 > now - HighlightEase.selectDuration } ?? false
         let focusEasing = focusAt.map { $0 > now - HighlightEase.focusDuration } ?? false
-        let wake = [motionEnds, landing, flying?.end,
+        let hasMoves = !moves.isEmpty
+        let wake = [motion.nextWake(after: now) ?? motionEnds, landing, flying?.end,
                     selectionEasing ? selectionStamp.at + HighlightEase.selectDuration : nil,
-                    focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.max()
+                    focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.min()
         func layer(_ layer: Layer, ticking: Bool) -> some View {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !ticking)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !ticking)) { timeline in
                 Canvas { ctx, size in
                     Self.draw(&ctx, size: size, scene: scene,
                               camera: flying?.camera(at: timeline.date, to: cam, in: size) ?? cam, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
-                              spotlight: spotlight, watch: watch, focus: focus, motion: changes, now: timeline.date,
-                              truncated: truncatedLabels, layer: layer, moving: moving, highlight: highlight)
+                              hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes,
+                              moves: moves, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
+                              layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion)
                 }
             }
         }
         return ZStack {
-            layer(.field, ticking: flying != nil || landing != nil || focusEasing)
-            layer(.moving, ticking: !moving.isEmpty)
-            layer(.top, ticking: flying != nil || selectionEasing || focusEasing)
+            layer(.field, ticking: flying != nil || focusEasing || hasMoves)
+            layer(.moving, ticking: !moving.isEmpty || hasVisibleFlow || landing != nil)
+            layer(.top, ticking: flying != nil || selectionEasing || focusEasing || hasMoves)
         }
         // Re-render once the last one-shot motion ends, so the timeline pauses again.
         .task(id: wake) {
             guard let wake else { return }
-            await Nap.ms(Int(wake.timeIntervalSinceNow * 1000) + 20)
+            await Nap.ms(max(20, Int(wake.timeIntervalSinceNow * 1000) + 20))
             if !Task.isCancelled { motionTick &+= 1 }
         }
         .accessibilityChildren { pebbleElements(f) }
@@ -1140,32 +1187,49 @@ struct AgentMapView: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 2)
             .onChanged { v in
-                let start = dragStart ?? cam.offset
-                dragStart = start
-                var next = cam
+                let start: CGPoint
+                if let dragStart {
+                    start = dragStart
+                } else {
+                    let current = activeCamera(at: Date(), target: cam, in: f.size)
+                    flight = nil
+                    dragStart = current.offset
+                    start = current.offset
+                    if camera == nil { camera = current }
+                }
+                var next = camera ?? cam
                 next.offset = CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height)
                 camera = next
             }
             .onEnded { _ in dragStart = nil })
         .simultaneousGesture(MagnifyGesture()
             .onChanged { v in
-                let start = pinchStart ?? cam.zoom
-                pinchStart = start
-                var next = cam
+                let start: Double
+                if let pinchStart {
+                    start = pinchStart
+                } else {
+                    let current = activeCamera(at: Date(), target: cam, in: f.size)
+                    flight = nil
+                    pinchStart = current.zoom
+                    start = current.zoom
+                    if camera == nil { camera = current }
+                }
+                var next = camera ?? cam
                 next.setZoom(start * v.magnification, around: v.startLocation)
                 camera = next
             }
             .onEnded { _ in pinchStart = nil })
         .simultaneousGesture(SpatialTapGesture().onEnded { v in
             focused = true
-            let id = Self.hit(v.location, scene: scene, camera: cam)?.session.id
+            let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
+            let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
             selected = id
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {
                 if let c = chainFocus, !MapNavigation.members(ofChain: c, in: f.map).contains(id) { chainFocus = nil }
             } else {
-                chainFocus = Self.chainHit(v.location, scene: scene, camera: cam)
+                chainFocus = Self.chainHit(v.location, scene: scene, camera: hitCam)
             }
         })
         .simultaneousGesture(TapGesture(count: 2).onEnded { if let selected { open(selected) } })
@@ -1178,11 +1242,12 @@ struct AgentMapView: View {
             switch phase {
             case let .active(p):
                 panZoom.pointer = p
-                let h = Self.hit(p, scene: scene, camera: cam)?.session.id
+                let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
+                let h = Self.hit(p, scene: scene, camera: hitCam)?.session.id
                 if h != hovered { hovered = h }
                 let l = h == nil ? truncatedLabels.labels.last { $0.rect.contains(p) } : nil
                 if l != hoveredLabel { hoveredLabel = l }
-                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: cam)
+                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: hitCam)
                 if c != hoveredChain { hoveredChain = c }
             case .ended:
                 panZoom.pointer = nil
@@ -1194,12 +1259,14 @@ struct AgentMapView: View {
         .onAppear {
             focused = true
             panZoom.install(pan: { dx, dy in
-                var next = fitted()
+                var next = activeCamera(at: Date(), target: fitted(), in: f.size)
+                flight = nil
                 next.offset.x += dx
                 next.offset.y += dy
                 camera = next
             }, zoomBy: { factor, at in
-                var next = fitted()
+                var next = activeCamera(at: Date(), target: fitted(), in: f.size)
+                flight = nil
                 next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: f.size.width / 2, y: f.size.height / 2))
                 camera = next
             })
@@ -1227,7 +1294,7 @@ struct AgentMapView: View {
         .onChange(of: model.agentMapProject) { _, _ in
             hiddenAsk = nil
             if let s = selected, f.byId[s] == nil { selected = nil }
-            if !f.byId.keys.contains(where: f.onScreen) { camera = nil; travelledFrom = nil; chainFocus = nil }
+            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; chainFocus = nil }
         }
     }
 
@@ -1253,7 +1320,7 @@ struct AgentMapView: View {
             }
             if travelledFrom == nil { travelledFrom = f.cam }
             chainFocus = slug
-            fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam)
+            fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
         }
         focused = true
     }
@@ -1421,10 +1488,14 @@ struct AgentMapView: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     if !f.scene.pebbles.isEmpty {
                         AgentMapMinimap(scene: f.scene, camera: f.cam, viewSize: f.size) { world in
-                            fly(to: f.cam.centred(on: world, in: f.size), from: f.cam)
+                            fly(to: f.cam.centred(on: world, in: f.size), from: f.cam, in: f.size)
                         }
                     }
-                    AgentMapZoomPill(camera: f.cam, size: f.size, set: { camera = $0 }, fit: { camera = nil })
+                    AgentMapZoomPill(
+                        camera: f.cam, size: f.size,
+                        set: { fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration) },
+                        fit: { flyToFit(f) }
+                    )
                 }
                 .padding(16)
             }
@@ -1642,7 +1713,7 @@ struct AgentMapView: View {
             guard let id = f.map.sessions.first(where: { $0.id == sessionId || $0.predecessors.contains(sessionId) })?.id,
                   let p = f.byId[id] else { return }
             openTerminal(id)
-            if !f.onScreen(id) { camera = f.cam.centred(on: p.center, in: f.size) }
+            if !f.onScreen(id) { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
             // map (juancode-l4im.24 draws it as one canvas); with none yet, the tab lists docs to pick.
@@ -1779,14 +1850,18 @@ struct AgentMapView: View {
 
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
-                     context: [String: Double], time: Double?, selected: String? = nil, spotlight: MapState? = nil,
-                     watch: (session: String, prKey: String)? = nil, focus: Set<String>? = nil,
-                     motion: [String: PebbleMotion.Change] = [:], now: Date = Date(),
-                     truncated: MapTruncatedLabels? = nil, layer: Layer = .all, moving: Set<String> = [],
-                     highlight: HighlightEase = HighlightEase()) {
+                     context: [String: Double], time: Double?, selected: String? = nil, hovered: String? = nil,
+                     spotlight: MapState? = nil, watch: (session: String, prKey: String)? = nil,
+                     focus: Set<String>? = nil, motion: [String: PebbleMotion.Change] = [:],
+                     moves: [String: PebbleMotion.Move] = [:], flowPlan: LinkFlowPlan? = nil,
+                     now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
+                     moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
+                     reduceMotion: Bool = false) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
+        let plan = flowPlan ?? LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
+                                                  recentlyFinished: [], animate: !reduceMotion)
         for g in scene.grounds where back {
             let p = g.path.applying(world)
             ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
@@ -1804,7 +1879,14 @@ struct AgentMapView: View {
             guard view.intersects(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) else { continue }
             ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.hollow))
         }
-        if back { drawLinks(&ctx, scene: scene, camera: cam, time: time, selected: selected) }
+        if back {
+            drawLinks(&ctx, scene: scene, camera: cam, selected: selected, hovered: hovered,
+                      flowPlan: plan, moves: moves, now: now, animated: !reduceMotion, view: view)
+        }
+        if (layer == .moving || layer == .all), let time, !reduceMotion {
+            drawLinkFlows(&ctx, scene: scene, camera: cam, time: time, flowPlan: plan,
+                          moves: moves, now: now, view: view)
+        }
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
         // Session labels wait until every pebble is drawn, so the placer knows them all.
@@ -1822,7 +1904,8 @@ struct AgentMapView: View {
             }
         }
         for p in scene.pebbles {
-            let c = cam.toScreen(p.center)
+            let worldCenter = moves[p.session.id]?.position(at: now, to: p.center) ?? p.center
+            let c = cam.toScreen(worldCenter)
             guard view.contains(c) else { continue }
             let isMoving = moving.contains(p.session.id)
             if layer == .moving, !isMoving { continue }
@@ -1909,7 +1992,8 @@ struct AgentMapView: View {
         drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects, truncated: truncated,
                    pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.
-        drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
+        drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey,
+                    moves: moves, now: now)
     }
 
     /// Every label, placed so none crosses another or a pebble (juancode-l4im.29): chain names
