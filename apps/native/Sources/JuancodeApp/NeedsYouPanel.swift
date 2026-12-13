@@ -182,17 +182,61 @@ struct NeedsYouPanel: View {
         }
     }
 
-    /// Questions open the Questions window (reply there, or Open session); sessions open in place; approvals open their sheet over the current view; items run their
-    /// Today action (review a dispatch, open anything else).
+    enum QuestionReviewTarget: Equatable {
+        case focusMap(sessionId: String)
+        case questionsWindow(select: String)
+    }
+
+    /// On the map, a question whose session has a pebble focuses that pebble for in-place
+    /// answering; outside the map or with no map pebble, it falls back to Questions.
+    static func questionReviewTarget(
+        sessionId: String?,
+        selectId: String,
+        showingAgentMap: Bool,
+        hasMapPebble: (String) -> Bool
+    ) -> QuestionReviewTarget {
+        if showingAgentMap, let sessionId, hasMapPebble(sessionId) {
+            return .focusMap(sessionId: sessionId)
+        }
+        return .questionsWindow(select: selectId)
+    }
+
+    /// Questions answer in place on the map (or open the Questions window outside it);
+    /// sessions open in place; approvals open their sheet; items run their Today action.
     private func review(_ entry: Entry) {
-        // With the map open, a session's request travels the map to it instead (juancode-l4im.6);
-        // the map's question card then opens the question or the terminal.
-        if let id = Self.sessionId(entry), model.focusAgentMap(id) { return }
+        let hasPebble: (String) -> Bool = { id in
+            model.agentMap.sessions.contains { $0.id == id || $0.predecessors.contains(id) }
+        }
         switch entry.source {
-        case let .approval(a): oracle.assistant.approvalSheet = a
-        case let .question(q): model.questionsWindow.show(.needsYou, select: q.id, model: model)
-        case .prose: model.questionsWindow.show(.needsYou, select: entry.id, model: model)
-        case let .session(s): open(s.id)
+        case let .approval(a):
+            oracle.assistant.approvalSheet = a
+        case let .question(q):
+            switch Self.questionReviewTarget(
+                sessionId: q.source.sessionId,
+                selectId: q.id,
+                showingAgentMap: model.showingAgentMap,
+                hasMapPebble: hasPebble
+            ) {
+            case let .focusMap(id) where model.focusAgentMap(id):
+                if model.questionsWindow.isDocked { model.questionsWindow.close() }
+            case .focusMap, .questionsWindow:
+                model.questionsWindow.show(.needsYou, select: q.id, model: model)
+            }
+        case let .prose(s):
+            switch Self.questionReviewTarget(
+                sessionId: s.id,
+                selectId: entry.id,
+                showingAgentMap: model.showingAgentMap,
+                hasMapPebble: hasPebble
+            ) {
+            case let .focusMap(id) where model.focusAgentMap(id):
+                if model.questionsWindow.isDocked { model.questionsWindow.close() }
+            case .focusMap, .questionsWindow:
+                model.questionsWindow.show(.needsYou, select: entry.id, model: model)
+            }
+        case let .session(s):
+            if model.focusAgentMap(s.id) { return }
+            open(s.id)
         case let .item(item):
             let action: AssistantAction = item.kind == "dispatch" ? .reviewDispatch(itemId: item.id) : .open(itemId: item.id)
             Task { await oracle.assistant.perform(action) }

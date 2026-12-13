@@ -634,6 +634,9 @@ struct AgentMapView: View {
     @State private var ticketScope: MapTicketScope?
     @State private var pickedTicket: String?
     @State private var ticketFocus: Set<String>?
+    // In-place question card drafts and measured height (reconciled by question ID).
+    @State private var questionStore = AgentMapQuestionStore()
+    @State private var questionCardSize = CGSize(width: 360, height: 320)
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -762,6 +765,9 @@ struct AgentMapView: View {
         .onChange(of: selected, initial: true) { _, id in
             let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
             model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
+        }
+        .onChange(of: AgentMapQuestion.openIds(handoffs: model.assistantQuestions, proseQuestions: model.proseQuestions), initial: true) { _, ids in
+            questionStore.reconcile(openIds: ids)
         }
         .onDisappear { model.agentMapSelection = [] }
         // One bounded read per hovered or selected session; a hover that moves on cancels it.
@@ -989,10 +995,17 @@ struct AgentMapView: View {
     /// Travel to a request: remember the view to come back to, centre it, select it.
     private func travel(_ id: String, _ f: Frame) {
         guard let p = f.byId[id] else { noteHidden(id, title: f.nav.titles[id]); return }
+        if model.designs.shown != nil {
+            model.designs.shown = nil
+            if panel == .designs { panel = nil }
+        }
+        if panelWidth == .focus { panelWidth = .work }
         if travelledFrom == nil { travelledFrom = f.cam }
-        var next = f.cam
-        next.zoom = max(next.zoom, 1)
-        fly(to: next.centred(on: p.center, in: f.size), from: f.cam)
+        if f.size.width > 0 {
+            var next = f.cam
+            next.zoom = max(next.zoom, 1)
+            fly(to: next.centred(on: p.center, in: f.size), from: f.cam)
+        }
         selected = id
         focused = true
     }
@@ -1342,9 +1355,23 @@ struct AgentMapView: View {
             }
             .overlay(alignment: .topLeading) {
                 if let s = selected, let p = f.byId[s], p.session.status.state == .needsYou, let at = f.screen(s) {
-                    questionCard(p.session, chain: f.nav.chains[s]?.last)
-                        .offset(x: max(12, min(at.center.x + at.radius + 14, f.size.width - 332)),
-                                y: max(60, min(at.center.y - 40, f.size.height - 280)))
+                    let pos = AgentMapQuestionCard.offset(
+                        pebbleCenter: at.center,
+                        pebbleRadius: at.radius,
+                        cardSize: questionCardSize,
+                        in: f.size
+                    )
+                    AgentMapQuestionCard(
+                        session: p.session,
+                        chain: f.nav.chains[s]?.last,
+                        maxWidth: max(260, f.size.width - 24),
+                        maxHeight: max(220, f.size.height - 96),
+                        store: $questionStore,
+                        openTerminal: { openTerminal(p.session.id) }
+                    )
+                    .id(p.session.id)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { questionCardSize = $0 }
+                    .offset(x: pos.x, y: pos.y)
                 }
             }
             .overlay(alignment: .bottomLeading) {
@@ -1734,57 +1761,6 @@ struct AgentMapView: View {
         .buttonStyle(.plain).clickCursor()
         .help("Go to \(s.title) (Esc comes back)")
         .accessibilityLabel("\(s.title) needs you\(chain.map { ", \($0)" } ?? ""). Go to it")
-    }
-
-    /// The open question on a needs-you session. Nothing is answered from here: the
-    /// question opens in the Questions window, the terminal in its pane.
-    private func questionCard(_ s: MapSession, chain: String?) -> some View {
-        let ids = [s.id] + s.predecessors
-        let q = model.assistantQuestions.first { ids.contains($0.source.sessionId ?? "") }
-        let prose = q == nil ? ids.lazy.compactMap { id in model.proseQuestions[id].map { (id: id, q: $0) } }.first : nil
-        let text = q?.questionText ?? prose?.q.questions.joined(separator: " ")
-            ?? (s.status.terminal ? "Waiting for your answer in the terminal." : "Waiting for you.")
-        let recommended = q?.summary.split(separator: "\n").first { $0.hasSuffix(" (recommended)") }
-            .map { $0.dropLast(" (recommended)".count).drop { $0.isNumber || $0 == "." || $0 == " " } }
-        let at = q?.createdAt ?? prose?.q.at
-        let amber = AgentMapStyle.color(.needsYou)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Canvas { ctx, sz in
-                    PebbleArt.draw(&ctx, status: s.status, at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 20, pulse: nil)
-                }
-                .frame(width: 24, height: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(s.status.terminal && q == nil && prose == nil ? "\(s.title) waits in its terminal" : "\(s.title) asks")
-                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                    Text([chain, at.map { "waiting \(shortAge($0))" }].compactMap { $0 }.joined(separator: " · "))
-                        .font(.system(size: 11)).foregroundStyle(amber)
-                }
-            }
-            Text(text).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label.opacity(0.85))
-                .lineLimit(8).fixedSize(horizontal: false, vertical: true)
-            if let recommended {
-                Text("Recommended · \(String(recommended))").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(amber)
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.12)))
-            }
-            HStack(spacing: 8) {
-                if let q {
-                    Button("Open question") { model.questionsWindow.show(.needsYou, select: q.id, model: model) }
-                        .buttonStyle(.borderedProminent)
-                } else if let prose {
-                    Button("Open question") { model.questionsWindow.show(.needsYou, select: "prose:" + prose.id, model: model) }
-                        .buttonStyle(.borderedProminent)
-                }
-                Button("Open terminal") { open(s.id) }
-            }
-            .controlSize(.regular).clickCursor()
-        }
-        .padding(14)
-        .frame(width: 320, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.16, green: 0.13, blue: 0.11).opacity(0.97)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(amber.opacity(0.6)))
-        .accessibilityElement(children: .contain)
     }
 
     /// Which part of the map a canvas draws (juancode-3rvh.4). The field redraws only when the
