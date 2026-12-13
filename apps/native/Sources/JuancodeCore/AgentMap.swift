@@ -36,7 +36,8 @@ public struct MapStatus: Equatable, Sendable {
     /// - openQuestion: the Needs you panel lists a question from this session.
     /// - stalledHandoff: it owns an open handoff whose standing is stalled.
     /// - stuck: the daemon flagged it stuck (repeating one call, or quiet while claiming to
-    ///   work); it outranks busy, which is the very state it is wrong about.
+    ///   work). A busy session is never Stalled (juancode-l4im.35): an orchestrator waiting on
+    ///   its children is quiet and busy, so the flag only counts once the turn has ended.
     /// - memberDone: its chain marked it done.
     public static func of(_ meta: SessionMeta?, activity: SessionActivity?, openQuestion: Bool,
                           stalledHandoff: Bool = false, stuck: Bool = false, memberDone: Bool = false) -> MapStatus {
@@ -53,9 +54,8 @@ public struct MapStatus: Equatable, Sendable {
         if running, activity == .waitingInput {
             return MapStatus(state: .needsYou, processGone: false, terminal: true)
         }
-        if running, stuck { return MapStatus(state: .stalled, processGone: false) }
         if running, activity == .busy { return MapStatus(state: .working, processGone: false) }
-        if running, stalledHandoff { return MapStatus(state: .stalled, processGone: false) }
+        if running, stuck || stalledHandoff { return MapStatus(state: .stalled, processGone: false) }
         if running, activity == nil || delivery == "pending" {
             return MapStatus(state: .starting, processGone: false)
         }

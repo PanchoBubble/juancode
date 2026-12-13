@@ -81,7 +81,7 @@ Keep process state, work outcome and owner requests separate. A question can out
 | Unavailable / on hold | Disconnected or missing data / explicitly dormant | Hollow outline with last sync / dimmed ring with an explicit On hold label |
 | Failed | Rejected launch, refused or failed prompt, or known abnormal exit | Red cross and reason. A pre-spawn failure stays in the dispatch strip. Distinguish delivery from process failure. |
 | Waiting for input | Linked open question or running session with waiting_input | Amber ? for question or ! for terminal, slow expanding ring |
-| Stalled | Current daemon stall advisory, or idle owner of an open stalled handoff | Violet pause bars. Label the latter “Handoff stalled”. Clear on renewed progress or close. |
+| Stalled | Current daemon stall advisory, or idle owner of an open stalled handoff; a busy session is never Stalled | Violet pause bars. Label the latter “Handoff stalled”. Clear on renewed progress or close. |
 | Working | Running and busy | Pulsing blue waveform |
 | Starting | Confirmed launch or activation awaiting activity, including pending seed delivery | Three sequential teal dots. A queued request has no node yet. |
 | Done | Explicit chain member done or confirmed successful task result | Green check. New busy activity takes precedence. |

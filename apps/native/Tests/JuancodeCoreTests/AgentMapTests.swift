@@ -37,20 +37,25 @@ import Testing
         #expect(prompt == MapStatus(state: .needsYou, processGone: false, terminal: true))
     }
 
-    @Test func aDaemonStuckFlagIsStalledEvenWhileBusyAndClearsOnProgress() {
-        // "Busy" is what a stuck session claims, so the flag has to outrank it...
-        #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: false, stuck: true).state == .stalled)
-        // ...but never a question, and never a session that is not running.
-        #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: true, stuck: true).state == .needsYou)
+    @Test func aBusySessionIsNeverStalledAndAStuckFlagCountsOnceTheTurnEnds() {
+        // juancode-l4im.35: an orchestrator waiting on its children is quiet and busy; the daemon
+        // may flag it stuck, and it may own a stalled handoff, but it is still working.
+        #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: false, stuck: true).state == .working)
+        #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: false, stalledHandoff: true, stuck: true).state == .working)
+        // Once the turn ends, the flag (or an idle owner of a stalled handoff) is Stalled.
+        #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: false, stuck: true).state == .stalled)
+        #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: false, stalledHandoff: true).state == .stalled)
+        // Never over a question, and never a session that is not running.
+        #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: true, stuck: true).state == .needsYou)
         #expect(MapStatus.of(meta("a", .exited, exit: 0), activity: nil, openQuestion: false, stuck: true).state == .exited)
-        // Progress drops the flag from the set the map is given, and the pebble is working again.
+        // Through the map build too: a busy dispatcher owning a stalled handoff stays Working.
         let rows = [meta("a")]
-        let flagged = AgentMap.build(sessions: rows, activities: ["a": .busy], chains: ChainBook(), handoffs: [],
-                                     trackedPrs: [], questionAskers: [], stuck: ["a"])
-        #expect(flagged.sessions.first?.status.state == .stalled)
-        let cleared = AgentMap.build(sessions: rows, activities: ["a": .busy], chains: ChainBook(), handoffs: [],
-                                     trackedPrs: [], questionAskers: [], stuck: [])
-        #expect(cleared.sessions.first?.status.state == .working)
+        let busy = AgentMap.build(sessions: rows, activities: ["a": .busy], chains: ChainBook(), handoffs: [],
+                                  trackedPrs: [], questionAskers: [], stuck: ["a"])
+        #expect(busy.sessions.first?.status.state == .working)
+        let idle = AgentMap.build(sessions: rows, activities: ["a": .idle], chains: ChainBook(), handoffs: [],
+                                  trackedPrs: [], questionAskers: [], stuck: ["a"])
+        #expect(idle.sessions.first?.status.state == .stalled)
     }
 
     @Test func failedIsARefusedPromptOrAnAbnormalExitNotSleep() {

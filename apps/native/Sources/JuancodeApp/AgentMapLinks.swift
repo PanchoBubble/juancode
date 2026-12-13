@@ -15,6 +15,9 @@ extension AgentMapScene {
         var from: CGPoint
         /// The dispatcher pebble's radius; it scales with the pebbles, not the zoom.
         var fromRadius: Double
+        /// `from` is the centre of the dispatcher's own hollow and `fromRadius` its rim: the stem
+        /// leaves from the rim, so it never runs through the dispatcher's own children.
+        var fromHollow = false
         var to: CGPoint
         var toRadius: Double
         /// `to` is a hollow's rim, which scales with the zoom like the hollow itself.
@@ -28,10 +31,11 @@ extension AgentMapScene {
         return layout.pebbles.compactMap { g in
             // Chains on the origin, and groups under a chain centre with no pebble, hang off nobody.
             guard g.isGroup, g.parent != PebbleLayout.origin, let d = byId[g.parent] else { return nil }
-            if let h = hollows[g.id] {
-                return Stem(from: d.center, fromRadius: d.diameter / 2, to: h.center, toRadius: h.radius, toHollow: true)
-            }
-            return Stem(from: d.center, fromRadius: d.diameter / 2, to: g.center, toRadius: g.diameter / 2, toHollow: false)
+            let own = hollows[d.id]
+            var stem = hollows[g.id].map { Stem(from: d.center, fromRadius: d.diameter / 2, to: $0.center, toRadius: $0.radius, toHollow: true) }
+                ?? Stem(from: d.center, fromRadius: d.diameter / 2, to: g.center, toRadius: g.diameter / 2, toHollow: false)
+            if let own { (stem.from, stem.fromRadius, stem.fromHollow) = (own.center, own.radius, true) }
+            return stem
         }
     }
 
@@ -88,7 +92,7 @@ extension AgentMapView {
         let s = cam.pebbleScale
         for st in scene.stems {
             let a = cam.toScreen(st.from), b = cam.toScreen(st.to)
-            let start = toward(a, b, by: st.fromRadius * s)
+            let start = toward(a, b, by: st.fromHollow ? st.fromRadius * cam.zoom : st.fromRadius * s)
             let end = toward(b, a, by: st.toHollow ? st.toRadius * cam.zoom : st.toRadius * s)
             guard hypot(end.x - start.x, end.y - start.y) > 4 else { continue }
             ctx.stroke(arc(start, end, bow: 0.06).path, with: .color(linkInk), lineWidth: 1)

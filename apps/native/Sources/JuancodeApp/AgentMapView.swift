@@ -1600,7 +1600,12 @@ struct AgentMapView: View {
                 below += h
             }
             let isSelected = p.session.id == selected
-            pebbleRects.append(CGRect(x: c.x - d * 0.42, y: c.y - d * 0.42, width: d * 0.84, height: d * 0.84))
+            // The whole pebble, its fork badge and a docked shell with its chevrons keep labels off.
+            pebbleRects.append(CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d))
+            if !p.session.predecessors.isEmpty {
+                let shell = PebbleLayout.rim * s
+                pebbleRects.append(CGRect(x: c.x - d / 2 - shell * 0.7, y: c.y - d * 0.3, width: shell, height: d * 0.3 + shell))
+            }
             // A dispatcher is named on its hollow at every zoom: one label per group.
             if isSelected || labels && !p.session.isDispatcher {
                 pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title,
