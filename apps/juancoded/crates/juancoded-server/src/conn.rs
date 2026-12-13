@@ -1550,7 +1550,7 @@ fn handle_client_message(
             // cannot collide, so the order is about who answers, not about ambiguity.
             if ephemeral.holds(&session_id) {
                 ephemeral.input(&session_id, data.as_bytes());
-            } else if let Err(e) = sessions.input(&session_id, data.as_bytes()) {
+            } else if let Err(e) = sessions.human_input(&session_id, data.as_bytes()) {
                 debug!(session = session_id, error = %e, "input went nowhere");
             }
             // Acked after the write attempt either way: the ack means the frame was
@@ -1574,7 +1574,7 @@ fn handle_client_message(
                 Ok(bytes) => {
                     if ephemeral.holds(&session_id) {
                         ephemeral.input(&session_id, &bytes);
-                    } else if let Err(e) = sessions.input(&session_id, &bytes) {
+                    } else if let Err(e) = sessions.human_input(&session_id, &bytes) {
                         outbound.push(ServerMessage::Error {
                             session_id: Some(session_id.clone()),
                             message: format!(
@@ -2494,7 +2494,12 @@ fn handle_client_message(
                 c.set_epic_for_session(&session_id, &epic)
             });
             let slug = outcome.as_ref().ok().cloned();
-            outbound.push(chain_result("setEpic", slug, request_id, outcome.map(|_| ())));
+            outbound.push(chain_result(
+                "setEpic",
+                slug,
+                request_id,
+                outcome.map(|_| ()),
+            ));
         }
 
         ClientMessage::SetChainBrief {

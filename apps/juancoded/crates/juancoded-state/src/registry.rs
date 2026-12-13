@@ -347,6 +347,10 @@ struct Revival {
 struct LiveSignals {
     /// ms-since-epoch of the last byte written INTO the pty.
     last_input_ms: AtomicI64,
+    /// ms-since-epoch of the last human keystroke while their composer holds an
+    /// unsubmitted draft; 0 when it holds none. Only `human_input` writes it, so the
+    /// core's own pastes never read as somebody typing.
+    draft_ms: AtomicI64,
     /// ms-since-epoch of the last byte the pty produced.
     last_output_ms: AtomicI64,
     /// Total bytes this session has produced, monotonic across a respawn.
@@ -1427,6 +1431,24 @@ impl SessionRegistry {
         }
     }
 
+    /// `input` for bytes a person typed (a client's `input` or `key` frame), which
+    /// also keeps track of whether they left an unsubmitted draft in the composer.
+    pub fn human_input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
+        self.input(id, data)?;
+        if let Some(live) = self.get(id) {
+            let had = live.signals.draft_ms.load(Ordering::Relaxed) != 0;
+            let draft = if leaves_draft(data, had) { now_ms() } else { 0 };
+            live.signals.draft_ms.store(draft, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// When the human last typed into a draft they have not submitted, if they hold one.
+    pub fn human_draft(&self, id: &str) -> Option<i64> {
+        let ms = self.get(id)?.signals.draft_ms.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
     /// The one resize path. Arbitrates, writes the pty and the grid together, and
     /// reports which of the three outcomes happened.
     pub fn resize(&self, id: &str, owner: ClientId, cols: u16, rows: u16) -> ResizeOutcome {
@@ -2196,6 +2218,8 @@ impl SessionRegistry {
             let mut det = live.activity.lock().unwrap_or_else(|e| e.into_inner());
             det.reset();
         }
+        // A new CLI starts with an empty composer.
+        live.signals.draft_ms.store(0, Ordering::Relaxed);
         self.spawn_into(
             id,
             live,
@@ -2745,6 +2769,77 @@ impl SessionRegistry {
             },
             None => ScreenText::default(),
         }
+    }
+}
+
+/// Whether a composer holds an unsubmitted human draft after `data`, given whether it
+/// held one before. Enter, Ctrl-C and Ctrl-U end a draft; text starts one, cursor keys
+/// and other control keys leave it as it was, and a newline inside a bracketed paste is
+/// text, not a submission.
+///
+/// shortcut: reads keystrokes, not the screen, so a draft backspaced to empty still
+/// counts until Enter/Ctrl-C/Ctrl-U or the queue's quiet hold expires; provider-aware
+/// composer parsing is juancode-0sn.
+fn leaves_draft(data: &[u8], mut draft: bool) -> bool {
+    const PASTE_START: &[u8] = b"\x1b[200~";
+    const PASTE_END: &[u8] = b"\x1b[201~";
+    let mut in_paste = false;
+    let mut i = 0;
+    while i < data.len() {
+        let rest = &data[i..];
+        if rest.starts_with(PASTE_START) {
+            in_paste = true;
+            i += PASTE_START.len();
+            continue;
+        }
+        if rest.starts_with(PASTE_END) {
+            in_paste = false;
+            i += PASTE_END.len();
+            continue;
+        }
+        match data[i] {
+            _ if in_paste => draft = true,
+            b'\r' | b'\n' | 0x03 | 0x15 => draft = false,
+            // A cursor or function key (arrows in a picker, history) types no text.
+            0x1b => {
+                i += 1;
+                if matches!(data.get(i), Some(b'[' | b'O')) {
+                    i += 1;
+                    while data.get(i).is_some_and(|b| !(0x40..=0x7e).contains(b)) {
+                        i += 1;
+                    }
+                }
+            }
+            b'\t' | 0x20..=0x7e | 0x80.. => draft = true,
+            // Backspace and other control keys neither start nor end a draft.
+            _ => {}
+        }
+        i += 1;
+    }
+    draft
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::leaves_draft;
+
+    #[test]
+    fn typing_starts_a_draft_and_submitting_or_clearing_ends_it() {
+        assert!(leaves_draft(b"fix the ty", false));
+        assert!(!leaves_draft(b"po\r", true));
+        assert!(!leaves_draft(b"\x03", true), "Ctrl-C clears it");
+        assert!(!leaves_draft(b"\x15", true), "Ctrl-U clears it");
+        assert!(leaves_draft(b"\r\nnext", false), "typed after the Enter");
+        assert!(
+            leaves_draft(b"\x1b[200~line one\nline two\x1b[201~", false),
+            "a newline inside a paste is not a submission"
+        );
+        assert!(!leaves_draft(b"", false));
+        assert!(
+            !leaves_draft(b"\x1b[A\x1b[B\x1bOA", false),
+            "arrows type nothing"
+        );
+        assert!(leaves_draft(b"\x7f\x1b[D", true), "editing keeps the draft");
     }
 }
 

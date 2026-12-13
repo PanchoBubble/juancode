@@ -460,6 +460,59 @@ describe("durable session notifications", () => {
     expect((await store.list()).map((r) => r.subscriber)).toEqual(["keep"]);
   });
 
+  it("withdraws stale queued results on unsubscribe, delete and a newer settle (juancode-hosg)", async () => {
+    const deliver = vi.fn(async (_id: string, _text: string) => {});
+    // Whatever is asked back is still queued, so all of it comes back out.
+    const withdraw = vi.fn(async (_subscriber: string, ids: string[]) => ids);
+    const store = new SessionNotifications(":memory:", {
+      output: async () => "turn output",
+      deliver,
+      withdraw,
+    });
+    stores.push(store);
+    const watch = await store.subscribe({
+      subscriber: "parent",
+      targetType: "session",
+      targetId: "child",
+      mode: "all",
+    });
+    const settle = async () => {
+      await store.publish({ sessionId: "child", state: "busy", notify: true });
+      await store.publish({ sessionId: "child", state: "idle", notify: true });
+    };
+    await settle();
+    const first = (await store.inbox("parent")).find((n) => n.state === "idle")!;
+    await settle();
+    // The second settle takes the first, still queued, back out of parent's queue.
+    expect(withdraw).toHaveBeenCalledWith("parent", [first.id]);
+    expect((await store.inbox("parent")).filter((n) => n.state === "idle")).toHaveLength(1);
+
+    withdraw.mockClear();
+    await store.unsubscribe(watch.id);
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(withdraw.mock.calls[0]![0]).toBe("parent");
+    expect(await store.inbox("parent")).toEqual([]);
+
+    await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "child" });
+    await settle();
+    withdraw.mockClear();
+    await store.forgetSession("child");
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(await store.inbox("parent")).toEqual([]);
+  });
+
+  it("collapses two undelivered settles of one watch into the newer one", async () => {
+    const { store, output, deliver } = make();
+    await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "child" });
+    deliver.mockRejectedValue(new Error("offline"));
+    output.mockResolvedValueOnce("first turn").mockResolvedValueOnce("second turn");
+    await store.publish({ sessionId: "child", state: "busy", notify: true });
+    await store.publish({ sessionId: "child", state: "idle", notify: true });
+    await store.publish({ sessionId: "child", state: "busy", notify: true });
+    await store.publish({ sessionId: "child", state: "idle", notify: true });
+    expect((await store.inbox("parent")).map((n) => n.output)).toEqual(["second turn"]);
+  });
+
   it("moves a session's followers to its handoff successor (juancode-1fgy)", async () => {
     const { store, deliver } = make();
     await store.subscribe({ subscriber: "waiter", targetType: "session", targetId: "old" });

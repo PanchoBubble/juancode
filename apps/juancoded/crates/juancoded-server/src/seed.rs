@@ -29,7 +29,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use juancoded_core::model::{PromptDelivery, PromptDeliveryState, ProviderId, SessionActivity};
+use juancoded_core::model::{
+    now_ms, PromptDelivery, PromptDeliveryState, ProviderId, SessionActivity,
+};
 use juancoded_state::SessionsApi;
 use tracing::{debug, warn};
 
@@ -45,6 +47,22 @@ use tracing::{debug, warn};
 /// Why a [`Precondition::LiveIdle`] delivery is refused when the agent is working. A
 /// caller that can wait for the turn to end tells this refusal apart from the rest.
 pub const MID_TURN: &str = "the session is in the middle of a turn";
+
+/// Why a delivery is refused while a person has an unsubmitted draft in the composer.
+pub const HUMAN_DRAFT: &str = "a person has an unsubmitted draft in the input box";
+
+/// How long a person's unsubmitted draft holds back a queued message after their
+/// last keystroke. Long enough to finish a thought; finite so a draft abandoned
+/// mid-word does not hold the queue forever.
+pub const DRAFT_HOLD_MS: i64 = 5 * 60_000;
+
+/// Whether a person is drafting in `id`'s composer: typed and not yet submitted or
+/// cleared, within [`DRAFT_HOLD_MS`] of their last keystroke.
+pub fn human_drafting(sessions: &Arc<dyn SessionsApi>, id: &str) -> bool {
+    sessions
+        .human_draft(id)
+        .is_some_and(|at| now_ms().saturating_sub(at) < DRAFT_HOLD_MS)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeedOutcome {
@@ -241,6 +259,12 @@ pub async fn deliver_text(
         }
     }
 
+    // Never paste into the middle of what a person is typing.
+    if human_drafting(&sessions, id) {
+        return SeedOutcome::stopped(wrote, HUMAN_DRAFT);
+    }
+    let paste_at = now_ms();
+
     // 2) Paste, then confirm it landed. A round that ends with the screen exactly as
     // it was before the paste is a child that echoes nothing, not a lost paste, and
     // re-pasting into it would deliver the prompt twice with nothing to show for it.
@@ -298,6 +322,14 @@ pub async fn deliver_text(
             return SeedOutcome::stopped(
                 wrote,
                 "the session exited before the prompt was submitted",
+            );
+        }
+        // A person who started typing after our paste owns the box now: an Enter
+        // would submit their half-typed text along with ours.
+        if sessions.human_draft(id).is_some_and(|at| at >= paste_at) {
+            return SeedOutcome::stopped(
+                wrote,
+                "a person started typing during the delivery; Enter was not pressed on their draft",
             );
         }
         let at_enter = screen(&sessions, id);

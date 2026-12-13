@@ -57,3 +57,65 @@ export function deliverSessionNotification(sessionId: string, text: string): Pro
     });
   });
 }
+
+/** Take still-queued notifications back out of `sessionId`'s steering queue, so a
+ * result that went stale (unsubscribed, its source deleted, superseded by a newer
+ * turn) is not typed later. Best effort: an item the pump already claimed answers
+ * queue-item-not-found and stays. Resolves with the notification ids it dequeued. */
+export function withdrawSessionNotifications(
+  sessionId: string,
+  notificationIds: string[],
+): Promise<string[]> {
+  const wanted = new Set(notificationIds);
+  return new Promise((resolve, reject) => {
+    if (!wanted.size) return resolve([]);
+    const socket = new WebSocket(nativeWsUrl());
+    let removing: Map<string, string> | null = null;
+    let refused = false;
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.close();
+      if (error) reject(error);
+      // A refusal names no item, so after one nothing can be claimed as withdrawn.
+      else resolve(removing && !refused ? [...removing.values()] : []);
+    };
+    const timer = setTimeout(() => finish(), 5000);
+    socket.on("error", (e) => finish(e));
+    socket.on("close", () => finish());
+    socket.on("message", (data) => {
+      let frame: Record<string, unknown>;
+      try {
+        frame = JSON.parse(data.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (frame.type === "serverInfo") {
+        socket.send(JSON.stringify({ type: "subscribeQueue", sessionId }));
+      } else if (
+        frame.type === "queue" &&
+        frame.sessionId === sessionId &&
+        Array.isArray(frame.items)
+      ) {
+        const items = frame.items as { id?: string; text?: string }[];
+        if (removing) {
+          // Done once none of ours is left; a claimed one stays and times out.
+          if (!items.some((i) => i.id && removing!.has(i.id))) finish();
+          return;
+        }
+        removing = new Map();
+        for (const item of items) {
+          const id = /^\[Session notification ([0-9a-f-]{36})\]/.exec(item.text ?? "")?.[1];
+          if (item.id && id && wanted.has(id)) removing.set(item.id, id);
+        }
+        if (!removing.size) return finish();
+        for (const messageId of removing.keys())
+          socket.send(JSON.stringify({ type: "dequeueMessage", sessionId, messageId }));
+      } else if (frame.type === "error" && frame.sessionId === sessionId && removing) {
+        // queue-item-not-found: the pump claimed one first, so it was typed.
+        refused = true;
+      }
+    });
+  });
+}

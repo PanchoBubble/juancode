@@ -138,6 +138,16 @@ pub trait SessionsApi: Send + Sync {
         archived: Option<bool>,
     ) -> Result<(), StateError>;
     fn input(&self, id: &str, data: &[u8]) -> Result<(), StateError>;
+    /// `input` for bytes a person typed, as opposed to a write the core makes itself
+    /// (a seed, a queued delivery). Tracks whether they left an unsubmitted draft.
+    fn human_input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
+        self.input(id, data)
+    }
+    /// ms-since-epoch of the last human keystroke into a draft they have not yet
+    /// submitted or cleared; `None` when the composer holds no human draft.
+    fn human_draft(&self, _id: &str) -> Option<i64> {
+        None
+    }
     /// A session's pending steering messages, in delivery order. The whole list, so
     /// a consumer replaces what it holds instead of patching it.
     fn queue(&self, id: &str) -> Vec<QueuedMessage>;
@@ -412,6 +422,14 @@ impl SessionsApi for SessionRegistry {
 
     fn input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
         SessionRegistry::input(self, id, data)
+    }
+
+    fn human_input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
+        SessionRegistry::human_input(self, id, data)
+    }
+
+    fn human_draft(&self, id: &str) -> Option<i64> {
+        SessionRegistry::human_draft(self, id)
     }
 
     fn queue(&self, id: &str) -> Vec<QueuedMessage> {

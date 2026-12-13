@@ -8,7 +8,7 @@
 //! order, and that answer must not depend on when a real process happened to be
 //! scheduled.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use juancoded_core::model::{ProviderId, SessionActivity, SessionMeta, SessionStatus};
@@ -62,6 +62,10 @@ pub struct FakeChild {
     /// A picker or approval prompt is open (activity `WaitingInput`).
     pub waiting: AtomicBool,
     pub dormant: AtomicBool,
+    /// When a person last typed into an unsubmitted draft; 0 for none.
+    pub draft_ms: AtomicI64,
+    /// A person starts typing the moment the core's paste arrives.
+    pub human_types_after_paste: AtomicBool,
     /// Every advisory published about this child, in order.
     pub stuck: Mutex<Vec<juancoded_state::StuckAlert>>,
     events: broadcast::Sender<SessionEvent>,
@@ -96,6 +100,8 @@ impl FakeChild {
             busy: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             dormant: AtomicBool::new(false),
+            draft_ms: AtomicI64::new(0),
+            human_types_after_paste: AtomicBool::new(false),
             stuck: Mutex::new(Vec::new()),
             events,
         })
@@ -154,8 +160,17 @@ impl SessionsApi for FakeChild {
         unimplemented!()
     }
 
+    fn human_draft(&self, _id: &str) -> Option<i64> {
+        let ms = self.draft_ms.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
     fn input(&self, _id: &str, data: &[u8]) -> Result<(), StateError> {
         self.writes.lock().unwrap().push(data.to_vec());
+        if data != b"\r" && self.human_types_after_paste.load(Ordering::Relaxed) {
+            let at = juancoded_core::model::now_ms();
+            self.draft_ms.store(at, Ordering::Relaxed);
+        }
         let mut model = self.model.lock().unwrap();
         if data == b"\r" && self.swallows_enter.load(Ordering::Relaxed) {
             // Nothing moves: the box keeps the text and the child never answers.

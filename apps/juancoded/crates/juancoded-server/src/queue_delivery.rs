@@ -41,7 +41,7 @@ use juancoded_state::stuck::head;
 use juancoded_state::{SessionsApi, StuckAlert, StuckKind};
 use tracing::{debug, warn};
 
-use crate::seed::{deliver_text, Precondition, SeedOutcome, SeedTiming};
+use crate::seed::{deliver_text, human_drafting, Precondition, SeedOutcome, SeedTiming};
 
 /// How often the pump looks for a session that can take a delivery.
 ///
@@ -82,6 +82,11 @@ pub fn deliverable(
         // (a subscription result typed into AskUserQuestion's "Other"). Keys are how
         // such a prompt is answered, so they still go.
         Some(SessionActivity::WaitingInput) if matches!(head.content, Content::Text { .. }) => {
+            false
+        }
+        // A person is typing: text pasted now would land in the middle of their draft
+        // and the Enter would submit both. It goes once they submit or clear it.
+        _ if matches!(head.content, Content::Text { .. }) && human_drafting(sessions, session) => {
             false
         }
         _ => sessions.is_running(session),
@@ -469,6 +474,67 @@ mod tests {
         assert!(
             deliverable(&sessions, &queue, "s"),
             "idle again: the text goes"
+        );
+    }
+
+    /// juancode-hosg: a person half-way through typing never has a queued message
+    /// pasted into their draft. Keys still go (they answer prompts, not compose), and
+    /// once the draft is submitted, cleared or left quiet past the hold, the text goes.
+    #[tokio::test]
+    async fn text_waits_while_a_person_has_an_unsubmitted_draft() {
+        let child = FakeChild::new(true);
+        let sessions = child.api();
+        let queue = queue();
+        queue.enqueue("s", Content::text("[Session notification] done"), "wire");
+        child
+            .draft_ms
+            .store(juancoded_core::model::now_ms(), Ordering::Relaxed);
+        assert!(!deliverable(&sessions, &queue, "s"), "not into a draft");
+        // Even a pass that skips the pre-check writes nothing.
+        assert_eq!(
+            deliver_next(&sessions, &queue, "s", fast()).await,
+            Some(Delivery::Abandoned)
+        );
+        assert!(child.written().is_empty());
+
+        let keys = self::queue();
+        keys.enqueue("s", Content::keys("esc", vec![0x1b]), "native");
+        assert!(deliverable(&sessions, &keys, "s"), "keys are not text");
+
+        child.draft_ms.store(
+            juancoded_core::model::now_ms() - crate::seed::DRAFT_HOLD_MS,
+            Ordering::Relaxed,
+        );
+        assert!(
+            deliverable(&sessions, &queue, "s"),
+            "a stale draft stops holding"
+        );
+        child.draft_ms.store(0, Ordering::Relaxed);
+        assert!(
+            deliverable(&sessions, &queue, "s"),
+            "submitted: the text goes"
+        );
+    }
+
+    /// juancode-0sn: someone types between our paste and our Enter. Pressing Enter
+    /// would submit their words with ours, so the delivery stops short and says so.
+    #[tokio::test]
+    async fn a_person_typing_between_paste_and_enter_gets_no_enter_pressed() {
+        let child = FakeChild::new(true);
+        child.human_types_after_paste.store(true, Ordering::Relaxed);
+        let sessions = child.api();
+        let queue = queue();
+        queue.enqueue("s", Content::text("ship it"), "telegram");
+
+        let outcome = deliver_next(&sessions, &queue, "s", fast()).await;
+        assert!(
+            matches!(&outcome, Some(Delivery::Discarded { reason }) if reason.contains("started typing")),
+            "{outcome:?}"
+        );
+        assert!(
+            !child.written().iter().any(|w| w.as_slice() == b"\r"),
+            "no Enter on the human's draft: {:?}",
+            child.stream()
         );
     }
 

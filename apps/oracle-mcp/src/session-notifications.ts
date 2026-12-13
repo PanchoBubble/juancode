@@ -7,7 +7,10 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { oracleDir, sessionsSnapshot } from "./oracle.ts";
 import { fetchMessages, type SessionMessage } from "./session-reads.ts";
-import { deliverSessionNotification } from "./notification-delivery.ts";
+import {
+  deliverSessionNotification,
+  withdrawSessionNotifications,
+} from "./notification-delivery.ts";
 import { extractResultBlock } from "./result-block.ts";
 import { chainForSession, protectFromReaper } from "./native-events.ts";
 import { notifyOracleText } from "./telegram.ts";
@@ -93,6 +96,9 @@ interface NotificationDeps {
   /** What the session was typed, to tell a queued result it read from one its
    *  queue dropped when it exited. Throws when it cannot say. */
   received?: (id: string) => Promise<string>;
+  /** Dequeue still-queued notifications from `subscriber`'s steering queue; resolves
+   *  with the notification ids actually taken back. */
+  withdraw?: (subscriber: string, ids: string[]) => Promise<string[]>;
 }
 
 export class SessionNotifications {
@@ -235,14 +241,42 @@ export class SessionNotifications {
     return this.serial(() => this.rows().filter((r) => !subscriber || r.subscriber === subscriber));
   }
   unsubscribe(id: string): Promise<boolean> {
-    return this.serial(() => {
+    return this.serial(async () => {
+      const queued = this.queued("subscription_id = ?", id);
       this.db
         .prepare("DELETE FROM notifications WHERE subscription_id = ? AND delivered = 0")
         .run(id);
       const removed = this.db.prepare("DELETE FROM subscriptions WHERE id = ?").run(id).changes > 0;
       this.guard();
+      await this.withdraw(queued);
       return removed;
     });
+  }
+  /** Results the daemon accepted into a subscriber's queue that may still be waiting
+   *  there untyped, among the rows `where` selects. */
+  private queued(where: string, ...params: string[]): SessionNotification[] {
+    if (!this.deps.withdraw) return [];
+    return this.db
+      .prepare(`SELECT body FROM notifications WHERE delivered = 1 AND (${where})`)
+      .all(...params)
+      .map((r) => JSON.parse(String(r.body)) as SessionNotification)
+      .filter((item) => !item.escalatedTo && !item.typed);
+  }
+  /** Take stale results back out of their subscribers' queues (juancode-hosg) and
+   *  drop the rows withdrawn, so nothing retries them. Best effort: one the queue
+   *  already typed stays, and a failure to reach the daemon is only logged. */
+  private async withdraw(items: SessionNotification[]): Promise<void> {
+    const bySubscriber = new Map<string, string[]>();
+    for (const item of items)
+      bySubscriber.set(item.subscriber, [...(bySubscriber.get(item.subscriber) ?? []), item.id]);
+    for (const [subscriber, ids] of bySubscriber) {
+      try {
+        const taken = await this.deps.withdraw!(subscriber, ids);
+        for (const id of taken) this.db.prepare("DELETE FROM notifications WHERE id = ?").run(id);
+      } catch (e) {
+        console.warn(`session notifications: cannot withdraw from ${subscriber}'s queue:`, e);
+      }
+    }
   }
   /** A handoff successor carries on `from`'s work: whoever followed `from` now
    *  follows `to`. Returns those subscribers (juancode-1fgy). */
@@ -296,9 +330,14 @@ export class SessionNotifications {
   /** A deleted session can neither receive nor produce notifications: drop every
    *  subscription it is part of and whatever was still undelivered for them. */
   forgetSession(id: string): Promise<number> {
-    return this.serial(() => {
+    return this.serial(async () => {
       const where = `subscriber = ?1 OR (target_type = 'session' AND target_id = ?1)
         OR (target_type = 'dispatch' AND source_session_id = ?1)`;
+      // The deleted session's own queue goes with it; its results still sit in others'.
+      const queued = this.queued(
+        `subscriber != ?1 AND subscription_id IN (SELECT id FROM subscriptions WHERE ${where})`,
+        id,
+      );
       this.db
         .prepare(
           `DELETE FROM notifications WHERE delivered = 0 AND (subscriber = ?1
@@ -307,6 +346,7 @@ export class SessionNotifications {
         .run(id);
       const removed = this.db.prepare(`DELETE FROM subscriptions WHERE ${where}`).run(id).changes;
       this.guard();
+      await this.withdraw(queued);
       return Number(removed);
     });
   }
@@ -338,6 +378,7 @@ export class SessionNotifications {
               }));
       if (event.sessionId && (event.state === "exited" || event.state === "failed"))
         await this.recheckAccepted(event.sessionId);
+      const superseded: SessionNotification[] = [];
       for (const row of this.rows()) {
         if (
           row.targetType === "session"
@@ -421,6 +462,16 @@ export class SessionNotifications {
         };
         this.db.exec("BEGIN IMMEDIATE");
         try {
+          // A newer settle supersedes an older one nobody has read yet: two quick
+          // turns make one notification, not two (juancode-hosg).
+          if (event.state === "idle") {
+            const older = `subscription_id = ? AND json_extract(body, '$.state') = 'idle'
+              AND json_extract(body, '$.escalatedTo') IS NULL`;
+            this.db
+              .prepare(`DELETE FROM notifications WHERE delivered = 0 AND ${older}`)
+              .run(row.id);
+            superseded.push(...this.queued(older, row.id));
+          }
           this.db
             .prepare(
               "INSERT INTO notifications (id, subscription_id, subscriber, body) VALUES (?, ?, ?, ?)",
@@ -433,6 +484,7 @@ export class SessionNotifications {
           throw e;
         }
       }
+      await this.withdraw(superseded);
       if (flush) await this.flushPending();
     });
   }
@@ -644,6 +696,7 @@ export function sessionNotifications(): SessionNotifications {
   const instance = new SessionNotifications(join(oracleDir(), "session-notifications.sqlite"), {
     output: async (id) => latestAssistantResponse((await fetchMessages(id, 12)).messages),
     deliver: deliverSessionNotification,
+    withdraw: withdrawSessionNotifications,
     sessions: async () => sessionLiveness(await sessionsSnapshot()),
     protect: protectFromReaper,
     // Every record: one result can sit behind any number of later turns.
