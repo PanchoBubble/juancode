@@ -187,7 +187,7 @@ import JuancodeWire
     }
 }
 
-private final class FakeLiveSession: LiveSession, @unchecked Sendable {
+final class FakeLiveSession: LiveSession, @unchecked Sendable {
     let meta: SessionMeta
     var id: String { meta.id }
     let isRunning = true
@@ -225,7 +225,7 @@ private final class FakeLiveSession: LiveSession, @unchecked Sendable {
     func onMetaChange(_ listener: @escaping MetaChangeListener) -> Cancel { {} }
 }
 
-private final class FakeOracleCore: CoreClient, @unchecked Sendable {
+final class FakeOracleCore: CoreClient, @unchecked Sendable {
     let info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: [])
     let globalPause = GlobalPauseBook(storage: .memory())
     let metas: OSAllocatedUnfairLock<[SessionMeta]>
@@ -307,7 +307,11 @@ private final class FakeOracleCore: CoreClient, @unchecked Sendable {
     func worktrees(cwd: String) async throws -> [Worktree] { [] }
     func enforceSessionCap(projectKey: (String) -> String, keepIds: Set<String>) {}
     func performMaintenance() throws -> GRDBStore.MaintenanceReport { throw Refused() }
-    func queueMessage(_ sessionId: String, text: String) -> QueuedMessage { QueuedMessage(text: text) }
+    let queued = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func queueMessage(_ sessionId: String, text: String) -> QueuedMessage {
+        queued.withLock { $0.append(sessionId) }
+        return QueuedMessage(text: text)
+    }
     func queuedMessages(_ sessionId: String) -> [QueuedMessage] { [] }
     func dequeueMessage(_ sessionId: String, messageId: String) -> Bool { false }
     func subscribeQueue(_ sessionId: String,

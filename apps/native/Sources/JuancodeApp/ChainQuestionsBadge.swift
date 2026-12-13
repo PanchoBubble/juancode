@@ -875,6 +875,7 @@ private struct ChainSteerActions: View {
         Task {
             defer { sending = false }
             do {
+                if let reason = await model.replyBlocker(lead.id) { throw AppModel.ReplyBlocked(message: reason) }
                 _ = try await model.core.queueMessageConfirmed(lead.id, text: text)
                 draft[kind.rawValue] = ""
                 composing = nil

@@ -3945,8 +3945,9 @@ final class AppModel {
 
     /// Queue a prompt into a session's message queue and kick it — the same
     /// idle-edge delivery `submitReview` uses, so a "Send to agent" never
-    /// interrupts the agent mid-turn. Safe when the session isn't live: the
-    /// queue holds the message and the next revival flushes it.
+    /// interrupts the agent mid-turn. A session that isn't live is resumed so the
+    /// message goes in; if it can't be, the queue holds it for the next revival and
+    /// `errorMessage` says so.
     ///
     /// Returns false when the core did not confirm the write, having already put the
     /// reason in `errorMessage`. Nothing was queued in that case, so a caller that
@@ -3967,6 +3968,10 @@ final class AppModel {
         } catch {
             errorMessage = "Nothing was sent to the agent: \(error.localizedDescription)."
             return false
+        }
+        if !isLive(sessionId), !(await reactivate(sessionId, quiet: true)) {
+            errorMessage = "Queued, but \(core.session(sessionId)?.title ?? "the session") could not be resumed: "
+                + "the message goes in when you reopen it."
         }
         liveSession(sessionId)?.kickQueue()
         return true
@@ -6327,12 +6332,34 @@ final class AppModel {
         }.sorted { $0.question.at < $1.question.at }
     }
 
-    /// Answer a prose question by sending the reply into the asking session.
+    /// Answer a prose question by sending the reply into the asking session. Throws, with
+    /// the question left open, when the reply could not reach the session now.
     func answerProseQuestion(_ sessionId: String, _ answer: String) async throws {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if let reason = await replyBlocker(sessionId) { throw ReplyBlocked(message: reason) }
         _ = try await core.queueMessageConfirmed(sessionId, text: text)
+        liveSession(sessionId)?.kickQueue()
         proseQuestions[sessionId] = nil
+    }
+
+    struct ReplyBlocked: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Why a typed reply to `id` would not reach it now, or nil once it can: a dormant or
+    /// exited session is resumed first, since the daemon only delivers into a running one.
+    /// A session at a picker or approval prompt is refused rather than queued: the daemon
+    /// holds text there (it would land in the prompt), so the reply would sit unseen.
+    func replyBlocker(_ id: String) async -> String? {
+        let name = core.session(id)?.title ?? "This session"
+        if isLive(id) {
+            guard activity(id) == .waitingInput else { return nil }
+            return "\(name) is at a terminal prompt that takes keys, not text. Answer it in its terminal, then send again."
+        }
+        if await reactivate(id, quiet: true) { return nil }
+        return "\(name) could not be resumed, so it would never receive this. Open it to start it again."
     }
 
     var unreadSessionUpdates: [ChainHandoff] {
@@ -6354,6 +6381,10 @@ final class AppModel {
     func answerQuestion(_ question: ChainHandoff, _ answer: String) async throws {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard question.isQuestion, !text.isEmpty else { return }
+        // The daemon queues the answer only to a running asker, so wake it before closing.
+        if let asker = question.source.sessionId, let reason = await replyBlocker(asker) {
+            throw ReplyBlocked(message: reason)
+        }
         try await core.closeHandoff(question.id, reason: text)
     }
 
