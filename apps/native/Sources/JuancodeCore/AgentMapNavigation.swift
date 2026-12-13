@@ -105,3 +105,32 @@ public enum MapAttention {
         requests(map).filter { !onScreen($0.id) }
     }
 }
+
+/// The top bar's Find (juancode-l4im.26): sessions, chains and PRs whose name contains the
+/// query, case and diacritics ignored. Requests first, then sessions, chains, PRs, each in
+/// map order, so the first hit is what Return travels to.
+public enum MapFind {
+    public enum Hit: Equatable, Sendable {
+        case session(id: String, title: String)
+        case chain(slug: String, name: String)
+        case pr(id: String, number: Int, title: String)
+    }
+
+    public static func hits(_ query: String, map: AgentMap, prs: [(id: String, number: Int, title: String)],
+                            limit: Int = 8) -> [Hit] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return [] }
+        func has(_ s: String) -> Bool { s.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let number = Int(q.hasPrefix("#") ? String(q.dropFirst()) : q)
+        func chains(_ c: MapChain) -> [MapChain] {
+            func inSession(_ s: MapSession) -> [MapChain] { s.subchains.flatMap(chains) + s.children.flatMap(inSession) }
+            return [c] + c.subchains.flatMap(chains) + c.roots.flatMap(inSession)
+        }
+        let sessions = (MapAttention.requests(map) + map.sessions.filter { $0.status.state != .needsYou })
+            .filter { has($0.title) }.map { Hit.session(id: $0.id, title: $0.title) }
+        let named = map.chains.flatMap(chains).filter { has($0.name) || $0.slug == q }
+            .map { Hit.chain(slug: $0.slug, name: $0.name) }
+        let pulls = prs.filter { $0.number == number || has($0.title) }.map { Hit.pr(id: $0.id, number: $0.number, title: $0.title) }
+        return Array((sessions + named + pulls).prefix(limit))
+    }
+}

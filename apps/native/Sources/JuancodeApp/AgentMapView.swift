@@ -501,6 +501,10 @@ struct AgentMapView: View {
     @State private var assistantOpen = false
     @State private var assistantWidth = AgentMapPanelWidth.peek
     @State private var assistantScope: MapAssistantScope?
+    // The top bar's Find (juancode-l4im.26) and the design the Designs button reopens.
+    @State private var findText = ""
+    @FocusState private var findFocused: Bool
+    @State private var lastDesign: ShownDesignFrame?
 
     private static let insets = EdgeInsets(top: 56, leading: 24, bottom: 64, trailing: 24)
 
@@ -599,6 +603,7 @@ struct AgentMapView: View {
         .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
         // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
         .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } else { panZoom.pointer = nil } }
+        .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         .environment(\.colorScheme, .dark)
         // Esc steps back: from a travelled-to request to the old view, then off the
         // selection, then off the map.
@@ -905,6 +910,11 @@ struct AgentMapView: View {
             model.agentMapFocusRequest = nil
             travel(id, f)
         }
+        .onChange(of: model.agentMapCommand, initial: true) { _, c in
+            guard let c else { return }
+            model.agentMapCommand = nil
+            run(c, f)
+        }
         .onChange(of: model.agentMapSidebarRequest, initial: true) { _, pick in
             guard let pick else { return }
             model.agentMapSidebarRequest = nil
@@ -962,7 +972,7 @@ struct AgentMapView: View {
         return base
             .overlay(alignment: .top) {
                 VStack(alignment: .leading, spacing: 0) {
-                    header(f.map)
+                    header(f)
                     if let s = selected ?? pr?.watcher,
                        case let crumb = f.nav.crumb(s) + (pr.map { ["#\($0.pr.number) \($0.pr.title)"] } ?? []), !crumb.isEmpty {
                         HStack(spacing: 8) {
@@ -1010,9 +1020,15 @@ struct AgentMapView: View {
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
                     }
-                    AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
+                    // Names drop before the row squeezes (the owner saw letters stacked one per line).
+                    ViewThatFits(in: .horizontal) {
+                        AgentMapTally(tally: f.map.tally, spotlight: $spotlight)
+                        AgentMapTally(tally: f.map.tally, spotlight: $spotlight, names: false)
+                    }
                 }
                 .padding(16)
+                // Clear of the zoom pill and minimap in the bottom-right corner.
+                .frame(maxWidth: max(0, f.size.width - 200), alignment: .leading)
             }
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: 8) {
@@ -1067,45 +1083,176 @@ struct AgentMapView: View {
         f.byId[id]?.session.isDispatcher == true ? id : f.nav.dispatcher(of: id) ?? ""
     }
 
-    private func header(_ map: AgentMap) -> some View {
+    /// The top bar (frame 'Overview', juancode-l4im.26): title and counts, Find, then
+    /// Needs you, PRs, Designs and Assistant.
+    private func header(_ f: Frame) -> some View {
+        let map = f.map
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
         func sub(_ s: MapSession) -> Int { chainCount(s.subchains) + s.children.reduce(0) { $0 + sub($1) } }
         let unchained = map.unchained.reduce(0) { $0 + AgentMapScene.count($1) }
         let n = map.sessions.count
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+        let asks = map.tally[.needsYou] ?? 0
+        let designsOn = model.designs.shown != nil || model.isRailPanelOpen(.designs)
+        return HStack(alignment: .center, spacing: 8) {
             Text("Agents at work").font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                .fixedSize()
             Text("\(n) session\(n == 1 ? "" : "s") · \(chainCount(map.chains)) chains · \(unchained) unchained")
-                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-            Spacer()
-            Button {
-                assistantOpen.toggle()
-                if assistantOpen { prsOpen = false }
-            } label: {
-                Text("Assistant").font(.system(size: 12, weight: assistantOpen ? .semibold : .regular))
-                    .foregroundStyle(AgentMapStyle.label)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(assistantOpen ? 0.14 : 0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1)))
+                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+                .padding(.leading, 2)
+            Spacer(minLength: 12)
+            findField(f)
+            Button { run(.needsYou, f) } label: {
+                HStack(spacing: 6) {
+                    Canvas { ctx, size in
+                        PebbleArt.draw(&ctx, status: MapStatus(state: .needsYou, processGone: false),
+                                       at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13, pulse: nil)
+                    }
+                    .frame(width: 16, height: 16)
+                    Text("Needs you").font(.system(size: 12))
+                    Text("\(asks)").font(.system(size: 12, weight: .bold).monospacedDigit())
+                }
+                .foregroundStyle(asks > 0 ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim)
+                .modifier(TopBarChip(on: asks > 0, tint: AgentMapStyle.color(.needsYou)))
+                .fixedSize()
             }
-            .buttonStyle(.plain).clickCursor().keyboardShortcut("j", modifiers: .command)
-            .help("Ask the assistant about the selection (⌘J)")
-            Button {
-                prsOpen.toggle()
-                if prsOpen { assistantOpen = false }
-            } label: {
-                Text("PRs \(model.viewerPrs.rows.count)").font(.system(size: 12, weight: prsOpen ? .semibold : .regular))
-                    .foregroundStyle(AgentMapStyle.label)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(prsOpen ? 0.14 : 0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1)))
+            .buttonStyle(.plain).clickCursor()
+            .help(asks == 0 ? "Nothing needs you" : "Travel to the next request")
+            .accessibilityLabel("Needs you, \(asks)")
+            topButton("PRs \(model.viewerPrs.rows.count)", key: "⌘P", on: prsOpen, help: "Pull requests and the sessions watching them") {
+                run(.prs, f)
             }
-            .buttonStyle(.plain).clickCursor().help("Pull requests and the sessions watching them")
-            Button { model.showingAgentMap = false } label: { Image(systemName: "xmark") }
-                .buttonStyle(.plain).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                .help("Close the map (Esc)")
+            topButton("Designs", key: "⌘D", on: designsOn, help: "Design docs over the map") { run(.designs, f) }
+            topButton("Assistant", key: "⌘J", on: assistantOpen, help: "Ask the assistant about the selection") {
+                run(.assistant, f)
+            }
         }
-        .padding(.horizontal, 20).padding(.vertical, 14)
+        .padding(.horizontal, 20).frame(height: 52)
         .background(AgentMapStyle.canvas.opacity(0.92))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1) }
+    }
+
+    private func topButton(_ title: String, key: String, on: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(AgentMapStyle.label)
+                Text(key).font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
+            }
+            .modifier(TopBarChip(on: on, tint: .white))
+            .fixedSize()
+        }
+        .buttonStyle(.plain).clickCursor().help("\(help) (\(key))")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// Find: a session, chain or PR. Return takes the first hit, Esc clears.
+    private func findField(_ f: Frame) -> some View {
+        let hits = findText.isEmpty ? [] : MapFind.hits(findText, map: f.map, prs: prRows(scene: f.scene, nav: f.nav).map {
+            (id: $0.id, number: $0.pr.number, title: $0.pr.title)
+        })
+        return HStack(spacing: 6) {
+            TextField("Find a session, chain or PR", text: $findText)
+                .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
+                .focused($findFocused)
+                .onSubmit { if let hit = hits.first { find(hit, f) } }
+                .onExitCommand {
+                    findText = ""
+                    findFocused = false
+                    focused = true
+                }
+            Text("⌘F").font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
+        }
+        // The field gives way first on a narrow map; the buttons keep their words.
+        .padding(.horizontal, 10).frame(minWidth: 110, idealWidth: 210, maxWidth: 210).frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(findFocused ? 0.3 : 0.1)))
+        .overlay(alignment: .topLeading) {
+            if findFocused, !findText.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    if hits.isEmpty {
+                        Text("Nothing on the map matches").font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                    }
+                    ForEach(Array(hits.enumerated()), id: \.offset) { i, hit in
+                        Button { find(hit, f) } label: {
+                            HStack(spacing: 8) {
+                                Text(Self.findKind(hit)).font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                                    .frame(width: 44, alignment: .leading)
+                                Text(Self.findTitle(hit)).font(.system(size: 12, weight: i == 0 ? .semibold : .regular))
+                                    .foregroundStyle(AgentMapStyle.label).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6).contentShape(Rectangle())
+                            .background(i == 0 ? Color.white.opacity(0.06) : .clear)
+                        }
+                        .buttonStyle(.plain).clickCursor()
+                    }
+                }
+                .frame(width: 300, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
+                .offset(y: 32)
+            }
+        }
+        .zIndex(1)
+    }
+
+    private static func findKind(_ hit: MapFind.Hit) -> String {
+        switch hit {
+        case .session: "Session"
+        case .chain: "Chain"
+        case .pr: "PR"
+        }
+    }
+
+    private static func findTitle(_ hit: MapFind.Hit) -> String {
+        switch hit {
+        case let .session(_, title): title
+        case let .chain(_, name): name
+        case let .pr(_, number, title): "#\(number) \(title)"
+        }
+    }
+
+    /// A Find hit: a session is travelled to and selected, a chain flown to like a sidebar
+    /// chain card, a PR selected in the PRs panel (its watcher gets the chip).
+    private func find(_ hit: MapFind.Hit, _ f: Frame) {
+        findText = ""
+        findFocused = false
+        switch hit {
+        case let .session(id, _): travel(id, f)
+        case let .chain(slug, _): follow(.chain(slug), f)
+        case let .pr(id, _, _):
+            assistantOpen = false
+            prsOpen = true
+            selectedPr = id
+            focused = true
+        }
+    }
+
+    /// A top-bar action, from its button, the View menu or a routed shortcut.
+    private func run(_ command: AgentMapCommand, _ f: Frame) {
+        switch command {
+        case .find: findFocused = true
+        case .needsYou:
+            // Each press travels to the next request, in the rail's order.
+            let asks = MapAttention.requests(f.map).map(\.id).filter { f.byId[$0] != nil }
+            guard !asks.isEmpty else { return }
+            travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
+        case .prs:
+            prsOpen.toggle()
+            if prsOpen { assistantOpen = false } else { focused = true }
+        case .assistant:
+            assistantOpen.toggle()
+            if assistantOpen { prsOpen = false } else { focused = true }
+        case .designs:
+            // Shown: back to the map. Else the last design reopens over it, or the rail's
+            // Designs list opens to pick one (juancode-l4im.24 draws it as one canvas).
+            if model.designs.shown != nil {
+                model.designs.shown = nil
+            } else {
+                model.setRailPanelShown(.designs, true)
+                if let lastDesign { model.designs.shown = lastDesign }
+            }
+        }
     }
 
     private static let panelFill = Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.96)
@@ -1460,9 +1607,11 @@ struct AgentMapMinimap: View {
 struct AgentMapTally: View {
     let tally: [MapState: Int]
     var spotlight: Binding<MapState?> = .constant(nil)
+    /// False on a narrow map: glyph and count only (the name stays in help and VoiceOver).
+    var names = true
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: names ? 14 : 8) {
             ForEach(MapState.allCases, id: \.self) { s in
                 Button { spotlight.wrappedValue = spotlight.wrappedValue == s ? nil : s } label: {
                     HStack(spacing: 6) {
@@ -1471,7 +1620,9 @@ struct AgentMapTally: View {
                                            at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13, pulse: nil)
                         }
                         .frame(width: 18, height: 18)
-                        Text(AgentMapStyle.name(s)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                        if names {
+                            Text(AgentMapStyle.name(s)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                        }
                         Text("\(tally[s] ?? 0)").font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .foregroundStyle(AgentMapStyle.label)
                     }
@@ -1482,12 +1633,32 @@ struct AgentMapTally: View {
                 }
                 .buttonStyle(.plain).clickCursor()
                 .help(spotlight.wrappedValue == s ? "Clear the spotlight" : "Spotlight \(AgentMapStyle.name(s))")
+                .fixedSize()
                 .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(AgentMapStyle.name(s)) \(tally[s] ?? 0)")
                 .accessibilityAddTraits(spotlight.wrappedValue == s ? .isSelected : [])
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
+    }
+}
+
+/// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
+enum AgentMapCommand: Equatable {
+    case find, needsYou, prs, designs, assistant
+}
+
+/// A top-bar button's chip: tinted when on.
+private struct TopBarChip: ViewModifier {
+    let on: Bool
+    let tint: Color
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 10).frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(on ? 0.14 : 0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(on ? 0.45 : 0.1)))
     }
 }

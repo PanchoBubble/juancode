@@ -13,6 +13,21 @@ import Testing
                     successorOf: successorOf)
     }
 
+    /// Find (juancode-l4im.26): a request outranks a plain session, chains and PRs follow.
+    @Test func findPutsRequestsFirstAndMatchesChainsAndPrs() {
+        let rows = [meta("Relay lead", at: 1), meta("Retry limit", parent: "Relay lead", at: 2), meta("Relay solo", at: 3)]
+        let chain = Chain(slug: "relay", members: ["Relay lead", "Retry limit"].map { ChainMember(kind: .session, ref: $0, role: nil) })
+        let map = AgentMap.build(sessions: rows, activities: ["Relay lead": .busy, "Retry limit": .busy, "Relay solo": .waitingInput],
+                                 chains: ChainBook([chain]), handoffs: [], trackedPrs: [], questionAskers: [])
+        let prs = [(id: "o/r#418", number: 418, title: "Relay retries")]
+        let hits = MapFind.hits("relay", map: map, prs: prs)
+        #expect(hits.first == .session(id: "Relay solo", title: "Relay solo"))
+        #expect(hits.contains(.session(id: "Relay lead", title: "Relay lead")))
+        #expect(hits.contains(.chain(slug: "relay", name: "relay")) && hits.last == .pr(id: "o/r#418", number: 418, title: "Relay retries"))
+        #expect(MapFind.hits("#418", map: map, prs: prs) == [.pr(id: "o/r#418", number: 418, title: "Relay retries")])
+        #expect(MapFind.hits("  ", map: map, prs: prs).isEmpty)
+    }
+
     @Test func anOpenRequestIsNeverFilteredOutBySpotlightScopeOrZoom() {
         // A chain with a lead, a nested dispatcher and a handed-over asker, plus an
         // unchained terminal prompt: a question asked by `old` before `new` took its seat.

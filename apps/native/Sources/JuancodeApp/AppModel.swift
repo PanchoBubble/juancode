@@ -6289,6 +6289,15 @@ final class AppModel {
         return true
     }
 
+    /// A top-bar action the View menu or a routed shortcut asks of the map (juancode-l4im.26);
+    /// the map consumes it, opening first if it was closed.
+    var agentMapCommand: AgentMapCommand?
+
+    func agentMap(_ command: AgentMapCommand) {
+        if !showingAgentMap { openAgentMap() }
+        agentMapCommand = command
+    }
+
     /// The map's selected pebble and the sessions it took over from (juancode-l4im.15), so
     /// the sidebar's Needs you row for it highlights too. Empty while the map is closed.
     var agentMapSelection: Set<String> = []
