@@ -279,9 +279,9 @@ enum AgentMapChrome {
     /// and the `trailing` points after it (its "+ Task") would cover another chain's ground,
     /// another chain's cell, or a card or pill already drawn, the nearest clear spot sideways along its top, so it never sits over
     /// a neighbouring hollow. Slides smoothly away from the blocker in 2 pt steps so tabs don't
-    /// flip left↔right during zoom. Stays put when no shift up to its own width is clear.
+    /// flip left↔right during zoom. Nil when no shift up to its own width is clear.
     static func slide(_ tab: AgentMapScene.RimTab, at: CGPoint, width w: Double, trailing: Double, height h: Double,
-                      scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
+                      scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint? {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
         let others = scene.grounds.compactMap(\.wall).filter { !$0.contains(rim.center) }
@@ -307,7 +307,7 @@ enum AgentMapChrome {
                 if blockerMidX(at: p) == nil { return p }
             }
         }
-        return at
+        return nil
     }
 
     /// Rim tabs and shelf chips, docked where their hollows are. Returns the screen rects they
@@ -327,7 +327,8 @@ enum AgentMapChrome {
         // does not abruptly snap an on-screen tab back to its default spot.
         let dockView = view.insetBy(dx: -240, dy: -40)
         var marks: [ProviderId: GraphicsContext.ResolvedImage]?
-        for tab in scene.rimTabs {
+        // Root chains claim their spots before nested chains, which give way (juancode-qx6v).
+        for tab in scene.rimTabs.filter({ $0.kind == .chain }) + scene.rimTabs.filter({ $0.kind != .chain }) {
             let at = cam.toScreen(tab.at)
             guard dockView.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
             let font = Font.system(size: tab.kind == .chain ? 12 : 11, weight: tab.kind == .hollow ? .medium : .semibold)
@@ -348,8 +349,11 @@ enum AgentMapChrome {
                         card ? 16 + 14 + (bottom?.measure(in: CGSize(width: 1000, height: 100)).width ?? 0) : 0)
             let center = card ? CGPoint(x: at.x, y: at.y - cardLift - h / 2) : at
             let plusW = tab.kind == .chain && tab.chain != nil ? 6 + plusWidth : 0
-            let dock = slide(tab, at: center, width: w, trailing: plusW, height: h,
-                             scene: scene, camera: cam, taken: taken)
+            // A nested chain's header with no clear slot is hidden (juancode-qx6v): below 50% the
+            // camera shrinks the layout, not the chrome; its parent's header still names the chain.
+            guard let dock = slide(tab, at: center, width: w, trailing: plusW, height: h,
+                                   scene: scene, camera: cam, taken: taken) ?? (tab.kind == .subchain ? nil : center)
+            else { continue }
             let rect = CGRect(x: dock.x - w / 2, y: dock.y - h / 2, width: w, height: h)
             // "+ Task" lines up with a card's first line.
             let plusY = card ? rect.minY + 12.5 : dock.y
