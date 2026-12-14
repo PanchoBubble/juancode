@@ -474,6 +474,7 @@ private struct SidebarGroupsKey: Equatable {
     var live: Set<String>
     var waiting: Set<String>
     var selection: String?
+    var showingAgentMap: Bool
     var pinned: Set<String>
     var hidden: Set<String>
     var projectOrder: [String]
@@ -1330,7 +1331,8 @@ struct SidebarView: View {
         return SidebarGroupsKey(
             sessions: groupsCache.groupingSessions, externals: groupsCache.groupingExternals, live: live,
             waiting: live.filter { model.activity($0) == .waitingInput },
-            selection: model.selection, pinned: model.pinnedSessions, hidden: model.hiddenProjects,
+            selection: model.selection, showingAgentMap: model.showingAgentMap,
+            pinned: model.pinnedSessions, hidden: model.hiddenProjects,
             projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
             repoRoots: model.worktreeRepoRoots, chains: model.chains, pairs: model.sessionPairs,
             ghostty: TerminalBackend.shared.useGhostty, unread: model.unreadSessions,
@@ -1581,6 +1583,11 @@ struct SidebarView: View {
         return c.foldChoices
     }
 
+    // The terminal behind the map must not lock its ancestors open.
+    private func holdsFoldOpen(_ meta: SessionMeta) -> Bool {
+        filterActive || (!model.showingAgentMap && meta.id == model.selection)
+    }
+
     /// Loose nested sessions fold like a chain's members (juancode-cd1v.7): open while
     /// something below waits, else folded, the user's choice overriding; the selection
     /// or a filter holds a fold open. Not on exits: closing a session from the sidebar
@@ -1589,7 +1596,7 @@ struct SidebarView: View {
         ChainFold.rows(nested, base: 0, id: \.id, choices: foldChoices(),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
-                       selected: { filterActive || $0.id == model.selection })
+                       selected: holdsFoldOpen)
     }
 
     /// Does one session carry this facet? Everything here reads state the model
@@ -1758,7 +1765,7 @@ struct SidebarView: View {
                        choices: foldChoices(),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
-                       selected: { filterActive || $0.id == model.selection },
+                       selected: holdsFoldOpen,
                        chainOpens: .live)
     }
 
@@ -3640,6 +3647,8 @@ struct SessionRow: View {
         // up on every row whether or not the row has them.
         HStack(spacing: member == nil ? SidebarStyle.rowSpacing : 6) {
             if member?.depth ?? 0 > 0 { NestedElbow() }
+            // Keep the entire disclosure target inside the row, separate from the session glyph.
+            foldChevron
             Group {
                 if meta.kind == .agent {
                     SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
@@ -3650,9 +3659,6 @@ struct SessionRow: View {
                     Color.clear.frame(width: SidebarStyle.iconSize, height: SidebarStyle.iconSize)
                 }
             }
-            // In the gutter left of the glyph, like the chain and project chevrons
-            // (juancode-dq1p), so the glyph keeps its column under its siblings'.
-            .overlay(alignment: .leading) { foldChevron.offset(x: -12) }
             if let chip = member?.chip { RoleChip(role: chip) }
             highlightedTitle
                 .font(.system(size: member == nil ? 12 : 11,
@@ -3721,11 +3727,11 @@ struct SessionRow: View {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(hovering ? SidebarStyle.text : SidebarStyle.textFaint)
-                    .frame(width: 10, height: SidebarStyle.iconSize)
+                    .frame(width: 16, height: Self.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(state == .forced)
+            .accessibilityLabel(help)
             .opacity(state == .forced ? 0.4 : 1)
             .help(help)
             .clickCursor()

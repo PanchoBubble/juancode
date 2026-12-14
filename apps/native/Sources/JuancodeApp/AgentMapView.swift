@@ -94,7 +94,7 @@ enum AgentMapStyle {
         case .stalled: Color(red: 0.65, green: 0.55, blue: 0.91)
         case .failed: Color(red: 0.90, green: 0.44, blue: 0.48)
         case .done: Color(red: 0.48, green: 0.79, blue: 0.49)
-        case .idle: Color(red: 0.62, green: 0.61, blue: 0.59)
+        case .idle: Color(red: 0.55, green: 0.74, blue: 0.91)
         case .exited: Color(red: 0.60, green: 0.60, blue: 0.60)
         }
     }
@@ -684,7 +684,7 @@ final class AgentMapLayoutCache {
         func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
         let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers, project: project)
         let sameCompaction = inputs?.hollows == hollows
-        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows)
+        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows, previous: inputs?.plan)
         let old = inputs
         defer { if animate, let old, old.layout != shown || !sameCompaction { startTween(from: old, now: now) } }
         if !animate { tween = nil }
@@ -729,6 +729,21 @@ final class AgentMapLayoutCache {
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
                              compacted: c.diameters, chainMembers: i.chainMembers)
+    }
+
+    private var lastAutoFit: CameraFlight.AutoFit?
+
+    /// Keep the viewport still when a layout change already fits inside it.
+    func automaticFit(in size: CGSize, insets: EdgeInsets, reset: Bool = false) -> AgentMapCamera {
+        let bounds = compacted().bounds
+        if !reset, let last = lastAutoFit, last.size == size, !bounds.isEmpty {
+            let rect = CGRect(origin: last.camera.toScreen(bounds.origin),
+                              size: CGSize(width: bounds.width * last.camera.zoom, height: bounds.height * last.camera.zoom))
+            if AgentMapView.viewport(size).contains(rect) { return last.camera }
+        }
+        let target = fit(in: size, insets: insets)
+        lastAutoFit = bounds.isEmpty ? nil : CameraFlight.AutoFit(camera: target, size: size)
+        return target
     }
 
     /// Fit for the compacted map: one world geometry at every zoom, so the plain Fit.
@@ -998,6 +1013,7 @@ struct AgentMapView: View {
                                 expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], animate: !reduceMotion)
         let nav = store.nav
         let sessionById = Dictionary(world.pebbles.map { ($0.session.id, $0.session) }, uniquingKeysWith: { a, _ in a })
+        let selectedSession = selected.flatMap { id in sessionById[id] ?? map.hidden.first { $0.id == id } }
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
         let lens = focusLens ?? (hoverPill ?? hoverScope).map { $0.resolve(in: shown, groups: groups) }
         GeometryReader { outer in
@@ -1007,7 +1023,7 @@ struct AgentMapView: View {
             let design = model.designs.shown
             let tab = panel ?? (design != nil ? .designs : nil)
             let beside = tab == .prs || tab == .tickets
-            let pebble = tab != nil && !beside ? nil : selected.flatMap { sessionById[$0] }
+            let pebble = tab != nil && !beside ? nil : selectedSession
             let total = outer.size.width
             let tw: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
@@ -1027,7 +1043,7 @@ struct AgentMapView: View {
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
-            let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
+            let cam = camera ?? cache.automaticFit(in: mapSize, insets: Self.insets)
             let scene = cache.compacted()
             let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
             let f = Frame(map: map, shown: shown, scene: scene, world: world, nav: nav, byId: byId,
@@ -1173,7 +1189,7 @@ struct AgentMapView: View {
             .onChange(of: pw) { old, new in
                 var baseCam = camera
                 if baseCam == nil, old < total {
-                    baseCam = cache.fit(in: CGSize(width: total - old, height: outer.size.height), insets: Self.insets)
+                    baseCam = cache.automaticFit(in: CGSize(width: total - old, height: outer.size.height), insets: Self.insets)
                     camera = baseCam
                 }
                 let newSize = CGSize(width: max(0, total - new), height: outer.size.height)
@@ -1224,9 +1240,8 @@ struct AgentMapView: View {
         .onChange(of: focusLens?.chains, initial: true) { _, chains in
             model.agentMapFocusChains = chains ?? []
         }
-        .onChange(of: selected, initial: true) { _, id in
-            let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
-            model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
+        .onChange(of: selected, initial: true) { _, _ in
+            model.agentMapSelection = selectedSession.map { Set([$0.id] + $0.predecessors) } ?? []
         }
         .onDisappear { model.agentMapSelection = []; model.agentMapAssistantSession = nil }
         // ⌘N clones the Assistant's scoped session (juancode-m3mt.44).
@@ -1586,7 +1601,7 @@ struct AgentMapView: View {
 
     /// Flies smoothly to Fit while keeping `camera == nil` so window resizes keep auto-fitting.
     private func flyToFit(_ f: Frame) {
-        let target = cache.fit(in: f.size, insets: Self.insets)
+        let target = cache.automaticFit(in: f.size, insets: Self.insets, reset: true)
         flight = CameraFlight.chain(from: flight, currentTarget: f.cam, to: target,
                                     in: f.size, at: Date(), animate: !reduceMotion)
         camera = nil
@@ -1881,7 +1896,7 @@ struct AgentMapView: View {
             focused = true
             panZoom.install(pan: { dx, dy in
                 let size = latest.size
-                let target = camera ?? cache.fit(in: size, insets: Self.insets)
+                let target = camera ?? cache.automaticFit(in: size, insets: Self.insets)
                 var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
                 next.offset.x += dx
@@ -1889,7 +1904,7 @@ struct AgentMapView: View {
                 camera = next
             }, zoomBy: { factor, at in
                 let size = latest.size
-                let target = camera ?? cache.fit(in: size, insets: Self.insets)
+                let target = camera ?? cache.automaticFit(in: size, insets: Self.insets)
                 var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
                 next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: size.width / 2, y: size.height / 2))
@@ -1935,8 +1950,14 @@ struct AgentMapView: View {
             // The lens stays while the session is inside it, so opening its panel keeps it.
             if f.lens?.sessions.contains(id) != true { focusScope = nil }
             // Esc comes back only if the camera moves.
-            guard f.byId[id] != nil else { noteHidden(id, title: f.nav.titles[id]); return }
-            if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
+            if f.byId[id] != nil {
+                if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
+            } else if !f.map.hidden.contains(where: { $0.id == id }),
+                      !f.scene.shelfChips.contains(where: { $0.sessions.contains { $0.id == id } }) {
+                noteHidden(id, title: f.nav.titles[id])
+                return
+            }
+            if panelWidth == .focus { panelWidth = .work }
             // The session panel with its terminal, over any open tab or design (owner, 2026-12-13).
             panel = nil
             model.designs.shown = nil

@@ -328,7 +328,7 @@ public enum MapCompaction {
         private static let steps = 15  // 0.02 zoom per step across [0.50, 0.80]
         private let keyframes: [[CGPoint]]
 
-        public init(hollows: [Hollow]) {
+        public init(hollows: [Hollow], previous: Plan? = nil) {
             self.hollows = hollows
             var chainGroup: [String: Int] = [:]
             var groupChain: [String] = []
@@ -377,6 +377,14 @@ public enum MapCompaction {
                     for i in ids {
                         c[i].x += (x - c[i].x) / 6
                         c[i].y += (y - c[i].y) / 6
+                    }
+                }
+                // At the displayed zoom, keep surviving cells where they landed. The same
+                // collision and header passes below make room for arrivals and growing cells.
+                if idx == 0, let previous {
+                    let settled = Dictionary(uniqueKeysWithValues: zip(previous.hollows.map(\.id), previous.keyframes[0]))
+                    for (i, h) in hollows.enumerated() {
+                        if let center = settled[h.id] { c[i] = center }
                     }
                 }
                 let radii = hollows.map { MapCompaction.pack($0, zoom: z).radius }

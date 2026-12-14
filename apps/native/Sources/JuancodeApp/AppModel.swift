@@ -6572,7 +6572,9 @@ final class AppModel {
         let map = agentMap
         switch pick {
         case let .session(id):
-            guard let pebble = map.sessions.first(where: { $0.id == id || $0.predecessors.contains(id) }) else { return false }
+            // History rows also open in the map panel, without pinning them back onto the canvas.
+            func matches(_ s: MapSession) -> Bool { s.id == id || s.predecessors.contains(id) }
+            guard let pebble = map.sessions.first(where: matches) ?? map.hidden.first(where: matches) else { return false }
             agentMapSidebarSession = id
             agentMapSidebarRequest = .session(pebble.id)
         case let .chain(slug):

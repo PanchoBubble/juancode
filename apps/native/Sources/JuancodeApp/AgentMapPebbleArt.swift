@@ -5,7 +5,7 @@ import SwiftUI
 // v3 pebbles (designs/agents-at-work-v3-fable.fig, 'Provider + State Pebbles'): the session's
 // own provider mark in warm off-white over a state-tinted dark core, with a ring whose FORM
 // and colour both say the state (so it survives monochrome), and a bottom-right state badge.
-// Below 16 pt the pebble falls back to a distinct state shape; leads keep their mark and wear
+// Below 16 pt the pebble falls back to a distinct state shape; leads wear
 // a second neutral outer ring at every size.
 
 /// One pebble's drawing, shared by the map, the tally, the panels and the Key.
@@ -35,8 +35,8 @@ import SwiftUI
             ctx.stroke(circle(r + max(2, d * 0.1)), with: .color(AgentMapStyle.leadRing.opacity(0.6)),
                        lineWidth: max(0.8, d * 0.025))
         }
-        if d < markTier, !(lead && provider != nil) {
-            dot(&ctx, state, at: c, radius: r)
+        if d < markTier {
+            dot(&ctx, status, at: c, radius: r)
             return
         }
 
@@ -77,12 +77,13 @@ import SwiftUI
         }
 
         // The badge, bottom right, outlined in the canvas ink so it lifts off the ring.
-        if provider != nil, d >= markTier {
-            let b = max(3.5, d * 0.17), bc = CGPoint(x: c.x + r * 0.7, y: c.y + r * 0.7)
+        if provider != nil {
+            let b = max(min(6.5, d * 0.23), d * 0.17)
+            let bc = CGPoint(x: c.x + r * 0.7, y: c.y + r * 0.7)
             func disc(_ rr: Double) -> Path { Path(ellipseIn: CGRect(x: bc.x - rr, y: bc.y - rr, width: 2 * rr, height: 2 * rr)) }
             ctx.fill(disc(b + 1.5), with: .color(AgentMapStyle.badgeInk))
             ctx.fill(disc(b), with: .color(state == .exited ? color.opacity(0.6) : color))
-            glyph(&ctx, status, at: bc, size: b * 1.3, color: AgentMapStyle.badgeInk)
+            glyph(&ctx, status, at: bc, size: b * 1.4, color: AgentMapStyle.badgeInk)
         }
     }
 
@@ -152,8 +153,8 @@ import SwiftUI
     }
 
     /// The crowded fallback under 16 pt: one distinct shape per state, still.
-    static func dot(_ ctx: inout GraphicsContext, _ state: MapState, at c: CGPoint, radius r: Double) {
-        let color = AgentMapStyle.color(state)
+    private static func dot(_ ctx: inout GraphicsContext, _ status: MapStatus, at c: CGPoint, radius r: Double) {
+        let state = status.state, color = AgentMapStyle.color(state)
         func circle(_ rr: Double) -> Path { Path(ellipseIn: CGRect(x: c.x - rr, y: c.y - rr, width: 2 * rr, height: 2 * rr)) }
         let w = max(1, r * 0.28)
         switch state {
@@ -161,22 +162,13 @@ import SwiftUI
         case .needsYou:
             ctx.stroke(circle(r - w / 2), with: .color(color), lineWidth: w)
             ctx.fill(circle(r * 0.35), with: .color(color))
-        case .idle: ctx.stroke(circle(r - 0.6), with: .color(color), lineWidth: 1.2)
+        case .idle, .failed, .done, .stalled:
+            glyph(&ctx, status, at: c, size: r * 2, color: color)
         case .starting:
             let rr = r - w / 2, seg = 2 * .pi * rr / 6
             ctx.stroke(circle(rr), with: .color(color), style: StrokeStyle(lineWidth: w, dash: [seg * 0.55, seg * 0.45]))
-        case .stalled:
-            ctx.fill(Path(roundedRect: CGRect(x: c.x - r * 0.9, y: c.y - r * 0.35, width: r * 1.8, height: r * 0.7),
-                          cornerRadius: r * 0.2), with: .color(color))
-        case .failed:
-            var p = Path()
-            p.addLines([CGPoint(x: c.x, y: c.y - r), CGPoint(x: c.x + r, y: c.y), CGPoint(x: c.x, y: c.y + r), CGPoint(x: c.x - r, y: c.y)])
-            p.closeSubpath()
-            ctx.fill(p, with: .color(color))
-        case .done: ctx.fill(circle(r * 0.5), with: .color(color))
         case .exited:
-            ctx.stroke(circle(r - 0.6), with: .color(color.opacity(0.6)),
-                       style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [0.1, 2.4]))
+            ctx.stroke(circle(max(0, r - 0.5)), with: .color(color.opacity(0.7)), lineWidth: 1)
         }
     }
 
@@ -266,7 +258,8 @@ struct AgentMapPebbleKey: View {
                     }
                     .frame(width: 34, height: 34)
                     Canvas { ctx, size in
-                        PebbleArt.dot(&ctx, s, at: CGPoint(x: size.width / 2, y: size.height / 2), radius: 5)
+                        PebbleArt.draw(&ctx, status: MapStatus(state: s, processGone: s == .exited),
+                                       at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 10)
                     }
                     .frame(width: 14, height: 14)
                     Text(AgentMapStyle.name(s)).font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.label)
@@ -283,12 +276,12 @@ struct AgentMapPebbleKey: View {
         switch s {
         case .working: "orbiting arc"
         case .needsYou: "thick ring with ripples"
-        case .idle: "thin still ring"
+        case .idle: "dash"
         case .starting: "creeping dashed ring"
-        case .stalled: "two pulsing arcs"
-        case .failed: "broken dashed ring"
+        case .stalled: "pause bars"
+        case .failed: "cross"
         case .done: "full thin ring with a check"
-        case .exited: "dotted outline"
+        case .exited: "hollow ring"
         }
     }
 }
