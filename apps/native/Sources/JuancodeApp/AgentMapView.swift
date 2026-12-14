@@ -1438,8 +1438,9 @@ struct AgentMapView: View {
     private func ticketsPanel(_ f: Frame) -> some View {
         let epic = selected.flatMap { model.chain(of: .session, ref: $0)?.epic }
         var counts: [String: Int] = [:]
+        let metas = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for s in f.map.sessions {
-            if let meta = model.sessions.first(where: { $0.id == s.id }) { counts[model.repoRoot(forSession: meta), default: 0] += 1 }
+            if let meta = metas[s.id] { counts[model.repoRoot(forSession: meta), default: 0] += 1 }
         }
         // The sidebar's project filter (juancode-l4im.27) narrows it to that project.
         let projects = model.agentMapProject.map { [$0] } ?? counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }

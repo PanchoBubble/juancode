@@ -156,9 +156,11 @@ final class DesignsStore {
             }
         }
         if seenChanged { persistSeenState() }
-        docs = listed
-        error = !projects.isEmpty && failed == projects.count ? failure : nil
-        loaded = true
+        // Write on change: an unchanged poll must not wake the observers (the map body).
+        if docs != listed { docs = listed }
+        let nextError = !projects.isEmpty && failed == projects.count ? failure : nil
+        if error != nextError { error = nextError }
+        if !loaded { loaded = true }
         let all = listed.values.flatMap { $0 }
         let paths = Set(all.map(\.path))
         // A change no event explained (another editor, a missed event) re-renders the whole doc.
@@ -166,16 +168,16 @@ final class DesignsStore {
             knownMtime[doc.path] = doc.mtimeMs
             docStamps[doc.path] = doc.mtimeMs
         }
-        pages = pages.filter { paths.contains($0.key) }
+        if pages.keys.contains(where: { !paths.contains($0) }) { pages = pages.filter { paths.contains($0.key) } }
         fetchedAt = fetchedAt.filter { paths.contains($0.key) }
-        docErrors = docErrors.filter { paths.contains($0.key) }
+        if docErrors.keys.contains(where: { !paths.contains($0) }) { docErrors = docErrors.filter { paths.contains($0.key) } }
         for doc in all where fetchedAt[doc.path] != doc.mtimeMs {
             // Marked before the fetch: a broken doc is retried when it changes, not every poll.
             fetchedAt[doc.path] = doc.mtimeMs
             do {
                 let p: [DesignPage] = try await get(DesignRoutes.frames(base, path: doc.path))
                 pages[doc.path] = p
-                docErrors[doc.path] = nil
+                if docErrors[doc.path] != nil { docErrors[doc.path] = nil }
             } catch {
                 // Cancelled (the rail or viewer went away mid-fetch): unmark so the next poll refetches.
                 if Task.isCancelled { fetchedAt[doc.path] = nil; return }

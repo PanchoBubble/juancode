@@ -992,7 +992,7 @@ final class AppModel {
         // (see `SessionKind.editor`) yet must still show in the sidebar while open.
         let persistedIds = Set(persisted.map(\.id))
         merged.append(contentsOf: liveSessions.map(\.meta).filter { !persistedIds.contains($0.id) })
-        sessions = merged
+        if sessions != merged { sessions = merged }
         for m in sessions { metaCache[m.id] = m }
         // A conversation we now own must stop being a discovered row: the core keys
         // a session by its CLI session id, so the two lists would carry the same id
@@ -3189,8 +3189,9 @@ final class AppModel {
             // A failed search keeps the last good queue on screen rather than
             // blanking the count on one flaky round trip; the error still lands so
             // the view can say what went wrong.
-            if result.available || !viewerPrs.available { viewerPrs = result }
-            else { viewerPrs.error = result.error }
+            // Equal writes still wake every observer (the map body among them): write on change.
+            if result.available || !viewerPrs.available { if viewerPrs != result { viewerPrs = result } }
+            else if viewerPrs.error != result.error { viewerPrs.error = result.error }
             if result.available { viewerPrsFetchedAt = Date() }
             viewerPrsLoading = false
             resolveRepoIdentities()
@@ -6406,7 +6407,7 @@ final class AppModel {
         }
         guard handoffsCancel == nil else { return }
         handoffsCancel = core.subscribeHandoffs { [weak self] book in
-            Task { @MainActor in self?.chainHandoffs = book }
+            Task { @MainActor in if self?.chainHandoffs != book { self?.chainHandoffs = book } }
         }
     }
 
@@ -6638,7 +6639,7 @@ final class AppModel {
     }
 
     private func applyChains(_ book: ChainBook) {
-        chains = book
+        if chains != book { chains = book }
         reconcileChainView()
         if let slug = chainDetail, chains[slug] == nil { chainDetail = nil }
     }

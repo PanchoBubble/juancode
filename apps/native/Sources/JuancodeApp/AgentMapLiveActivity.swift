@@ -39,8 +39,10 @@ enum AgentMapLiveStyle {
                 if Task.isCancelled { return }
                 next[id] = MapCurrentAction.from(records, live: working.contains(id))
             }
-            if next != actions { actions = next }
-            readAt = Date()
+            // The clock is observed: advance it only when a cue shows a running timer or the actions changed.
+            let changed = next != actions
+            if changed { actions = next }
+            if changed || next.values.contains(where: { $0.atMs != nil }) { readAt = Date() }
             await Nap.ms(Self.cadenceMs)
         }
     }
