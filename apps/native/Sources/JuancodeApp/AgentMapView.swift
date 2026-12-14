@@ -2224,6 +2224,9 @@ struct AgentMapView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: Self.legendSpace(f.size.width).width, alignment: .leading)
+                // The key chips pick a variant by width, and the panel/zoom animations ran that switch:
+                // glyphs, names and "Key" flew across the map (juancode-m3mt.7). They never animate.
+                .transaction { $0.animation = nil }
                 .padding(.bottom, Self.legendSpace(f.size.width).lift)
             }
             .overlay(alignment: .bottomTrailing) {
@@ -3085,7 +3088,6 @@ struct AgentMapLinkKey: View {
         switch k {
         case .dispatch:
             ctx.stroke(line, with: .color(ink), lineWidth: 1)
-            ctx.fill(Path(ellipseIn: CGRect(x: size.width - 5, y: y - 2, width: 4, height: 4)), with: .color(.white.opacity(0.85)))
         case .handoff:
             ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
         case .successor:

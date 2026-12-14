@@ -404,13 +404,9 @@ extension AgentMapView {
                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
             }
 
-            if st.isGroup || flow.emphasis == .highlighted {
-                let dotR = max(1.4, (flow.emphasis == .highlighted ? 2.8 : 2.3) * s)
-                let dotOpacity = flow.emphasis == .highlighted ? 0.95 : (flow.emphasis == .dimmed ? 0.25 : 0.75)
-                dot(&ctx, route.b, r: dotR, color: baseColor.opacity(dotOpacity))
-            } else {
-                let dotR = max(1.1, 1.6 * s)
-                dot(&ctx, route.b, r: dotR, color: baseColor.opacity(strokeOpacity * 1.35))
+            // Beads on every link read as noise at low zoom (juancode-m3mt.7): only the highlighted link keeps its end bead.
+            if flow.emphasis == .highlighted {
+                dot(&ctx, route.b, r: max(1.4, 2.8 * s), color: baseColor.opacity(0.95))
             }
 
             if flow.emphasis == .highlighted {
@@ -446,7 +442,7 @@ extension AgentMapView {
                 chevron(&lctx, on: route, at: 0.56, forward: true, size: max(3.5, 5.0 * s), color: strokeColor)
             }
             // Unsent handoffs show an outlined resting dot; under Reduce Motion sent handoffs rest at midpoint.
-            if h.delivery != .sent || !animated {
+            if emphasis == .highlighted, h.delivery != .sent || !animated {
                 dot(&lctx, route.at(0.5), r: max(2, 3 * s), color: strokeColor, filled: h.delivery == .sent)
             }
         }
