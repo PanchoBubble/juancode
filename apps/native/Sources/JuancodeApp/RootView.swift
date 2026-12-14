@@ -512,6 +512,8 @@ private final class SidebarGroupsCache {
     /// Owned sessions by id, reused across activity ticks when computing chain progress.
     var sessionsById: [String: SessionMeta] = [:]
     var structureKey = 0
+    var foldChoicesSource = ""
+    var foldChoices: [String: ChainFold.Choice] = [:]
     /// `Config.isUnderWorkspaceRoot` per cwd; the root is fixed for the process.
     var inWorkspace: [String: Bool] = [:]
     /// `sidebarProjectKey` per cwd, valid for `projectKeyRoots`.
@@ -1344,8 +1346,9 @@ struct SidebarView: View {
         let c = groupsCache
         let titled = !query.trimmingCharacters(in: .whitespaces).isEmpty
         let sessionsChanged = c.rawSessions != model.sessions
-        guard sessionsChanged || c.rawExternals != model.externalSessions
-                || c.rawTitled != titled else { return }
+        let externalsChanged = c.rawExternals != model.externalSessions
+        guard sessionsChanged || externalsChanged || c.rawTitled != titled else { return }
+        if !externalsChanged, c.rawTitled == titled, patchChangedRows(titled: titled) { return }
         if sessionsChanged {
             c.sessionsById = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         }
@@ -1355,6 +1358,30 @@ struct SidebarView: View {
         c.groupingSessions = model.sessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
         c.groupingExternals = model.externalSessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
         c.rowMetas = Dictionary(model.sidebarUniverse.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// A meta patch (usage, title, status) keeps the list's ids and order, so update just
+    /// the changed rows in place rather than re-deriving every session's grouping fields,
+    /// `rowMetas` and `sessionsById` (juancode-m3mt.41). False when the shape changed.
+    private func patchChangedRows(titled: Bool) -> Bool {
+        let c = groupsCache
+        let sessions = model.sessions
+        guard sessions.count == c.rawSessions.count else { return false }
+        var changed: [Int] = []
+        for i in sessions.indices where sessions[i] != c.rawSessions[i] {
+            guard sessions[i].id == c.rawSessions[i].id else { return false }
+            changed.append(i)
+        }
+        for i in changed {
+            let meta = sessions[i]
+            c.sessionsById[meta.id] = meta
+            c.rowMetas[meta.id] = meta
+            // Untouched when only row data moved, so the key's array keeps its storage.
+            let fields = sidebarGroupingFields(meta, matchingTitle: titled)
+            if fields != c.groupingSessions[i] { c.groupingSessions[i] = fields }
+        }
+        c.rawSessions = sessions
+        return true
     }
 
     /// `meta` as the model holds it now (see `SidebarGroupsCache.rowMetas`).
@@ -1544,12 +1571,22 @@ struct SidebarView: View {
         keepsRow(meta) || model.unreadSessions.contains(meta.id) || model.unseenCompletions.contains(meta.id)
     }
 
+    /// `ChainFold.decode(foldedChains)`, decoded once per stored string rather than per fold.
+    private func foldChoices() -> [String: ChainFold.Choice] {
+        let c = groupsCache
+        if c.foldChoicesSource != foldedChains {
+            c.foldChoicesSource = foldedChains
+            c.foldChoices = ChainFold.decode(foldedChains)
+        }
+        return c.foldChoices
+    }
+
     /// Loose nested sessions fold like a chain's members (juancode-cd1v.7): open while
     /// something below waits, else folded, the user's choice overriding; the selection
     /// or a filter holds a fold open. Not on exits: closing a session from the sidebar
     /// exits it non-zero too, which once locked every fold with a closed child open.
     private func foldChains(_ nested: [(item: SessionMeta, depth: Int)]) -> [ChainFold.Row<SessionMeta>] {
-        ChainFold.rows(nested, base: 0, id: \.id, choices: ChainFold.decode(foldedChains),
+        ChainFold.rows(nested, base: 0, id: \.id, choices: foldChoices(),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
                        selected: { filterActive || $0.id == model.selection })
@@ -1718,7 +1755,7 @@ struct SidebarView: View {
     private func chainFold(_ section: ChainSection)
         -> (chain: ChainFold.Node<SessionMeta>, rows: [ChainFold.Row<SessionMeta>]) {
         ChainFold.fold(chainKey: ChainFold.chainKey(section.chain.slug), section.listed, id: \.id,
-                       choices: ChainFold.decode(foldedChains),
+                       choices: foldChoices(),
                        running: { model.isLive($0.id) },
                        waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
                        selected: { filterActive || $0.id == model.selection },
