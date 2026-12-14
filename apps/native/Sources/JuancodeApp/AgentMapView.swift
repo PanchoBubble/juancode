@@ -1015,6 +1015,9 @@ struct AgentMapCamera: Equatable {
     static let fitFloor = 0.01
     /// Session labels from about 125%.
     static let labelZoom = 1.25
+    /// "N solo sessions" fades in across 26–32% instead of popping at 30% (T4); it follows the
+    /// user's own zoom, so Reduce Motion keeps it.
+    static func soloLabelOpacity(_ zoom: Double) -> Double { min(max((zoom - 0.26) / 0.06, 0), 1) }
 
     func toScreen(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * zoom + offset.x, y: p.y * zoom + offset.y) }
     func toWorld(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - offset.x) / zoom, y: (p.y - offset.y) / zoom) }
@@ -3075,13 +3078,14 @@ struct AgentMapView: View {
                 return
             }
         }
-        if cam.zoom >= 0.3 {
+        let soloOpacity = AgentMapCamera.soloLabelOpacity(cam.zoom)
+        if soloOpacity > 0 {
             for l in scene.labels {
                 let at = cam.toScreen(l.at)
                 guard view.contains(at) else { continue }
                 put(l.text, detail: nil, at: at, anchor: .bottom,
                     font: .system(size: 12, weight: .medium),
-                    color: AgentMapStyle.label.opacity(0.8))
+                    color: AgentMapStyle.label.opacity(0.8), opacity: soloOpacity)
             }
         }
         for l in pebbleLabels {
