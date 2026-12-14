@@ -592,11 +592,11 @@ final class AgentMapLayoutCache {
 
     /// `i`'s layout as a camera at zoom `key` places it (`compacted`'s geometry).
     nonisolated private static func ends(_ i: Inputs, _ key: Double) -> Ends {
-        key < MapCompaction.identityZoom ? MapCompaction.layout(i.layout, plan: i.plan, zoom: key) : (i.layout, [:])
+        MapCompaction.layout(i.layout, plan: i.plan, zoom: key)
     }
 
     private static func key(_ zoom: Double) -> Double {
-        zoom < MapCompaction.identityZoom ? max(zoom, MapCompaction.compactZoom) : MapCompaction.identityZoom
+        MapCompaction.layoutZoom(zoom)
     }
 
     /// When the running layout tween lands; nil when none runs.
@@ -705,14 +705,14 @@ final class AgentMapLayoutCache {
         tween = Tween(from: from, to: to, start: now, depth: depth)
     }
 
-    /// The last scene as a camera at `zoom` draws it: below `MapCompaction.identityZoom` its
-    /// hollows packed and spread (`MapCompaction.layout`) in that zoom's world units, so draw,
-    /// hit-test, docked chrome, territories and links all follow the one transform; the scene
-    /// itself from there on. Below `MapCompaction.compactZoom` the compacted world coordinates
-    /// are invariant, so every zoom ≤ 18% hits the same cached scene.
+    /// The last scene as a camera at `zoom` draws it: its hollows packed and spread
+    /// (`MapCompaction.layout`) in that zoom's world units, so draw, hit-test, docked chrome,
+    /// territories and links all follow the one transform. Outside `compactZoom`...`freezeZoom`
+    /// the world coordinates are invariant, so every zoom ≤ 18% and every zoom ≥ 50% hits one
+    /// cached scene, and zooming in past 50% only magnifies.
     func compacted(_ zoom: Double) -> AgentMapScene {
-        guard last != nil, zoom < MapCompaction.identityZoom else { return last?.scene ?? AgentMapScene() }
-        let key = max(zoom, MapCompaction.compactZoom)
+        guard last != nil else { return AgentMapScene() }
+        let key = MapCompaction.layoutZoom(zoom)
         if let s = compactedScenes[key] {
             if compactedOrder.last != key, let idx = compactedOrder.firstIndex(of: key) {
                 compactedOrder.remove(at: idx)
@@ -741,8 +741,8 @@ final class AgentMapLayoutCache {
     /// Exact compacted world bounds at `zoom` without building `Path` hulls or `AgentMapScene`,
     /// used by `fit(in:insets:)` bisection so Fit never builds throwaway scenes.
     func compactedBounds(at zoom: Double) -> CGRect {
-        guard let last, zoom < MapCompaction.identityZoom else { return last?.scene.bounds ?? .zero }
-        let z = max(zoom, MapCompaction.compactZoom)
+        guard let last else { return .zero }
+        let z = MapCompaction.layoutZoom(zoom)
         if let cached = compactedScenes[z] { return cached.bounds }
         guard let i = inputs else { return last.scene.bounds }
         let placed = i.plan.compact(zoom: z)
@@ -822,11 +822,8 @@ final class AgentMapLayoutCache {
     /// across empty space (zero nearest-landmark Voronoi seam jumps or lever-arm amplification),
     /// and computed directly from `MapCompaction.Plan` without building `AgentMapScene` hulls.
     func carry(_ p: CGPoint, from: Double, to: Double) -> CGPoint {
-        guard min(from, to) < MapCompaction.identityZoom,
-              max(from, to) > MapCompaction.compactZoom,
-              let i = inputs else { return p }
-        let za = min(max(from, MapCompaction.compactZoom), MapCompaction.identityZoom)
-        let zb = min(max(to, MapCompaction.compactZoom), MapCompaction.identityZoom)
+        guard let i = inputs else { return p }
+        let za = MapCompaction.layoutZoom(from), zb = MapCompaction.layoutZoom(to)
         if za == zb { return p }
         let pa = i.plan.compact(zoom: za), pb = i.plan.compact(zoom: zb)
         guard pa.count == pb.count else { return p }
@@ -859,7 +856,7 @@ final class AgentMapLayoutCache {
     /// compacted bounds fit, by bisection under the world scene's own Fit.
     func fit(in size: CGSize, insets: EdgeInsets) -> AgentMapCamera {
         let world = AgentMapCamera.fit(last?.scene.bounds ?? .zero, in: size, insets: insets)
-        guard world.zoom < MapCompaction.identityZoom, inputs != nil else { return world }
+        guard inputs != nil else { return world }
         let key = "\(size.width)x\(size.height):\(insets.top),\(insets.leading),\(insets.bottom),\(insets.trailing)"
         if let f = fits[key] { return f }
         let w = max(1, size.width - insets.leading - insets.trailing), h = max(1, size.height - insets.top - insets.bottom)
@@ -931,10 +928,13 @@ struct AgentMapCamera: Equatable {
     /// Where the world origin sits on screen.
     var offset: CGPoint = .zero
 
-    /// Zoom steps by √φ: … 62 · 79 · 100 · 127 · 162 % …, down to about 6%.
+    /// Zoom steps by √φ: … 62 · 79 · 100 · 127 · 162 % …, down to about 6%; zooming in has no
+    /// design cap (juancode-m3mt.2), only the numeric `ceiling`.
     static let steps: [Double] = (-12...4).map { pow(PebbleLayout.phi, Double($0) / 2) }
-    static let range = steps.first!...steps.last!
-    /// Fit goes below `range` if that is what frames the whole map.
+    static let floor = steps.first!
+    /// shortcut: a numeric guard, not a design cap; a lead pebble is meters wide by here. Raise it if anyone hits it.
+    static let ceiling = 1000.0
+    /// Fit goes below `floor` if that is what frames the whole map.
     static let fitFloor = 0.01
     /// Session labels from about 125%.
     static let labelZoom = 1.25
@@ -945,9 +945,9 @@ struct AgentMapCamera: Equatable {
 
     /// `carry` moves a point from one zoom's compacted coordinates into another's
     /// (`AgentMapLayoutCache.carry`), so the point under `anchor` stays under it. A camera Fit
-    /// put below `range` may stay there.
+    /// put below `floor` may stay there.
     mutating func setZoom(_ z: Double, around anchor: CGPoint, carry: MapCarry = { p, _, _ in p }) {
-        let next = min(max(z, min(Self.range.lowerBound, zoom)), Self.range.upperBound)
+        let next = min(max(z, min(Self.floor, zoom)), Self.ceiling)
         let w = carry(toWorld(anchor), zoom, next)
         zoom = next
         offset = CGPoint(x: anchor.x - w.x * next, y: anchor.y - w.y * next)
@@ -970,10 +970,11 @@ struct AgentMapCamera: Equatable {
 
 extension AgentMapCamera {
     /// The same zoom with `world` at the centre of a view of `size`.
-    /// One √φ zoom step in or out around the view's centre; nil at either end.
+    /// One √φ zoom step in or out around the view's centre; nil past `floor` or `ceiling`.
     func stepped(_ up: Bool, in size: CGSize, carry: MapCarry = { p, _, _ in p }) -> AgentMapCamera? {
-        let z = up ? Self.steps.first { $0 > zoom * 1.001 } : Self.steps.last { $0 < zoom / 1.001 }
-        guard let z else { return nil }
+        let z = up ? Self.steps.first { $0 > zoom * 1.001 } ?? zoom * PebbleLayout.phi.squareRoot()
+            : Self.steps.last { $0 < zoom / 1.001 }
+        guard let z, z <= Self.ceiling else { return nil }
         var next = self
         next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2), carry: carry)
         return next

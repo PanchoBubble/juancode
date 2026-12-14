@@ -132,7 +132,7 @@ import Testing
     /// `zoom`, so its centres and diameters × zoom must be exactly where `compact` puts them.
     @Test func theCompactedLayoutIsTheCompactionInThatZoomsWorldUnits() {
         let layout = PebbleLayout.layout(Self.tree)
-        for z in [0.18, 0.25, 0.5, 0.79] {
+        for z in [0.18, 0.25, 0.4, MapCompaction.freezeZoom] {
             let c = MapCompaction.layout(layout, zoom: z)
             let at = Dictionary(c.layout.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
             for d in Self.dots(z) {
@@ -149,8 +149,18 @@ import Testing
             let circles = c.layout.hollows.map(\.circle)
             for g in c.layout.grounds { for h in g.hollows { #expect(circles.contains(h)) } }
         }
-        let same = MapCompaction.layout(layout, zoom: 0.8)
-        #expect(same.layout == layout && same.diameters.isEmpty)
+    }
+
+    /// juancode-m3mt.2: above `freezeZoom` the layout stops changing with zoom, so zooming in
+    /// only magnifies: clusters keep their world position and size.
+    @Test func theLayoutIsFrozenAboveFreezeZoom() {
+        let layout = PebbleLayout.layout(Self.tree)
+        let at = MapCompaction.layout(layout, zoom: MapCompaction.freezeZoom)
+        for z in [0.62, 1.0, 2.6, 40] {
+            let c = MapCompaction.layout(layout, zoom: z)
+            #expect(c.layout == at.layout && c.diameters == at.diameters, "changed at \(z)")
+        }
+        #expect(MapCompaction.layout(layout, zoom: 0.4).layout != at.layout)
     }
 
     /// juancode-map-lowzoom-fix: below 18% the compacted scene only scales, so every hollow and

@@ -16,8 +16,14 @@ import Foundation
 public enum MapCompaction {
     /// Fully compact at or below this zoom.
     public static let compactZoom = 0.18
-    /// Today's geometry exactly, at or above this zoom.
+    /// Today's geometry exactly, at or above this zoom (in `compact`'s screen-space blend).
     public static let identityZoom = 0.8
+    /// The map's layout stops changing at this zoom: above it `layout` returns the same world
+    /// geometry, so zooming in only magnifies (juancode-m3mt.2).
+    public static let freezeZoom = 0.5
+
+    /// The zoom whose compaction a camera at `zoom` draws: `compactZoom` below it, `freezeZoom` above.
+    public static func layoutZoom(_ zoom: Double) -> Double { min(max(zoom, compactZoom), freezeZoom) }
     /// Target diameters at `compactZoom`, rising to `MapShelf.leadCap` / `workerCap`.
     public static let leadFloor = 46.0
     public static let workerFloor = 34.0
@@ -577,11 +583,11 @@ extension MapCompaction {
     /// `zoom`), so a camera at `zoom` draws, hit-tests and docks chrome on the compacted geometry
     /// with no other change. `diameters` is each drawn pebble's on-screen diameter over `zoom`.
     /// Seats nobody sits in and undrawn centres move with their hollow, and grounds take their
-    /// compacted pad (`groundPad`); below `identityZoom` only.
+    /// compacted pad (`groundPad`); at every zoom above `freezeZoom` the same as at it.
     public static func layout(_ layout: PebbleLayoutResult, drawn: Set<String>? = nil,
                               headers: [String: ClosedRange<Double>] = [:],
                               zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
-        guard zoom < identityZoom, zoom > 0 else { return (layout, [:]) }
+        guard zoom > 0 else { return (layout, [:]) }
         return Self.layout(layout, hollows: hollows(from: layout, drawn: drawn, headers: headers), zoom: zoom)
     }
 
@@ -589,7 +595,7 @@ extension MapCompaction {
     /// skip rebuilding `hollows(from:)` and `MapShelf.fillScale` on every frame.
     public static func layout(_ layout: PebbleLayoutResult, hollows input: [Hollow],
                               zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
-        guard zoom < identityZoom, zoom > 0 else { return (layout, [:]) }
+        guard zoom > 0 else { return (layout, [:]) }
         return Self.layout(layout, plan: Plan(hollows: input), zoom: zoom)
     }
 
@@ -597,10 +603,10 @@ extension MapCompaction {
     /// `compactZoom` separation across every zoom tick.
     public static func layout(_ layout: PebbleLayoutResult, plan: Plan,
                               zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
-        guard zoom < identityZoom, zoom > 0 else { return (layout, [:]) }
-        // Below `compactZoom`, `compact` scales every screen coordinate by `zoom / compactZoom`, so
-        // dividing back by `zoom` yields the exact `compactZoom` world coordinates.
-        let z = max(zoom, compactZoom)
+        guard zoom > 0 else { return (layout, [:]) }
+        // Below `compactZoom` `compact` only scales, and above `freezeZoom` the layout is frozen,
+        // so both ends share one zoom's world coordinates.
+        let z = layoutZoom(zoom)
         let input = plan.hollows
         let placed = plan.compact(zoom: z)
         var circle: [String: (from: PebbleCircle, to: PebbleCircle)] = [:]
