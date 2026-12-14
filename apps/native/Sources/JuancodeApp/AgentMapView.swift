@@ -577,6 +577,8 @@ final class AgentMapLayoutCache {
     private static let compactedLimit = 48
     private var fits: [String: AgentMapCamera] = [:]
     private var tween: Tween?
+    /// The zoom key the last tween frame was drawn at: what a retarget past the depth cap freezes.
+    private var drawnKey: Double?
 
     private typealias Ends = (layout: PebbleLayoutResult, diameters: [String: Double])
 
@@ -649,7 +651,8 @@ final class AgentMapLayoutCache {
         guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted(zoom) }
         let perf = PerfMonitor.begin(.mapFrameBuild)
         defer { PerfMonitor.end(.mapFrameBuild, perf) }
-        let e = tween.blend(Self.key(zoom), k)
+        drawnKey = Self.key(zoom)
+        let e = tween.blend(drawnKey!, k)
         return AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
                              compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
@@ -736,12 +739,22 @@ final class AgentMapLayoutCache {
         guard let to = inputs else { return }
         let from: (Double) -> Ends
         let depth: Int
-        // shortcut: past 3 retargets in one 0.36 s the old end snaps to its target; fine for bursts of map updates.
         var leaving = old.sessions
-        if let prev = tween, let k = prev.progress(at: now), prev.depth < 3 {
-            from = { prev.blend($0, k) }
-            depth = prev.depth + 1
+        if let prev = tween, let k = prev.progress(at: now) {
             leaving.merge(prev.leaving) { a, _ in a }
+            if prev.depth < 3 {
+                from = { prev.blend($0, k) }
+                depth = prev.depth + 1
+            } else if let key = drawnKey {
+                // Past the cap: freeze the running blend at the zoom being drawn so the chain of `from`s
+                // ends here. Another zoom key within the same 0.36 s falls back to the old layout.
+                let frozen = prev.blend(key, k)
+                from = { $0 == key ? frozen : Self.ends(old, $0) }
+                depth = 0
+            } else {
+                from = { Self.ends(old, $0) }
+                depth = 0
+            }
         } else {
             from = { Self.ends(old, $0) }
             depth = 0

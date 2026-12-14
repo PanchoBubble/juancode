@@ -147,6 +147,34 @@ import JuancodeWire
         #expect(centres(cache.frame(z, at: end)) == centres(cache.compacted(z)))
     }
 
+    /// juancode-m3mt.11: a burst of layout changes 50 ms apart never snaps a pebble, including the
+    /// retargets past the old depth cap of 3, which freeze the running blend instead.
+    @Test func aBurstOfRetargetsNeverSnaps() {
+        let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-burst-\(UUID())")!)
+        let cache = AgentMapLayoutCache()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let epic = { (n: Int) in
+            var chains = Self.map.chains
+            chains[1] = Self.chain("epic", "Epic Coordinator", workers: n)
+            return AgentMap(chains: chains, unchained: Self.map.unchained, links: [])
+        }
+        let z = 0.3
+        let centres = { (s: AgentMapScene) in
+            Dictionary(s.pebbles.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        }
+        _ = cache.scene(for: epic(5), store: store, animate: true, now: t0)
+        for (i, n) in [6, 7, 8, 9, 10, 11, 12].enumerated() {
+            let now = t0.addingTimeInterval(Double(i) * 0.05)
+            let before = centres(cache.frame(z, at: now))
+            _ = cache.scene(for: epic(n), store: store, animate: true, now: now)
+            let after = centres(cache.frame(z, at: now))
+            for (id, c) in before {
+                guard let a = after[id] else { continue }
+                #expect(hypot(a.x - c.x, a.y - c.y) < 1e-6, "\(id) snapped at retarget \(i)")
+            }
+        }
+    }
+
     /// juancode-map-lowzoom-fix: Fit frames a big map whole, however far out that takes it.
     @Test func fitFramesABigMapWhole() {
         let chains = (1...14).map { Self.chain("c\($0)", "Chain \($0)", workers: 5,
