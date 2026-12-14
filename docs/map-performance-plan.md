@@ -163,3 +163,59 @@ Plan around in-flight work: juancode-m3mt.2 (zoom above 50% as pure camera scale
 juancode-m3mt.1 (remove the empty right panel) has landed (`fe6f2a1d`). juancode-m3mt.5 (map
 transitions proposal) will add motion; juancode-m3mt.20's one-scene-per-frame rule is what keeps that
 affordable.
+
+## Measured (2026-12-14, juancode-m3mt.22)
+
+Captured against the owner's live running `juancode.app` (PID `83731`, built at `83bf96e8-dirty`)
+with `xcrun xctrace --template "Time Profiler"` across three windows:
+- **Idle + Designs viewer (20 s)**: `4,022 ms` Main Thread CPU (20.1% wall), 0 hangs >250 ms.
+- **Active map with working handed-over pebbles (22 s)**: `4,289 ms` Main Thread CPU (19.5% wall),
+  **1 full Hang: `522.6 ms`** at `t=11.141 s` (plus `229 ms` at `1.0 s` and `222 ms` at `21.14 s`).
+- **Interactive hover/pan/zoom on the map (22 s)**: `6,606 ms` Main Thread CPU (30.0% wall,
+  `mouseMoved` `349 ms`, `scrollWheel`/`magnify` at `t=12.3 s`), **1 Microhang: `345.8 ms`** at
+  `t=14.334 s`.
+
+Live daemon dataset during capture (`~/.juancode/rust-core/juancoded-rust.db` + `:4280/api/sessions`):
+**807 loaded sessions** (3,161 in DB, 7 running), **450 chains**, **1,128 handoffs** (**560** to
+human, **529** open to human). Every hotspot below was verified still present on `main` (`a7a87323`).
+
+### HUD baseline (`juancode-f9st`)
+
+PID `83731` had been running since before `juancode-m3mt.16` (map perf counters, `b1c6561b`), so
+the `⌥⌘P` map HUD counters were not in the profiled binary. `juancode-f9st` (record the map perf
+HUD baseline) remains open for a post-relaunch capture.
+
+### Top measured hotspots vs. the plan
+
+| Rank | Measured Main Thread cost (idle / active / hover-pan; inside hangs) | Exact location (`apps/native/Sources/`) | Covered by original plan? | Fix ticket |
+|---:|---|---|---|---|
+| **1** | **522.6 ms Hang** (`t=11.141 s`) + **345.8 ms Microhang** (`t=14.334 s`) + 10 s `220+ ms` spikes | `JuancodeApp/AgentNotifier.swift:238` (`reconcileRouter` writes `routerPosted = posted` → `UserDefaults.standard.set` every 10 s from `AppModel.swift:5138` even when unchanged) | **Missed** — posts `NSUserDefaultsDidChangeNotification`, invalidating all 50+ `@AppStorage` views app-wide in one synchronous turn | **juancode-m3mt.27** (P0) |
+| **2** | **`1,144 ms`** (26.7% active): `AgentMapView.draw` `506 ms` (`dockedShell` `320 ms`, `PebbleArt.draw` `105 ms`) + `RBLayer`/Metal `491 ms` + WindowServer IPC `147 ms` | `JuancodeApp/AgentMapLinks.swift:518` (`ctx.draw(Text("»"))` at 60 fps = 65% of Canvas draw); `AgentMapPebbleArt.swift:70-76` (`ctx.resolve(Image)` per pebble/frame = `49 ms`); `AgentMapView.swift:1900` (60 fps full-window `.moving` layer for slow ambient loops) | **Missed** — none of `.17`/`.19`/`.20` touches Canvas text/image resolution or `.moving` cadence | **juancode-m3mt.28** (P1) |
+| **3** | **`626 ms` / `306 ms` / `444 ms`** (15.6% idle, 7.1% active, 6.7% hover; **`64 ms` & `66 ms` inside the two hangs**) | `JuancodeClient/ChainHandoff.swift:181-200` (`isQuestion` → `sessionNotification` scans `\n` + grapheme `hasPrefix`/`hasSuffix` across 529–560 handoffs); `AppModel.swift:6277` (`assistantQuestions` checks `isQuestion` before `isOpen`, unmemoized, read ~8×/flush); `GitHubQueueRail.swift:460-461` (`stripHelp` called twice per strip button, `92 ms`/`62 ms`) | **Partially missed** — `.19` (`MapStore`) stops `AgentMapView` from calling `openQuestionAskers`, but leaves `ChainHandoff.isQuestion`, `assistantQuestions`, `SidebarView`, `NeedsYouPanel`, `AssistantGroup`, and `RightRailPanels` scanning 560 handoffs every flush | **juancode-m3mt.29** (P1) |
+| **4** | **`446 ms` idle** (`designProjects` `286 ms`, `agentMapProjectGroups` `160 ms` / `60 ms` active / `118 ms` hover) | `JuancodeApp/DesignsPanel.swift:16` (`designProjects` unmemoized `O(sessions)`); `JuancodeApp/AgentMapProjects.swift:145` (`isControlPath` calls `NSString.standardizingPath` → `NSPathStore2` NFC slow path, `151 ms` idle); `JuancodeApp/ProjectGrouping.swift:13` (`URL(fileURLWithPath:)` runs **`lstat()` syscalls on Main Thread**, `47 ms` idle) | **Partially covered** — `.19` (`MapStore`) removes `agentMapProjectGroups` from map bodies, but misses `designProjects`, `isControlPath`, and main-thread `lstat()` in `projectCwd` | **juancode-m3mt.30** (P1) |
+| **5** | **`165 ms` / `104 ms` / `80 ms`** (`29 ms` inside the 522.6 ms Hang) | `JuancodeApp/PrTriage.swift:59-61` (`parseIso8601` calls `ISO8601DateFormatter`, which clones ICU `DateFormatSymbols` on every call on macOS 27: `102 ms` idle / `54 ms` active / `65 ms` hover); `AppModel.swift:7803` (`resolveRepoFolder` scans `repoNwoByCwd` + `standardizingPath` 3+ times per `PrLine`: `13 ms` in Hang, `67 ms` hover) | **Missed** — PR panel rows re-run during the 10 s storm and on PR/rail updates | **juancode-m3mt.31** (P2) |
+
+### What each planned ticket fixes (measured share)
+
+- **juancode-m3mt.17 (Split `AgentMapView`, shipped in `43588a42`)**: decouples the header, right
+  panels and session panel from map pan/zoom/hover, and keeps panel data off the Canvas. Because
+  `camera` and `hover` stayed `@State` on `AgentMapView`, pan/hover still re-run `AgentMapView.body`
+  (`182 ms` in the 22 s hover/pan capture) until `.19` lands.
+- **juancode-m3mt.19 (Event-fed `MapStore`)**: fixes the largest **planned** share of map body CPU —
+  eliminates `AppModel.agentMap` (`295 ms` idle / `134 ms` active / `190 ms` hover; `26 ms` inside
+  each hang) and `AppModel.agentMapProjectGroups` (`160 ms` / `60 ms` / `118 ms`) from `AgentMapView`,
+  and stops the map from triggering `openQuestionAskers` → `assistantQuestions` on pan/hover.
+- **juancode-m3mt.20 (One scene per motion frame + quantized compacted zoom)**: measured small in
+  these 64 s of live use (`AgentMapLayoutCache` + `AgentMapScene` were `12 ms` during the zoom/pan
+  window, `1 ms` in the active window) because no sustained layout-tween burst or below-50% flight
+  ran during capture. Still worth keeping for layout transitions (`juancode-m3mt.5`), but lower
+  leverage than the five newly filed tickets above.
+
+### New child tickets filed from profiling
+
+- **juancode-m3mt.27** (P0): stop unconditional 10 s `UserDefaults` write in `AgentNotifier.reconcileRouter` (eliminates the 220–523 ms full-app `@AppStorage` hang).
+- **juancode-m3mt.28** (P1): replace `Text("»")` in `dockedShell` with a vector `Path`, resolve provider icons once per frame in `PebbleArt.draw`, and tick ambient-only `.moving` at 30 fps.
+- **juancode-m3mt.29** (P1): fast UTF-8 prefix check in `ChainHandoff.sessionNotification`, check `isOpen` before `isQuestion` + memoize `AppModel.assistantQuestions`, and avoid duplicate `stripHelp` calls in `RightRailPanels`.
+- **juancode-m3mt.30** (P1): pure-Swift `projectCwd` (no main-thread `lstat()`) and `MapProjects.isControlPath` (no `NSPathStore2` bridging), plus memoized `AppModel.designProjects`.
+- **juancode-m3mt.31** (P2): fast ASCII ISO-8601 parser in `PrTriage.parseIso8601` (no ICU `DateFormatSymbols` clone per call) and memoized `AppModel.folder(forRepo:)`.
+
