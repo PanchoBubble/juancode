@@ -5,8 +5,12 @@ extension PebbleLayoutResult {
     /// The layout `t` of the way from `old` to this one (0 is `old` for what both hold, 1 is
     /// exactly this), so a layout change eases instead of jumping. Entering pebbles and hollows
     /// leave their dispatcher's old centre (a hollow from radius 0); a new top-level chain grows
-    /// in place. Leaving items are already gone. Ground circles follow the hollow they are.
-    public func interpolated(from old: PebbleLayoutResult, t: Double) -> PebbleLayoutResult {
+    /// in place. Ground circles follow the hollow they are.
+    ///
+    /// Leavers (in `old`, not here) stay until t = 1 marked `leaving` (juancode-m3mt.10): a
+    /// pebble shrinks at its old seat, or into its hollow's shelf chip (bottom rim) when it is in
+    /// `folded`; a hollow shrinks to radius 0 toward its dispatcher, and its ground closes with it.
+    public func interpolated(from old: PebbleLayoutResult, t: Double, folded: Set<String> = []) -> PebbleLayoutResult {
         if t >= 1 { return self }
         let t = max(0, t)
         func mix(_ a: Double, _ b: Double) -> Double { a * (1 - t) + b * t }
@@ -46,10 +50,40 @@ extension PebbleLayoutResult {
             out.hollows[i].circle = mix(from, h.circle)
             moved.append((h.circle, out.hollows[i].circle))
         }
+        let newHollow = Set(hollows.map(\.id))
+        let nowCenter = Dictionary(out.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        for h in old.hollows where !newHollow.contains(h.id) {
+            // Toward its dispatcher (the group it hung off), else in place.
+            let to = oldPebble[h.id].flatMap { nowCenter[$0.parent] } ?? h.circle.center
+            var g = h
+            g.circle = mix(h.circle, PebbleCircle(center: to, radius: 0))
+            g.leaving = max(h.leaving ?? 0, t)
+            out.hollows.append(g)
+        }
+        let nowHollow = Dictionary(out.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
+        for o in old.pebbles where newPebble[o.id] == nil {
+            var p = o
+            // Into its shelf chip, docked on its hollow's bottom rim as that hollow is now.
+            if folded.contains(o.id), let h = nowHollow[o.parent] {
+                p.center = mix(o.center, CGPoint(x: h.center.x, y: h.center.y + h.radius))
+            }
+            p.diameter = mix(o.diameter, 0)
+            p.leaving = max(o.leaving ?? 0, t)
+            out.pebbles.append(p)
+        }
         let oldPad = Dictionary(old.grounds.map { ($0.id, $0.pad) }, uniquingKeysWith: { a, _ in a })
         for i in out.grounds.indices {
             out.grounds[i].hollows = out.grounds[i].hollows.map { c in moved.first { $0.from == c }?.to ?? c }
             if let pad = oldPad[out.grounds[i].id] { out.grounds[i].pad = mix(pad, out.grounds[i].pad) }
+        }
+        // A leaving ground keeps its old place in the order (outermost first) and closes over its hollows.
+        let newGround = Set(grounds.map(\.id))
+        for (i, g) in old.grounds.enumerated() where !newGround.contains(g.id) {
+            var l = g
+            l.hollows = g.hollows.map { c in old.hollows.first { $0.circle == c }.flatMap { nowHollow[$0.id] } ?? c }
+            l.pad = mix(g.pad, 0)
+            l.leaving = max(g.leaving ?? 0, t)
+            out.grounds.insert(l, at: min(i, out.grounds.count))
         }
         let oldKept = Dictionary(old.kept.map { ("\($0.parent)/\($0.id)", $0.center) }, uniquingKeysWith: { a, _ in a })
         for i in out.kept.indices {

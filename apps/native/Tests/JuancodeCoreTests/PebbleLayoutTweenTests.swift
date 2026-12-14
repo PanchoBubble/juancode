@@ -53,7 +53,7 @@ import Testing
         #expect(pebble(start, "c2a")?.center == c2)
     }
 
-    @Test func aGrownHollowGrowsMonotonicallyAndLeaversAreGone() {
+    @Test func aGrownHollowGrowsMonotonically() {
         let new = self.new
         let from = try! #require(hollow(old, "lead")).radius, to = try! #require(hollow(new, "lead")).radius
         #expect(to > from)
@@ -63,8 +63,59 @@ import Testing
             let r = try! #require(hollow(frame, "lead")).radius
             #expect(r >= last)
             last = r
-            #expect(pebble(frame, "w2") == nil)
         }
         #expect(last == to)
+    }
+
+    /// juancode-m3mt.10: a leaver shrinks out at its old seat and is gone once the tween lands.
+    @Test func aLeaverShrinksOutAndIsGoneAtTheEnd() throws {
+        let new = self.new
+        let o = try #require(pebble(old, "w2"))
+        var last = o.diameter
+        for i in 0..<20 {
+            let t = Double(i) / 20
+            let w2 = try #require(pebble(new.interpolated(from: old, t: t), "w2"))
+            #expect(w2.leaving == t)
+            #expect(w2.center == o.center)
+            #expect(w2.diameter <= last)
+            last = w2.diameter
+        }
+        #expect(last < o.diameter / 10)
+        #expect(pebble(new.interpolated(from: old, t: 1), "w2") == nil)
+        // Staying pebbles are never marked.
+        #expect(new.interpolated(from: old, t: 0.5).pebbles.filter { $0.leaving != nil }.map(\.id) == ["w2"])
+    }
+
+    /// A settled worker folded onto its hollow's shelf travels into the chip on the bottom rim.
+    @Test func aFoldedLeaverEndsAtItsShelfChip() throws {
+        let tree = [PebbleNode(id: "lead", children: leaves(["w1", "w3", "w4", "w5"]))]
+        let folded = PebbleLayout.layout(tree, seats: old.seats, folded: ["w2"])
+        let near = folded.interpolated(from: old, t: 0.999, folded: ["w2"])
+        let w2 = try #require(pebble(near, "w2"))
+        let h = try #require(hollow(near, "lead"))
+        #expect(abs(w2.center.x - h.center.x) < 1)
+        #expect(abs(w2.center.y - (h.center.y + h.radius)) < 1)
+        // Without the fold it would have stayed at its seat.
+        #expect(pebble(folded.interpolated(from: old, t: 0.999), "w2")?.center == pebble(old, "w2")?.center)
+        #expect(pebble(folded.interpolated(from: old, t: 1, folded: ["w2"]), "w2") == nil)
+    }
+
+    /// A closed chain's hollow shrinks to nothing and its ground closes with it.
+    @Test func aLeavingHollowAndItsGroundClose() throws {
+        let two = PebbleLayout.layout([PebbleNode(id: "a", children: leaves(["a1", "a2"])),
+                                       PebbleNode(id: "b", children: leaves(["b1"]))])
+        let one = PebbleLayout.layout([PebbleNode(id: "a", children: leaves(["a1", "a2"]))], seats: two.seats)
+        let from = try #require(hollow(two, "b"))
+        let mid = one.interpolated(from: two, t: 0.5)
+        let b = try #require(mid.hollows.first { $0.id == "b" })
+        #expect(b.leaving == 0.5)
+        #expect(b.circle.radius == from.radius / 2)
+        let ground = try #require(mid.grounds.first { $0.id == "b" })
+        #expect(ground.leaving == 0.5)
+        #expect(ground.hollows == [b.circle])
+        let pad = try #require(two.grounds.first { $0.id == "b" }).pad
+        #expect(ground.pad == pad / 2)
+        let end = one.interpolated(from: two, t: 1)
+        #expect(hollow(end, "b") == nil && !end.grounds.contains { $0.id == "b" } && pebble(end, "b1") == nil)
     }
 }

@@ -131,6 +131,8 @@ struct AgentMapScene {
         var fill = 1.0
         /// In a low-zoom compacted scene (`MapCompaction.layout`), its on-screen diameter over that zoom.
         var compacted: Double? = nil
+        /// A tween frame's leaver (juancode-m3mt.10): how far through leaving, 0…1.
+        var leaving: Double? = nil
 
         /// Its size on screen at `cam`: one rule for drawing and hit-testing.
         func screenDiameter(_ cam: AgentMapCamera) -> Double {
@@ -167,6 +169,9 @@ struct AgentMapScene {
     }
 
     var pebbles: [Pebble] = []
+    /// Tween frames only: pebbles shrinking out. Drawn faded and nothing else: no label, link,
+    /// tether or hit, which is why they are not in `pebbles`.
+    var leavers: [Pebble] = []
     /// Dispatcher hollows with seats, in world coordinates.
     var hollows: [PebbleCircle] = []
     /// Reserved seats nobody sits in, drawn as a small "seat kept" ring (juancode-l4im.18).
@@ -247,7 +252,20 @@ struct AgentMapScene {
     init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
          numbers: [String: Int]? = nil, attribution: [String: String] = [:],
          groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:],
-         compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil) {
+         compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil,
+         leaving: [String: MapSession] = [:]) {
+        // A tween frame's leavers draw as bare shapes; the rest of the scene never sees them.
+        var layout = layout
+        var gone: (pebbles: [PebblePlacement], hollows: [PebbleCircle], grounds: [PebbleGround]) = ([], [], [])
+        if layout.pebbles.contains(where: { $0.leaving != nil }) || layout.hollows.contains(where: { $0.leaving != nil })
+            || layout.grounds.contains(where: { $0.leaving != nil }) {
+            gone.pebbles = layout.pebbles.filter { $0.leaving != nil }
+            gone.hollows = layout.hollows.filter { $0.leaving != nil && $0.visible && $0.size > 0 }.map(\.circle)
+            gone.grounds = layout.grounds.filter { $0.leaving != nil }
+            layout.pebbles.removeAll { $0.leaving != nil }
+            layout.hollows.removeAll { $0.leaving != nil }
+            layout.grounds.removeAll { $0.leaving != nil }
+        }
         // A group's project: its lead's, or for a chain centred on itself, its first member's.
         func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
         let chainGroupBySlug = Dictionary(groups.compactMap { g in g.chainSlug.map { ($0, g) } }, uniquingKeysWith: { a, _ in a })
@@ -275,6 +293,7 @@ struct AgentMapScene {
                 }
                 let k = MapShelf.fillScale(hollow: h.circle, members: members.map { PebbleCircle(center: $0.center, radius: $0.diameter / 2) })
                 for m in members { fill[m.id] = k }
+                fill[h.id] = k
             }
         }
         pebbles.reserveCapacity(layout.pebbles.count)
@@ -427,6 +446,17 @@ struct AgentMapScene {
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
         self.stems = Self.stems(layout, sessions: sessions, attribution: attribution)
         links = map.links
+        for p in gone.pebbles {
+            guard let s = sessions[p.id] ?? leaving[p.id] else { continue }
+            // Its hollow's fill, so it starts the size it was drawn.
+            leavers.append(Pebble(session: s, center: p.center, diameter: p.diameter, fill: fill[p.parent] ?? 1,
+                                  compacted: compacted[p.id], leaving: p.leaving))
+        }
+        hollows += gone.hollows
+        grounds.insert(contentsOf: gone.grounds.map { g in
+            let hull = Self.ground(g.hollows, pad: g.pad)
+            return (hull, hull.boundingRect, g.isChain, nil, nil)
+        }, at: 0)
     }
 
     /// Whose cell a hollow is: "lead · Relay recovery", "implementer · Storage"; the title alone
@@ -560,13 +590,19 @@ final class AgentMapLayoutCache {
         let start: Date
         /// How many tweens this one retargets mid-flight, to bound the chain of `from`s.
         let depth: Int
+        /// Sessions of the `from` side, so leavers can still draw (juancode-m3mt.10).
+        let leaving: [String: MapSession]
+        /// Seat keys now folded onto a shelf: their leavers travel into its chip.
+        let folded: Set<String>
         private var memo: [Double: (from: Ends, to: Ends)] = [:]
 
-        init(from: @escaping (Double) -> Ends, to: Inputs, start: Date, depth: Int) {
+        init(from: @escaping (Double) -> Ends, to: Inputs, start: Date, depth: Int, leaving: [String: MapSession]) {
             self.from = from
             self.to = to
             self.start = start
             self.depth = depth
+            self.leaving = leaving
+            folded = Set(to.shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
         }
 
         var end: Date { start.addingTimeInterval(Self.duration) }
@@ -583,10 +619,12 @@ final class AgentMapLayoutCache {
         func blend(_ key: Double, _ k: Double) -> Ends {
             let e = memo[key] ?? (from(key), AgentMapLayoutCache.ends(to, key))
             memo[key] = e
-            let d = e.to.diameters.isEmpty ? [:] : e.to.diameters.reduce(into: [String: Double]()) { out, kv in
+            var d = e.to.diameters.isEmpty ? [:] : e.to.diameters.reduce(into: [String: Double]()) { out, kv in
                 out[kv.key] = e.from.diameters[kv.key].map { $0 * (1 - k) + kv.value * k } ?? kv.value
             }
-            return (e.to.layout.interpolated(from: e.from.layout, t: k), d)
+            // Leavers shrink from their compacted size, as `interpolated` shrinks their diameter.
+            if !d.isEmpty { for (id, v) in e.from.diameters where d[id] == nil { d[id] = v * (1 - k) } }
+            return (e.to.layout.interpolated(from: e.from.layout, t: k, folded: folded), d)
         }
     }
 
@@ -614,7 +652,7 @@ final class AgentMapLayoutCache {
         let e = tween.blend(Self.key(zoom), k)
         return AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                             compacted: e.diameters, chainMembers: i.chainMembers)
+                             compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
     }
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
@@ -699,14 +737,16 @@ final class AgentMapLayoutCache {
         let from: (Double) -> Ends
         let depth: Int
         // shortcut: past 3 retargets in one 0.36 s the old end snaps to its target; fine for bursts of map updates.
+        var leaving = old.sessions
         if let prev = tween, let k = prev.progress(at: now), prev.depth < 3 {
             from = { prev.blend($0, k) }
             depth = prev.depth + 1
+            leaving.merge(prev.leaving) { a, _ in a }
         } else {
             from = { Self.ends(old, $0) }
             depth = 0
         }
-        tween = Tween(from: from, to: to, start: now, depth: depth)
+        tween = Tween(from: from, to: to, start: now, depth: depth, leaving: leaving)
     }
 
     /// The last scene as a camera at `zoom` draws it: its hollows packed and spread
@@ -2696,6 +2736,15 @@ struct AgentMapView: View {
             }
             drawLinks(&ctx, scene: scene, camera: cam, selected: selected, hovered: hovered,
                       flowPlan: plan, animated: !reduceMotion, view: view)
+            // Leavers shrink with the tween and are faded out by 0.6 of it (juancode-m3mt.10).
+            for p in scene.leavers {
+                let c = cam.toScreen(p.center), d = p.screenDiameter(cam)
+                guard d > 0.5, view.contains(c) else { continue }
+                var g = ctx
+                g.opacity *= max(0, 1 - (p.leaving ?? 0) / 0.6)
+                PebbleArt.draw(&g, status: p.session.status, provider: p.session.provider,
+                               lead: p.session.isDispatcher || p.session.role == "orchestrator", at: c, diameter: d)
+            }
         }
         if (layer == .moving || layer == .all), let time, !reduceMotion {
             drawLinkFlows(&ctx, scene: scene, camera: cam, time: time, flowPlan: plan,

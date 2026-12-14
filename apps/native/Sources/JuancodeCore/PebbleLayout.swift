@@ -150,6 +150,8 @@ public struct PebblePlacement: Equatable, Sendable {
     public var parent: String
     public var seat: Int
     public var isGroup: Bool
+    /// Set only on a tween frame's leaver (`interpolated`): how far it is through leaving, 0…1.
+    public var leaving: Double? = nil
 }
 
 public struct PebbleHollow: Equatable, Sendable {
@@ -160,6 +162,8 @@ public struct PebbleHollow: Equatable, Sendable {
     public var size: Int
     /// False for the origin: unchained sessions are bare pebbles with no hollow drawn.
     public var visible: Bool
+    /// Set only on a tween frame's leaver (`interpolated`): how far it is through leaving, 0…1.
+    public var leaving: Double? = nil
 }
 
 /// A group's ground: the convex hull of `hollows` grown by `pad` (rim inside a chain, `d`
@@ -169,6 +173,8 @@ public struct PebbleGround: Equatable, Sendable {
     public var hollows: [PebbleCircle]
     public var pad: Double
     public var isChain: Bool
+    /// Set only on a tween frame's leaver (`interpolated`): how far it is through leaving, 0…1.
+    public var leaving: Double? = nil
 }
 
 public struct PebbleLayoutResult: Equatable, Sendable {

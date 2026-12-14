@@ -174,6 +174,29 @@ import JuancodeWire
         #expect(CameraFlight.fitFlight(from: a, to: b, active: nil, at: t0, animate: false) == nil)
     }
 
+    /// Leavers shrink out on tween frames (juancode-m3mt.10): a closed chain and a departed
+    /// worker draw as `leavers`, never as hittable `pebbles`, and are gone once the tween lands.
+    @Test func leaversDrawOnTweenFramesOnlyAndAreNeverHittable() throws {
+        let cache = AgentMapLayoutCache()
+        let store = MapSeatStore(defaults: UserDefaults(suiteName: "leavers-\(UUID())")!)
+        let before = AgentMapLowZoomTests.map
+        let t0 = Date(timeIntervalSince1970: 100)
+        _ = cache.scene(for: before, store: store, animate: true, now: t0)
+        var after = before
+        after.chains.removeAll { $0.slug == "drive" }
+        after.chains[1].roots[0].children.removeLast()
+        let gone = Set(before.sessions.map(\.id)).subtracting(after.sessions.map(\.id))
+        _ = cache.scene(for: after, store: store, animate: true, now: t0)
+        for zoom in [1.0, 0.1] {
+            let mid = cache.frame(zoom, at: t0.addingTimeInterval(0.1))
+            #expect(Set(mid.leavers.map(\.session.id)) == gone)
+            #expect(mid.leavers.allSatisfy { ($0.leaving ?? 0) > 0 })
+            #expect(Set(mid.pebbles.map(\.session.id)).isDisjoint(with: gone))
+            #expect(!mid.rimTabs.contains { $0.chain == "drive" })
+            #expect(cache.frame(zoom, at: t0.addingTimeInterval(1)).leavers.isEmpty)
+        }
+    }
+
     /// Finishing a working pebble triggers a bounded recently-finished window that expires cleanly.
     @Test func recentlyFinishedWindowExpires() {
         let motion = PebbleMotion()
