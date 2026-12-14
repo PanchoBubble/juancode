@@ -140,8 +140,13 @@ import JuancodeWire
     }
 
     /// juancode-fg1s: a chain header and its "+ Task" never sit over a neighbouring chain's ground.
+    /// Its own sub-chain's ground may run under it (a linked pair keeps its link), never its pebbles.
     @Test func chainHeadersKeepOffNeighbouringGrounds() {
         let cache = Self.cache()
+        func subchains(_ slug: String) -> [String] {
+            Self.map.chains.first { $0.slug == slug }?.roots.flatMap { $0.subchains.map(\.slug) } ?? []
+        }
+        func linked(_ a: String, _ b: String?) -> Bool { b.map { subchains(a).contains($0) || subchains($0).contains(a) } ?? false }
         for z in [0.18, 0.25, 0.5, 0.79] {
             let scene = cache.compacted(z)
             let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
@@ -159,7 +164,12 @@ import JuancodeWire
                 let a = cam.toWorld(rect.origin)
                 let world = Path(CGRect(x: a.x, y: a.y, width: rect.width / z, height: rect.height / z)).cgPath
                 let tab = scene.rimTabs.first { $0.chain == slug }!
-                for g in scene.grounds where !g.path.contains(tab.rim!.center) {
+                // Never over a pebble of its own sub-chain, though.
+                for p in scene.pebbles where subchains(slug).contains(where: { p.session.id.hasPrefix($0) }) {
+                    let r = (p.compacted ?? p.diameter) / 2
+                    #expect(!world.boundingBox.insetBy(dx: -r, dy: -r).contains(p.center), "\(slug) over \(p.session.id) at \(z)")
+                }
+                for g in scene.grounds where !g.path.contains(tab.rim!.center) && !linked(slug, g.chain) {
                     #expect(!g.path.cgPath.intersects(world), "\(slug) over \(g.chain ?? "?") at \(z)")
                 }
             }

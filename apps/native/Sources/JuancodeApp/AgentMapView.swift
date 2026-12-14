@@ -523,7 +523,6 @@ final class AgentMapLayoutCache {
         var attribution: [String: String]
         var groups: [MapProjects.Group]
         var shelves: [MapShelf.Host: MapShelf]
-        var necks: [(String, String)]
         var hollows: [MapCompaction.Hollow]
         var plan: MapCompaction.Plan
         var chainMembers: [String: Set<String>]
@@ -577,21 +576,14 @@ final class AgentMapLayoutCache {
                                   attribution: attribution, groups: groups, shelves: shelves,
                                   chainMembers: chainMembers)
         last = (map, kept, attribution, groups, shelves, scene)
-        // A sub-chain's neck keeps room for its ↳ tab.
-        let necks = shown.pebbles.filter { $0.isGroup && $0.parent != PebbleLayout.origin && chains[$0.id] != nil }
-            .map { ($0.id, $0.parent) }
         // Grounds keep off each chain header while packed (`MapCompaction.Hollow.header`).
         let hollowOf = Dictionary(chains.map { ($0.value.slug, $0.key) }, uniquingKeysWith: { a, _ in a })
         let headers = Dictionary(scene.rimTabs.compactMap { t in
             t.kind == .hollow ? nil : t.chain.flatMap { hollowOf[$0] }.map { ($0, AgentMapChrome.headerExtent(t)) }
         }, uniquingKeysWith: { a, _ in a })
         let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers)
-        let sameCompaction = inputs.map { prev in
-            prev.hollows == hollows
-                && prev.necks.count == necks.count
-                && zip(prev.necks, necks).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
-        } ?? false
-        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows, necks: necks)
+        let sameCompaction = inputs?.hollows == hollows
+        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows)
         let worldHollowById = Dictionary(shown.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
         var groupsUnder: [String: [String]] = [:]
         for p in shown.pebbles where p.isGroup { groupsUnder[p.parent, default: []].append(p.id) }
@@ -615,7 +607,7 @@ final class AgentMapLayoutCache {
             && inputs?.hasTerritories == hasTerritories
             && inputs?.topLevelProjects == topLevelProjects
         inputs = Inputs(map: map, layout: shown, sessions: sessions, chains: chains, numbers: numbers,
-                        attribution: attribution, groups: groups, shelves: shelves, necks: necks,
+                        attribution: attribution, groups: groups, shelves: shelves,
                         hollows: hollows, plan: plan, chainMembers: chainMembers, worldHollowById: worldHollowById,
                         groundSpecs: groundSpecs, topLevelProjects: topLevelProjects,
                         hasTerritories: hasTerritories)
@@ -696,17 +688,18 @@ final class AgentMapLayoutCache {
         var groundRectById: [String: CGRect] = [:]
         let moved = circleFrom.values
         for g in i.groundSpecs {
+            let pad = MapCompaction.groundPad(g.pad, zoom: z) / z
             var r = CGRect.null
             if !g.hollowIds.isEmpty {
                 for hid in g.hollowIds {
                     guard let c = hollowById[hid] ?? i.worldHollowById[hid] else { continue }
-                    let rr = c.radius + g.pad
+                    let rr = c.radius + pad
                     r = r.union(CGRect(x: c.center.x - rr, y: c.center.y - rr, width: 2 * rr, height: 2 * rr))
                 }
             } else {
                 for fc in g.fallback {
                     let c = moved.first { $0.from == fc }?.to ?? fc
-                    let rr = c.radius + g.pad
+                    let rr = c.radius + pad
                     r = r.union(CGRect(x: c.center.x - rr, y: c.center.y - rr, width: 2 * rr, height: 2 * rr))
                 }
             }

@@ -19,14 +19,13 @@ import Testing
         chain("pr29495", workers: 2),
         chain("checkout", workers: 3),
     ]
-    static let necks = [("mapfix", "fable")]
     static let hollows = MapCompaction.hollows(from: PebbleLayout.layout(tree))
     static let zooms = stride(from: 0.04, through: 1.2, by: 0.02).map { $0 }
 
     struct Dot { var id: String; var at: CGPoint; var d: Double; var lead: Bool }
     static func dots(_ zoom: Double) -> [Dot] {
         let lead = Dictionary(hollows.flatMap(\.members).map { ($0.id, $0.lead) }, uniquingKeysWith: { a, _ in a })
-        return MapCompaction.compact(hollows, necks: necks, zoom: zoom).flatMap { h in
+        return MapCompaction.compact(hollows, zoom: zoom).flatMap { h in
             h.seats.map { Dot(id: $0.id, at: CGPoint(x: h.center.x + $0.offset.x, y: h.center.y + $0.offset.y),
                               d: $0.diameter, lead: lead[$0.id]!) }
         }
@@ -51,9 +50,9 @@ import Testing
         }
     }
 
-    @Test func unrelatedHollowsKeepTheirGroundGapAndNecksTheirTab() {
+    @Test func unrelatedHollowsKeepTheirGroundGap() {
         for z in Self.zooms {
-            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
+            let placed = MapCompaction.compact(Self.hollows, zoom: z)
             // Below `compactZoom` the scene, gaps included, scales down whole.
             let k = min(1, z / MapCompaction.compactZoom), zc = max(z, MapCompaction.compactZoom)
             for (i, a) in placed.enumerated() {
@@ -61,21 +60,19 @@ import Testing
                     let ha = Self.hollows[i], hb = Self.hollows[j]
                     let room = hypot(a.center.x - b.center.x, a.center.y - b.center.y) - a.radius - b.radius
                     if ha.chain != hb.chain {
-                        #expect(room >= (MapCompaction.groundGap + (ha.pad + hb.pad) * zc) * k - 1e-6, "\(a.id)/\(b.id) at \(z)")
+                        let pads = MapCompaction.groundPad(ha.pad, zoom: zc) + MapCompaction.groundPad(hb.pad, zoom: zc)
+                        #expect(room >= (MapCompaction.groundGap + pads) * k - 1e-6, "\(a.id)/\(b.id) at \(z)")
                     } else {
                         #expect(room >= -1e-6, "\(a.id)/\(b.id) overlap at \(z)")
                     }
                 }
             }
-            let fable = placed.first { $0.id == "fable" }!, mapfix = placed.first { $0.id == "mapfix" }!
-            let neck = hypot(fable.center.x - mapfix.center.x, fable.center.y - mapfix.center.y) - fable.radius - mapfix.radius
-            if z <= MapCompaction.compactZoom { #expect(neck >= MapCompaction.neckGap * k - 1e-6) }
         }
     }
 
     @Test func fromPoint8OnItIsTodaysGeometryAndItGetsThereContinuously() {
         for z in [0.8, 0.9, 1, 1.5, 3] {
-            let r = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
+            let r = MapCompaction.compact(Self.hollows, zoom: z)
             for (h, p) in zip(Self.hollows, r) {
                 #expect(p.center == CGPoint(x: h.circle.center.x * z, y: h.circle.center.y * z))
                 #expect(p.radius == h.circle.radius * z)
@@ -110,7 +107,7 @@ import Testing
 
     @Test func seatsKeepTheirBearings() {
         for z in [0.1, 0.18, 0.25, 0.5, 0.7] {
-            for (h, p) in zip(Self.hollows, MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)) {
+            for (h, p) in zip(Self.hollows, MapCompaction.compact(Self.hollows, zoom: z)) {
                 for (m, s) in zip(h.members, p.seats) where !m.lead {
                     let world = atan2(m.center.y - h.circle.center.y, m.center.x - h.circle.center.x)
                     #expect(abs(remainder(atan2(s.offset.y, s.offset.x) - world, 2 * .pi)) < 1e-9)
@@ -136,14 +133,14 @@ import Testing
     @Test func theCompactedLayoutIsTheCompactionInThatZoomsWorldUnits() {
         let layout = PebbleLayout.layout(Self.tree)
         for z in [0.18, 0.25, 0.5, 0.79] {
-            let c = MapCompaction.layout(layout, necks: Self.necks, zoom: z)
+            let c = MapCompaction.layout(layout, zoom: z)
             let at = Dictionary(c.layout.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
             for d in Self.dots(z) {
                 let p = at[d.id]!
                 #expect(abs(p.x * z - d.at.x) < 1e-6 && abs(p.y * z - d.at.y) < 1e-6, "\(d.id) at \(z)")
                 #expect(abs(c.diameters[d.id]! * z - d.d) < 1e-6)
             }
-            let placed = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
+            let placed = MapCompaction.compact(Self.hollows, zoom: z)
             for h in c.layout.hollows where h.id != PebbleLayout.origin {
                 let p = placed.first { $0.id == h.id }!
                 #expect(abs(h.circle.radius * z - p.radius) < 1e-6)
@@ -152,17 +149,17 @@ import Testing
             let circles = c.layout.hollows.map(\.circle)
             for g in c.layout.grounds { for h in g.hollows { #expect(circles.contains(h)) } }
         }
-        let same = MapCompaction.layout(layout, necks: Self.necks, zoom: 0.8)
+        let same = MapCompaction.layout(layout, zoom: 0.8)
         #expect(same.layout == layout && same.diameters.isEmpty)
     }
 
     /// juancode-map-lowzoom-fix: below 18% the compacted scene only scales, so every hollow and
     /// pebble shrinks with zoom, in step, with no floor; and the compacted world stays put.
     @Test func belowCompactZoomHollowsAndPebblesShrinkTogether() {
-        let at = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: MapCompaction.compactZoom)
+        let at = MapCompaction.compact(Self.hollows, zoom: MapCompaction.compactZoom)
         var last = at
         for z in stride(from: 0.17, through: 0.02, by: -0.01) {
-            let now = MapCompaction.compact(Self.hollows, necks: Self.necks, zoom: z)
+            let now = MapCompaction.compact(Self.hollows, zoom: z)
             let k = z / MapCompaction.compactZoom
             for (a, (b, c)) in zip(at, zip(now, last)) {
                 #expect(b.radius < c.radius && abs(b.radius - a.radius * k) < 1e-9)
@@ -253,14 +250,14 @@ import Testing
         let headers = ["fable": -120.0...160.0, "epic": -90.0...120.0]
         let hollows = MapCompaction.hollows(from: layout, headers: headers)
         for z in [0.09, 0.18, 0.35, 0.7] {
-            let direct = MapCompaction.layout(layout, necks: Self.necks, headers: headers, zoom: z)
-            let precomputed = MapCompaction.layout(layout, hollows: hollows, necks: Self.necks, zoom: z)
+            let direct = MapCompaction.layout(layout, headers: headers, zoom: z)
+            let precomputed = MapCompaction.layout(layout, hollows: hollows, zoom: z)
             #expect(direct.layout == precomputed.layout)
             #expect(direct.diameters == precomputed.diameters)
         }
         // Below compactZoom the world-unit compacted layout is invariant.
-        let at18 = MapCompaction.layout(layout, hollows: hollows, necks: Self.necks, zoom: MapCompaction.compactZoom)
-        let at08 = MapCompaction.layout(layout, hollows: hollows, necks: Self.necks, zoom: 0.08)
+        let at18 = MapCompaction.layout(layout, hollows: hollows, zoom: MapCompaction.compactZoom)
+        let at08 = MapCompaction.layout(layout, hollows: hollows, zoom: 0.08)
         #expect(at08.layout == at18.layout)
         #expect(at08.diameters == at18.diameters)
     }
@@ -270,7 +267,6 @@ import Testing
             Self.chain("c\(i)", workers: i % 4 == 0 ? 11 : 4,
                        subchains: i % 3 == 0 ? [Self.chain("s\(i)", workers: 3)] : [])
         } + (1...6).map { PebbleNode(id: "solo\($0)") }
-        let bigNecks = (1...14).filter { $0 % 3 == 0 }.map { ("s\($0)", "c\($0)") }
         let layout = PebbleLayout.layout(bigTree)
         var headers: [String: ClosedRange<Double>] = [:]
         for i in 1...14 {
@@ -278,7 +274,7 @@ import Testing
             if i % 3 == 0 { headers["s\(i)"] = -85.0...115.0 }
         }
         let hollows = MapCompaction.hollows(from: layout, headers: headers)
-        let plan = MapCompaction.Plan(hollows: hollows, necks: bigNecks)
+        let plan = MapCompaction.Plan(hollows: hollows)
         var prevZ = 0.06
         var prev = plan.compact(zoom: prevZ)
         var maxCenterJump = 0.0, maxShiftJump = 0.0, maxRadiusJump = 0.0, maxSeatJump = 0.0
@@ -319,5 +315,49 @@ import Testing
         #expect(maxShiftJump < 8, "compaction shift jump: \(worstShift)")
         #expect(maxRadiusJump < 4, "radius jump: \(worstRadius)")
         #expect(maxSeatJump < 12, "seat jump: \(worstSeat)")
+    }
+
+    /// juancode-8f6n.2: from 18% up a chain reads as one connected ground: every dispatch link
+    /// inside it (sub-chain stems too) stays within what its ground's fillet bridges, while
+    /// unrelated chains stay clearly further apart than anything inside one.
+    @Test func chainsStayOneGroundWhileUnrelatedChainsStayApart() {
+        let tree: [PebbleNode] = [
+            Self.chain("fable", workers: 4, subchains: [
+                Self.chain("mapfix", workers: 2, subchains: [Self.chain("deep", workers: 2)]),
+                Self.chain("side", workers: 2),
+                // A worker that dispatched its own: a dispatcher hollow inside the chain.
+                PebbleNode(id: "lead", children: (1...3).map { PebbleNode(id: "lead.w\($0)") }),
+            ]),
+            Self.chain("epic", workers: 12),
+            Self.chain("drive", workers: 2),
+            Self.chain("other", workers: 2, subchains: [Self.chain("oc", workers: 2)]),
+            PebbleNode(id: "solo"),
+        ]
+        let layout = PebbleLayout.layout(tree)
+        let parent = Dictionary(layout.pebbles.map { ($0.id, $0.parent) }, uniquingKeysWith: { a, _ in a })
+        // Every chain and sub-chain hollow carries a docked header, as on the map.
+        let headers = Dictionary(uniqueKeysWithValues: ["fable", "mapfix", "deep", "side", "epic", "drive", "other", "oc"]
+            .map { ($0, -110.0...150.0) })
+        let hollows = MapCompaction.hollows(from: layout, headers: headers)
+        let plan = MapCompaction.Plan(hollows: hollows)
+        for z in stride(from: 0.18, through: 0.78, by: 0.02) {
+            let placed = plan.compact(zoom: z)
+            var widestWithin = 0.0, nearestAcross = Double.infinity
+            for (i, a) in placed.enumerated() {
+                for (j, b) in placed.enumerated() where j != i {
+                    let ha = hollows[i], hb = hollows[j]
+                    let room = hypot(a.center.x - b.center.x, a.center.y - b.center.y) - a.radius - b.radius
+                    if ha.chain == hb.chain, parent[hb.id] == ha.id {
+                        let pad = MapCompaction.groundPad(ha.pad, zoom: z)
+                        #expect(room <= 2 * pad + 1e-6, "\(ha.id)→\(hb.id) \(room) pt apart at \(z), pad \(pad)")
+                        widestWithin = max(widestWithin, room)
+                    } else if ha.chain != hb.chain, j > i {
+                        nearestAcross = min(nearestAcross, room - MapCompaction.groundPad(ha.pad, zoom: z)
+                            - MapCompaction.groundPad(hb.pad, zoom: z))
+                    }
+                }
+            }
+            #expect(nearestAcross >= 2 * widestWithin - 1e-6, "across \(nearestAcross) vs within \(widestWithin) at \(z)")
+        }
     }
 }

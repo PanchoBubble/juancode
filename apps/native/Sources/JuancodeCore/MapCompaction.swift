@@ -25,10 +25,12 @@ public enum MapCompaction {
     public static let pebbleGap = 4.0
     /// How far a packed hollow reaches past its outermost pebble edge.
     public static let rim = 8.0
-    /// Least room between two unrelated chains' grounds, past both pads.
-    public static let groundGap = 26.0
-    /// Least room across a sub-chain's neck: the ↳ rim tab sits there.
-    public static let neckGap = 36.0
+    /// Least room between two unrelated chains' grounds, past both pads. While packed it grows
+    /// to twice the widest link inside a chain (`bridge`), so chains read apart.
+    public static let groundGap = 52.0
+    /// A ground's pad never draws thinner than at this zoom below `identityZoom` (`groundPad`):
+    /// 13.4 pt for a chain's.
+    public static let padZoom = 0.32
     /// A docked header is kept as a row of circles this wide across its centre line, close enough
     /// that they cover its 22 pt pill and 2 pt of air to the corners.
     public static let headerHalf = 16.0
@@ -64,14 +66,17 @@ public enum MapCompaction {
         /// line (left edge ... right edge, its "+ Task" included); nil for none. Other grounds keep
         /// off it while the scene is packed.
         public var header: ClosedRange<Double>?
+        /// The hollow it was dispatched from, in its chain; nil for a chain's own.
+        public var parent: String?
         public init(id: String, circle: PebbleCircle, chain: String, pad: Double, members: [Member],
-                    header: ClosedRange<Double>? = nil) {
+                    header: ClosedRange<Double>? = nil, parent: String? = nil) {
             self.id = id
             self.circle = circle
             self.chain = chain
             self.pad = pad
             self.members = members
             self.header = header
+            self.parent = parent
         }
     }
 
@@ -225,24 +230,38 @@ public enum MapCompaction {
         return (max((1 - w) * floor + w * today, edge + rim * (1 - w)), seats)
     }
 
+    /// A ground's on-screen pad at `zoom` for its world `pad`: floored at `padZoom`'s below
+    /// `identityZoom`, eased to today's by it like `diameter`, and scaled down with the rest
+    /// below `compactZoom`.
+    public static func groundPad(_ pad: Double, zoom: Double) -> Double {
+        if zoom >= identityZoom { return pad * zoom }
+        if zoom < compactZoom { return groundPad(pad, zoom: compactZoom) * zoom / compactZoom }
+        let w = weight(zoom)
+        return pad * max(zoom, (1 - w) * padZoom + w * zoom)
+    }
+
+    /// The widest a dispatch link inside a chain opens while packed, past both hollows: a point
+    /// under twice the chain's ground pad, so its fillet joins them instead of a thread.
+    public static func bridge(zoom: Double) -> Double {
+        2 * groundPad(PebbleLayout.chainGround, zoom: zoom) - 1
+    }
+
     /// The room two hollows must keep at `zoom` past both radii. For unrelated chains whose
     /// natural 80% clearance is below `groundGap` (e.g. crowded bare solos), eases smoothly to
-    /// that natural clearance so crossing `identityZoom` never snaps.
-    private static func gap(_ a: Hollow, _ b: Hollow, neck: Bool, zoom: Double) -> Double {
+    /// that natural clearance so crossing `identityZoom` never snaps. Inside a chain it is a
+    /// pebble's gap, well within what the chain's ground bridges.
+    private static func gap(_ a: Hollow, _ b: Hollow, zoom: Double) -> Double {
         let w = weight(zoom)
         if a.chain != b.chain {
             let worldDist = hypot(a.circle.center.x - b.circle.center.x, a.circle.center.y - b.circle.center.y)
             let naturalAtIdentity = (worldDist - a.circle.radius - b.circle.radius - a.pad - b.pad) * identityZoom
-            let g: Double
-            if naturalAtIdentity > 0, naturalAtIdentity < groundGap {
-                let fade = max(0, (w - 0.7) / 0.3)
-                g = (1 - fade) * groundGap + fade * naturalAtIdentity
-            } else {
-                g = groundGap
-            }
-            return g + (a.pad + b.pad) * zoom
+            let packed = max(groundGap, 2 * bridge(zoom: zoom))
+            let end = naturalAtIdentity > 0 ? min(groundGap, naturalAtIdentity) : groundGap
+            let fade = max(0, (w - 0.7) / 0.3)
+            let g = (1 - fade) * packed + fade * end
+            return g + groundPad(a.pad, zoom: zoom) + groundPad(b.pad, zoom: zoom)
         }
-        return (neck ? neckGap : pebbleGap) * (1 - w)
+        return pebbleGap * (1 - w)
     }
 
     /// Smooth C¹ hold for headers: 1.0 through mid-zoom (0.50) so packed headers keep clear of
@@ -252,29 +271,22 @@ public enum MapCompaction {
         return 1 - t * t * (3 - 2 * t)
     }
 
-    private struct NeckPair: Hashable, Sendable {
-        var a: String
-        var b: String
-        init(_ x: String, _ y: String) {
-            if x <= y { (a, b) = (x, y) } else { (a, b) = (y, x) }
-        }
-    }
-
     private struct AcrossRule {
         var i: Int, j: Int
         var ga: Int, gb: Int
         var axLo: Double, axHi: Double, ay: Double
         var need: Double, needSq: Double
         var kaWeight: Double, kbWeight: Double
+        /// Holds them within `need` instead of apart.
+        var pull = false
     }
 
     /// Precomputed continuation table from `identityZoom` down to `compactZoom` for a fixed set
-    /// of hollows and necks. Solving backward from the overlap-free 80% world geometry keeps every
+    /// of hollows. Solving backward from the overlap-free 80% world geometry keeps every
     /// chain in a single continuous topological basin (zero bifurcation flips mid-zoom), while
     /// zoom ticks interpolate the table in O(N) instead of re-solving 400 passes per frame.
     public struct Plan: Sendable {
         let hollows: [Hollow]
-        private let necks: Set<NeckPair>
         private let group: [Int]
         private let groupMembers: [[Int]]
         private let mass: [Double]
@@ -283,10 +295,8 @@ public enum MapCompaction {
         private let keyframes: [[CGPoint]]
         private let compactPlaced: [Placed]
 
-        public init(hollows: [Hollow], necks: [(String, String)] = []) {
+        public init(hollows: [Hollow]) {
             self.hollows = hollows
-            let neckSet = Set(necks.map { NeckPair($0.0, $0.1) })
-            self.necks = neckSet
             var chainGroup: [String: Int] = [:]
             var groupChain: [String] = []
             var groupMembers: [[Int]] = []
@@ -324,7 +334,7 @@ public enum MapCompaction {
                 let packs = hollows.map { MapCompaction.pack($0, zoom: z) }
                 if idx == 0 { compactPacks = packs }
                 let radii = packs.map(\.radius)
-                Self.enforceWithin(&c, hollows: hollows, radii: radii, necks: neckSet,
+                Self.enforceWithin(&c, hollows: hollows, radii: radii,
                                    group: group, groupMembers: groupMembers, zoom: z, maxIterations: 200)
                 let hollowRules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                                         mass: self.mass, zoom: z, includeHeaders: false)
@@ -345,14 +355,26 @@ public enum MapCompaction {
         /// Within-chain room: each pair of a chain's hollows, and each hollow off a sibling's header,
         /// parted locally (the lighter hollow moves further). Parting the pair alone keeps one
         /// crowded hollow from swelling its whole chain about the root (the owner saw a chain's
-        /// dispatcher flung far below the rest).
+        /// dispatcher flung far below the rest). Each hollow is also held within `bridge` of the
+        /// one it was dispatched from, easing to today's distance from 50% to `identityZoom`.
         private static func enforceWithin(_ c: inout [CGPoint], hollows: [Hollow], radii: [Double],
-                                          necks: Set<NeckPair>, group: [Int], groupMembers: [[Int]],
+                                          group: [Int], groupMembers: [[Int]],
                                           zoom: Double, maxIterations: Int) {
             let hold = headerHold(zoom)
-            let ground = hollows.indices.map { radii[$0] + hollows[$0].pad * zoom }
+            let ground = hollows.indices.map { radii[$0] + groundPad(hollows[$0].pad, zoom: zoom) }
             let mass = hollows.map { Double(max(1, $0.members.count)) }
-            var rules: [AcrossRule] = []
+            let index = Dictionary(hollows.indices.map { (hollows[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
+            var headerRules: [AcrossRule] = [], tethers: [AcrossRule] = [], pairRules: [AcrossRule] = []
+            let link = bridge(zoom: zoom)
+            for (j, h) in hollows.enumerated() {
+                guard let i = h.parent.flatMap({ index[$0] }), hollows[i].chain == h.chain else { continue }
+                let p = hollows[i].circle
+                let world = (hypot(h.circle.center.x - p.center.x, h.circle.center.y - p.center.y) - h.circle.radius - p.radius) * zoom
+                let need = radii[i] + radii[j] + hold * link + (1 - hold) * max(0, world)
+                let kaw = mass[j] / (mass[i] + mass[j]), kbw = mass[i] / (mass[i] + mass[j])
+                tethers.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: 0, axHi: 0, ay: 0, need: need, needSq: need * need,
+                                          kaWeight: kaw, kbWeight: kbw, pull: true))
+            }
             for members in groupMembers where members.count > 1 {
                 for i in members {
                     let hi = hollows[i]
@@ -362,22 +384,29 @@ public enum MapCompaction {
                     for j in members where j != i {
                         let kaw = mass[j] / (mass[i] + mass[j]), kbw = mass[i] / (mass[i] + mass[j])
                         if j > i {
-                            let neck = necks.contains(NeckPair(hi.id, hollows[j].id))
-                            let need = radii[i] + radii[j] + gap(hi, hollows[j], neck: neck, zoom: zoom)
-                            rules.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: 0, axHi: 0, ay: 0,
-                                                    need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
+                            let need = radii[i] + radii[j] + gap(hi, hollows[j], zoom: zoom)
+                            pairRules.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: 0, axHi: 0, ay: 0,
+                                                        need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
                         }
                         if let span {
-                            let need = hold * (headerHalf + ground[j])
-                            rules.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: span.lo, axHi: span.hi, ay: span.y,
-                                                    need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
+                            // A linked pair only keeps its hollow off the 22 pt pill, by a point:
+                            // the ground under it is the chain's own.
+                            let linked = hollows[j].parent == hi.id || hi.parent == hollows[j].id
+                            let need = hold * (linked ? min(headerHalf + ground[j], radii[j] + 12) : headerHalf + ground[j])
+                            headerRules.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: span.lo, axHi: span.hi, ay: span.y,
+                                                          need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
                         }
                     }
                 }
             }
-            guard !rules.isEmpty else { return }
-            relax(&c, rules: rules, hollows: hollows, groupMembers: hollows.indices.map { [$0] },
-                  maxIterations: maxIterations)
+            let links = tethers + pairRules
+            guard !links.isEmpty else { return }
+            let alone = hollows.indices.map { [$0] }
+            relax(&c, rules: headerRules + links, hollows: hollows, groupMembers: alone, maxIterations: maxIterations)
+            // Where a header and a link cannot both hold, the link does.
+            if !headerRules.isEmpty, !tethers.isEmpty {
+                relax(&c, rules: links, hollows: hollows, groupMembers: alone, maxIterations: maxIterations)
+            }
         }
 
         private static func relax(_ c: inout [CGPoint], rules: [AcrossRule], hollows: [Hollow],
@@ -389,10 +418,10 @@ public enum MapCompaction {
                     let ax = min(max(cj.x - ci.x, r.axLo), r.axHi)
                     let dx = cj.x - (ci.x + ax), dy = cj.y - (ci.y + r.ay)
                     let d2 = dx * dx + dy * dy
-                    if d2 >= r.needSq { continue }
+                    if r.pull ? d2 <= r.needSq : d2 >= r.needSq { continue }
                     let d = d2.squareRoot()
                     let deficit = r.need - d
-                    guard deficit > 1e-9 else { continue }
+                    guard abs(deficit) > 1e-9 else { continue }
                     // Coincident points part along their hollows' world offset, or sideways.
                     var ux = 1.0, uy = 0.0
                     if d > 1e-9 {
@@ -403,7 +432,7 @@ public enum MapCompaction {
                         let wd = (wx * wx + wy * wy).squareRoot()
                         if wd > 1e-9 { ux = wx / wd; uy = wy / wd }
                     }
-                    let step = deficit + 1e-6
+                    let step = r.pull ? deficit - 1e-6 : deficit + 1e-6
                     // The lighter chain moves further: a solo gives way to a big chain.
                     let dxa = ux * step * r.kaWeight, dya = uy * step * r.kaWeight
                     let dxb = ux * step * r.kbWeight, dyb = uy * step * r.kbWeight
@@ -417,7 +446,7 @@ public enum MapCompaction {
 
         private static func buildAcrossRules(hollows: [Hollow], radii: [Double], group: [Int],
                                              mass: [Double], zoom: Double, includeHeaders: Bool) -> [AcrossRule] {
-            let ground = hollows.indices.map { radii[$0] + hollows[$0].pad * zoom }
+            let ground = hollows.indices.map { radii[$0] + groundPad(hollows[$0].pad, zoom: zoom) }
             let hold = includeHeaders ? headerHold(zoom) : 0
             var rules: [AcrossRule] = []
             rules.reserveCapacity(hollows.count * hollows.count)
@@ -432,7 +461,7 @@ public enum MapCompaction {
                     let total = mass[ga] + mass[gb]
                     let kaw = mass[gb] / total, kbw = mass[ga] / total
                     if j > i {
-                        let need = radii[i] + radii[j] + gap(hi, hollows[j], neck: false, zoom: zoom)
+                        let need = radii[i] + radii[j] + gap(hi, hollows[j], zoom: zoom)
                         rules.append(AcrossRule(i: i, j: j, ga: ga, gb: gb, axLo: 0, axHi: 0, ay: 0,
                                                 need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
                     }
@@ -474,7 +503,7 @@ public enum MapCompaction {
                 CGPoint(x: a[i].x + (b[i].x - a[i].x) * t, y: a[i].y + (b[i].y - a[i].y) * t)
             }
             let radii = packs.map(\.radius)
-            Self.enforceWithin(&c, hollows: hollows, radii: radii, necks: necks,
+            Self.enforceWithin(&c, hollows: hollows, radii: radii,
                                group: group, groupMembers: groupMembers, zoom: zoom, maxIterations: 32)
             let rules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                               mass: mass, zoom: zoom, includeHeaders: true)
@@ -488,7 +517,7 @@ public enum MapCompaction {
     /// Every hollow's on-screen centre, radius and live seats at `zoom`. Below `compactZoom` it
     /// is the compaction at `compactZoom` scaled by `zoom / compactZoom`: pebbles, hollows and
     /// spacing shrink together, so zooming out has no floor.
-    public static func compact(_ hollows: [Hollow], necks: [(String, String)] = [], zoom: Double) -> [Placed] {
+    public static func compact(_ hollows: [Hollow], zoom: Double) -> [Placed] {
         if zoom >= identityZoom {
             return hollows.map { h in
                 let pk = pack(h, zoom: zoom)
@@ -496,7 +525,7 @@ public enum MapCompaction {
                               radius: pk.radius, seats: pk.seats)
             }
         }
-        return Plan(hollows: hollows, necks: necks).compact(zoom: zoom)
+        return Plan(hollows: hollows).compact(zoom: zoom)
     }
 
     /// The compaction's input from a layout, the way the map groups it: every hollow but the
@@ -532,7 +561,8 @@ public enum MapCompaction {
                 : 1
             out.append(Hollow(id: h.id, circle: h.circle, chain: chain(h.id), pad: PebbleLayout.chainGround,
                               members: pebbles.filter { drawn?.contains($0.id) ?? true }.map { member($0, fill: fill) },
-                              header: headers[h.id]))
+                              header: headers[h.id],
+                              parent: byId[h.id].map(\.parent).flatMap { $0 == PebbleLayout.origin ? nil : $0 }))
         }
         for p in leavesByParent[PebbleLayout.origin] ?? [] where drawn?.contains(p.id) ?? true {
             out.append(Hollow(id: p.id, circle: PebbleCircle(center: p.center, radius: p.diameter / 2), chain: p.id, pad: 0,
@@ -546,23 +576,24 @@ extension MapCompaction {
     /// `layout` as `compact` places it at `zoom`, in that zoom's world units (screen points over
     /// `zoom`), so a camera at `zoom` draws, hit-tests and docks chrome on the compacted geometry
     /// with no other change. `diameters` is each drawn pebble's on-screen diameter over `zoom`.
-    /// Seats nobody sits in and undrawn centres move with their hollow; below `identityZoom` only.
-    public static func layout(_ layout: PebbleLayoutResult, drawn: Set<String>? = nil, necks: [(String, String)] = [],
+    /// Seats nobody sits in and undrawn centres move with their hollow, and grounds take their
+    /// compacted pad (`groundPad`); below `identityZoom` only.
+    public static func layout(_ layout: PebbleLayoutResult, drawn: Set<String>? = nil,
                               headers: [String: ClosedRange<Double>] = [:],
                               zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
         guard zoom < identityZoom, zoom > 0 else { return (layout, [:]) }
-        return Self.layout(layout, hollows: hollows(from: layout, drawn: drawn, headers: headers), necks: necks, zoom: zoom)
+        return Self.layout(layout, hollows: hollows(from: layout, drawn: drawn, headers: headers), zoom: zoom)
     }
 
-    /// Same as `layout(_:drawn:necks:headers:zoom:)` using precomputed `hollows` so zoom ticks
+    /// Same as `layout(_:drawn:headers:zoom:)` using precomputed `hollows` so zoom ticks
     /// skip rebuilding `hollows(from:)` and `MapShelf.fillScale` on every frame.
-    public static func layout(_ layout: PebbleLayoutResult, hollows input: [Hollow], necks: [(String, String)] = [],
+    public static func layout(_ layout: PebbleLayoutResult, hollows input: [Hollow],
                               zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
         guard zoom < identityZoom, zoom > 0 else { return (layout, [:]) }
-        return Self.layout(layout, plan: Plan(hollows: input, necks: necks), zoom: zoom)
+        return Self.layout(layout, plan: Plan(hollows: input), zoom: zoom)
     }
 
-    /// Same as `layout(_:hollows:necks:zoom:)` using a precomputed `Plan`, reusing the solved
+    /// Same as `layout(_:hollows:zoom:)` using a precomputed `Plan`, reusing the solved
     /// `compactZoom` separation across every zoom tick.
     public static func layout(_ layout: PebbleLayoutResult, plan: Plan,
                               zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
@@ -598,6 +629,7 @@ extension MapCompaction {
         let moved = circle.values
         for i in out.grounds.indices {
             out.grounds[i].hollows = out.grounds[i].hollows.map { c in moved.first { $0.from == c }?.to ?? c }
+            out.grounds[i].pad = groundPad(out.grounds[i].pad, zoom: z) / z
         }
         for i in out.kept.indices { out.kept[i].center = carry(out.kept[i].center, in: out.kept[i].parent) }
         return (out, diameters)
