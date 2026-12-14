@@ -393,6 +393,10 @@ pub async fn serve(handles: CoreHandles, config: ServeConfig) -> Result<()> {
 
     // The upgrade trigger, armed before the run file advertises it. Only the process
     // that won the bind may answer it: see `reexec::listen_for_upgrades`.
+    let _caffeinate = crate::caffeinate::spawn(
+        Arc::clone(&upgrade_handles.sessions),
+        upgrade_handles.tracked_prs.clone(),
+    );
     let _upgrades = crate::reexec::listen_for_upgrades(upgrade_handles);
 
     // Only now, with both listeners up, is this process the daemon. Written here and

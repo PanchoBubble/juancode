@@ -7,6 +7,7 @@
 //! remote clients already use it.
 
 pub mod attention;
+pub mod caffeinate;
 pub mod chains;
 pub mod changes;
 pub mod conn;
