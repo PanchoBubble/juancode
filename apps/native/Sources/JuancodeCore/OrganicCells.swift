@@ -141,10 +141,12 @@ public struct OrganicShapes: Sendable {
             return layout.hollows.first { $0.id == id }.map { ($0.circle.center, PebbleLayout.dispatcher / 2, 1) }
         }
         // §3.2: lead disc, then per member a padded disc and a neck from the lead; kept seats pocketed.
+        // A pure coordinator (size 0) is its nucleus alone: the lead disc, `nucleusPad` round it (§1).
         var cellPrims: [String: [OrganicSDF.Primitive]] = [:]
-        for h in layout.hollows where h.visible && h.size > 0 {
+        for h in layout.hollows where h.visible {
             guard let o = lead(h.id) else { continue }
-            var q = [OrganicSDF.Primitive.disc(o.center, radius: o.radius + cell.pad, weight: o.weight)]
+            let pad = h.size > 0 ? cell.pad : PebbleLayout.nucleusPad
+            var q = [OrganicSDF.Primitive.disc(o.center, radius: o.radius + pad, weight: o.weight)]
             for m in leaves[h.id] ?? [] {
                 q.append(.disc(m.center, radius: radius(m) + cell.pad, weight: m.weight))
                 q.append(.capsule(o.center, m.center, radius: cell.neck, weight: m.weight))
@@ -157,7 +159,7 @@ public struct OrganicShapes: Sendable {
             cells[h.id] = (o.center, OrganicShape(q, origin: o.center, params: cell))
         }
         // §4.2: every cell of the ground's dispatch tree grown by the ground pad, bridged by its stems.
-        // A dispatcher with no cell of its own (a pure coordinator) stands in as its nucleus.
+        // A dispatcher with no visible hollow stands in as a nucleus disc.
         for g in layout.grounds {
             guard let o = lead(g.id) else { continue }
             let gp = g.isChain ? OrganicSDF.Params.groundWorld : .subGroundWorld

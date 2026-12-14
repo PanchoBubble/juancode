@@ -218,7 +218,7 @@ public struct PebbleHollow: Equatable, Sendable {
     public var id: String
     public var circle: PebbleCircle
     /// Reservation tier (1, 2, 3, 5, 8…); 0 for a dispatcher with no leaf seats (a pure
-    /// coordinator, whose hollow is its nucleus cell: visible, but not yet drawn by the renderer).
+    /// coordinator, whose hollow is its nucleus cell: the lead plus `nucleusPad`, drawn by `OrganicShapes`).
     public var size: Int
     /// False for the origin: unchained sessions are bare pebbles with no hollow drawn.
     public var visible: Bool

@@ -64,6 +64,26 @@ import Testing
         #expect(top.y < lead.y && abs(cell.sdf.evaluate(CGPoint(x: top.x - lead.x, y: top.y - lead.y))) < 0.05)
     }
 
+    /// juancode-j72v: a pure coordinator (size-0 hollow) gets a nucleus cell, its lead disc plus
+    /// `nucleusPad`; its daughters keep their own cells; unchained sessions get none.
+    @Test func pureCoordinatorsGetANucleusCell() throws {
+        let l = PebbleLayout.layout([
+            PebbleNode(id: "lead", children: [PebbleNode(id: "a", children: [PebbleNode(id: "a1"), PebbleNode(id: "a2")])]),
+            PebbleNode(id: "solo"),
+        ])
+        #expect(l.hollows.first { $0.id == "lead" }?.size == 0)
+        let shapes = OrganicShapes(l)
+        #expect(Set(shapes.cells.keys) == ["lead", "a"])
+        let nucleus = OrganicContourCache().piece(try #require(shapes.cells["lead"]).shape, at: shapes.cells["lead"]!.origin)
+        let lead = try #require(l.pebbles.first { $0.id == "lead" })
+        let r = lead.diameter / 2 + PebbleLayout.nucleusPad
+        #expect(nucleus.contains(CGPoint(x: lead.center.x, y: lead.center.y - r + 1)))
+        #expect(!nucleus.contains(CGPoint(x: lead.center.x, y: lead.center.y - r - 1)))
+        // The ground still wraps the nucleus and the daughter cell.
+        let ground = OrganicContourCache().piece(try #require(shapes.grounds["lead"]).shape, at: shapes.grounds["lead"]!.origin)
+        #expect(ground.bounds.contains(nucleus.bounds))
+    }
+
     /// juancode-588r: a root chain ground holds every descendant cell, so one member moving in a
     /// nested sub-chain is a new root ground shape; it re-marches only the quadtree blocks that
     /// member reaches, and every shape it is not in stays a lookup. Counts cache misses, not time.
