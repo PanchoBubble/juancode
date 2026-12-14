@@ -190,6 +190,8 @@ final class PerfMonitor: ObservableObject {
 /// What the HUD counts for the Agents at work map (juancode-m3mt.16: baseline before the view split).
 enum PerfCounter: Int, CaseIterable {
     case mapBody, mapLayerDraw, mapSceneBuild, mapFrameBuild, mapCompactedBuild, mapHeader, mapRightPanel, mapSessionPanel
+    /// The ground layer and the minimap, which pointer moves must not redraw (juancode-m3mt.40).
+    case mapGroundDraw, mapMinimapDraw
 
     var name: StaticString {
         switch self {
@@ -201,6 +203,8 @@ enum PerfCounter: Int, CaseIterable {
         case .mapHeader: "map.header"
         case .mapRightPanel: "map.rightPanel"
         case .mapSessionPanel: "map.sessionPanel"
+        case .mapGroundDraw: "map.groundDraw"
+        case .mapMinimapDraw: "map.minimapDraw"
         }
     }
 }

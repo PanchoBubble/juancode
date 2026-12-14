@@ -19,7 +19,9 @@ struct PerfOverlay: View {
                 row("View bodies", "\(perf.bodyEvalsPerSec)/s", warn: perf.bodyEvalsPerSec > 120)
                 if perf.counterRates.contains(where: { $0 > 0 }) {
                     row("Map body", "\(perf.counterRates[PerfCounter.mapBody.rawValue])/s")
-                    row("Layer draws", "\(perf.counterRates[PerfCounter.mapLayerDraw.rawValue])/s")
+                    row("Layer draws", "\(perf.counterRates[PerfCounter.mapLayerDraw.rawValue])/s · "
+                        + "ground \(perf.counterRates[PerfCounter.mapGroundDraw.rawValue]) · "
+                        + "mini \(perf.counterRates[PerfCounter.mapMinimapDraw.rawValue])")
                     row("Scene builds", "\(perf.counterRates[PerfCounter.mapSceneBuild.rawValue])/s · "
                         + "frame \(perf.counterRates[PerfCounter.mapFrameBuild.rawValue]) · "
                         + "compact \(perf.counterRates[PerfCounter.mapCompactedBuild.rawValue])")

@@ -1940,6 +1940,7 @@ struct AgentMapView: View {
                 Canvas { ctx, size in
                     let perf = PerfMonitor.begin(.mapLayerDraw)
                     defer { PerfMonitor.end(.mapLayerDraw, perf) }
+                    if layer == .ground { PerfMonitor.record(.mapGroundDraw) }
                     let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
                     // Mid-flight the scene follows the drawn zoom, so a flight starts and lands without a jump.
                     let target = drawn.zoom == cam.zoom ? scene : cache.compacted(drawn.zoom)
@@ -1956,8 +1957,16 @@ struct AgentMapView: View {
                 }
             }
         }
+        let fieldTicking = !covered && (flying != nil || focusEasing || hasMoves)
+        // Every input the ground layer draws from; a hover, the spotlight or a flow plan change is not one.
+        let groundKey = GroundKey(cache: ObjectIdentifier(cache), builds: cache.builds, cam: cam, size: f.size,
+                                  flying: flying, ticking: fieldTicking, focusChains: highlight.focusChains,
+                                  fromChains: highlight.fromChains, focusAt: highlight.focusAt,
+                                  strength: highlight.strength, originFocus: f.lens?.origins,
+                                  showOriginTethers: showOriginTethers)
         return ZStack {
-            layer(.field, ticking: !covered && (flying != nil || focusEasing || hasMoves))
+            MapPartHost(key: groundKey) { layer(.ground, ticking: fieldTicking) }.equatable()
+            layer(.field, ticking: fieldTicking)
             layer(.moving, ticking: !covered && (!moving.isEmpty || hasVisibleFlow || landing != nil), fps: brisk ? 60 : 30)
             layer(.top, ticking: !covered && (flying != nil || selectionEasing || focusEasing || hasMoves))
         }
@@ -2435,10 +2444,15 @@ struct AgentMapView: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     if !f.scene.pebbles.isEmpty {
                         // Follows the tween frame and the flying camera, ticking only while one runs (juancode-m3mt.15).
-                        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
-                            let drawn = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
-                            minimap(drawn.scene, cam: drawn.cam, target: f.cam, size: f.size)
+                        // Scene and camera only: a hover re-running this body leaves it alone (juancode-m3mt.40).
+                        MapPartHost(key: GroundKey(cache: ObjectIdentifier(cache), builds: cache.builds, cam: f.cam, size: f.size,
+                                                 flying: flying, ticking: (flying != nil || tweening) && !covered)) {
+                            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
+                                let drawn = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
+                                minimap(drawn.scene, cam: drawn.cam, target: f.cam, size: f.size)
+                            }
                         }
+                        .equatable()
                     }
                     AgentMapZoomPill(
                         camera: f.cam, size: f.size,
@@ -2882,7 +2896,10 @@ struct AgentMapView: View {
     enum Layer {
         /// Everything, back to front (one canvas: tests, renders).
         case all
-        /// Grounds, hollows, links, kept seats and every pebble not in `moving`.
+        /// Territories, grounds, origin tethers and hollows. Nothing pointer-driven reaches it, so
+        /// a hover never re-runs its ground paths (juancode-m3mt.40); cell walls replace it later.
+        case ground
+        /// Links, kept seats and every pebble not in `moving`.
         case field
         /// Only the pebbles in `moving`.
         case moving
@@ -2904,12 +2921,13 @@ struct AgentMapView: View {
                      labelPlan: MapLabelPlan? = nil, labelTarget: AgentMapScene? = nil, labelRecording: Bool = false) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
+        let ground = layer == .all || layer == .ground
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
         // Provider marks resolve at most once per provider per frame, not per pebble (juancode-m3mt.28).
         var marks: [ProviderId: GraphicsContext.ResolvedImage] = [:]
         let plan = flowPlan ?? LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                                   recentlyFinished: [], animate: !reduceMotion)
-        if back {
+        if ground {
             AgentMapChrome.drawTerritories(&ctx, scene: scene, camera: cam, view: view, rects: shelfRects)
             let worldView = CGRect(x: (view.minX - cam.offset.x) / cam.zoom, y: (view.minY - cam.offset.y) / cam.zoom,
                                    width: view.width / cam.zoom, height: view.height / cam.zoom)
@@ -2935,6 +2953,8 @@ struct AgentMapView: View {
                 guard view.intersects(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) else { continue }
                 ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.hollow))
             }
+        }
+        if back {
             drawLinks(&ctx, scene: scene, camera: cam, selected: selected, hovered: hovered,
                       flowPlan: plan, animated: !reduceMotion, view: view)
             // Leavers shrink with the tween and are faded out by 0.6 of it (juancode-m3mt.10).
@@ -2982,7 +3002,7 @@ struct AgentMapView: View {
                 }
             }
         }
-        if layer != .moving || !moving.isEmpty {
+        if layer != .ground, layer != .moving || !moving.isEmpty {
             if marks.isEmpty, layer != .top { marks = PebbleArt.resolveMarks(ctx) }
             for p in scene.pebbles {
                 let isMoving = moving.contains(p.session.id)
@@ -3171,6 +3191,24 @@ struct AgentMapView: View {
     }
 }
 
+/// What a key-gated map layer draws from (juancode-m3mt.40): the ground layer, and with the
+/// highlight fields left at their defaults, the minimap.
+private struct GroundKey: Equatable, Sendable {
+    var cache: ObjectIdentifier
+    /// Bumps on every scene, compacted or tween-frame build, so a new scene always redraws.
+    var builds: Int
+    var cam: AgentMapCamera
+    var size: CGSize
+    var flying: CameraFlight?
+    var ticking: Bool
+    var focusChains: Set<String> = []
+    var fromChains: Set<String> = []
+    var focusAt: Date?
+    var strength = 1.0
+    var originFocus: Set<String>?
+    var showOriginTethers = true
+}
+
 /// Where the selection brackets and the chain focus are in their eases (juancode-l4im.59).
 /// A nil start (Reduce Motion, or nothing to ease) is already done.
 struct HighlightEase {
@@ -3274,6 +3312,7 @@ struct AgentMapMinimap: View {
 
     init(scene: AgentMapScene, camera: AgentMapCamera, viewSize: CGSize, moveTo: @escaping (CGPoint) -> Void) {
         self.init(bounds: scene.bounds, camera: camera, viewSize: viewSize, moveTo: moveTo) { ctx, t in
+            PerfMonitor.record(.mapMinimapDraw)
             for g in scene.grounds { ctx.fill(g.path.applying(t), with: .color(.white.opacity(0.05))) }
             for p in scene.pebbles + scene.leavers {
                 let c = p.center.applying(t)
