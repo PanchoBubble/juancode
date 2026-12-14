@@ -579,6 +579,10 @@ final class AgentMapLayoutCache {
     private var tween: Tween?
     /// The zoom key the last tween frame was drawn at: what a retarget past the depth cap freezes.
     private var drawnKey: Double?
+    /// The last tween frame, so the layers and overlays drawing one display frame share one build.
+    private var lastFrame: (tween: ObjectIdentifier, key: Double, at: Date, scene: AgentMapScene)?
+    /// Scenes built (compacted or tween frames), for tests to count cache misses.
+    private(set) var builds = 0
 
     private typealias Ends = (layout: PebbleLayoutResult, diameters: [String: Double])
 
@@ -635,8 +639,14 @@ final class AgentMapLayoutCache {
         MapCompaction.layout(i.layout, plan: i.plan, zoom: key)
     }
 
-    private static func key(_ zoom: Double) -> Double {
-        MapCompaction.layoutZoom(zoom)
+    /// Log-spaced zoom keys across `compactZoom`...`freezeZoom`, 1.6% apart: a flight or pinch
+    /// revisits a handful of compacted scenes instead of building one per exact zoom.
+    private static let keySteps = 64.0
+    static func key(_ zoom: Double) -> Double {
+        let lo = MapCompaction.compactZoom, hi = MapCompaction.freezeZoom
+        let z = MapCompaction.layoutZoom(zoom), span = log(hi / lo)
+        let t = (log(z / lo) / span * keySteps).rounded() / keySteps
+        return t <= 0 ? lo : t >= 1 ? hi : lo * exp(t * span)
     }
 
     /// When the running layout tween lands; nil when none runs.
@@ -646,16 +656,22 @@ final class AgentMapLayoutCache {
     }
 
     /// What the canvas draws at `zoom` at `now`: mid-tween the layout eased from the old one,
-    /// else `compacted(zoom)`. Tween frames are never cached.
+    /// else `compacted(zoom)`. Only the last tween frame is kept: every layer and overlay drawing
+    /// the same display frame (dates within 4 ms) shares it.
     func frame(_ zoom: Double, at now: Date) -> AgentMapScene {
         guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted(zoom) }
+        let key = Self.key(zoom), id = ObjectIdentifier(tween)
+        if let f = lastFrame, f.tween == id, f.key == key, abs(f.at.timeIntervalSince(now)) < 0.004 { return f.scene }
         let perf = PerfMonitor.begin(.mapFrameBuild)
         defer { PerfMonitor.end(.mapFrameBuild, perf) }
-        drawnKey = Self.key(zoom)
-        let e = tween.blend(drawnKey!, k)
-        return AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
-                             attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                             compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
+        builds += 1
+        drawnKey = key
+        let e = tween.blend(key, k)
+        let scene = AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains,
+                                  numbers: i.numbers, attribution: i.attribution, groups: i.groups, shelves: i.shelves,
+                                  compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
+        lastFrame = (id, key, now, scene)
+        return scene
     }
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
@@ -730,6 +746,7 @@ final class AgentMapLayoutCache {
                         hasTerritories: hasTerritories)
         compactedScenes = [:]
         compactedOrder = []
+        lastFrame = nil
         if !sameGeometry { fits = [:] }
         return scene
     }
@@ -769,7 +786,7 @@ final class AgentMapLayoutCache {
     /// cached scene, and zooming in past 50% only magnifies.
     func compacted(_ zoom: Double) -> AgentMapScene {
         guard last != nil else { return AgentMapScene() }
-        let key = MapCompaction.layoutZoom(zoom)
+        let key = Self.key(zoom)
         if let s = compactedScenes[key] {
             if compactedOrder.last != key, let idx = compactedOrder.firstIndex(of: key) {
                 compactedOrder.remove(at: idx)
@@ -779,6 +796,7 @@ final class AgentMapLayoutCache {
         }
         let perf = PerfMonitor.begin(.mapCompactedBuild)
         defer { PerfMonitor.end(.mapCompactedBuild, perf) }
+        builds += 1
         let s = build(key)
         if compactedOrder.count >= Self.compactedLimit {
             let evict = compactedOrder.removeFirst()
@@ -801,7 +819,7 @@ final class AgentMapLayoutCache {
     /// used by `fit(in:insets:)` bisection so Fit never builds throwaway scenes.
     func compactedBounds(at zoom: Double) -> CGRect {
         guard let last else { return .zero }
-        let z = MapCompaction.layoutZoom(zoom)
+        let z = Self.key(zoom)
         if let cached = compactedScenes[z] { return cached.bounds }
         guard let i = inputs else { return last.scene.bounds }
         let placed = i.plan.compact(zoom: z)
@@ -882,7 +900,7 @@ final class AgentMapLayoutCache {
     /// and computed directly from `MapCompaction.Plan` without building `AgentMapScene` hulls.
     func carry(_ p: CGPoint, from: Double, to: Double) -> CGPoint {
         guard let i = inputs else { return p }
-        let za = MapCompaction.layoutZoom(from), zb = MapCompaction.layoutZoom(to)
+        let za = Self.key(from), zb = Self.key(to)
         if za == zb { return p }
         let pa = i.plan.compact(zoom: za), pb = i.plan.compact(zoom: zb)
         guard pa.count == pb.count else { return p }

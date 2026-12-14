@@ -369,4 +369,41 @@ import JuancodeWire
                 .write(to: URL(fileURLWithPath: dir).appendingPathComponent("low-zoom-\(Int(z * 100)).png"))
         }
     }
+
+    /// juancode-m3mt.20: three Canvas layers and the overlay draw each display frame from one scene,
+    /// a flight through the compacted range reuses most of them, and a flight lands on the scene
+    /// the map draws at rest.
+    @Test func motionBuildsAtMostOneScenePerFrame() {
+        let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-frames-\(UUID())")!)
+        let cache = AgentMapLayoutCache()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        var chains = Self.map.chains
+        _ = cache.scene(for: Self.map, store: store, animate: true, now: t0)
+        chains[1] = Self.chain("epic", "Epic Coordinator", workers: 6)
+        _ = cache.scene(for: AgentMap(chains: chains, unchained: Self.map.unchained, links: []), store: store,
+                        animate: true, now: t0)
+        let frames = 22, start = cache.builds
+        for f in 0..<frames {
+            let at = t0.addingTimeInterval(Double(f) / 60)
+            for _ in 0..<4 { _ = cache.frame(0.3, at: at.addingTimeInterval(0.001)) }
+        }
+        #expect(cache.builds - start <= frames, "tween: \(cache.builds - start) builds in \(frames) frames")
+
+        let size = Self.size
+        for (a, b) in [(0.2, 0.45), (0.25, 1.0), (0.45, 0.19)] {
+            let to = AgentMapCamera(zoom: b, offset: .zero)
+            let flight = CameraFlight(from: AgentMapCamera(zoom: a, offset: .zero), start: t0)
+            let before = cache.builds
+            var lookups = 0
+            for f in 0...Int(CameraFlight.duration * 60) + 1 {
+                let z = flight.camera(at: t0.addingTimeInterval(Double(f) / 60), to: to, in: size).zoom
+                for _ in 0..<4 { _ = cache.compacted(z); lookups += 1 }
+            }
+            // One build per frame at most; the ease-out's fast first frames each need a new key.
+            let built = cache.builds - before, hit = 1 - Double(built) / Double(lookups)
+            #expect(built <= lookups / 4 && hit > 0.8, "flight \(a)→\(b): hit rate \(hit)")
+            let landed = flight.camera(at: flight.end, to: to, in: size).zoom
+            #expect(cache.compacted(landed).bounds == cache.compacted(b).bounds)
+        }
+    }
 }
