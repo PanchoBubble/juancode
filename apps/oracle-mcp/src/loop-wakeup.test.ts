@@ -366,6 +366,31 @@ describe("LoopWakeupCron", () => {
     expect(h.deliver).toHaveBeenCalledTimes(2);
   });
 
+  it("restarts the heartbeat idle clock on a turn that moves updatedAt between ticks (never sampled busy)", async () => {
+    const h = makeHarness({
+      subscriptions: [sub({ lastState: "busy" })],
+      sessions: [session("orch", { updatedAt: 0 }), session("child-1", { dispatchId: "d-1" })],
+    });
+    await h.cron.tick();
+    h.state.now += 4 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+
+    // Brief turn between ticks: orch is idle at both samples, only updatedAt moved.
+    h.state.now += 2 * MIN;
+    h.state.sessions[0] = session("orch", { updatedAt: h.state.now });
+    const actedAt = h.state.now;
+    await h.cron.tick();
+    h.state.now += 3 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+
+    h.state.now = actedAt + 4 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(2);
+    expect(h.deliver.mock.calls[1]![1]).toContain("idle for 4 min");
+  });
+
   it("reads JUANCODE_LOOP_WAKE_MS with a sensible default", () => {
     expect(configuredLoopWakeMs({})).toBe(DEFAULT_LOOP_WAKE_MS);
     expect(configuredLoopWakeMs({ JUANCODE_LOOP_WAKE_MS: "180000" })).toBe(180_000);

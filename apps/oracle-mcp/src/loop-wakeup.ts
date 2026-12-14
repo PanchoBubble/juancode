@@ -437,10 +437,16 @@ export class LoopWakeupCron {
           this.lastHeartbeatFingerprint.delete(orchId);
           continue;
         }
-        const idleFor = now - (this.idleSince.get(orchId) ?? now);
+        // Idle clock restarts at the latest of: first idle sample, the orchestrator's last act
+        // (a turn shorter than a tick is never sampled busy, but moves updatedAt), and the last
+        // wake-up. That also keeps a full interval between wake-ups.
+        const idleStart = Math.max(
+          this.idleSince.get(orchId) ?? now,
+          orchLastActed,
+          this.lastWakeAt.get(orchId) ?? 0,
+        );
+        const idleFor = now - idleStart;
         if (idleFor < this.wakeIntervalMs) continue;
-        const lastWake = this.lastWakeAt.get(orchId);
-        if (lastWake !== undefined && now - lastWake < this.wakeIntervalMs) continue;
 
         const subSig = orchSubs
           .map((s) => `${s.id}:${s.sourceSessionId ?? s.targetId}:${s.lastState ?? "none"}`)
