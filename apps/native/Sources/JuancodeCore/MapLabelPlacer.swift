@@ -37,4 +37,8 @@ public struct MapLabelPlacer {
         return [0.7, 0.5, 0.35].map { Int(Double(n) * $0) }.filter { $0 >= 6 && $0 < n }
             .map { String(text.prefix($0)).trimmingCharacters(in: .whitespaces) + "…" }
     }
+
+    /// Opacity of a new pebble's label `progress` (0...1, linear) through a layout tween: hidden
+    /// for the first two thirds, then faded in over the last (juancode-m3mt.13).
+    public static func arrivalFade(_ progress: Double) -> Double { min(max((progress - 2.0 / 3) * 3, 0), 1) }
 }

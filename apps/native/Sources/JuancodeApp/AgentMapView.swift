@@ -600,15 +600,19 @@ final class AgentMapLayoutCache {
         let leaving: [String: MapSession]
         /// Seat keys now folded onto a shelf: their leavers travel into its chip.
         let folded: Set<String>
+        /// Where each label sits on the target, placed once and translated while this runs (juancode-m3mt.13).
+        let labels: MapLabelPlan
         private var memo: [Double: (from: Ends, to: Ends)] = [:]
 
-        init(from: @escaping (Double) -> Ends, to: Inputs, start: Date, depth: Int, leaving: [String: MapSession]) {
+        init(from: @escaping (Double) -> Ends, to: Inputs, start: Date, depth: Int, leaving: [String: MapSession],
+             arrived: Set<String>) {
             self.from = from
             self.to = to
             self.start = start
             self.depth = depth
             self.leaving = leaving
             folded = Set(to.shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
+            labels = MapLabelPlan(start: start, duration: Self.duration, arriving: Set(to.sessions.keys).subtracting(arrived))
         }
 
         var end: Date { start.addingTimeInterval(Self.duration) }
@@ -653,6 +657,12 @@ final class AgentMapLayoutCache {
     func tweenEnd(after now: Date = Date()) -> Date? {
         guard let tween, tween.progress(at: now) != nil else { return nil }
         return tween.end
+    }
+
+    /// The running tween's label placement, nil when none runs.
+    func labelPlan(after now: Date) -> MapLabelPlan? {
+        guard let tween, tween.progress(at: now) != nil else { return nil }
+        return tween.labels
     }
 
     /// What the canvas draws at `zoom` at `now`: mid-tween the layout eased from the old one,
@@ -776,7 +786,7 @@ final class AgentMapLayoutCache {
             from = { Self.ends(old, $0) }
             depth = 0
         }
-        tween = Tween(from: from, to: to, start: now, depth: depth, leaving: leaving)
+        tween = Tween(from: from, to: to, start: now, depth: depth, leaving: leaving, arrived: Set(old.sessions.keys))
     }
 
     /// The last scene as a camera at `zoom` draws it: its hollows packed and spread
@@ -1930,8 +1940,8 @@ struct AgentMapView: View {
                     defer { PerfMonitor.end(.mapLayerDraw, perf) }
                     let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
                     // Mid-flight the scene follows the drawn zoom, so a flight starts and lands without a jump.
-                    let drawnScene = hasMoves ? cache.frame(drawn.zoom, at: timeline.date)
-                        : drawn.zoom == cam.zoom ? scene : cache.compacted(drawn.zoom)
+                    let target = drawn.zoom == cam.zoom ? scene : cache.compacted(drawn.zoom)
+                    let drawnScene = hasMoves ? cache.frame(drawn.zoom, at: timeline.date) : target
                     Self.draw(&ctx, size: size, scene: drawnScene,
                               camera: drawn, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
@@ -1939,7 +1949,8 @@ struct AgentMapView: View {
                               flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
                               showOriginTethers: showOriginTethers, originFocus: f.lens?.origins,
-                              shelfRects: layer == .moving ? nil : shelfRects)
+                              shelfRects: layer == .moving ? nil : shelfRects,
+                              labelPlan: hasMoves ? cache.labelPlan(after: timeline.date) : nil, labelTarget: target)
                 }
             }
         }
@@ -2872,7 +2883,8 @@ struct AgentMapView: View {
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
                      reduceMotion: Bool = false, showOriginTethers: Bool = true,
-                     originFocus: Set<String>? = nil, shelfRects: MapShelfRects? = nil) {
+                     originFocus: Set<String>? = nil, shelfRects: MapShelfRects? = nil,
+                     labelPlan: MapLabelPlan? = nil, labelTarget: AgentMapScene? = nil, labelRecording: Bool = false) {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
@@ -2924,10 +2936,21 @@ struct AgentMapView: View {
             drawLinkFlows(&ctx, scene: scene, camera: cam, time: time, flowPlan: plan,
                           view: view)
         }
+        // A layout tween places its labels once, on the scene it lands in, then only translates them:
+        // a dry pass of the top layer into a context that draws nothing records the placement.
+        if front, let labelPlan, !labelRecording, labelPlan.decisions == nil, let labelTarget {
+            labelPlan.decisions = [:]
+            var dry = ctx
+            dry.clip(to: Path())
+            draw(&dry, size: size, scene: labelTarget, camera: cam, context: context, time: nil, selected: selected,
+                 hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, flowPlan: flowPlan, now: now,
+                 layer: .top, highlight: highlight, reduceMotion: reduceMotion, showOriginTethers: showOriginTethers,
+                 originFocus: originFocus, labelPlan: labelPlan, labelRecording: true)
+        }
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
         // Session labels wait until every pebble is drawn, so the placer knows them all.
-        var pebbleLabels: [(text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
+        var pebbleLabels: [(id: String, text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
         var pebbleRects: [CGRect] = []
         // An archived session's seat stays reserved; a small ring says so until Tidy.
         if back {
@@ -3033,7 +3056,7 @@ struct AgentMapView: View {
                     if isSelected || labels && !(p.session.isDispatcher && p.hasHollow) {
                         let detail = p.session.isDispatcher
                             ? "\(Self.seatNumber(p.number)) · \((p.session.role ?? "dispatcher").capitalized)" : nil
-                        pebbleLabels.append((p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title, detail,
+                        pebbleLabels.append((p.session.id, p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title, detail,
                                              CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, opacity, isSelected))
                     }
                     if isSelected || p.session.id == watch?.session {
@@ -3045,6 +3068,7 @@ struct AgentMapView: View {
         guard front else { return }
         let docked = AgentMapChrome.drawDocked(&ctx, scene: scene, camera: cam, view: view, shelfRects: shelfRects)
         drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects + docked, truncated: truncated,
+                   plan: labelPlan, recording: labelRecording, now: now,
                    pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.
         drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
@@ -3055,18 +3079,36 @@ struct AgentMapView: View {
     /// truncated, and one that still fits nowhere is left out (its pebble's hover shows it).
     static func drawLabels(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
                            pebbleRects: [CGRect], truncated: MapTruncatedLabels? = nil,
-                           pebbleLabels: [(text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
+                           plan: MapLabelPlan? = nil, recording: Bool = false, now: Date = Date(),
+                           pebbleLabels: [(id: String, text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
         var placer = MapLabelPlacer(obstacles: pebbleRects)
-        truncated?.labels = []
-        func put(_ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
+        if !recording { truncated?.labels = [] }
+        // Mid-tween the target's placement is replayed at the drawn anchors instead of re-placed (juancode-m3mt.13).
+        let replay = recording ? nil : plan?.decisions
+        func put(_ key: String, _ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
                  opacity: Double = 1, detailColor: Color = AgentMapStyle.labelDim) {
+            let held = replay?[key]
+            if replay != nil, held == nil { return }
             let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(detailColor)) }
             let subSize = sub?.measure(in: CGSize(width: 1000, height: 100)) ?? .zero
-            for t in [text] + MapLabelPlacer.shorter(text) {
+            let variants = [text] + MapLabelPlacer.shorter(text)
+            for i in held.map({ [$0.variant] }) ?? Array(variants.indices) {
+                let t = variants[min(i, variants.count - 1)]
                 let main = ctx.resolve(Text(t).font(font).foregroundColor(color))
                 let m = main.measure(in: CGSize(width: 1000, height: 100))
                 let size = CGSize(width: max(m.width, subSize.width), height: m.height + subSize.height)
-                guard let r = placer.place(size, at: at, ax: anchor.x, ay: anchor.y) else { continue }
+                let r: CGRect
+                if let held {
+                    r = CGRect(x: at.x - anchor.x * size.width + held.dx, y: at.y - anchor.y * size.height + held.dy,
+                               width: size.width, height: size.height)
+                } else if let placed = placer.place(size, at: at, ax: anchor.x, ay: anchor.y) {
+                    r = placed
+                    if recording {
+                        plan?.decisions?[key] = .init(variant: i, dx: r.minX - (at.x - anchor.x * size.width),
+                                                      dy: r.minY - (at.y - anchor.y * size.height))
+                    }
+                } else { continue }
+                if recording { return }
                 var c = ctx
                 c.opacity = opacity
                 // A dark halo keeps link lines and ground edges from cutting through the letters (owner, 2026-12-13).
@@ -3074,23 +3116,24 @@ struct AgentMapView: View {
                 c.addFilter(.shadow(color: AgentMapStyle.canvas, radius: 1))
                 c.draw(main, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY), anchor: UnitPoint(x: anchor.x, y: 0))
                 if let sub { c.draw(sub, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY + m.height), anchor: UnitPoint(x: anchor.x, y: 0)) }
-                if t != text { truncated?.labels.append(.init(text: text, rect: r)) }
+                if i > 0 { truncated?.labels.append(.init(text: text, rect: r)) }
                 return
             }
         }
         let soloOpacity = AgentMapCamera.soloLabelOpacity(cam.zoom)
         if soloOpacity > 0 {
-            for l in scene.labels {
+            for (i, l) in scene.labels.enumerated() {
                 let at = cam.toScreen(l.at)
                 guard view.contains(at) else { continue }
-                put(l.text, detail: nil, at: at, anchor: .bottom,
+                put("solo:\(i)", l.text, detail: nil, at: at, anchor: .bottom,
                     font: .system(size: 12, weight: .medium),
                     color: AgentMapStyle.label.opacity(0.8), opacity: soloOpacity)
             }
         }
         for l in pebbleLabels {
-            put(l.text, detail: l.detail, at: l.at, anchor: .top,
-                font: .system(size: 10.5, weight: l.bold ? .semibold : .regular), color: AgentMapStyle.label, opacity: l.opacity)
+            put(l.id, l.text, detail: l.detail, at: l.at, anchor: .top,
+                font: .system(size: 10.5, weight: l.bold ? .semibold : .regular), color: AgentMapStyle.label,
+                opacity: l.opacity * (plan?.fade(l.id, at: now) ?? 1))
         }
     }
 
@@ -3133,6 +3176,29 @@ struct HighlightEase {
         guard let start else { return 1 }
         let x = min(max(now.timeIntervalSince(start) / duration, 0), 1)
         return 1 - pow(1 - x, 3)
+    }
+}
+
+/// Where every floating label sat on a layout tween's target, so the tween translates them with
+/// their pebbles instead of re-placing them each frame (juancode-m3mt.13). Filled by one dry
+/// pass on the first frame; a plain box like `MapTruncatedLabels`.
+final class MapLabelPlan {
+    struct Decision { let variant: Int; let dx: Double; let dy: Double }
+    let start: Date
+    let duration: TimeInterval
+    /// Sessions new in this tween: their labels fade in over its last third.
+    let arriving: Set<String>
+    /// By label key; nil until the dry pass runs.
+    var decisions: [String: Decision]?
+
+    init(start: Date, duration: TimeInterval, arriving: Set<String>) {
+        self.start = start
+        self.duration = duration
+        self.arriving = arriving
+    }
+
+    func fade(_ id: String, at now: Date) -> Double {
+        arriving.contains(id) ? MapLabelPlacer.arrivalFade(now.timeIntervalSince(start) / duration) : 1
     }
 }
 

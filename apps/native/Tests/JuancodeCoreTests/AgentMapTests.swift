@@ -224,4 +224,11 @@ import Testing
         }
         #expect(MapLabelPlacer.shorter("Sp-masters Luma rate limits").allSatisfy { $0.hasSuffix("…") && $0.count < 27 })
     }
+
+    @Test func arrivingLabelsFadeInOverTheLastThirdOfATween() {
+        #expect(MapLabelPlacer.arrivalFade(0) == 0)
+        #expect(MapLabelPlacer.arrivalFade(2.0 / 3) == 0)
+        #expect(abs(MapLabelPlacer.arrivalFade(5.0 / 6) - 0.5) < 1e-9)
+        #expect(MapLabelPlacer.arrivalFade(1) == 1)
+    }
 }
