@@ -230,9 +230,8 @@ import Testing
         #expect(origins[2].title == "By hand")
         #expect(origins[2].chainCount == 1 && origins[2].soloCount == 1 && origins[2].sessionCount == 2)
 
-        // Filter by Assistant chat o1: c1 and o1's unchained tree [o1, u1] stay whole on canvas,
-        // while sessionCount counts only the 2 non-oracle work sessions (c1a, u1).
-        #expect(MapProjects.showing(map, groups: groups, project: nil, origin: .assistant("o1")).sessions.map(\.id) == ["c1a", "o1", "u1"])
+        // The exited chat stays in History and still identifies both live groups.
+        #expect(MapProjects.showing(map, groups: groups, project: nil, origin: .assistant("o1")).sessions.map(\.id) == ["c1a", "u1"])
         #expect(MapProjects.sessionCount(in: groups, project: nil, origin: .assistant("o1")) == 2)
         // Filter by By hand: only h1 and h2 show (no Assistant-spawned chains and no standalone oracle chats).
         #expect(MapProjects.showing(map, groups: groups, project: nil, origin: .byHand).sessions.map(\.id) == ["h1", "h2"])

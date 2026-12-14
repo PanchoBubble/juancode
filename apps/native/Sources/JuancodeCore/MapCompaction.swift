@@ -355,6 +355,7 @@ public enum MapCompaction {
             let projects = byProject.count > 1 ? byProject.sorted { $0.key < $1.key }.map(\.value) : []
             self.projects = projects
 
+            let solos = groupMembers.filter { $0.count > 1 && hollows[$0[0]].pad == 0 }
             let n = Self.steps
             var frames = Array(repeating: [CGPoint](), count: n + 1)
             // Start at `identityZoom`: exact world geometry, overlap-free but for project territories.
@@ -369,6 +370,15 @@ public enum MapCompaction {
                 let zPrev = freezeZoom + (identityZoom - freezeZoom) * Double(idx + 1) / Double(n)
                 let scale = z / zPrev
                 var c = frames[idx + 1].map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
+                // Bring solo seats toward their centre before resolving collisions at each step.
+                for ids in solos {
+                    let x = ids.reduce(0.0) { $0 + c[$1].x } / Double(ids.count)
+                    let y = ids.reduce(0.0) { $0 + c[$1].y } / Double(ids.count)
+                    for i in ids {
+                        c[i].x += (x - c[i].x) / 6
+                        c[i].y += (y - c[i].y) / 6
+                    }
+                }
                 let radii = hollows.map { MapCompaction.pack($0, zoom: z).radius }
                 Self.enforceWithin(&c, hollows: hollows, radii: radii,
                                    group: group, groupMembers: groupMembers, zoom: z, maxIterations: 200)
@@ -645,9 +655,15 @@ public enum MapCompaction {
                               parent: byId[h.id].map(\.parent).flatMap { $0 == PebbleLayout.origin ? nil : $0 },
                               project: project(chain(h.id))))
         }
+        // Pack bare solos together per project regardless of activity so starting work
+        // never moves the map. Saved seats and dispatch relationships stay independent.
+        var soloGroups: [String?: String] = [:]
         for p in leavesByParent[PebbleLayout.origin] ?? [] where drawn?.contains(p.id) ?? true {
-            out.append(Hollow(id: p.id, circle: PebbleCircle(center: p.center, radius: p.diameter / 2), chain: p.id, pad: 0,
-                              members: [member(p, fill: 1)], project: project(p.id)))
+            let key = project(p.id)
+            let group = soloGroups[key] ?? p.id
+            soloGroups[key] = group
+            out.append(Hollow(id: p.id, circle: PebbleCircle(center: p.center, radius: p.diameter / 2), chain: group, pad: 0,
+                              members: [member(p, fill: 1)], project: key))
         }
         return out
     }

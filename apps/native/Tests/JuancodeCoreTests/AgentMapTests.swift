@@ -165,6 +165,20 @@ import Testing
         #expect(all["gone"]?.provider == .claude)
     }
 
+    @Test func liveSoloDescendantDoesNotResurrectExitedDispatchers() {
+        let rows = [meta("root", .exited, exit: 143, dormant: true),
+                    meta("failed", .exited, exit: -1, parent: "root", delivery: "failed"),
+                    meta("live", parent: "failed"), meta("child", parent: "live"),
+                    meta("asks", .exited, parent: "root"), meta("pin", .exited, parent: "root")]
+        let map = AgentMap.build(sessions: rows, activities: ["live": .idle], chains: ChainBook(),
+                                 handoffs: [], trackedPrs: [], questionAskers: ["asks"], pinned: ["pin"])
+        #expect(Set(map.unchained.map(\.id)) == ["live", "asks", "pin"])
+        #expect(map.unchained.first { $0.id == "live" }?.children.map(\.id) == ["child"])
+        let history = MapHistory(hollow: "", map: map, nav: MapNavigation(map), sessions: rows, chains: ChainBook())
+        #expect(history.offMap == ["root", "failed"])
+        #expect(history.needsYou.contains { $0.id == "failed" })
+    }
+
     @Test func theDefaultFieldIsLiveWorkAndHistoryKeepsTheRest() {
         // juancode-l4im.28: a finished chain and finished loose sessions leave the field; a live
         // chain keeps its finished members; an open question on an exited session never leaves.

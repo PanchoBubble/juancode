@@ -159,7 +159,7 @@ public struct AgentMap: Equatable, Sendable {
     /// Sessions in no active chain, each under its unchained dispatcher if it has one.
     public var unchained: [MapSession]
     public var links: [MapLink]
-    /// Sessions kept off the default field (juancode-l4im.28): unchained trees and root chains
+    /// Sessions kept off the default field (juancode-l4im.28): unchained sessions and root chains
     /// with nothing running, nothing asking the owner and nothing pinned back. History lists them.
     public var hidden: [MapSession] = []
     /// Each nested chain's parent and the parent's member that dispatched its lead (nil when
@@ -384,36 +384,41 @@ public struct AgentMap: Equatable, Sendable {
 
         let roots = chains.filter { c in c.parent.flatMap { book[$0] }?.isActive != true }
         var mapped = roots.map(mapChain)
-        let free = rows.filter { !chained.contains(head($0.id)) }
+        func live(_ s: MapSession) -> Bool {
+            s.status.state == .needsYou || !s.status.processGone || pinned.contains(s.id)
+        }
+        var hidden: [MapSession] = []
+        // Split at retired dispatchers so a live descendant cannot resurrect its entire tree.
+        var promoted: [MapSession] = []
+        func visible(_ session: MapSession) -> MapSession? {
+            var s = session
+            let children = s.children.compactMap(visible)
+            if live(s) {
+                s.children = children
+                return s
+            }
+            promoted += children
+            s.children = []
+            hidden.append(s)
+            return nil
+        }
         func hasNonOracle(_ s: MapSession) -> Bool {
             !isOracle(s.id) || s.children.contains(where: hasNonOracle)
                 || s.subchains.contains { $0.roots.contains(where: hasNonOracle) }
         }
-        var unchained = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
-            .map { root -> MapSession in
-                var s = root
-                if hasNonOracle(s) { s.origin = assistantOrigin(ofSession: s.id) }
-                return s
-            }
+        let free = rows.filter { !chained.contains(head($0.id)) }
+        let solo = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
+            .compactMap(visible)
+        let unchained = (solo + promoted).map { root -> MapSession in
+            var s = root
+            if hasNonOracle(s) { s.origin = assistantOrigin(ofSession: s.id) }
+            return s
+        }
 
-        // The default field is live work (juancode-l4im.28): a root chain or unchained tree stays
-        // whole while anything in it runs, asks the owner or was pinned back; finished members
-        // stay in a live group. Pruning only whole top-level entries moves no seat that stays.
-        func live(_ s: [MapSession]) -> Bool {
-            s.contains { $0.status.state == .needsYou || !$0.status.processGone || pinned.contains($0.id) }
-        }
-        func flat(_ c: MapChain) -> [MapSession] { AgentMap(chains: [c], unchained: [], links: []).sessions }
-        func flat(_ s: MapSession) -> [MapSession] { AgentMap(chains: [], unchained: [s], links: []).sessions }
-        var hidden: [MapSession] = []
+        // Active chains keep their structure and fold finished members onto shelves.
         mapped = mapped.filter { c in
-            let all = flat(c)
-            if live(all) { return true }
-            hidden += all
-            return false
-        }
-        unchained = unchained.filter { s in
-            let all = flat(s)
-            if live(all) { return true }
+            let all = AgentMap(chains: [c], unchained: [], links: []).sessions
+            if all.contains(where: live) { return true }
             hidden += all
             return false
         }
