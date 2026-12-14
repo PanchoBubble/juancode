@@ -281,7 +281,7 @@ enum AgentMapChrome {
     /// a neighbouring hollow. Slides smoothly away from the blocker in 2 pt steps so tabs don't
     /// flip left↔right during zoom. Nil when no shift up to its own width is clear.
     static func slide(_ tab: AgentMapScene.RimTab, at: CGPoint, width w: Double, trailing: Double, height h: Double,
-                      scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint? {
+                      scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect], view: CGRect) -> CGPoint? {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
         let others = scene.grounds.compactMap(\.wall).filter { !$0.contains(rim.center) }
@@ -291,6 +291,11 @@ enum AgentMapChrome {
         func blockerMidX(at p: CGPoint) -> Double? {
             let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
             if let hit = taken.first(where: { $0.intersects(box) }) { return hit.midX }
+            for pebble in scene.pebbles {
+                let c = cam.toScreen(pebble.center), r = pebble.screenDiameter(cam) / 2 + 2
+                let x = min(max(c.x, box.minX), box.maxX), y = min(max(c.y, box.minY), box.maxY)
+                if hypot(x - c.x, y - c.y) < r { return c.x }
+            }
             let a = cam.toWorld(box.origin)
             let worldRect = CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)
             for wall in others where wall.overlaps(worldRect, tolerance: tolerance) {
@@ -304,6 +309,17 @@ enum AgentMapChrome {
         for dx in stride(from: 2.0, through: w + trailing, by: 2) {
             for sign in [preferred, -preferred] {
                 let p = CGPoint(x: at.x + sign * dx, y: at.y)
+                guard p.x - w / 2 >= view.minX, p.x + w / 2 + trailing <= view.maxX else { continue }
+                if blockerMidX(at: p) == nil { return p }
+            }
+        }
+        // At overview the chrome stays readable while cells shrink; use a clear row above them.
+        for row in 1...12 {
+            let y = at.y - Double(row) * (h + 4)
+            guard y - h / 2 >= view.minY else { break }
+            for dx in [0, -w / 2, w / 2, -w, w] {
+                let x = min(max(at.x + dx, view.minX + w / 2 + 2), view.maxX - w / 2 - trailing - 2)
+                let p = CGPoint(x: x, y: y)
                 if blockerMidX(at: p) == nil { return p }
             }
         }
@@ -313,7 +329,9 @@ enum AgentMapChrome {
     /// Rim tabs and shelf chips, docked where their hollows are. Returns the screen rects they
     /// took, so session labels keep off them; records the shelf chips in `shelfRects` for the tap.
     static func drawDocked(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
-                           shelfRects: MapShelfRects?) -> [CGRect] {
+                           shelfRects: MapShelfRects?, selected: String? = nil) -> [CGRect] {
+        let selectedChain = selected.flatMap { id in scene.pebbles.first { $0.session.id == id } }
+            .flatMap { pebble in scene.cells.first { $0.wall.contains(pebble.center) }?.chain }
         var taken: [CGRect] = []
         shelfRects?.chips = []
         shelfRects?.tabs = []
@@ -332,7 +350,8 @@ enum AgentMapChrome {
             let at = cam.toScreen(tab.at)
             guard dockView.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
             let font = Font.system(size: tab.kind == .chain ? 12 : 11, weight: tab.kind == .hollow ? .medium : .semibold)
-            let name = tab.text.count > 34 ? String(tab.text.prefix(33)) + "…" : tab.text
+            let limit = cam.zoom < MapCompaction.freezeZoom ? 18 : 34
+            let name = tab.text.count > limit ? String(tab.text.prefix(limit - 1)) + "…" : tab.text
             var pieces: [Piece] = [.text((tab.kind == .subchain ? "↳ " : "") + name, font,
                                          tab.kind == .hollow ? tabTitle.opacity(0.8) : tabTitle)]
             if let d = tab.detail, cam.zoom >= hollowNameZoom {
@@ -347,12 +366,13 @@ enum AgentMapChrome {
             let h: Double = card ? cardHeight : tab.kind == .chain ? 22 : 19
             let w = max(resolved.reduce(16) { $0 + $1.2 },
                         card ? 16 + 14 + (bottom?.measure(in: CGSize(width: 1000, height: 100)).width ?? 0) : 0)
-            let center = card ? CGPoint(x: at.x, y: at.y - cardLift - h / 2) : at
-            let plusW = tab.kind == .chain && tab.chain != nil ? 6 + plusWidth : 0
+            let plusW = tab.kind == .chain && tab.chain != nil && tab.chain == selectedChain ? 6 + plusWidth : 0
+            let center = CGPoint(x: min(max(at.x, view.minX + w / 2 + 2), view.maxX - w / 2 - plusW - 2),
+                                 y: card ? at.y - cardLift - h / 2 : at.y)
             // A nested chain's header with no clear slot is hidden (juancode-qx6v): below 50% the
             // camera shrinks the layout, not the chrome; its parent's header still names the chain.
             guard let dock = slide(tab, at: center, width: w, trailing: plusW, height: h,
-                                   scene: scene, camera: cam, taken: taken) ?? (tab.kind == .subchain ? nil : center)
+                                   scene: scene, camera: cam, taken: taken, view: view) ?? (tab.kind == .subchain ? nil : center)
             else { continue }
             let rect = CGRect(x: dock.x - w / 2, y: dock.y - h / 2, width: w, height: h)
             // "+ Task" lines up with a card's first line.
@@ -370,7 +390,7 @@ enum AgentMapChrome {
             }
             taken.append(rect)
             if visible, let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
-            if tab.kind == .chain, let slug = tab.chain {
+            if tab.kind == .chain, let slug = tab.chain, slug == selectedChain {
                 let plusRect = CGRect(x: rect.maxX + 6, y: plusY - 10, width: plusWidth, height: 20)
                 if visible {
                     _ = drawPill(&c, plusResolved, width: plusWidth, at: CGPoint(x: rect.maxX + 6, y: plusY),

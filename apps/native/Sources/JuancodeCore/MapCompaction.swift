@@ -322,14 +322,17 @@ public enum MapCompaction {
         private let group: [Int]
         private let groupMembers: [[Int]]
         private let mass: [Double]
+        private let anchor: String?
         /// Each project's hollows, when two or more projects are framed (`separateProjects`).
         private let projects: [[Int]]
         /// Uniform zoom grid from `freezeZoom` (index 0) to `identityZoom` (index `steps`).
         private static let steps = 15  // 0.02 zoom per step across [0.50, 0.80]
         private let keyframes: [[CGPoint]]
 
-        public init(hollows: [Hollow], previous: Plan? = nil, frameProjects: Bool = true) {
+        public init(hollows: [Hollow], previous: Plan? = nil, frameProjects: Bool = true, anchor: String? = nil) {
             self.hollows = hollows
+            let anchor = hollows.first { h in h.id == anchor || h.members.contains { $0.id == anchor } }?.id
+            self.anchor = anchor
             var chainGroup: [String: Int] = [:]
             var groupChain: [String] = []
             var groupMembers: [[Int]] = []
@@ -352,7 +355,9 @@ public enum MapCompaction {
             // A new chain should yield to its settled neighbours.
             let settledIDs = Set(previous?.hollows.map(\.id) ?? [])
             self.mass = groupMembers.map { members in
-                Double(members.count) * (members.contains { settledIDs.contains(hollows[$0].id) } ? 12 : 1)
+                // A finite pin weight holds the selected cell while neighbours make room.
+                if members.contains(where: { hollows[$0].id == anchor }) { return 1e12 }
+                return Double(members.count) * (members.contains { settledIDs.contains(hollows[$0].id) } ? 12 : 1)
             }
             var byProject: [String: [Int]] = [:]
             for (i, h) in hollows.enumerated() { if let p = h.project { byProject[p, default: []].append(i) } }
@@ -386,14 +391,21 @@ public enum MapCompaction {
                 // At the displayed zoom, keep surviving cells where they landed. The same
                 // collision and header passes below make room for arrivals and growing cells.
                 if idx == 0, let previous {
-                    let settled = Dictionary(uniqueKeysWithValues: zip(previous.hollows.map(\.id), previous.keyframes[0]))
+                    let settled = Dictionary(uniqueKeysWithValues: previous.hollows.enumerated().map { i, h in
+                        let offset = MapCompaction.pack(h, zoom: z).lead
+                        let center = previous.keyframes[0][i]
+                        return (h.id, CGPoint(x: center.x + offset.x, y: center.y + offset.y))
+                    })
                     for (i, h) in hollows.enumerated() {
-                        if let center = settled[h.id] { c[i] = center }
+                        if let lead = settled[h.id] {
+                            let offset = MapCompaction.pack(h, zoom: z).lead
+                            c[i] = CGPoint(x: lead.x - offset.x, y: lead.y - offset.y)
+                        }
                     }
                 }
                 let radii = hollows.map { MapCompaction.pack($0, zoom: z).radius }
                 Self.enforceWithin(&c, hollows: hollows, radii: radii,
-                                   group: group, groupMembers: groupMembers, zoom: z, maxIterations: 200)
+                                   group: group, groupMembers: groupMembers, zoom: z, maxIterations: 200, anchor: anchor)
                 let hollowRules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                                         mass: self.mass, zoom: z, includeHeaders: false)
                 Self.relax(&c, rules: hollowRules, hollows: hollows, groupMembers: groupMembers, maxIterations: 200)
@@ -415,10 +427,10 @@ public enum MapCompaction {
         /// one it was dispatched from, easing to today's distance from 50% to `identityZoom`.
         private static func enforceWithin(_ c: inout [CGPoint], hollows: [Hollow], radii: [Double],
                                           group: [Int], groupMembers: [[Int]],
-                                          zoom: Double, maxIterations: Int) {
+                                          zoom: Double, maxIterations: Int, anchor: String? = nil) {
             let hold = headerHold(zoom)
             let ground = hollows.indices.map { radii[$0] + groundPad(hollows[$0].pad, zoom: zoom) }
-            let mass = hollows.map { Double(max(1, $0.members.count)) }
+            let mass = hollows.map { $0.id == anchor ? 1e12 : Double(max(1, $0.members.count)) }
             let index = Dictionary(hollows.indices.map { (hollows[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
             var headerRules: [AcrossRule] = [], tethers: [AcrossRule] = [], pairRules: [AcrossRule] = []
             let link = bridge(zoom: zoom)
@@ -605,7 +617,7 @@ public enum MapCompaction {
             }
             let radii = packs.map(\.radius)
             Self.enforceWithin(&c, hollows: hollows, radii: radii,
-                               group: group, groupMembers: groupMembers, zoom: zoom, maxIterations: 32)
+                               group: group, groupMembers: groupMembers, zoom: zoom, maxIterations: 32, anchor: anchor)
             let rules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                               mass: mass, zoom: zoom, includeHeaders: true)
             Self.relax(&c, rules: rules, hollows: hollows, groupMembers: groupMembers, maxIterations: 32)

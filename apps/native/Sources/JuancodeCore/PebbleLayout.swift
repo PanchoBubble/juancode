@@ -165,6 +165,9 @@ public struct PebbleNode: Equatable, Sendable {
     public var id: String
     public var children: [PebbleNode]
     public var project: String?
+    /// A project cell keeps its outline even when Active leaves only its lead.
+    public var cell = false
+    public var isGroup: Bool { cell || !children.isEmpty }
     public init(id: String, children: [PebbleNode] = []) {
         self.id = id
         self.children = children
@@ -351,7 +354,7 @@ private struct Builder {
     /// Whether `id` has ever held a group seat or is about to (`children` has a group): its
     /// reservation then leaves room for the largest dispatcher.
     private func coordinator(_ id: String, _ children: [PebbleNode]) -> Bool {
-        !(seats.groupSeats[id] ?? [:]).isEmpty || children.contains { !$0.children.isEmpty }
+        !(seats.groupSeats[id] ?? [:]).isEmpty || children.contains { $0.isGroup }
     }
 
     /// The seats a hollow is sized for: all it holds, or with members on the shelf, the highest
@@ -365,8 +368,8 @@ private struct Builder {
     /// (now, or later when `fixedOnly` and the group has not settled before).
     mutating func visit(id: String, children: [PebbleNode], center: CGPoint, stem: Double?, path: [String],
                         fixedOnly: Bool) {
-        let leaves = children.filter { $0.children.isEmpty }
-        let groups = children.filter { !$0.children.isEmpty }
+        let leaves = children.filter { !$0.isGroup }
+        let groups = children.filter { $0.isGroup }
         let leafSeats = Self.seat(leaves, in: &seats.seats, of: id)
         let groupSeats = Self.seat(groups, in: &seats.groupSeats, of: id)
 
@@ -445,7 +448,7 @@ private struct Builder {
         var p = p
         let path = p.path + [p.node.id]
         // Its hollow, from the seats it will hold once its new leaves sit down.
-        let newLeaves = p.node.children.filter { $0.children.isEmpty && seats.seats[p.node.id]?[$0.id] == nil }
+        let newLeaves = p.node.children.filter { !$0.isGroup && seats.seats[p.node.id]?[$0.id] == nil }
         let held = seats.seats[p.node.id] ?? [:]
         let nEff = PebbleLayout.effectiveCount(p.node.children, folded: folded)
         let radius = hollowRadius(leafSeats: newLeaves.isEmpty ? sized(held) : held.count + newLeaves.count,

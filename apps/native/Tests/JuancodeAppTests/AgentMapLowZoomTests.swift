@@ -249,9 +249,8 @@ import JuancodeWire
             let anchor = try! #require(scene.originAnchors.first)
             #expect(anchor.targets.count == 3, "at \(z)")
             for t in anchor.targets {
-                // On a chain tab's dock, which is on its ground's drawn wall (juancode-m3mt.37).
-                let onGround = scene.rimTabs.contains { $0.rim != nil && $0.at == t }
-                    && scene.grounds.contains { g in
+                // Titles sit above their outlines; tethers still land on the drawn wall.
+                let onGround = scene.grounds.contains { g in
                         g.wall.map { abs($0.sdf.evaluate(CGPoint(x: t.x - $0.origin.x, y: t.y - $0.origin.y))) < 0.1 } ?? false
                     }
                 let onPebble = scene.pebbles.contains { p in
@@ -300,11 +299,8 @@ import JuancodeWire
         }
     }
 
-    /// juancode-gm2h: chain headers are two-line cards above their ground's top rim (spec §9),
-    /// clear of each other, of every "+ Task" and of every cell but their own lead's. Below
-    /// `freezeZoom` they fall back to one-line pills, which must still clear each other at every
-    /// zoom: a nested chain's pill with no clear slot is hidden (juancode-qx6v).
-    @Test func headerCardsSitAboveTheirRimClearOfCellsAndEachOther() {
+    /// Approved Astra headers are one-line pills; all titles and Task controls stay clear.
+    @Test func chainTitlePillsKeepClearOfCellsAndEachOther() {
         let cache = Self.cache()
         for z in [0.18, 0.22, 0.25, 0.3, 0.35, 0.42, 0.5, 0.79, 1.0] {
             let scene = cache.compacted()
@@ -323,8 +319,8 @@ import JuancodeWire
                 guard case let .chains(slugs) = t.scope, let slug = slugs.first,
                       let tab = scene.rimTabs.first(where: { $0.chain == slug }) else { continue }
                 guard z >= MapCompaction.freezeZoom else { continue }
-                #expect(tab.isCard && t.rect.height == AgentMapChrome.cardHeight)
-                #expect(t.rect.maxY <= cam.toScreen(tab.at).y - AgentMapChrome.cardLift + 0.5, "\(slug) off its rim at \(z)")
+                #expect(!tab.isCard && t.rect.height == (tab.kind == .chain ? 22 : 19))
+                #expect(t.rect.midY <= cam.toScreen(tab.at).y + 0.5, "\(slug) off its rim at \(z)")
                 let a = cam.toWorld(t.rect.origin)
                 let world = Path(CGRect(x: a.x, y: a.y, width: t.rect.width / z, height: t.rect.height / z)).cgPath
                 for cell in scene.cells where !cell.wall.contains(tab.rim!.center) {

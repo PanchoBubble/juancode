@@ -27,19 +27,33 @@ extension AgentMapScene {
         var isGroup: Bool
         /// Project key for subtle accent tinting when multiple projects are shown.
         var project: String? = nil
+        var crossProject = false
+        var worldSized = false
     }
 
     /// `walls`: cell walls by hollow id; a group stem leaves and lands flush on them (spec §3.5).
     static func stems(_ layout: PebbleLayoutResult, sessions: [String: MapSession],
-                      attribution: [String: String] = [:], walls: [String: OrganicPiece] = [:]) -> [Stem] {
+                      attribution: [String: String] = [:], walls: [String: OrganicPiece] = [:],
+                      parents: [String: String]? = nil, diameters: [String: Double] = [:]) -> [Stem] {
         let byId = Dictionary(layout.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let hollows = Dictionary(layout.hollows.filter { $0.visible && $0.size > 0 }.map { ($0.id, $0.circle) },
                                  uniquingKeysWith: { a, _ in a })
         return layout.pebbles.compactMap { p in
             // Chains on the origin, and members under a chain centre with no pebble, hang off nobody.
-            guard p.parent != PebbleLayout.origin, let d = byId[p.parent],
+            let parent = parents.map { $0[p.id] } ?? (p.parent.isEmpty ? nil : p.parent)
+            guard let parent, let d = byId[parent],
                   let fromSession = sessions[d.id], let toSession = sessions[p.id] else { return nil }
             let project = attribution[toSession.id] ?? attribution[fromSession.id]
+            if parents != nil {
+                var stem = Stem(fromId: fromSession.id, toId: toSession.id,
+                                from: d.center, fromRadius: (diameters[d.id] ?? d.diameter) / 2,
+                                to: p.center, toRadius: (diameters[p.id] ?? p.diameter) / 2, toHollow: false,
+                                isGroup: p.parent != d.id || p.isGroup, project: project)
+                stem.worldSized = !diameters.isEmpty
+                stem.crossProject = attribution[fromSession.id] != nil && attribution[toSession.id] != nil
+                    && attribution[fromSession.id] != attribution[toSession.id]
+                return stem
+            }
             if p.isGroup {
                 let own = hollows[d.id]
                 var stem = hollows[p.id].map {
@@ -334,7 +348,7 @@ extension AgentMapView {
     }
 
     private static func stemRoute(_ st: AgentMapScene.Stem, camera cam: AgentMapCamera) -> ArcRoute? {
-        let s = cam.pebbleScale
+        let s = st.worldSized ? cam.zoom : cam.pebbleScale
         let a = cam.toScreen(st.from), b = cam.toScreen(st.to)
         let pad = st.isGroup ? 0.0 : 2.0 * s
         let rFrom = st.fromHollow ? st.fromRadius * cam.zoom : st.fromRadius * s + pad
@@ -417,10 +431,9 @@ extension AgentMapView {
                 dot(&ctx, route.b, r: max(1.4, 2.8 * s), color: baseColor.opacity(0.95))
             }
 
-            if flow.emphasis == .highlighted {
-                let isForward = (flow.direction ?? (flow.state == .needsYou || flow.state == .done ? .reverse : .forward)) == .forward
-                chevron(&ctx, on: route, at: isForward ? 0.56 : 0.44, forward: isForward,
-                        size: max(3.5, 5.0 * s), color: baseColor.opacity(0.9))
+            if flow.emphasis != .dimmed {
+                chevron(&ctx, on: route, at: 0.56, forward: true,
+                        size: max(3.5, 5.0 * s), color: baseColor.opacity(flow.emphasis == .highlighted ? 0.9 : 0.4))
             }
         }
 
