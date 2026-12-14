@@ -3,11 +3,11 @@ import JuancodeCore
 import JuancodeDesktop
 import JuancodeServices
 
-/// The app-wide Beads view: every project's bd tracker as a grid, one project as a
-/// Jira-style board (status tiles, live sessions, filters, a column per status),
-/// and one ticket in full. An overlay over the detail area like the GitHub view,
-/// so the terminal panes underneath stay mounted. Esc and the ‹ button step back
-/// one level at a time: ticket → board → projects → closed.
+/// The Beads view: one project's bd tracker as a Jira-style board (status tiles, live
+/// sessions, filters, a column per status), and one ticket in full. Opened from map
+/// ticket rows, chain links and a project folder. An overlay over the detail area like
+/// the GitHub view, so the terminal panes underneath stay mounted. Esc and the ‹ button
+/// step back one level at a time: ticket → board → closed.
 @MainActor @Observable
 final class BeadsBoardModel {
     @ObservationIgnored var willNavigate: (() -> Void)?
@@ -36,7 +36,6 @@ final class BeadsBoardModel {
     /// One level back; false when already at the root, so the caller closes the overlay.
     func back() -> Bool {
         if ticket != nil { ticket = nil; return true }
-        if project != nil { project = nil; return true }
         return false
     }
 
@@ -75,10 +74,6 @@ extension AppModel {
         showingBeads = true
     }
 
-    func toggleBeadsView() {
-        if showingBeads { showingBeads = false } else { openBeads() }
-    }
-
     func beadsBack() {
         if !beadsBoard.back() { showingBeads = false }
     }
@@ -90,11 +85,6 @@ extension AppModel {
     /// Projects whose tracker has loaded; the rest appear as their load lands.
     var beadsProjects: [String] {
         beadsTrackers.filter { beads($0)?.available == true }
-    }
-
-    /// Open tickets across every loaded tracker: the Beads button's badge.
-    var openBeadsCount: Int {
-        beadsProjects.reduce(0) { $0 + (beads($1)?.issues.filter { !$0.isClosed }.count ?? 0) }
     }
 
     func loadAllBeads() {
@@ -127,7 +117,8 @@ struct BeadsView: View {
                 } else if let cwd = board.project {
                     BeadsProjectView(cwd: cwd).id(cwd)
                 } else {
-                    BeadsProjectsGrid()
+                    // No project: the projects overview is gone, so there is nothing to show.
+                    Color.clear.onAppear { model.showingBeads = false }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -140,9 +131,9 @@ struct BeadsView: View {
 
     private func header(_ board: BeadsBoardModel) -> some View {
         HStack(spacing: 10) {
-            if let cwd = board.project {
+            if let cwd = board.project, board.ticket != nil {
                 Button { model.beadsBack() } label: {
-                    Label(board.ticket == nil ? "Projects" : projectName(cwd), systemImage: "chevron.left")
+                    Label(projectName(cwd), systemImage: "chevron.left")
                 }
                 .buttonStyle(.bordered).controlSize(.small)
                 .help("Back (Esc)")
@@ -155,8 +146,6 @@ struct BeadsView: View {
                 if let cwd = board.project {
                     Text(board.ticket == nil ? cwd : projectName(cwd))
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                } else {
-                    Text("Every project's tracker").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -173,10 +162,7 @@ struct BeadsView: View {
     }
 
     private func refresh(_ board: BeadsBoardModel) {
-        guard let cwd = board.project else {
-            for cwd in model.beadsTrackers { model.loadBeads(cwd) }
-            return
-        }
+        guard let cwd = board.project else { return }
         model.loadBeads(cwd)
         board.loadClosed(cwd)
         if let id = board.ticket { board.loadDetail(cwd, id) }
@@ -233,78 +219,6 @@ private struct SectionLabel: View {
             Text(text.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
             if let count { Text("\(count)").font(.system(size: 10)).foregroundStyle(.tertiary) }
         }
-    }
-}
-
-// MARK: - projects grid
-
-private struct BeadsProjectsGrid: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let projects = model.beadsProjects
-        Group {
-            if projects.isEmpty {
-                ContentUnavailableView(
-                    model.beadsTrackers.contains { model.beads($0) == nil } ? "Loading trackers…" : "No trackers",
-                    systemImage: "checklist",
-                    description: Text("Projects with a .beads tracker show up here once a session runs in them."))
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
-                        ForEach(projects, id: \.self) { cwd in
-                            BeadsProjectCard(cwd: cwd)
-                        }
-                    }
-                    .padding(16)
-                }
-            }
-        }
-        .onAppear { model.loadAllBeads() }
-    }
-}
-
-private struct BeadsProjectCard: View {
-    @Environment(AppModel.self) private var model
-    let cwd: String
-    @State private var hover = false
-
-    var body: some View {
-        let issues = model.beads(cwd)?.issues ?? []
-        let counts = BeadsBoard.counts(issues)
-        let live = model.liveSessions(inProject: cwd).count
-        Button { model.openBeads(project: cwd) } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(projectName(cwd)).font(.system(size: 14, weight: .semibold))
-                    Spacer()
-                    if live > 0 {
-                        Label("\(live)", systemImage: "circle.fill")
-                            .font(.system(size: 10)).foregroundStyle(.green)
-                            .help("\(live) live session\(live == 1 ? "" : "s")")
-                    }
-                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(.tertiary)
-                }
-                Text(cwd).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 12) {
-                    ForEach(BeadsColumn.fixed, id: \.key) { col in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(counts[col] ?? 0)").font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle((counts[col] ?? 0) > 0 ? col.tint : .secondary)
-                            Text(col.title).font(.system(size: 10)).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(hover ? 0.07 : 0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .clickCursor()
     }
 }
 

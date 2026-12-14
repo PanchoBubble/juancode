@@ -849,10 +849,6 @@ private struct ToolsMenu: View {
                            trailing: model.recurringTasks.isEmpty ? nil : "\(model.recurringTasks.count)") {
                     model.showingRecurringTasks = true
                 }
-                toolButton("checklist", "Beads",
-                           trailing: model.openBeadsCount == 0 ? nil : "\(model.openBeadsCount)") {
-                    model.openBeads()
-                }
                 toolButton("square.stack.3d.up", "Heavy Queue",
                            trailing: model.heavyQueue.isEmpty ? nil : "\(model.heavyQueue.total)") {
                     model.showingHeavyQueue = true

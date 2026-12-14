@@ -37,7 +37,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case toggleChanges
     case openChangesForCurrentSession
     case githubView
-    case beadsView
     case toggleProjects
     case findInTerminal
     case terminalZoomIn
@@ -80,7 +79,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .toggleChanges: return "Toggle Code Changes"
         case .openChangesForCurrentSession: return "Open Changes for Current Session"
         case .githubView: return "GitHub"
-        case .beadsView: return "Beads"
         case .toggleProjects: return "Toggle Projects Panel"
         case .findInTerminal: return "Find in Terminal"
         case .terminalZoomIn: return "Increase Terminal Font"
@@ -136,7 +134,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .openChangesForCurrentSession: return KeyBinding(key: "c", command: true, option: true)
         // ⌘⇧G toggles the GitHub view — all open PRs per project (juancode-2t6).
         case .githubView: return KeyBinding(key: "g", command: true, shift: true)
-        case .beadsView: return KeyBinding(key: "")
         case .toggleProjects: return KeyBinding(key: "s", control: true)
         // ⌘F reveals sidebar search; ⌥⌘F finds text in the current terminal.
         case .findInTerminal: return KeyBinding(key: "f", command: true, option: true)
@@ -177,7 +174,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     static let displacedDefaults: [(schema: Int, action: ShortcutAction, old: KeyBinding)] = [
         (3, .focusSessionSearch, KeyBinding(key: "f", control: true)),
         (3, .findInTerminal, KeyBinding(key: "f", command: true)),
-        (3, .beadsView, KeyBinding(key: "b", command: true, shift: true)),
         (3, .navigateBack, KeyBinding(key: "[", command: true)),
         (2, .togglePerfHud, KeyBinding(key: "p", command: true, shift: true)),
         (2, .openChangesForCurrentSession, KeyBinding(key: "c", command: true, shift: true)),
@@ -450,7 +446,6 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .openChangesForCurrentSession:
         if let id = model.selection { model.openChanges(for: id) }
     case .githubView: model.toggleGitHubView()
-    case .beadsView: model.toggleBeadsView()
     case .toggleProjects: model.toggleProjectsSidebar()
     case .findInTerminal: model.showFindBar()
     case .terminalZoomIn: TerminalZoom.shared.zoomIn()

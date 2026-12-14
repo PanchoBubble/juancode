@@ -565,11 +565,6 @@ struct JuancodeApp: App {
                     performShortcut(.githubView, model: model, oracle: oracle)
                 }
                 .appShortcut(.githubView, shortcuts)
-                // Every project's bd tracker, as boards.
-                Button("Beads") {
-                    performShortcut(.beadsView, model: model, oracle: oracle)
-                }
-                .appShortcut(.beadsView, shortcuts)
                 // ⌘F reveals and focuses the sidebar's "Filter sessions…" field from
                 // anywhere so you can start a find without reaching for the mouse.
                 Button("Find Sessions") {

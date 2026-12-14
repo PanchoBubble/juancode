@@ -8,7 +8,7 @@ import Testing
         for action in ShortcutAction.allCases where !shortcuts.binding(for: action).isBound {
             #expect(shortcuts.keyboardShortcut(for: action) == nil)
         }
-        let action = ShortcutAction.beadsView
+        let action = ShortcutAction.githubView
         let original = shortcuts.binding(for: action)
         defer { shortcuts.setBinding(original, for: action) }
         for binding in [KeyBinding(key: ""), KeyBinding(key: "", command: true),
