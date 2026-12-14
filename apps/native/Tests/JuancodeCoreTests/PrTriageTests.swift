@@ -259,3 +259,32 @@ final class ViewerPrQueueTests: XCTestCase {
         XCTAssertEqual(viewerPrsNeedingYou(decoded), 1)
     }
 }
+
+final class ParseIso8601Tests: XCTestCase {
+    /// The byte-level fast path must agree with ISO8601DateFormatter on what it accepts,
+    /// and everything it declines must still reach the formatter (same answer as before).
+    func testMatchesISO8601DateFormatter() {
+        let plain = ISO8601DateFormatter()
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let inputs = [
+            "2026-08-05T12:34:56Z", "1970-01-01T00:00:00Z", "2024-02-29T23:59:59Z",
+            "2000-02-29T00:00:00Z", "1999-12-31T23:59:59Z",
+            "2026-08-05T12:34:56.789Z", "2026-08-05T12:34:56.5Z", "2026-08-05T12:34:56.123456Z",
+            "2026-08-05T12:34:56+05:30", "2026-08-05T12:34:56-08:00", "2026-01-01T00:00:00-23:59",
+            // invalid: both must say nil
+            "", "garbage", "2026-08-05", "2026-08-05T12:34:56", "2026-13-05T12:34:56Z",
+            "2026-02-30T12:34:56Z", "2023-02-29T12:34:56Z", "2026-08-05T24:00:00Z",
+            "2026-08-05T12:60:00Z", "2026-08-05T12:34:56.Z", "2026-08-05T12:34:56+0530",
+            "2026-08-05 12:34:56Z", "2026-08-05T12:34:56Zjunk", "2026-08-0xT12:34:56Z",
+        ]
+        for s in inputs {
+            let expected = plain.date(from: s) ?? frac.date(from: s)
+            let got = parseIso8601(s)
+            XCTAssertEqual(got == nil, expected == nil, "nil-ness for \(s)")
+            if let g = got, let e = expected {
+                XCTAssertEqual(g.timeIntervalSince1970, e.timeIntervalSince1970, accuracy: 0.001, s)
+            }
+        }
+    }
+}

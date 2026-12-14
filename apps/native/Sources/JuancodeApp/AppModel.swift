@@ -546,7 +546,7 @@ final class AppModel {
 
     /// Open-PR lists per folder cwd, loaded lazily by `FolderHeader` and refreshed
     /// in the background. Mirrors the web's per-folder `useQuery(["prs", cwd])`.
-    var prsByCwd: [String: PrListResult] = [:]
+    var prsByCwd: [String: PrListResult] = [:] { didSet { repoFolderCache.removeAll() } }
     /// The triage answer for each folder, as the core decided it: which of that
     /// folder's PRs want the viewer, and why. Kept beside the list rather than
     /// recomputed from it, because "is this waiting on me" is four rules with a
@@ -1103,7 +1103,7 @@ final class AppModel {
     /// whose dir doesn't follow the `<repo>-worktrees/` naming (a plain
     /// `git worktree add ../styx`). Built by shelling `git worktree list` per
     /// distinct session cwd; populated async, so grouping refines once it lands.
-    var worktreeRepoRoots: [String: String] = [:]
+    var worktreeRepoRoots: [String: String] = [:] { didSet { repoFolderCache.removeAll() } }
     /// cwds already scanned (incl. non-git ones that returned nothing) so we don't
     /// re-shell git for them on every refresh.
     private var scannedWorktreeCwds: Set<String> = []
@@ -1936,7 +1936,10 @@ final class AppModel {
     var hiddenProjects: Set<String> = Set(
         (UserDefaults.standard.array(forKey: hiddenProjectsKey) as? [String]) ?? []
     ) {
-        didSet { UserDefaults.standard.set(Array(hiddenProjects), forKey: hiddenProjectsKey) }
+        didSet {
+            repoFolderCache.removeAll()
+            UserDefaults.standard.set(Array(hiddenProjects), forKey: hiddenProjectsKey)
+        }
     }
 
     func isProjectHidden(_ cwd: String) -> Bool { hiddenProjects.contains(cwd) }
@@ -3225,7 +3228,7 @@ final class AppModel {
     /// This is what maps a queue row — which knows a repo, not a path — back onto a
     /// local checkout, so a row in a repo you have open gets the full tracked/detail
     /// path instead of only "open on GitHub".
-    private(set) var repoNwoByCwd: [String: String] = [:]
+    private(set) var repoNwoByCwd: [String: String] = [:] { didSet { repoFolderCache.removeAll() } }
     @ObservationIgnored private var repoNwoResolving: Set<String> = []
     /// Folders queried via `reads.repoNwo(cwd:)` that returned nil, so reactive calls
     /// to `resolveRepoIdentities()` don't re-shell `gh repo view` on non-git folders.
@@ -3271,7 +3274,11 @@ final class AppModel {
     /// Answered from resolved repo identities across every known project/worktree
     /// folder, falling back to tracked PRs and already-cached PR lists.
     func folder(forRepo nwo: String) -> String? {
-        resolveRepoFolder(
+        // Row bodies call this several times each; the scan + path standardizing showed up
+        // in the live Time Profiler. Cleared by didSet on each of the five inputs.
+        let key = nwo.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let hit = repoFolderCache[key] { return hit }
+        let folder = resolveRepoFolder(
             forRepo: nwo,
             repoNwoByCwd: repoNwoByCwd,
             tracked: Array(tracked.values),
@@ -3279,7 +3286,10 @@ final class AppModel {
             worktreeRepoRoots: worktreeRepoRoots,
             hiddenProjects: hiddenProjects
         )
+        repoFolderCache[key] = .some(folder)
+        return folder
     }
+    @ObservationIgnored private var repoFolderCache: [String: String?] = [:]
 
     /// Resolve the repo identity of every known project/worktree folder we haven't
     /// checked yet, one `gh repo view` each, once per launch. Kicked when the queue
@@ -3690,7 +3700,7 @@ final class AppModel {
     /// read-only mirror of `PrTrackingEngine` — the single owner of the watch
     /// list, poll loop, and persistence (juancode-b4m) — kept fresh via
     /// `subscribeTrackedMirror()` so badges/panels observe it like local state.
-    private(set) var tracked: [String: TrackedPr] = [:]
+    private(set) var tracked: [String: TrackedPr] = [:] { didSet { repoFolderCache.removeAll() } }
     /// The engine's last list, before the optimistic layer below is laid over it.
     @ObservationIgnored private var trackedFromEngine: [TrackedPr] = []
     /// Tracks clicked but not yet in an engine list: a track spawns a worktree and a

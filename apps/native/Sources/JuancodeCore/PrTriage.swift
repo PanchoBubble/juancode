@@ -57,7 +57,60 @@ nonisolated(unsafe) private let isoFractional: ISO8601DateFormatter = {
     return f
 }()
 public func parseIso8601(_ s: String) -> Date? {
-    isoPlain.date(from: s) ?? isoFractional.date(from: s)
+    fastIso8601(s) ?? isoPlain.date(from: s) ?? isoFractional.date(from: s)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS(.f+)?(Z|±HH:MM)` straight from the UTF-8 bytes. ISO8601DateFormatter
+/// clones ICU symbol tables on every call on macOS 27 (xctrace: ~100 ms idle on the PRs panel).
+/// Anything else, or any out-of-range field, returns nil so the formatter decides.
+private func fastIso8601(_ s: String) -> Date? {
+    var s = s
+    return s.withUTF8 { b -> Date? in
+        let n = b.count
+        guard n >= 20 else { return nil }
+        func digits(_ at: Int, _ len: Int) -> Int? {
+            var v = 0
+            for i in at..<(at + len) {
+                let d = Int(b[i]) - 48
+                guard d >= 0, d <= 9 else { return nil }
+                v = v * 10 + d
+            }
+            return v
+        }
+        guard b[4] == 45, b[7] == 45, b[10] == 84, b[13] == 58, b[16] == 58,
+              let y = digits(0, 4), let mo = digits(5, 2), let d = digits(8, 2),
+              let h = digits(11, 2), let mi = digits(14, 2), let sec = digits(17, 2),
+              (1...12).contains(mo), d >= 1, h < 24, mi < 60, sec < 60 else { return nil }
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+        let dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1]
+        guard d <= dim else { return nil }
+        var i = 19
+        var frac = 0.0
+        if b[i] == 46 {
+            var scale = 0.1
+            i += 1
+            let start = i
+            while i < n, b[i] >= 48, b[i] <= 57 { frac += Double(b[i] - 48) * scale; scale /= 10; i += 1 }
+            guard i > start else { return nil }
+        }
+        var offset = 0
+        if i == n - 1, b[i] == 90 {
+            offset = 0
+        } else if i == n - 6, b[i] == 43 || b[i] == 45, b[i + 3] == 58,
+                  let oh = digits(i + 1, 2), let om = digits(i + 4, 2), oh < 24, om < 60 {
+            offset = (oh * 60 + om) * 60 * (b[i] == 45 ? -1 : 1)
+        } else {
+            return nil
+        }
+        // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+        let yy = mo <= 2 ? y - 1 : y
+        let era = yy / 400
+        let yoe = yy - era * 400
+        let doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+        let secs = days * 86400 + h * 3600 + mi * 60 + sec - offset
+        return Date(timeIntervalSince1970: Double(secs) + frac)
+    }
 }
 
 /// `owner`/`name` from a `https://github.com/<owner>/<repo>/pull/<n>` url, which is

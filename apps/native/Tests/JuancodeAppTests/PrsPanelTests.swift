@@ -1,5 +1,7 @@
+import AppKit
 import Testing
 import JuancodeClient
+import JuancodeCore
 import JuancodeWire
 @testable import JuancodeApp
 
@@ -67,6 +69,27 @@ import JuancodeWire
                     branch: "mcp-board-tools", draft: false, checks: .passing, author: "juan",
                     unresolvedComments: unresolvedComments,
                     additions: additions, deletions: deletions, changedFiles: changedFiles)
+    }
+
+    /// `folder(forRepo:)` is memoized for row bodies; a changed input must not serve a stale answer.
+    @MainActor @Test func folderForRepoCacheFollowsItsInputs() {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let savedHidden = app.hiddenProjects
+        defer { app.hiddenProjects = savedHidden }
+        #expect(app.folder(forRepo: "org/epsilon") == nil)
+        app.prsByCwd = ["/work/epsilon": PrListResult(available: true, prs: [pr(url: "https://github.com/org/epsilon/pull/9")])]
+        #expect(app.folder(forRepo: "org/epsilon") == "/work/epsilon")
+        #expect(app.folder(forRepo: " ORG/Epsilon ") == "/work/epsilon")
+        app.prsByCwd = [:]
+        #expect(app.folder(forRepo: "org/epsilon") == nil)
+        app.prsByCwd = [
+            "/work/epsilon": PrListResult(available: true, prs: [pr(url: "https://github.com/org/epsilon/pull/9")]),
+            "/work/epsilon-fork": PrListResult(available: true, prs: [pr(url: "https://github.com/org/epsilon/pull/9")]),
+        ]
+        #expect(app.folder(forRepo: "org/epsilon") == "/work/epsilon")
+        app.hiddenProjects = ["/work/epsilon"]
+        #expect(app.folder(forRepo: "org/epsilon") == "/work/epsilon-fork")
     }
 
     @Test func prSessionDiffStatFormatsCountsAndHidesWhenAbsent() {
