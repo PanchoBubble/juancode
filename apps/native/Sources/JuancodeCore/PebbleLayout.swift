@@ -17,11 +17,25 @@ import Foundation
 public enum PebbleLayout {
     public static let phi = (1 + 5.0.squareRoot()) / 2
     public static let goldenAngle = 137.5
-    /// Pebble diameter `d`.
-    public static let pebble = 42.0
-    /// A group's dispatcher, `d × √φ`.
-    public static let dispatcher = pebble * phi.squareRoot()
-    /// `d / φ²`: how far a hollow reaches past its outermost pebble edge, and a group ground's pad.
+    /// Worker pebble diameter `d` (organic cells rev 2, docs/map-organic-cells-proposal.md §9).
+    public static let pebble = 44.0
+    /// The smallest dispatcher, `D_o(1)`.
+    public static let dispatcher = 56.0
+    /// The largest dispatcher, `D_o(n ≥ saturation)`.
+    public static let dispatcherMax = 112.0
+    /// `N_sat`: the `n_eff` at which a dispatcher stops growing.
+    public static let saturation = 40.0
+    /// `γ`: what each non-direct live descendant adds to `n_eff`.
+    public static let indirectWeight = 0.35
+    /// `g_0`: air between a dispatcher's rim and seat 1's pebble edge.
+    public static let seatAir = 10.0
+    /// `p_cell`: how far a cell wall reaches past its outermost pebble edge (`OrganicContour`).
+    public static let cellPad = 16.0
+    /// Pad a pure coordinator's nucleus cell keeps around its dispatcher.
+    public static let nucleusPad = 12.0
+    /// Slack on every reservation for the smooth-union bulge of the drawn wall (≤ 3.2 pt).
+    public static let bulge = 4.0
+    /// `d / φ²`: a group ground's pad inside a chain.
     public static let rim = pebble / (phi * phi)
     /// `d / φ`: the gap between sibling hollows.
     public static let siblingGap = pebble / phi
@@ -32,18 +46,60 @@ public enum PebbleLayout {
     /// The seat key for the origin ("you").
     public static let origin = ""
 
-    /// Seat `k` (1-based) radius: `0.85 × d × √(k + φ)`.
-    public static func seatRadius(_ k: Int) -> Double { 0.85 * pebble * (Double(k) + phi).squareRoot() }
+    // Cluster sizing (juancode-m3mt.34, spec §2 and §9). A dispatcher grows with its live work:
+    // `n_eff = n_direct + γ · n_indirect` over unfolded descendants, and its diameter is
+    // `D_o = 56 + 56 · clamp(ln n_eff / ln 40)`, so every doubling adds the same few points and
+    // nothing is normalised against the rest of the map. Seats sit on a core-aware Vogel spiral,
+    // `r_seat(k, D_o) = √((D_o/2 + r_w + g_0)² + (0.85 d)² (k − 1))`, which keeps seat 1 exactly
+    // `g_0` off the dispatcher's rim at any size and the spiral's packing density unchanged. What a
+    // hollow reserves for placement (`hollowRadius`) is decoupled from the wall drawn around the
+    // live seats: it is a Fibonacci tier of seats (1, 2, 3, 5, 8…) round the largest dispatcher
+    // its `n_eff` could reach, so a session added between tiers moves no other cell, yet
+    // every live seat's pebble plus `p_cell` and the wall's bulge stays inside it. A dispatcher with
+    // no leaf seats (a pure coordinator) reserves a nucleus. All pure functions of their arguments.
 
-    /// Hollows only come in Fibonacci sizes: the smallest of 5, 8, 13, 21, 34… holding `seats`.
+    /// `n_eff` of a dispatcher with these `children`: live direct children (leaves and groups)
+    /// plus `γ` per live deeper descendant. `folded` sessions (on a shelf) count for nothing.
+    public static func effectiveCount(_ children: [PebbleNode], folded: Set<String> = []) -> Double {
+        func all(_ n: [PebbleNode]) -> Int { n.reduce(0) { $0 + (folded.contains($1.id) ? 0 : 1) + all($1.children) } }
+        let direct = children.filter { !folded.contains($0.id) }.count
+        return Double(direct) + indirectWeight * Double(children.reduce(0) { $0 + all($1.children) })
+    }
+
+    /// `D_o(n_eff)`: 56 pt for one child or fewer, logarithmic up to 112 pt at `saturation`.
+    public static func dispatcherDiameter(_ nEff: Double) -> Double {
+        let u = min(max(log(max(1, nEff)) / log(saturation), 0), 1)
+        return dispatcher + (dispatcherMax - dispatcher) * u
+    }
+
+    /// Seat `k` (1-based) radius around a dispatcher of `dispatcherDiameter` (the smallest one
+    /// for the origin): `√((D_o/2 + d/2 + g_0)² + (0.85 d)² (k − 1))`.
+    public static func seatRadius(_ k: Int, dispatcherDiameter: Double = dispatcher) -> Double {
+        let core = dispatcherDiameter / 2 + pebble / 2 + seatAir, step = 0.85 * pebble
+        return (core * core + step * step * Double(k - 1)).squareRoot()
+    }
+
+    /// Reservation tiers: the smallest Fibonacci number of 1, 2, 3, 5, 8, 13… holding `seats`;
+    /// 0 for none.
     public static func hollowSize(_ seats: Int) -> Int {
-        var (a, b) = (5, 8)
+        guard seats > 0 else { return 0 }
+        var (a, b) = (1, 2)
         while a < seats { (a, b) = (b, a + b) }
         return a
     }
 
-    /// 5 → 129, 8 → 148, 13 → 174, 21 → 207: the outermost seat's pebble edge plus the rim.
-    public static func hollowRadius(size: Int) -> Double { seatRadius(size) + pebble / 2 + rim }
+    /// The radius a hollow of tier `size` reserves: the outermost seat's pebble edge plus `p_cell`
+    /// and the bulge, round `D_o(size)` (spec §9), or round the largest dispatcher for a
+    /// `coordinator` (one that has ever held a group seat). A leaf-only dispatcher's `n_eff` never
+    /// exceeds its seats, so `D_o(size)` bounds it; a coordinator's grows with its sub-groups'
+    /// work, and sizing its reservation at the live `D_o` would grow it, shoving whole groups into
+    /// a neighbouring chain, every time a sub-group lifted `n_eff` past a tier. Size 0 is a pure
+    /// coordinator's nucleus. 1 → 102, 5 → 146, 21 → 229; a coordinator's 1 → 130, 5 → 157.5.
+    public static func hollowRadius(size: Int, coordinator: Bool = false) -> Double {
+        let core = coordinator ? dispatcherMax : dispatcherDiameter(Double(size))
+        guard size > 0 else { return core / 2 + nucleusPad + bulge }
+        return seatRadius(size, dispatcherDiameter: core) + pebble / 2 + cellPad + bulge
+    }
 
     /// Tidy, on the owner's explicit action only: the map laid out afresh in dispatch order, as if
     /// every current session had just arrived. Reserved seats are released, so chains repack
@@ -158,7 +214,8 @@ public struct PebbleHollow: Equatable, Sendable {
     /// The dispatcher at its centre, or `PebbleLayout.origin`.
     public var id: String
     public var circle: PebbleCircle
-    /// Fibonacci size (5, 8, 13…); 0 for a dispatcher with no leaf seats yet.
+    /// Reservation tier (1, 2, 3, 5, 8…); 0 for a dispatcher with no leaf seats (a pure
+    /// coordinator, whose hollow is its nucleus cell: visible, but not yet drawn by the renderer).
     public var size: Int
     /// False for the origin: unchained sessions are bare pebbles with no hollow drawn.
     public var visible: Bool
@@ -277,9 +334,15 @@ private struct Builder {
 
     /// Seats are handed out 1, 2, 3… and never freed, so the count held is the highest seat.
     /// Reserved seats count: a hollow only ever grows, and only at a Fibonacci step.
-    private func hollowRadius(leafSeats: Int, origin: Bool) -> Double {
-        if leafSeats > 0 { return PebbleLayout.hollowRadius(size: PebbleLayout.hollowSize(leafSeats)) }
-        return origin ? 0 : PebbleLayout.dispatcher / 2 + PebbleLayout.rim
+    private func hollowRadius(leafSeats: Int, coordinator: Bool, origin: Bool) -> Double {
+        if origin && leafSeats == 0 { return 0 }
+        return PebbleLayout.hollowRadius(size: PebbleLayout.hollowSize(leafSeats), coordinator: coordinator && !origin)
+    }
+
+    /// Whether `id` has ever held a group seat or is about to (`children` has a group): its
+    /// reservation then leaves room for the largest dispatcher.
+    private func coordinator(_ id: String, _ children: [PebbleNode]) -> Bool {
+        !(seats.groupSeats[id] ?? [:]).isEmpty || children.contains { !$0.children.isEmpty }
     }
 
     /// The seats a hollow is sized for: all it holds, or with members on the shelf, the highest
@@ -301,14 +364,17 @@ private struct Builder {
         func bearing(_ k: Int) -> Double { Self.bearing(stem: stem, seat: k) }
 
         let shown = sized(leafSeats)
-        let size = shown == 0 ? 0 : PebbleLayout.hollowSize(shown)
-        let radius = hollowRadius(leafSeats: shown, origin: path.isEmpty)
+        let size = PebbleLayout.hollowSize(shown)
+        // The origin is "you", not a dispatcher pebble: its seats spiral round the smallest core.
+        let nEff = path.isEmpty ? 0 : PebbleLayout.effectiveCount(children, folded: folded)
+        let core = PebbleLayout.dispatcherDiameter(nEff)
+        let radius = hollowRadius(leafSeats: shown, coordinator: coordinator(id, children), origin: path.isEmpty)
         let circle = PebbleCircle(center: center, radius: radius)
         out.hollows.append(PebbleHollow(id: id, circle: circle, size: size, visible: !path.isEmpty))
         placed.append((circle, path))
 
         func at(_ k: Int) -> CGPoint {
-            let a = bearing(k), r = PebbleLayout.seatRadius(k)
+            let a = bearing(k), r = PebbleLayout.seatRadius(k, dispatcherDiameter: core)
             return CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
         }
         for c in leaves {
@@ -372,14 +438,16 @@ private struct Builder {
         // Its hollow, from the seats it will hold once its new leaves sit down.
         let newLeaves = p.node.children.filter { $0.children.isEmpty && seats.seats[p.node.id]?[$0.id] == nil }
         let held = seats.seats[p.node.id] ?? [:]
-        let radius = hollowRadius(leafSeats: newLeaves.isEmpty ? sized(held) : held.count + newLeaves.count, origin: false)
+        let nEff = PebbleLayout.effectiveCount(p.node.children, folded: folded)
+        let radius = hollowRadius(leafSeats: newLeaves.isEmpty ? sized(held) : held.count + newLeaves.count,
+                                  coordinator: coordinator(p.node.id, p.node.children), origin: false)
         if seats.groupDistance[p.node.id] == nil && !p.path.isEmpty { p = clearSeat(p, radius: radius) }
         let u = CGPoint(x: cos(p.bearing), y: sin(p.bearing))
         let t = firstClear(forbidden(from: p.parentCenter, along: u, radius: radius, path: path),
                            lo: seats.groupDistance[p.node.id] ?? 0)
         seats.groupDistance[p.node.id] = t
         let center = CGPoint(x: p.parentCenter.x + u.x * t, y: p.parentCenter.y + u.y * t)
-        out.pebbles.append(PebblePlacement(id: p.node.id, center: center, diameter: PebbleLayout.dispatcher,
+        out.pebbles.append(PebblePlacement(id: p.node.id, center: center, diameter: PebbleLayout.dispatcherDiameter(nEff),
                                            parent: p.parent, seat: p.seat, isGroup: true))
         // The stem back to its dispatcher holds 0° for the group's own children.
         visit(id: p.node.id, children: p.node.children, center: center, stem: p.bearing * 180 / .pi + 180,

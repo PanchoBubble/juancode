@@ -2494,11 +2494,11 @@ struct AgentMapView: View {
     /// The pebble under a screen point, if any; at least 12 pt to hit at small zooms.
     static func hit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> AgentMapScene.Pebble? {
         let w = cam.toWorld(point)
-        return scene.pebbles.min { hypot($0.center.x - w.x, $0.center.y - w.y) < hypot($1.center.x - w.x, $1.center.y - w.y) }
-            .flatMap { p in
-                let r = max(p.screenDiameter(cam) / 2, 12) / cam.zoom
-                return hypot(p.center.x - w.x, p.center.y - w.y) <= r ? p : nil
-            }
+        // Nearest rim, not nearest centre: a lead grows with its cluster (D_o), so it outsizes its workers.
+        func gap(_ p: AgentMapScene.Pebble) -> Double {
+            hypot(p.center.x - w.x, p.center.y - w.y) - max(p.screenDiameter(cam) / 2, 12) / cam.zoom
+        }
+        return scene.pebbles.min { gap($0) < gap($1) }.flatMap { gap($0) <= 0 ? $0 : nil }
     }
 
     /// The innermost chain ground under a screen point.

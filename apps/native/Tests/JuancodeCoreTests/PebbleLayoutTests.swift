@@ -34,13 +34,101 @@ import Testing
 
     private func dist(_ a: CGPoint, _ b: CGPoint) -> Double { hypot(a.x - b.x, a.y - b.y) }
 
-    @Test func designConstants() {
-        #expect(abs(PebbleLayout.seatRadius(1) - 58) < 0.5)
-        #expect(abs(PebbleLayout.seatRadius(8) - 111) < 0.5)
-        for (size, r) in [(5, 129.0), (8, 148), (13, 174), (21, 207)] {
-            #expect(abs(PebbleLayout.hollowRadius(size: size) - r) < 0.6)
+    /// The pebbles (and kept rings) of `before` that moved in `after`, other than a leaf easing
+    /// along its own seat's bearing because its dispatcher's `n_eff` (so `D_o`) changed
+    /// (juancode-m3mt.34): groups and hollows never move, and no seat changes bearing.
+    private func moved(_ before: PebbleLayoutResult, _ after: PebbleLayoutResult) -> [String] {
+        let hollow = Dictionary(after.hollows.map { ($0.id, $0.circle.center) }, uniquingKeysWith: { a, _ in a })
+        let old = Dictionary((before.pebbles + before.kept).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let oldHollow = Dictionary(before.hollows.map { ($0.id, $0.circle.center) }, uniquingKeysWith: { a, _ in a })
+        return (after.pebbles + after.kept).compactMap { p in
+            guard let q = old[p.id] else { return nil }
+            if dist(p.center, q.center) < 1e-6 { return nil }
+            guard !p.isGroup, let c = hollow[p.parent], let c0 = oldHollow[p.parent], dist(c, c0) < 1e-6 else { return p.id }
+            let a = atan2(p.center.y - c.y, p.center.x - c.x), b = atan2(q.center.y - c.y, q.center.x - c.x)
+            return abs(remainder(a - b, 2 * .pi)) < 1e-9 ? nil : p.id
         }
-        #expect(abs(PebbleLayout.dispatcher - 53) < 0.5)
+    }
+
+    /// Cluster sizing (juancode-m3mt.34, docs/map-organic-cells-proposal.md §2 and §9 rev 2).
+    @Test func dispatcherGrowsLogarithmicallyWithItsLiveWork() {
+        #expect(PebbleLayout.dispatcherDiameter(0) == 56 && PebbleLayout.dispatcherDiameter(1) == 56)
+        #expect(PebbleLayout.dispatcherDiameter(40) == 112 && PebbleLayout.dispatcherDiameter(500) == 112)
+        // The worked reference clusters: Search, PR watch, Relay, Epic.
+        for (n, d) in [(4.0, 77.0), (3, 72.7), (13.05, 95.0), (21, 102.2)] {
+            #expect(abs(PebbleLayout.dispatcherDiameter(n) - d) < 0.05, "D_o(\(n))")
+        }
+        // Every doubling adds the same step.
+        let step = PebbleLayout.dispatcherDiameter(2) - PebbleLayout.dispatcherDiameter(1)
+        for n in [2.0, 4, 8, 16] {
+            #expect(abs(PebbleLayout.dispatcherDiameter(2 * n) - PebbleLayout.dispatcherDiameter(n) - step) < 1e-9)
+        }
+        // Relay: 11 workers + PR watch (lead + 3) is 12 direct + 0.35 × 3; folded work counts for nothing.
+        let relay = leaves("r", 11) + [PebbleNode(id: "pr", children: leaves("p", 3))]
+        #expect(abs(PebbleLayout.effectiveCount(relay) - 13.05) < 1e-9)
+        #expect(abs(PebbleLayout.effectiveCount(relay, folded: ["r1", "p1"]) - 11.7) < 1e-9)
+    }
+
+    @Test func seatSpiralClearsTheDispatcherAtEverySize() {
+        #expect(abs(PebbleLayout.seatRadius(1) - 60) < 1e-9)
+        for d in stride(from: 56.0, through: 112, by: 7) {
+            // Seat 1 sits exactly g_0 off the dispatcher's rim, and every ring adds the same area.
+            #expect(abs(PebbleLayout.seatRadius(1, dispatcherDiameter: d) - d / 2 - 22 - 10) < 1e-9)
+            for k in 2...60 {
+                let a = PebbleLayout.seatRadius(k, dispatcherDiameter: d), b = PebbleLayout.seatRadius(k - 1, dispatcherDiameter: d)
+                #expect(abs(a * a - b * b - 37.4 * 37.4) < 1e-6)
+            }
+            // Workers never crowd each other: at least 17 pt of air between any two seats.
+            let at = (1...60).map { k -> CGPoint in
+                let a = Double(k) * PebbleLayout.goldenAngle * .pi / 180, r = PebbleLayout.seatRadius(k, dispatcherDiameter: d)
+                return CGPoint(x: cos(a) * r, y: sin(a) * r)
+            }
+            for i in at.indices { for j in at.indices where j > i { #expect(dist(at[i], at[j]) >= 44 + 17, "D_o \(d): \(i + 1)–\(j + 1)") } }
+        }
+    }
+
+    @Test func reservationTiersHoldEveryLiveSeat() {
+        #expect([0, 1, 2, 3, 4, 6, 9, 14, 22].map(PebbleLayout.hollowSize) == [0, 1, 2, 3, 5, 8, 13, 21, 34])
+        // Reservations (spec §9): the outermost seat round D_o(T) plus 22 + 16 + 4; a coordinator's
+        // round the largest dispatcher, since its sub-groups' work lifts n_eff past its seats.
+        for (t, r) in [(1, 102.0), (5, 146.0), (21, 228.8)] {
+            #expect(abs(PebbleLayout.hollowRadius(size: t) - r) < 0.05, "tier \(t)")
+        }
+        for (t, r) in [(1, 130.0), (5, 157.5), (21, 231.0)] {
+            #expect(abs(PebbleLayout.hollowRadius(size: t, coordinator: true) - r) < 0.05, "coordinator tier \(t)")
+        }
+        #expect(PebbleLayout.hollowRadius(size: 0, coordinator: true) == 56 + 12 + 4)
+        // Every live seat's pebble plus p_cell and the wall's bulge fits: a leaf-only dispatcher's
+        // n_eff is at most its seats, a coordinator's anything.
+        for seats in 1...40 {
+            let size = PebbleLayout.hollowSize(seats)
+            for nEff in stride(from: 0.0, through: Double(seats), by: 0.5) {
+                let d = PebbleLayout.dispatcherDiameter(nEff)
+                #expect(PebbleLayout.seatRadius(seats, dispatcherDiameter: d) + 42 <= PebbleLayout.hollowRadius(size: size) + 1e-9)
+            }
+            let d = PebbleLayout.dispatcherMax
+            #expect(PebbleLayout.seatRadius(seats, dispatcherDiameter: d) + 42 <= PebbleLayout.hollowRadius(size: size, coordinator: true) + 1e-9)
+            #expect(d / 2 + 16 <= PebbleLayout.hollowRadius(size: 0, coordinator: true))
+        }
+    }
+
+    @Test func groupPebblesTakeTheirClusterDiameterAndPureCoordinatorsKeepANucleus() {
+        let tree = [PebbleNode(id: "lead", children: [PebbleNode(id: "a", children: leaves("a", 3)),
+                                                      PebbleNode(id: "b", children: leaves("b", 1))])]
+        let r = PebbleLayout.layout(tree)
+        let pebble = Dictionary(uniqueKeysWithValues: r.pebbles.map { ($0.id, $0) })
+        // lead: 2 direct + 0.35 × 4 indirect.
+        #expect(abs(pebble["lead"]!.diameter - PebbleLayout.dispatcherDiameter(3.4)) < 1e-9)
+        #expect(pebble["a"]!.diameter == PebbleLayout.dispatcherDiameter(3))
+        #expect(pebble["b"]!.diameter == PebbleLayout.dispatcher)
+        #expect(pebble["a1"]!.diameter == PebbleLayout.pebble)
+        let nucleus = r.hollows.first { $0.id == "lead" }!
+        #expect(nucleus.visible && nucleus.size == 0)
+        #expect(nucleus.circle.radius == PebbleLayout.hollowRadius(size: 0, coordinator: true))
+        #expect(nucleus.circle.radius > pebble["lead"]!.diameter / 2 + 12)
+        // Every leaf sits on the spiral round its own dispatcher's live D_o.
+        let a = pebble["a"]!.center, a1 = pebble["a1"]!.center
+        #expect(abs(dist(a, a1) - PebbleLayout.seatRadius(1, dispatcherDiameter: PebbleLayout.dispatcherDiameter(3))) < 1e-9)
     }
 
     @Test func sameOrderSameMap() {
@@ -72,8 +160,8 @@ import Testing
         tree.append(PebbleNode(id: "solo5"))
 
         let after = PebbleLayout.layout(tree, seats: before.seats)
-        let old = positions(before), new = positions(after)
-        for (id, p) in old { #expect(dist(p, new[id]!) < 1e-6, "\(id) moved") }
+        let new = positions(after)
+        #expect(moved(before, after) == [])
         #expect(new["pr10"] != nil && new["docs"] != nil && new["solo5"] != nil)
     }
 
@@ -85,8 +173,7 @@ import Testing
         tree[2].children.remove(at: 2) // rt3 exits and is archived
         tree[0].children.removeAll { $0.id == "storage" } // a whole group goes
         let gone = PebbleLayout.layout(tree, seats: before.seats)
-        let old = positions(before)
-        for p in gone.pebbles { #expect(dist(p.center, old[p.id]!) < 1e-6, "\(p.id) moved") }
+        #expect(moved(before, gone) == [])
 
         // The next session takes a fresh seat, never rt3's.
         tree[2].children.append(PebbleNode(id: "rt22"))
@@ -108,7 +195,7 @@ import Testing
             #expect(radius >= last)
             last = radius
         }
-        #expect(grewAt == [1, 6, 9, 14, 22])
+        #expect(grewAt == [1, 2, 3, 4, 6, 9, 14, 22])
         // Removing sessions never shrinks it.
         let shrunk = PebbleLayout.layout([PebbleNode(id: "lead", children: leaves("s", 2))], seats: seats)
         #expect(shrunk.hollows.first { $0.id == "lead" }!.circle.radius == last)
@@ -221,10 +308,10 @@ import Testing
         var tree = bigTree()
         var r = PebbleLayout.layout(tree)
         for (i, chain) in [0, 1, 2, 3, 4, 5].enumerated() {
-            let before = positions(r)
+            let before = r
             tree[chain].children.append(group("late\(i)", 9))
             r = PebbleLayout.layout(tree, seats: r.seats)
-            for (id, p) in before { #expect(dist(p, positions(r)[id]!) < 1e-6, "\(id) moved") }
+            #expect(moved(before, r) == [])
             #expect(intrusions(r, chains: 7) == [], "late\(i) reaches into another chain")
         }
         // Laid out again from the persisted seats, everybody is where they were.
@@ -252,17 +339,20 @@ import Testing
         var tree = bigTree()
         let before = PebbleLayout.layout(tree)
         #expect(before.kept.isEmpty)
-        let old = positions(before)
 
         let archived = Set((3...10).map { "runtime-\($0)" })
         tree[2].children.removeAll { archived.contains($0.id) }  // archived: 21 → 13 left
         tree[0].children.removeAll { $0.id == "storage" }  // a whole group goes
         var r = PebbleLayout.layout(tree, seats: before.seats)
         for _ in 0..<3 { r = PebbleLayout.layout(tree, seats: r.seats) }  // any number of relayouts
-        for p in r.pebbles { #expect(dist(p.center, old[p.id]!) < 1e-6, "\(p.id) moved without Tidy") }
+        #expect(moved(before, r) == [], "moved without Tidy")
         #expect(Set(r.kept.map(\.id)) == archived)
         #expect(r.hollows.first { $0.id == "runtime" }!.size == 21)
-        for k in r.kept { #expect(dist(k.center, old[k.id]!) < 1e-6, "\(k.id)'s kept ring is off its seat") }
+        // A kept ring sits on its seat: where its session was, eased along the same bearing.
+        let wasAt = Dictionary(before.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var asKept = before
+        asKept.kept = r.kept.map { wasAt[$0.id]! }
+        #expect(moved(asKept, r) == [])
 
         let tidy = PebbleLayout.tidy(tree)
         #expect(tidy.kept.isEmpty)
@@ -328,11 +418,12 @@ import Testing
         let shelf: Set<String> = Set((4...9).map { "w\($0)" })
         let live = [PebbleNode(id: "lead", children: leaves("w", 3) + [PebbleNode(id: "sub", children: leaves("s", 3))])]
         let folded = PebbleLayout.layout(live, seats: all.seats, folded: shelf)
-        #expect(folded.hollows.first { $0.id == "lead" }?.size == 5)
+        #expect(folded.hollows.first { $0.id == "lead" }?.size == 3)
         #expect(folded.kept.isEmpty)
         #expect(folded.seats.seats["lead"] == all.seats.seats["lead"])
-        let before = positions(all), after = positions(folded)
-        for id in ["lead", "w1", "w2", "w3", "sub", "s1"] { #expect(dist(before[id]!, after[id]!) < 1e-6, "\(id) moved") }
+        // The lead's D_o shrinks to its live work, so w1…w3 ease inward along their bearings.
+        #expect(moved(all, folded) == [])
+        let before = positions(all)
 
         // Opening the shelf puts each one back in its own seat.
         let open = positions(PebbleLayout.layout(tree, seats: folded.seats))
@@ -341,6 +432,6 @@ import Testing
         // All of a hollow's work finished: it stays drawn at the smallest size for its shelf.
         let empty = PebbleLayout.layout([PebbleNode(id: "lead", children: [PebbleNode(id: "sub", children: leaves("s", 3))])],
                                         seats: all.seats, folded: Set((1...9).map { "w\($0)" }))
-        #expect(empty.hollows.first { $0.id == "lead" }?.size == 5)
+        #expect(empty.hollows.first { $0.id == "lead" }?.size == 1)
     }
 }
