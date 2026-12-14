@@ -1999,8 +1999,8 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         for l in listeners { l() }
     }
 
-    /// Call `body` after every `sessions` snapshot has been written to the mirror, and
-    /// once right away if one already was (boot no longer waits for the first).
+    /// Call `listener` after a `sessions` snapshot or deletion changes the mirror, and
+    /// once right away if a snapshot already landed (boot no longer waits for it).
     @discardableResult
     public func onBackfill(_ listener: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
         let (token, already) = lock.withLock { () -> (Int, Bool) in
@@ -2033,7 +2033,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         // The pane is told the pty is gone, which is the truthful half of a delete it
         // can render; the row it would read back is already going.
         handle?.apply(exitCode: nil)
-        _ = mirror.delete(id)
+        if mirror.delete(id) {
+            let listeners = lock.withLock { Array(backfillListeners.values) }
+            for listener in listeners { listener() }
+        }
     }
 
     /// Ask the core about a session we have an id for but no handle. `attach` is the

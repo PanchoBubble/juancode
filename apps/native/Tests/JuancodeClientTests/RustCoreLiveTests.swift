@@ -385,6 +385,37 @@ final class RustCoreLiveTests: XCTestCase {
         XCTAssertFalse(stillThere, "the daemon kept a row the client asked it to delete")
     }
 
+    func testExternalDeletionNotifiesMirrorObserversAfterRemovingRowAndHandle() throws {
+        let session = try core.create(provider: .claude, cwd: NSTemporaryDirectory(),
+                                      cols: 80, rows: 24,
+                                      opts: SpawnOptions(skipPermissions: true, model: nil),
+                                      worktree: nil, dispatchId: nil,
+                                      initialInput: nil, onSeedFailure: nil)
+        defer { core.deleteSession(session.id) }
+        let path = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("juancode-external-delete-\(UUID().uuidString).db")
+        defer {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: path + suffix)
+            }
+        }
+        let other = try RustCoreClient.connect(baseURL: core.baseURL, mirrorPath: path, timeout: 5)
+        defer { other.shutdown() }
+        XCTAssertNotNil(other.session(session.id))
+        let removed = expectation(description: "observer sees deletion without another snapshot or PTY event")
+        let observed = core!
+        let cancel = observed.onBackfill {
+            if observed.session(session.id) == nil {
+                XCTAssertNil(observed.liveSession(session.id))
+                XCTAssertFalse(observed.sessions().contains { $0.id == session.id })
+                removed.fulfill()
+            }
+        }
+        defer { cancel() }
+        other.deleteSession(session.id)
+        wait(for: [removed], timeout: 5)
+    }
+
     /// On a `sessionMeta` core, a title the CLI sets for itself reaches the app
     /// without re-attaching — the frame that stops a sidebar row being frozen.
     func testSessionMetaFrameCarriesTheCliTitle() throws {
