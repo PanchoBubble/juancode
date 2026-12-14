@@ -52,8 +52,9 @@ public struct OrganicShape: Hashable, Sendable {
         return OrganicSDF(primitives: prims, lambda: Double(lambda) / Self.unit)
     }
 
-    public func contour(_ sdf: OrganicSDF) -> OrganicContour {
-        OrganicContour.build(sdf, coarseStep: Double(coarseStep) / Self.unit, epsilon: Double(epsilon) / Self.unit)
+    public func contour(_ sdf: OrganicSDF, tiles: OrganicTileCache? = nil) -> OrganicContour {
+        OrganicContour.build(sdf, coarseStep: Double(coarseStep) / Self.unit, epsilon: Double(epsilon) / Self.unit,
+                             tiles: tiles)
     }
 }
 
@@ -87,14 +88,17 @@ public struct OrganicPiece: Sendable {
     }
 }
 
-/// Built contours by shape. Scenes are rebuilt per zoom key and per tween frame; a shape seen
-/// before (a cell that only moved) costs a dictionary lookup.
+/// Built contours by shape. Scenes are rebuilt per layout change and per tween frame; a shape seen
+/// before (a cell that only moved) costs a dictionary lookup, and a new shape rebuilds only the
+/// tiles its changed primitives reach (`tiles`), so one member moving in a nested chain does not
+/// re-march the whole root ground (juancode-588r).
 public final class OrganicContourCache: @unchecked Sendable {
     public static let shared = OrganicContourCache()
     private let lock = NSLock()
     private var built: [OrganicShape: (OrganicSDF, OrganicContour)] = [:]
     /// Contours extracted (cache misses), for tests and perf notes.
     public private(set) var builds = 0
+    public let tiles = OrganicTileCache()
     // shortcut: drops everything when full instead of LRU; raise or go LRU if a big map thrashes.
     static let limit = 4096
 
@@ -104,7 +108,7 @@ public final class OrganicContourCache: @unchecked Sendable {
         lock.lock()
         if let (s, c) = built[shape] { lock.unlock(); return OrganicPiece(origin: origin, sdf: s, contour: c) }
         lock.unlock()
-        let s = shape.sdf, c = shape.contour(s)
+        let s = shape.sdf, c = shape.contour(s, tiles: tiles)
         lock.lock()
         if built.count >= Self.limit { built.removeAll(keepingCapacity: true) }
         built[shape] = (s, c)

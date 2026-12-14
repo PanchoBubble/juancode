@@ -63,4 +63,55 @@ import Testing
         let top = try! #require(cell.dock(x: lead.x, top: true))
         #expect(top.y < lead.y && abs(cell.sdf.evaluate(CGPoint(x: top.x - lead.x, y: top.y - lead.y))) < 0.05)
     }
+
+    /// juancode-588r: a root chain ground holds every descendant cell, so one member moving in a
+    /// nested sub-chain is a new root ground shape; it re-marches only the quadtree blocks that
+    /// member reaches, and every shape it is not in stays a lookup. Counts cache misses, not time.
+    @Test func oneMovingMemberRebuildsOnlyWhatItTouches() throws {
+        func chain(_ id: String, workers: Int, subchains: [PebbleNode] = []) -> PebbleNode {
+            PebbleNode(id: id, children: (1...workers).map { PebbleNode(id: "\(id).w\($0)") } + subchains)
+        }
+        let tree = [chain("root", workers: 4, subchains: [
+            chain("a", workers: 3, subchains: [chain("a1", workers: 3), chain("a2", workers: 2)]),
+            chain("b", workers: 4, subchains: [chain("b1", workers: 3)]),
+            chain("c", workers: 2)])]
+        let at = MapCompaction.layout(PebbleLayout.layout(tree))
+        let cache = OrganicContourCache()
+        func build(_ layout: PebbleLayoutResult) -> (contours: Int, blocks: Int, root: OrganicPiece) {
+            let c0 = cache.builds, b0 = cache.tiles.builds
+            let s = OrganicShapes(layout, diameters: at.diameters)
+            for v in s.cells.values { _ = cache.piece(v.shape, at: v.origin) }
+            for v in s.grounds.values { _ = cache.piece(v.shape, at: v.origin) }
+            let root = try! #require(s.grounds["root"])
+            return (cache.builds - c0, cache.tiles.builds - b0, cache.piece(root.shape, at: root.origin))
+        }
+        let rootShape = try #require(OrganicShapes(at.layout, diameters: at.diameters).grounds["root"]).shape
+        let alone = OrganicTileCache()
+        _ = rootShape.contour(rootShape.sdf, tiles: alone)
+        let cold = build(at.layout)
+        #expect(cold.contours == 14)
+
+        var moved = at.layout
+        let k = try #require(moved.pebbles.firstIndex { $0.id == "a1.w2" })
+        moved.pebbles[k].center.x += 1.5
+        let next = OrganicShapes(moved, diameters: at.diameters)
+        let one = build(moved)
+        // Its cell and the three grounds around it (a1, a, root); the other ten are lookups.
+        #expect(one.contours == 4)
+        let b0 = cache.tiles.builds
+        let fresh = OrganicContourCache().piece(next.grounds["root"]!.shape, at: next.grounds["root"]!.origin)
+        #expect(cache.tiles.builds == b0)
+        // Reused blocks draw exactly what a cold build draws.
+        #expect(one.root.contour == fresh.contour)
+        #expect(one.blocks < cold.blocks / 2, "\(one.blocks) of \(cold.blocks) blocks")
+        // The root ground alone re-marches a fraction of its blocks: the ones the member reaches.
+        let whole = alone.builds
+        _ = next.grounds["root"]!.shape.contour(next.grounds["root"]!.shape.sdf, tiles: alone)
+        #expect(alone.builds - whole < whole / 2, "\(alone.builds - whole) of \(whole) root ground blocks")
+
+        // Moving it back is all lookups.
+        moved.pebbles[k].center.x -= 1.5
+        let back = build(moved)
+        #expect(back.contours == 0 && back.blocks == 0)
+    }
 }
