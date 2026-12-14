@@ -33,7 +33,7 @@ public struct NewSessionTarget: Equatable, Sendable {
 /// so one key reaches every agent; an unknown current provider starts at the top.
 public enum ProviderChoice {
     public static func step(_ current: ProviderId, by delta: Int,
-                            in providers: [ProviderId] = ProviderId.allCases) -> ProviderId {
+                            in providers: [ProviderId] = ProviderId.pickable) -> ProviderId {
         guard !providers.isEmpty else { return current }
         guard let i = providers.firstIndex(of: current) else { return providers[0] }
         let n = providers.count

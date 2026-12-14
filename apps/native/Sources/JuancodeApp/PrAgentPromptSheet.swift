@@ -48,7 +48,7 @@ struct AgentPromptSheet: View {
             }
 
             Picker("Agent", selection: $provider) {
-                ForEach(ProviderId.allCases, id: \.self) { provider in
+                ForEach(ProviderId.pickable, id: \.self) { provider in
                     Text(Providers.spec(for: provider).label).tag(provider)
                 }
             }

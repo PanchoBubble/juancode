@@ -66,7 +66,7 @@ struct ProviderChooserView: View {
     private let providers: [ProviderId]
 
     init(title: String = "New Session", caption: String, initial: ProviderId,
-         providers: [ProviderId] = ProviderId.allCases,
+         providers: [ProviderId] = ProviderId.pickable,
          moreOptions: (() -> Void)? = nil, onStart: @escaping (ProviderId) -> Void) {
         self.title = title
         self.providers = providers

@@ -314,7 +314,7 @@ struct PrSessionPopover: View {
                 Text("Agent").font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer()
                 Picker("Agent", selection: $choice.provider) {
-                    ForEach(ProviderId.allCases, id: \.self) { p in Text(Providers.spec(for: p).label).tag(p) }
+                    ForEach(ProviderId.pickable, id: \.self) { p in Text(Providers.spec(for: p).label).tag(p) }
                 }
                 .pickerStyle(.menu).labelsHidden().fixedSize()
             }

@@ -11,6 +11,9 @@ public enum ProviderId: String, Codable, Sendable, CaseIterable {
     case kimi
     case antigravity
     case cursor
+
+    /// Providers offered in pickers. Antigravity is hidden for now; existing sessions still work.
+    public static let pickable: [ProviderId] = allCases.filter { $0 != .antigravity }
 }
 
 /// Inferred live activity of a running session. Derived from the pty stream

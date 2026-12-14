@@ -161,7 +161,7 @@ struct NewSessionPopover: View {
     private enum Field { case prompt, chain }
     @FocusState private var focus: Field?
 
-    private let providers = ProviderId.allCases
+    private let providers = ProviderId.pickable
 
     init(project: String, projectName: String, inChain: NewSessionInChain? = nil,
          checkout: String? = nil, moreOptions: ((NewSessionDraft) -> Void)? = nil,
