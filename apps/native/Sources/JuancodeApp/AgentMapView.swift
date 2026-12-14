@@ -629,7 +629,7 @@ final class AgentMapLayoutCache {
     /// hollows packed and spread (`MapCompaction.layout`) in that zoom's world units, so draw,
     /// hit-test, docked chrome, territories and links all follow the one transform; the scene
     /// itself from there on. Below `MapCompaction.compactZoom` the compacted world coordinates
-    /// are invariant, so every zoom ≤ 18% hits the same cached scene. The minimap keeps the world scene.
+    /// are invariant, so every zoom ≤ 18% hits the same cached scene.
     func compacted(_ zoom: Double) -> AgentMapScene {
         guard last != nil, zoom < MapCompaction.identityZoom else { return last?.scene ?? AgentMapScene() }
         let key = max(zoom, MapCompaction.compactZoom)
@@ -772,15 +772,6 @@ final class AgentMapLayoutCache {
         }
         guard wSum > 0 else { return p }
         return CGPoint(x: p.x + wx / wSum, y: p.y + wy / wSum)
-    }
-
-    /// About how much wider the compacted map at `zoom` is than today's, for the minimap's
-    /// world-scene viewport. 1 from `identityZoom` on.
-    /// shortcut: one scale for the whole map; the compaction moves chains unevenly, so the
-    /// minimap's viewport is approximate below 80%.
-    func ratio(_ zoom: Double) -> Double {
-        guard let w = last?.scene.bounds, zoom < MapCompaction.identityZoom, w.width > 0 else { return 1 }
-        return compacted(zoom).bounds.width / w.width
     }
 
     /// Fit for the compacted map: its on-screen size grows with zoom, so the largest zoom whose
@@ -1025,7 +1016,7 @@ struct AgentMapView: View {
         var shown: AgentMap
         /// Compacted for `cam.zoom` (`AgentMapLayoutCache.compacted`): what is drawn and hit.
         var scene: AgentMapScene
-        /// The scene in world geometry: the minimap's, and seat motion's.
+        /// The scene in world geometry: seat motion's.
         var world: AgentMapScene
         var nav: MapNavigation
         var byId: [String: AgentMapScene.Pebble]
@@ -1474,7 +1465,7 @@ struct AgentMapView: View {
             tab: Binding(get: { sessionTabOf == s.id ? sessionTab : .terminal },
                          set: { sessionTab = $0; sessionTabOf = s.id }),
             minimap: panelWidth == .focus && !scene.pebbles.isEmpty
-                ? AnyView(minimap(scene, cam: cam, size: mapSize))
+                ? AnyView(minimap(cache.compacted(cam.zoom), cam: cam, size: mapSize))
                 : nil,
             select: { selected = $0 },
             backToMap: {
@@ -2149,7 +2140,7 @@ struct AgentMapView: View {
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: 8) {
                     if !f.scene.pebbles.isEmpty {
-                        minimap(f.world, cam: f.cam, size: f.size)
+                        minimap(f.scene, cam: f.cam, size: f.size)
                     }
                     AgentMapZoomPill(
                         camera: f.cam, size: f.size,
@@ -2185,11 +2176,10 @@ struct AgentMapView: View {
             .accessibilityLabel("Agents at work map")
     }
 
-    /// The minimap in world geometry: the viewport and a click carried through the map's spread.
-    private func minimap(_ world: AgentMapScene, cam: AgentMapCamera, size: CGSize) -> AgentMapMinimap {
-        let r = cache.ratio(cam.zoom)
-        return AgentMapMinimap(scene: world, camera: AgentMapCamera(zoom: cam.zoom * r, offset: cam.offset), viewSize: size) { w in
-            fly(to: cam.centred(on: CGPoint(x: w.x * r, y: w.y * r), in: size), from: cam, in: size)
+    /// The minimap draws the scene the map draws, so its viewport and clicks line up exactly.
+    private func minimap(_ scene: AgentMapScene, cam: AgentMapCamera, size: CGSize) -> AgentMapMinimap {
+        AgentMapMinimap(scene: scene, camera: cam, viewSize: size) { w in
+            fly(to: cam.centred(on: w, in: size), from: cam, in: size)
         }
     }
 

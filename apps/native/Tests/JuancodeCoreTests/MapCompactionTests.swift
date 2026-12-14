@@ -206,6 +206,35 @@ import Testing
         }
     }
 
+    /// A crowded hollow packed against a neighbour in its own chain parts from it locally; the
+    /// chain's far hollows keep their place instead of the whole chain swelling about its root.
+    @Test func aCrowdedPairDoesNotSpreadTheRestOfItsChain() {
+        func hollow(_ id: String, at c: CGPoint, radius: Double, workers: Int) -> MapCompaction.Hollow {
+            let lead = MapCompaction.Member(id: id, center: c, diameter: 60, lead: true)
+            let ws = (0..<workers).map { k -> MapCompaction.Member in
+                let a = Double(k) * 2.39996, r = radius * 0.85 * (Double(k + 1) / Double(workers)).squareRoot()
+                return MapCompaction.Member(id: "\(id).w\(k)", center: CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a)),
+                                            diameter: PebbleLayout.pebble, lead: false)
+            }
+            return MapCompaction.Hollow(id: id, circle: PebbleCircle(center: c, radius: radius), chain: "root",
+                                        pad: 0, members: [lead] + ws)
+        }
+        let hollows = [hollow("root", at: .zero, radius: 150, workers: 3),
+                       hollow("dense", at: CGPoint(x: 0, y: -20_000), radius: 400, workers: 100),
+                       hollow("near", at: CGPoint(x: 600, y: -20_000), radius: 150, workers: 3)]
+        for z in [0.18, 0.3, 0.5] {
+            let p = MapCompaction.compact(hollows, zoom: z)
+            for (i, a) in p.enumerated() {
+                for b in p[(i + 1)...] {
+                    #expect(hypot(a.center.x - b.center.x, a.center.y - b.center.y) >= a.radius + b.radius - 1e-6,
+                            "\(a.id)/\(b.id) overlap at \(z)")
+                }
+            }
+            let span = hypot(p[1].center.x - p[0].center.x, p[1].center.y - p[0].center.y)
+            #expect(span < 20_000 * z * 1.05, "root and dense are \(span) pt apart at \(z), world \(20_000 * z)")
+        }
+    }
+
     /// juancode-map-lowzoom-fix: a hollow whose drawn pebbles sit far out past folded seats is
     /// sized to them below 80%, not pinned to today's empty room.
     @Test func aHollowShrinksToWhatItDraws() {

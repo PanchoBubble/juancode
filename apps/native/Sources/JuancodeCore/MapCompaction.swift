@@ -276,7 +276,6 @@ public enum MapCompaction {
         let hollows: [Hollow]
         private let necks: Set<NeckPair>
         private let group: [Int]
-        private let groupChain: [String]
         private let groupMembers: [[Int]]
         private let mass: [Double]
         /// Uniform zoom grid from `compactZoom` (index 0) to `identityZoom` (index `steps`).
@@ -306,7 +305,6 @@ public enum MapCompaction {
                 groupMembers[g].append(i)
             }
             self.group = group
-            self.groupChain = groupChain
             self.groupMembers = groupMembers
             self.mass = groupMembers.map { Double($0.count) }
 
@@ -327,7 +325,7 @@ public enum MapCompaction {
                 if idx == 0 { compactPacks = packs }
                 let radii = packs.map(\.radius)
                 Self.enforceWithin(&c, hollows: hollows, radii: radii, necks: neckSet,
-                                   group: group, groupChain: groupChain, groupMembers: groupMembers, zoom: z)
+                                   group: group, groupMembers: groupMembers, zoom: z, maxIterations: 200)
                 let hollowRules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                                         mass: self.mass, zoom: z, includeHeaders: false)
                 Self.relax(&c, rules: hollowRules, hollows: hollows, groupMembers: groupMembers, maxIterations: 200)
@@ -344,71 +342,42 @@ public enum MapCompaction {
             }
         }
 
+        /// Within-chain room: each pair of a chain's hollows, and each hollow off a sibling's header,
+        /// parted locally (the lighter hollow moves further). Parting the pair alone keeps one
+        /// crowded hollow from swelling its whole chain about the root (the owner saw a chain's
+        /// dispatcher flung far below the rest).
         private static func enforceWithin(_ c: inout [CGPoint], hollows: [Hollow], radii: [Double],
-                                          necks: Set<NeckPair>, group: [Int], groupChain: [String],
-                                          groupMembers: [[Int]], zoom: Double) {
-            func scaleGroup(_ g: Int, by factor: Double) {
-                guard factor > 1 else { return }
-                let idx = groupMembers[g], chain = groupChain[g]
-                let o = c[idx.first { hollows[$0].id == chain } ?? idx[0]]
-                for i in idx { c[i] = CGPoint(x: o.x + (c[i].x - o.x) * factor, y: o.y + (c[i].y - o.y) * factor) }
-            }
-            // Pass 1: hollow-to-hollow separation (always monotonic).
-            var k = [Double](repeating: 1, count: groupChain.count)
-            for members in groupMembers where members.count > 1 {
-                for aIdx in members.indices {
-                    let i = members[aIdx], hi = hollows[i]
-                    for bIdx in (aIdx + 1)..<members.count {
-                        let j = members[bIdx]
-                        let dx = c[i].x - c[j].x, dy = c[i].y - c[j].y
-                        let d2 = dx * dx + dy * dy
-                        let neck = necks.contains(NeckPair(hi.id, hollows[j].id))
-                        let need = radii[i] + radii[j] + gap(hi, hollows[j], neck: neck, zoom: zoom)
-                        if d2 > 1e-12, d2 < need * need {
-                            let g = group[i]
-                            k[g] = max(k[g], need / d2.squareRoot())
-                        }
-                    }
-                }
-            }
-            for g in groupChain.indices { scaleGroup(g, by: k[g]) }
-
-            // Pass 2: within-chain header clearance. Guarding `dx * sx + dy * sy >= 0` ensures we
-            // only grow `k` on the monotonically separating branch so `k -> 1` continuously as
-            // `|s| -> need` (never jumping to an opposite root past the header).
+                                          necks: Set<NeckPair>, group: [Int], groupMembers: [[Int]],
+                                          zoom: Double, maxIterations: Int) {
             let hold = headerHold(zoom)
-            guard hold > 0 else { return }
             let ground = hollows.indices.map { radii[$0] + hollows[$0].pad * zoom }
-            var kh = [Double](repeating: 1, count: groupChain.count)
-            func applyHeader(i: Int, j: Int, ax: Double, ay: Double, need: Double) {
-                let dx = c[i].x - c[j].x, dy = c[i].y - c[j].y
-                let qa = dx * dx + dy * dy
-                let sx = dx + ax, sy = dy + ay
-                guard qa > 1e-12, sx * sx + sy * sy < need * need, dx * sx + dy * sy >= 0 else { return }
-                let qb = 2 * (dx * ax + dy * ay), qc = ax * ax + ay * ay - need * need
-                let disc = qb * qb - 4 * qa * qc
-                guard disc >= 0 else { return }
-                let g = group[i]
-                kh[g] = max(kh[g], (-qb + disc.squareRoot()) / (2 * qa))
-            }
+            let mass = hollows.map { Double(max(1, $0.members.count)) }
+            var rules: [AcrossRule] = []
             for members in groupMembers where members.count > 1 {
-                for aIdx in members.indices {
-                    let i = members[aIdx], hi = hollows[i]
-                    guard let h = hi.header else { continue }
-                    let y = -ground[i]
-                    for bIdx in members.indices where bIdx != aIdx {
-                        let j = members[bIdx]
-                        let need = hold * (headerHalf + ground[j])
-                        var x = h.lowerBound + 8
-                        while x < h.upperBound - 8 {
-                            applyHeader(i: i, j: j, ax: x, ay: y, need: need)
-                            x += 10
+                for i in members {
+                    let hi = hollows[i]
+                    let span = hold > 0
+                        ? hi.header.map { (lo: $0.lowerBound + 8, hi: max($0.lowerBound + 8, $0.upperBound - 8), y: -ground[i]) }
+                        : nil
+                    for j in members where j != i {
+                        let kaw = mass[j] / (mass[i] + mass[j]), kbw = mass[i] / (mass[i] + mass[j])
+                        if j > i {
+                            let neck = necks.contains(NeckPair(hi.id, hollows[j].id))
+                            let need = radii[i] + radii[j] + gap(hi, hollows[j], neck: neck, zoom: zoom)
+                            rules.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: 0, axHi: 0, ay: 0,
+                                                    need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
                         }
-                        applyHeader(i: i, j: j, ax: max(h.lowerBound + 8, h.upperBound - 8), ay: y, need: need)
+                        if let span {
+                            let need = hold * (headerHalf + ground[j])
+                            rules.append(AcrossRule(i: i, j: j, ga: i, gb: j, axLo: span.lo, axHi: span.hi, ay: span.y,
+                                                    need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
+                        }
                     }
                 }
             }
-            for g in groupChain.indices { scaleGroup(g, by: kh[g]) }
+            guard !rules.isEmpty else { return }
+            relax(&c, rules: rules, hollows: hollows, groupMembers: hollows.indices.map { [$0] },
+                  maxIterations: maxIterations)
         }
 
         private static func relax(_ c: inout [CGPoint], rules: [AcrossRule], hollows: [Hollow],
@@ -506,7 +475,7 @@ public enum MapCompaction {
             }
             let radii = packs.map(\.radius)
             Self.enforceWithin(&c, hollows: hollows, radii: radii, necks: necks,
-                               group: group, groupChain: groupChain, groupMembers: groupMembers, zoom: zoom)
+                               group: group, groupMembers: groupMembers, zoom: zoom, maxIterations: 32)
             let rules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                               mass: mass, zoom: zoom, includeHeaders: true)
             Self.relax(&c, rules: rules, hollows: hollows, groupMembers: groupMembers, maxIterations: 32)
