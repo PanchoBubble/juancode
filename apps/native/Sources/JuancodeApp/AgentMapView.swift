@@ -1848,7 +1848,7 @@ struct AgentMapView: View {
         let moving = PebbleMotion.movingLayer(scene.pebbles, reduceMotion: reduceMotion) { p in
             (lit?.contains(p.session.id) ?? true || p.session.status.state == .needsYou)
                 && visible.contains(activeCam.toScreen(p.center))
-        }.union(changes.keys).union(shakes.keys)
+        }.union(changes.keys).union(shakes.keys).union(motion.splits.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
         let focus = ticketFocus ?? lit
         let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
@@ -1874,7 +1874,7 @@ struct AgentMapView: View {
                     selectionEasing ? selectionStamp.at + HighlightEase.selectDuration : nil,
                     focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.min()
         // Slow ambient loops (2.4-3.2 s) read fine at 30 fps; anything travelling snaps back to 60 (juancode-m3mt.28).
-        let brisk = flying != nil || hasMoves || !changes.isEmpty || !shakes.isEmpty || landing != nil
+        let brisk = flying != nil || hasMoves || !changes.isEmpty || !shakes.isEmpty || !motion.splits.isEmpty || landing != nil
         func layer(_ layer: Layer, ticking: Bool, fps: Double = 60) -> some View {
             TimelineView(.animation(minimumInterval: 1.0 / fps, paused: !ticking)) { timeline in
                 Canvas { ctx, size in
@@ -1889,7 +1889,7 @@ struct AgentMapView: View {
                               camera: drawn, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
                               hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
-                              flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
+                              splits: motion.splits, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
                               showOriginTethers: showOriginTethers, originFocus: f.lens?.origins,
                               shelfRects: layer == .moving ? nil : shelfRects,
@@ -2856,7 +2856,7 @@ struct AgentMapView: View {
                      context: [String: Double], time: Double?, selected: String? = nil, hovered: String? = nil,
                      spotlight: MapState? = nil, watch: (session: String, prKey: String)? = nil,
                      focus: Set<String>? = nil, motion: [String: PebbleMotion.Change] = [:],
-                     shakes: [String: Date] = [:],
+                     shakes: [String: Date] = [:], splits: [String: PebbleMotion.Split] = [:],
                      flowPlan: LinkFlowPlan? = nil,
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
@@ -2981,6 +2981,9 @@ struct AgentMapView: View {
                     : 1 - (1 - lens) * highlight.strength
                 pctx.opacity *= opacity
                 var art = pctx
+                let split = p.session.predecessors.isEmpty ? nil
+                    : splits[p.session.id].flatMap { sp in sp.progress(at: now).map { (sp.from, $0) } }
+                if paint, let split { splitMembrane(&pctx, on: c, diameter: d, scale: s, progress: split.1) }
                 if let change, let k {
                     switch change.kind {
                     case .settle:
@@ -3026,7 +3029,10 @@ struct AgentMapView: View {
                     pctx.draw(Text(Self.seatNumber(p.number)).font(.system(size: 9).monospacedDigit()).foregroundColor(AgentMapStyle.labelDim),
                               at: CGPoint(x: c.x - d / 2 - 1, y: c.y - d / 2 + 1), anchor: .bottomTrailing)
                 }
-                if paint, !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
+                if paint, let split {
+                    splitBud(&pctx, on: c, diameter: d, scale: s, from: split.0, provider: p.session.provider,
+                             progress: split.1, marks: marks)
+                } else if paint, !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
                 if front {
                     let isSelected = p.session.id == selected
                     // The whole pebble, its fork badge and a docked shell with its chevrons keep labels off.

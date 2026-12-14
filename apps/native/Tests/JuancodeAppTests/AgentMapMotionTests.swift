@@ -46,6 +46,41 @@ import JuancodeWire
         #expect(still.update(idle.pebbles, now: t0, animate: false) == nil)
     }
 
+    /// A handoff (juancode-m3mt.26) splits the successor off the source it replaced, in place of
+    /// a settle, ends after the tween's length on the same seat, and Reduce Motion skips it.
+    @Test func handoffSplitsSuccessorFromItsSourceThenEnds() {
+        func successor(_ id: String, of old: String, _ seat: String, _ state: MapState) -> MapSession {
+            var s = pebble(id, state)
+            s.seatKey = seat
+            s.predecessors = [old]
+            return s
+        }
+        let t0 = Date()
+        let cache = AgentMapLayoutCache(), store = MapSeatStore(defaults: UserDefaults(suiteName: "split-\(UUID())")!)
+        let before = cache.scene(for: AgentMap(chains: [], unchained: [pebble("a", .working), pebble("x", .idle)], links: []),
+                                 store: store)
+        let after = cache.scene(for: AgentMap(chains: [], unchained: [successor("b", of: "a", "a", .starting), pebble("x", .idle),
+                                                           successor("d", of: "gone", "gone", .starting)], links: []),
+                                store: store)
+        let motion = PebbleMotion()
+        motion.update(before.pebbles, now: t0, animate: true)
+        let end = motion.update(after.pebbles, now: t0, animate: true)
+        #expect(motion.splits == ["b": .init(source: "a", from: MapStatus(state: .working, processGone: false), start: t0)])
+        // The successor splits instead of settling; one whose source was never on the map just settles.
+        #expect(motion.changes["b"] == nil && motion.changes["d"]?.kind == .settle)
+        #expect(end == t0.addingTimeInterval(max(PebbleMotion.Split.duration, 0.32)))
+        #expect(motion.nextWake(after: t0.addingTimeInterval(0.33)) == t0.addingTimeInterval(PebbleMotion.Split.duration))
+        // The successor holds the source's seat: the split ends in the normal layout.
+        #expect(after.pebbles.first { $0.session.id == "b" }?.center == before.pebbles.first { $0.session.id == "a" }?.center)
+        motion.update(after.pebbles, now: t0.addingTimeInterval(PebbleMotion.Split.duration), animate: true)
+        #expect(motion.splits.isEmpty)
+
+        let still = PebbleMotion()
+        still.update(before.pebbles, now: t0, animate: false)
+        still.update(after.pebbles, now: t0, animate: false)
+        #expect(still.splits.isEmpty)
+    }
+
     /// Entering Failed shakes once for 240 ms and the wake covers it; a pebble already failed,
     /// or any change under Reduce Motion, records no shake.
     @Test func failedEntryShakesOnceThenEnds() {

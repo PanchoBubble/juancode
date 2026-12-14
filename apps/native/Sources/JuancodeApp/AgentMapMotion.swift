@@ -39,6 +39,26 @@ final class PebbleMotion {
 
     static let shakeDuration: TimeInterval = 0.24
 
+    /// A handoff playing as a cell split (juancode-m3mt.26): the successor `id` took `source`'s
+    /// seat at `start`; the source buds off the seat into its docked shell.
+    struct Split: Equatable {
+        var source: String
+        /// The source's look when it handed off, dimming to the sleeping shell.
+        var from: MapStatus
+        var start: Date
+        /// The layout tween's length, so a handoff reads like any other seat change.
+        static let duration: TimeInterval = 0.36
+        /// 0…1 through the split (cubic ease-out); nil once it is over.
+        func progress(at t: Date) -> Double? {
+            let p = t.timeIntervalSince(start) / Self.duration
+            guard p < 1 else { return nil }
+            let q = max(0, p)
+            return 1 - (1 - q) * (1 - q) * (1 - q)
+        }
+    }
+    /// Running splits by successor session id.
+    private(set) var splits: [String: Split] = [:]
+
     /// 0…1 through a shake that started at `start`; nil before it or once it is over.
     static func shakeProgress(since start: Date, at t: Date) -> Double? {
         let p = t.timeIntervalSince(start) / shakeDuration
@@ -70,6 +90,7 @@ final class PebbleMotion {
         let ends = changes.values.map { $0.start.addingTimeInterval($0.duration) }
             + finishedAt.values.map { $0.addingTimeInterval(Self.recentFinishDuration) }
             + shakes.values.map { $0.addingTimeInterval(Self.shakeDuration) }
+            + splits.values.map { $0.start.addingTimeInterval(Split.duration) }
         return ends.filter { $0 > now }.min()
     }
 
@@ -83,16 +104,21 @@ final class PebbleMotion {
         changes = changes.filter { current[$0.key] != nil && $0.value.progress(at: now) != nil }
         finishedAt = finishedAt.filter { current[$0.key] != nil && now.timeIntervalSince($0.value) < Self.recentFinishDuration }
         shakes = shakes.filter { current[$0.key] != nil && Self.shakeProgress(since: $0.value, at: now) != nil }
+        splits = splits.filter { current[$0.key] != nil && $0.value.progress(at: now) != nil }
         if !animate {
             changes = [:]
             finishedAt = [:]
             shakes = [:]
+            splits = [:]
         }
         if let last, animate {
             for p in pebbles {
                 let id = p.session.id, status = p.session.status
                 guard let old = last[id] else {
-                    if status.state == .starting {
+                    // A successor taking a pebble that was on the map splits off it instead of settling.
+                    if let source = p.session.predecessors.last, let from = last[source] {
+                        splits[id] = Split(source: source, from: from, start: now)
+                    } else if status.state == .starting {
                         changes[id] = Change(kind: .settle, from: status, start: now)
                     }
                     continue
@@ -113,6 +139,7 @@ final class PebbleMotion {
         let ends = changes.values.map { $0.start.addingTimeInterval($0.duration) }
             + finishedAt.values.map { $0.addingTimeInterval(Self.recentFinishDuration) }
             + shakes.values.map { $0.addingTimeInterval(Self.shakeDuration) }
+            + splits.values.map { $0.start.addingTimeInterval(Split.duration) }
         return ends.max()
     }
 }

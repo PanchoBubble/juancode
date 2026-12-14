@@ -521,9 +521,56 @@ extension AgentMapView {
     static func dockedShell(_ ctx: inout GraphicsContext, on c: CGPoint, diameter d: Double, scale s: Double) {
         let shell = PebbleLayout.rim * s
         guard shell >= 7 else { return }
-        let sc = CGPoint(x: c.x - d / 2 - shell * 0.2, y: c.y + d * 0.24)
+        let sc = shellCenter(on: c, diameter: d, shell: shell)
         PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true), at: sc, diameter: shell)
         chevrons(&ctx, at: CGPoint(x: sc.x - shell * 0.15, y: c.y - d * 0.2), size: 13 * s)
+    }
+
+    /// Where a successor's docked shell sits beside a pebble at `c` of diameter `d`.
+    static func shellCenter(on c: CGPoint, diameter d: Double, shell: Double) -> CGPoint {
+        CGPoint(x: c.x - d / 2 - shell * 0.2, y: c.y + d * 0.24)
+    }
+
+    /// The bud of a handoff split `k` of the way (juancode-m3mt.26): it leaves the seat at full
+    /// size and shrinks to the shell's spot. Nil where no docked shell would draw.
+    static func splitBud(on c: CGPoint, diameter d: Double, scale s: Double, progress k: Double)
+        -> (center: CGPoint, diameter: Double)? {
+        let shell = PebbleLayout.rim * s
+        guard shell >= 7 else { return nil }
+        let end = shellCenter(on: c, diameter: d, shell: shell)
+        return (CGPoint(x: c.x + (end.x - c.x) * k, y: c.y + (end.y - c.y) * k), d + (shell - d) * k)
+    }
+
+    /// One membrane around the seat and the bud: a smooth union of two discs, one blob while
+    /// they overlap that necks and pinches apart as the bud leaves, fading as it lands. Built
+    /// per frame for this one pebble only, while its split runs (two primitives, no cache).
+    static func splitMembrane(_ ctx: inout GraphicsContext, on c: CGPoint, diameter d: Double, scale s: Double,
+                              progress k: Double) {
+        guard let bud = splitBud(on: c, diameter: d, scale: s, progress: k) else { return }
+        let pad = 3 * s
+        let sdf = OrganicSDF(primitives: [.disc(c, radius: d / 2 + pad), .disc(bud.center, radius: bud.diameter / 2 + pad)],
+                             lambda: max(1.5, d * 0.14))
+        let wall = OrganicContour.build(sdf, coarseStep: max(2, d / 8), epsilon: 0.4)
+        guard let start = wall.start else { return }
+        var path = Path()
+        path.move(to: start)
+        for q in wall.curves { path.addCurve(to: q.to, control1: q.control1, control2: q.control2) }
+        path.closeSubpath()
+        var g = ctx
+        g.opacity *= 1 - k
+        g.fill(path, with: .color(AgentMapStyle.hollow))
+        g.stroke(path, with: .color(AgentMapStyle.cellEdge), lineWidth: 1)
+    }
+
+    /// The source budding off: its handoff-time look dims into the sleeping shell, chevrons last.
+    static func splitBud(_ ctx: inout GraphicsContext, on c: CGPoint, diameter d: Double, scale s: Double, from: MapStatus,
+                         provider: ProviderId, progress k: Double, marks: [ProviderId: GraphicsContext.ResolvedImage]) {
+        guard let bud = splitBud(on: c, diameter: d, scale: s, progress: k) else { return }
+        var old = ctx, shell = ctx
+        old.opacity *= 1 - k
+        shell.opacity *= k
+        PebbleArt.draw(&old, status: from, provider: provider, at: bud.center, diameter: bud.diameter, marks: marks)
+        PebbleArt.draw(&shell, status: MapStatus(state: .exited, processGone: true), at: bud.center, diameter: bud.diameter)
     }
 
     /// A vector "»" matching a `size` pt semibold glyph centred on `c`: no Text to resolve per frame (juancode-m3mt.28).
