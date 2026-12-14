@@ -28,6 +28,28 @@ import Testing
         #expect(handoff.questionOptions == ["Continue"])
     }
 
+    @Test func theBookKeepsItsOpenQuestionsThroughEveryFrame() {
+        func ask(_ id: String, at: Int, from: ChainHandoffOwner = .session("w")) -> ChainHandoff {
+            ChainHandoff(id: id, chainSlug: "c", source: from, target: .human,
+                         summary: "❓ \(id)?", createdAt: at)
+        }
+        let notice = ChainHandoff(id: "n", chainSlug: "c", source: .session("w"), target: .human, summary: """
+            Result of session w (idle) for p, which is no longer running (exited or asleep), so no agent received it:
+            done
+            """, createdAt: 0)
+        var book = ChainHandoffBook([ask("b", at: 2), notice, ask("a", at: 1), ask("h", at: 3, from: .human)])
+        #expect(book.openQuestions.map(\.id) == ["a", "b"])
+
+        var answered = ask("a", at: 1)
+        answered.state = .closed
+        book.upsert(answered)
+        book.upsert(ask("c", at: 5))
+        #expect(book.openQuestions.map(\.id) == ["b", "c"])
+
+        book.replace(with: [])
+        #expect(book.openQuestions.isEmpty)
+    }
+
     @Test func aChainDecodesTheDaemonsShape() throws {
         let json = #"""
         {"slug":"auth-rewrite","state":"inactive","createdAt":1,"closedAt":2,

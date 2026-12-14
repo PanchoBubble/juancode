@@ -6301,13 +6301,13 @@ final class AppModel {
     }
 
     var assistantQuestions: [ChainHandoff] {
-        let candidates = chainHandoffs.handoffs.filter { $0.isQuestion && $0.isOpen }
+        let candidates = chainHandoffs.openQuestions
         guard !candidates.isEmpty else { return [] }
         let sessionIds = Set(sessions.map(\.id))
         return candidates.filter { question in
             guard let asker = question.source.sessionId else { return false }
             return sessionIds.contains(asker) && chains[question.chainSlug]?.isActive == true
-        }.sorted { $0.createdAt < $1.createdAt }
+        }
     }
 
     /// Questions a finished turn asked in prose rather than through chain_ask

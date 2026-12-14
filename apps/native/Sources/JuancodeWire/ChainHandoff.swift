@@ -146,9 +146,17 @@ public struct ChainHandoff: Codable, Sendable, Equatable, Identifiable {
 /// re-applying one changes nothing.
 public struct ChainHandoffBook: Sendable, Equatable {
     public private(set) var handoffs: [ChainHandoff]
+    /// Open `chain_ask` questions, oldest first, rebuilt once per frame instead of once
+    /// per read: the map and sidebar read this ~8x a refresh (juancode-m3mt.29).
+    public private(set) var openQuestions: [ChainHandoff]
 
     public init(_ handoffs: [ChainHandoff] = []) {
         self.handoffs = handoffs
+        openQuestions = Self.openQuestions(in: handoffs)
+    }
+
+    private static func openQuestions(in handoffs: [ChainHandoff]) -> [ChainHandoff] {
+        handoffs.filter { $0.isOpen && $0.isQuestion }.sorted { $0.createdAt < $1.createdAt }
     }
 
     public var isEmpty: Bool { handoffs.isEmpty }
@@ -156,6 +164,7 @@ public struct ChainHandoffBook: Sendable, Equatable {
     /// `handoffs`: replace everything.
     public mutating func replace(with handoffs: [ChainHandoff]) {
         self.handoffs = handoffs
+        openQuestions = Self.openQuestions(in: handoffs)
     }
 
     /// `handoff`: replace one record, or add it at the end.
@@ -165,6 +174,7 @@ public struct ChainHandoffBook: Sendable, Equatable {
         } else {
             handoffs.append(handoff)
         }
+        openQuestions = Self.openQuestions(in: handoffs)
     }
 
     /// One chain's handoffs, oldest first.
@@ -183,7 +193,9 @@ public extension ChainHandoff {
     /// Escalated dispatch notifications use the durable header written by session-notifications.ts.
     /// Keep recognizing stored records so they cannot show up as reply forms after an upgrade.
     private var sessionNotification: (header: Substring, detail: Substring)? {
+        // Most handoffs are not notifications: reject on a byte prefix before any grapheme scan.
         guard target == .human, let session = source.sessionId,
+              summary.utf8.starts(with: "Result of session ".utf8),
               let endOfHeader = summary.firstIndex(of: "\n") else { return nil }
         let header = summary[..<endOfHeader]
         guard header.hasPrefix("Result of session \(session) ("),

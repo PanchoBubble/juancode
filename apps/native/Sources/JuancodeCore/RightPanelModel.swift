@@ -276,8 +276,8 @@ public struct RightPanelCounts: Sendable, Equatable {
 }
 
 public func rightPanelCounts(_ book: ChainBook, live: RightPanelLive, prs: ViewerPrResult,
-                             decisions: Set<String> = []) -> RightPanelCounts {
-    let panel = chainsPanel(book, live: live)
+                             decisions: Set<String> = [], panel: ChainsPanel? = nil) -> RightPanelCounts {
+    let panel = panel ?? chainsPanel(book, live: live)
     let queueRed = prs.available && prs.rows.contains { $0.reason == .mine && $0.pr.checks == .failing }
     return RightPanelCounts(
         chains: panel.needsYou.count,

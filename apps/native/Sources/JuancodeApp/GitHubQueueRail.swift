@@ -435,15 +435,33 @@ struct RightRailPanels: View {
                          decisions: model.viewerPrDecisionIDs)
     }
 
+    /// What the strip's hover text reads, built once per render rather than per button.
+    private struct StripSource {
+        var counts: RightPanelCounts
+        var chains: ChainsPanel
+        var prs: PrPanelGroups
+    }
+
+    private var stripSource: StripSource {
+        let chains = chainsPanel(model.chains, live: live)
+        return StripSource(
+            counts: rightPanelCounts(model.chains, live: live, prs: model.viewerPrs,
+                                     decisions: model.viewerPrDecisionIDs, panel: chains),
+            chains: chains,
+            prs: prPanelGroups(model.viewerPrs, slice: .all, decisions: model.viewerPrDecisionIDs))
+    }
+
     // MARK: Collapsed strip (state G)
 
     private var collapsedStrip: some View {
-        let c = counts
+        let src = stripSource
+        let c = src.counts
         return VStack(spacing: 6) {
             if follow, let chain = selectedMeta.flatMap({ model.chain(forSession: $0.id) }) {
                 ChainStripButton(chain: chain) { panelCollapsed = false }
             }
             ForEach(Self.switchOrder.filter(\.isQueue)) { panel in
+                let help = stripHelp(panel, src)
                 Button {
                     show(panel)
                     panelCollapsed = false
@@ -457,8 +475,8 @@ struct RightRailPanels: View {
                 }
                 .buttonStyle(.plain)
                 .clickCursor()
-                .help(stripHelp(panel, c))
-                .accessibilityLabel(stripHelp(panel, c))
+                .help(help)
+                .accessibilityLabel(help)
             }
             Spacer(minLength: 0)
         }
@@ -478,17 +496,18 @@ struct RightRailPanels: View {
     }
 
     /// The hover text: the tab and what needs you, then its top item.
-    private func stripHelp(_ panel: RightRailPanel, _ c: RightPanelCounts) -> String {
+    private func stripHelp(_ panel: RightRailPanel, _ src: StripSource) -> String {
+        let c = src.counts
         switch panel {
         case .chains:
-            let row = chainsPanel(model.chains, live: live).needsYou.first
+            let row = src.chains.needsYou.first
             let top = row.map { r in
                 r.questions.first.map { "\($0.summary) · \(Self.age($0.createdAt))" }
                     ?? "\(r.chain.name): CI failing"
             }
             return ["Chains · \(c.chains) need\(c.chains == 1 ? "s" : "") you", top].compactMap { $0 }.joined(separator: "\n")
         case .prs:
-            let g = prPanelGroups(model.viewerPrs, slice: .all, decisions: model.viewerPrDecisionIDs)
+            let g = src.prs
             let top = (g.decisionNeeded + g.reviewRequested + g.mineWaiting).first
             return ["PRs · \(c.prs) need\(c.prs == 1 ? "s" : "") you" + (c.ciFailing ? " · CI failing" : ""),
                     top.map { "#\($0.pr.number) \($0.pr.title)" }].compactMap { $0 }.joined(separator: "\n")
