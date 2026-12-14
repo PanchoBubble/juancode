@@ -459,6 +459,7 @@ struct JuancodeApp: App {
                     Button("Tickets") { model.agentMap(.tickets) }.keyboardShortcut("t", modifiers: [.command, .shift])
                     Button("Assistant") { model.agentMap(.assistant) }.keyboardShortcut("j", modifiers: .command)
                 }
+                Button("Attention Inbox…") { model.showingAttention = true }
                 Button(ShortcutAction.toggleRightPanelCollapsed.title) {
                     performShortcut(.toggleRightPanelCollapsed, model: model, oracle: oracle)
                 }
