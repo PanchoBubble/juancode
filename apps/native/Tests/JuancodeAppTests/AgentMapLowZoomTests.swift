@@ -110,6 +110,22 @@ import JuancodeWire
         }
     }
 
+    /// juancode-m3mt.45: zoom is a camera move, so every drawn pebble, a finished one's shell included,
+    /// keeps one share of its world size: it never shrinks while zooming in as its cell grows.
+    @Test func pebblesScaleWithTheCameraLikeTheirCells() {
+        let scene = Self.cache().compacted()
+        for p in scene.pebbles {
+            let base = AgentMapCamera(zoom: 1)
+            var z = 0.08
+            while z < 4 {
+                let cam = AgentMapCamera(zoom: z)
+                #expect(abs(p.screenDiameter(cam) / z - p.screenDiameter(base)) < 1e-6, "\(p.session.id) at \(z)")
+                #expect(abs(p.shellDiameter(cam) / z - p.shellDiameter(base)) < 1e-6, "\(p.session.id) shell at \(z)")
+                z *= 1.07
+            }
+        }
+    }
+
     /// juancode-8f6n.3: at 30%, one more worker growing a hollow re-packs the hollows; every drawn pebble eases
     /// there (no frame steps further than the ease allows) and lands exactly on the new scene.
     /// A zoom alone never tweens, and Reduce Motion jumps.

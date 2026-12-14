@@ -140,6 +140,9 @@ struct AgentMapScene {
             compacted.map { $0 * cam.zoom }
                 ?? MapShelf.cellDiameter(base: diameter, fill: fill, zoom: cam.zoom, lead: diameter > PebbleLayout.pebble)
         }
+        /// A finished session's empty shell: a fixed share of its seat, so it scales with the camera like its
+        /// cell instead of shrinking while zooming in (juancode-m3mt.45).
+        func shellDiameter(_ cam: AgentMapCamera) -> Double { screenDiameter(cam) / PebbleLayout.phi }
     }
     struct Label {
         var text: String
@@ -2777,9 +2780,7 @@ struct AgentMapView: View {
                 var pctx = ctx
                 let status = p.session.status
                 let full = p.screenDiameter(cam)
-                // On a compacted scene a shell keeps to its packed seat's size, so it shrinks with its hollow.
-                let shellD = p.compacted == nil ? PebbleLayout.pebble / PebbleLayout.phi * s
-                    : max(PebbleLayout.pebble / PebbleLayout.phi * s, full / PebbleLayout.phi * (1 - MapCompaction.weight(cam.zoom)))
+                let shellD = p.shellDiameter(cam)
                 var d = PebbleMotion.isShell(status) ? shellD : full
                 let change = motion[p.session.id]
                 let k = change?.progress(at: now)
