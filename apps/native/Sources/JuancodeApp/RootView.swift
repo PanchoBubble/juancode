@@ -22,11 +22,7 @@ struct RootView: View {
             .onAppear { LaunchClock.markFirstPaint() }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    HStack(spacing: 0) {
-                        SessionBackButton()
-                        SessionForwardButton()
-                    }
-                    .buttonStyle(TitlebarIconStyle())
+                    SessionHistoryButtons()
                 }
                 .titlebarGlassHidden()
             }
@@ -38,33 +34,54 @@ struct RootView: View {
     }
 }
 
+private struct SessionHistoryButtons: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        if !model.showingAgentMap {
+            HStack(spacing: 0) {
+                SessionBackButton()
+                SessionForwardButton()
+            }
+            .buttonStyle(TitlebarIconStyle())
+        }
+    }
+}
+
 /// Hosts the window-wide badges (running, attention, tools). It sits after the session
 /// in the detail column, because toolbar items keep declaration order: declared here,
 /// they land right of the session's own items instead of before them. It has no
-/// properties and reads no state, so it never re-renders and never tears down their
-/// popovers (see `RootView`).
+/// arrival-driven state: navigation swaps the toolbar, while its child items own
+/// their badges and popovers (see `RootView`).
 private struct GlobalToolbarHost: View {
+    @Environment(AppModel.self) private var model
     var body: some View {
         // Clear takes no clicks, so the session under it is untouched.
         Color.clear
             .accessibilityHidden(true)
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    // Three items, and each one owns a whole family: how much is
-                    // running (with the list, a kill for each and the global pause),
-                    // what wants your attention,
-                    // and the utilities. The GitHub queue lives in the right rail.
-                    // Everything else moved —
-                    // Keep Awake / Recurring Tasks / Kill Port / MCP
-                    // status / AI settings into Tools; Open in Editor into the
-                    // session-row hover menu; Tracked Issues into the sidebar;
-                    // Appearance into the ⌘, Settings window. The Assistant has its
-                    // sidebar group and ⌃Space, so it does not need a slot here too.
-                    ChainQuestionsBadge()
-                    RunningSessionsBadge()
-                    NotificationsBell()
-                    ToolsMenu()
-                    PanelNavigationDot()
+                if model.showingAgentMap {
+                    ToolbarItem(placement: .primaryAction) { AgentMapToolbar() }
+                    .titlebarGlassHidden()
+                    ToolbarItem(placement: .primaryAction) { ToolsMenu() }
+                    .titlebarGlassHidden()
+                } else {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        // Three items, and each one owns a whole family: how much is
+                        // running (with the list, a kill for each and the global pause),
+                        // what wants your attention,
+                        // and the utilities. The GitHub queue lives in the right rail.
+                        // Everything else moved —
+                        // Keep Awake / Recurring Tasks / Kill Port / MCP
+                        // status / AI settings into Tools; Open in Editor into the
+                        // session-row hover menu; Tracked Issues into the sidebar;
+                        // Appearance into the ⌘, Settings window. The Assistant has its
+                        // sidebar group and ⌃Space, so it does not need a slot here too.
+                        ChainQuestionsBadge()
+                        RunningSessionsBadge()
+                        NotificationsBell()
+                        ToolsMenu()
+                        PanelNavigationDot()
+                    }
                 }
             }
     }
@@ -104,6 +121,7 @@ private struct WindowContent: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: sidebarIdeal)
         } detail: {
             DetailView()
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.workspaceWidth = $0 }
                 .titlebarBand(Color(nsColor: .appWindow))
                 // Zero-size: a full-pane overlay sat over the terminal and ate file drops.
                 .overlay(alignment: .topTrailing) { GlobalToolbarHost().frame(width: 0, height: 0) }
@@ -131,7 +149,7 @@ private struct WindowContent: View {
         // Publish the window content width; drives all auto panel defaults.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.windowWidth = $0 }
         .preferredColorScheme(model.themePreference.colorScheme)
-        .background(WindowBackground(color: .appWindow) { model.hostWindow = $0 })
+        .background(WindowBackground(color: .appWindow, hidesTitle: model.showingAgentMap) { model.hostWindow = $0 })
         // Window-scoped key monitor for vim sidebar nav + ⌃H/⌃L pane focus (juancode-vgm).
         .background(PaneNavInstaller(model: model, oracle: oracle, shortcuts: shortcuts).frame(width: 0, height: 0))
         // The file editor opens as a large, resizable floating window over the whole
@@ -252,6 +270,7 @@ private struct WindowContent: View {
 /// the default system-gray window background. Used as a hidden `.background(...)`.
 private struct WindowBackground: NSViewRepresentable {
     let color: NSColor
+    var hidesTitle = false
     /// Called with the resolved host window, so the model can grow it for the
     /// bottom terminal panel.
     var onResolve: ((NSWindow) -> Void)? = nil
@@ -269,6 +288,7 @@ private struct WindowBackground: NSViewRepresentable {
     private func apply(to window: NSWindow?) {
         guard let window else { return }
         window.backgroundColor = color
+        window.titleVisibility = hidesTitle ? .hidden : .visible
         window.titlebarAppearsTransparent = true
         pinMinimumSize(window)
         onResolve?(window)
@@ -817,7 +837,7 @@ private struct ToolsMenu: View {
         Button {
             showing = true
         } label: {
-            Label("Tools", systemImage: "wrench.and.screwdriver")
+            Label("Tools", systemImage: model.showingAgentMap ? "ellipsis" : "wrench.and.screwdriver")
         }
         .hintTarget { showing = true }
         .help("Tools — keep awake, recurring tasks, kill port, compress video, MCP status, settings")
@@ -828,6 +848,17 @@ private struct ToolsMenu: View {
         .onDisappear { model.releaseHeavyQueue() }
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
+                if model.showingAgentMap {
+                    HStack {
+                        Text("Session controls").font(.system(size: 12))
+                        Spacer()
+                        ChainQuestionsBadge()
+                        RunningSessionsBadge()
+                        NotificationsBell()
+                    }
+                    .padding(8)
+                    Divider().padding(.vertical, 2)
+                }
                 // Keep Awake is a toggle, so it shows its live state rather than
                 // dismissing — the rest open a sheet and close the popover.
                 Button { model.keepAwake.toggle() } label: {
@@ -916,6 +947,7 @@ private struct ToolsMenu: View {
 /// `RootView` reads none: while `SidebarView` itself owned it, every session update
 /// re-rendered the owner and closed whatever toolbar popover was open.
 private struct SidebarColumn: View {
+    @Environment(AppModel.self) private var model
     @State private var bridge = SidebarToolbarBridge()
 
     var body: some View {
@@ -943,7 +975,7 @@ private struct SidebarColumn: View {
                 }
                 .titlebarGlassHidden()
             }
-            .navigationTitle(Config.windowTitle)
+            .navigationTitle(model.showingAgentMap ? "" : Config.windowTitle)
             .environment(bridge)
     }
 }
@@ -3761,7 +3793,14 @@ struct SessionRow: View {
         }
         // Floated, not laid out: see `hoverActions`.
         .overlay(alignment: .trailing) { hoverActions }
-        .onHover { hovering = $0 }
+        .background(RoundedRectangle(cornerRadius: 4)
+            .fill(model.showingAgentMap && model.agentMapHoveredSession == meta.id ? SidebarStyle.hover : .clear))
+        .onHover {
+            hovering = $0
+            if $0 { model.hoverOnAgentMap(meta.id) }
+            else { model.hoverOnAgentMap(nil, leaving: meta.id) }
+        }
+        .onDisappear { model.hoverOnAgentMap(nil, leaving: meta.id) }
     }
 
     /// A dispatcher's chevron, left of its glyph (juancode-dq1p): folds or opens the
@@ -4471,7 +4510,7 @@ struct SessionContainer: View {
                 }
             }
         }
-        .navigationTitle(meta.title)
+        .navigationTitle(model.showingAgentMap ? "" : meta.title)
         .navigationSubtitle(chromeShown ? sessionSubtitle : "")
         .toolbar {
             // One stable item whose content changes, never items coming and going per

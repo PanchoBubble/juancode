@@ -7,7 +7,8 @@ import JuancodeWire
 @MainActor @Suite struct AgentMapSidebarTests {
     @Test func historyRowOpensInMapWithoutPinningOrActivating() {
         _ = NSApplication.shared
-        let app = AppModel(core: FakeOracleCore([]))
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
         let id = UUID().uuidString
         app.sessions = [SessionMeta(id: id, provider: .claude, cwd: "/p", title: "old", status: .exited,
                                     exitCode: 0, createdAt: 1, updatedAt: 1, cliSessionId: nil,
@@ -15,10 +16,74 @@ import JuancodeWire
         app.showingAgentMap = true
         app.mapStore.rebuild()
         #expect(app.agentMap.hidden.contains { $0.id == id })
+        app.attachRunningMapSession(id)
+        #expect(core.attachedIds.withLock { $0 }.isEmpty)
+        app.sessions[0].status = .running
+        app.attachRunningMapSession(id)
+        #expect(core.attachedIds.withLock { $0 } == [id])
+        app.sessions[0].status = .exited
         let before = app.selection
         #expect(app.pickOnAgentMap(.session(id)))
         #expect(app.agentMapSidebarRequest == .session(id))
         #expect(app.showingAgentMap && app.selection == before)
         #expect(!app.mapPinned.contains(id))
+        let project = app.agentMapProject
+        let origin = app.agentMapOrigin
+        defer { app.agentMapProject = project; app.agentMapOrigin = origin }
+        app.agentMapProject = "/unrelated-project"
+        app.agentMapOrigin = .byHand
+        #expect(app.sessionOnAgentMap(id)?.id == id)
+        app.hoverOnAgentMap(id)
+        #expect(app.agentMapHoveredSession == id)
+        #expect(app.agentMapSidebarRequest == .session(id))
+        #expect(app.selection == before)
+        var successor = app.sessions[0]
+        successor.id = UUID().uuidString
+        successor.successorOf = id
+        app.sessions.append(successor)
+        app.mapStore.rebuild()
+        #expect(app.sessionOnAgentMap(id)?.id == successor.id)
+        app.hoverOnAgentMap(id)
+        #expect(app.agentMapHoveredSession == successor.id)
+        app.hoverOnAgentMap(nil, leaving: id)
+        #expect(app.agentMapHoveredSession == nil)
+    }
+
+    @Test func hoverAndFocusKeepTheMapTypingTargetAndSelectionSeparate() {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        #expect(app.showingAgentMap)
+        app.selection = "covered-session"
+        app.showingAgentMap = true
+        app.agentMapSelection = ["selected-pebble"]
+        app.agentMapTerminalHost = "selected-pebble"
+        var keys: [AgentMapPanelKey] = []
+        app.agentMapPanelKeys = ("selected-pebble", { keys.append($0) })
+        let token = app.terminalFocusToken
+
+        app.hoverOnAgentMap("preview")
+        app.hoverOnAgentMap(nil, leaving: "previous-preview")
+        #expect(app.agentMapHoveredSession == "preview")
+        app.focusTerminal()
+        #expect(keys == [.focusTerminal])
+        #expect(app.terminalFocusToken == token)
+        #expect(app.selection == "covered-session")
+        #expect(app.agentMapSelection == ["selected-pebble"])
+        #expect(app.agentMapTerminalHost == "selected-pebble")
+        app.hoverOnAgentMap(nil, leaving: "preview")
+        #expect(app.agentMapHoveredSession == nil)
+        app.hoverOnAgentMap("preview")
+        app.showingAgentMap = false
+        #expect(app.agentMapHoveredSession == nil)
+        app.focusTerminal()
+        #expect(app.terminalFocusToken == token + 1)
+        #expect(keys == [.focusTerminal])
+        app.showingAgentMap = true
+        app.selectSidebarSession("selected-pebble")
+        app.focusTerminal()
+        #expect(!app.showingAgentMap)
+        #expect(app.selection == "selected-pebble")
+        #expect(app.terminalFocusToken == token + 2)
+        #expect(keys == [.focusTerminal])
     }
 }

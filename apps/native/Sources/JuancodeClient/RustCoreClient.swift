@@ -594,6 +594,11 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         return handle
     }
 
+    public func attachRunningSession(_ id: String) {
+        guard liveSession(id) == nil, mirror.get(id)?.status == .running else { return }
+        probe(id)
+    }
+
     public func liveSessions() -> [any LiveSession] {
         lock.withLock { Array(handles.values) }.filter(\.isRunning)
     }

@@ -310,6 +310,7 @@ final class AppModel {
     /// only until the user drags a panel edge, after which the persisted manual
     /// width wins (see `PanelAutoSize`).
     var windowWidth: CGFloat = 0
+    var workspaceWidth: CGFloat = 0
     /// The app's main `NSWindow`, resolved by `WindowBackground`. Used to grow the
     /// window on its bottom edge when the terminal panel opens, so the agent's
     /// terminal keeps its exact height instead of being squeezed (and reflowed).
@@ -424,7 +425,7 @@ final class AppModel {
         didSet {
             defer { endNavigationChange() }
             if showingAgentMap { showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false }
-            else { agentMapAssistantOpen = false }
+            else { agentMapAssistantOpen = false; agentMapHoveredSession = nil }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -1436,6 +1437,11 @@ final class AppModel {
         consumedPanelFocusSerial = panelFocusRequest?.serial
         panelNavigation.end()
         suppressTerminalAutoFocus = false
+        // The map can host a different PTY from the covered Sessions destination.
+        if showingAgentMap {
+            agentMapPanelKeys?.handle(.focusTerminal)
+            return
+        }
         // The chat's raw terminal sits hidden under its messages: focusing it would
         // take the keyboard from the composer (⌘N on a chat, oracle-yb1).
         if let selection, focusAssistantChat?(selection) == true { return }
@@ -6598,6 +6604,18 @@ final class AppModel {
     /// The chains that lens lights, for the sidebar's synced outline; the map keeps it current.
     var agentMapFocusChains: Set<String> = []
 
+    func attachRunningMapSession(_ id: String) {
+        guard sessions.first(where: { $0.id == id })?.status == .running else { return }
+        core.attachRunningSession(id)
+    }
+
+    /// Resolve panel/preview identity independently of canvas filters, including saved lineage.
+    func sessionOnAgentMap(_ id: String) -> MapSession? {
+        let map = agentMap
+        func matches(_ s: MapSession) -> Bool { s.id == id || s.predecessors.contains(id) }
+        return map.sessions.first(where: matches) ?? map.hidden.first(where: matches)
+    }
+
     /// Hands a sidebar click to the open map. False when the map is closed or does not show
     /// it, so the click routes as before.
     func pickOnAgentMap(_ pick: AgentMapSidebarPick) -> Bool {
@@ -6606,8 +6624,7 @@ final class AppModel {
         switch pick {
         case let .session(id):
             // History rows also open in the map panel, without pinning them back onto the canvas.
-            func matches(_ s: MapSession) -> Bool { s.id == id || s.predecessors.contains(id) }
-            guard let pebble = map.sessions.first(where: matches) ?? map.hidden.first(where: matches) else { return false }
+            guard let pebble = sessionOnAgentMap(id) else { return false }
             agentMapSidebarSession = id
             agentMapSidebarRequest = .session(pebble.id)
         case let .chain(slug):
@@ -6626,6 +6643,7 @@ final class AppModel {
 
     /// The open map shows its Assistant tab: the sidebar's active Assistant row highlights.
     var agentMapAssistantOpen = false
+    var agentMapActivePanel: MapPanelTab?
 
     func agentMap(_ command: AgentMapCommand) {
         if !showingAgentMap { openAgentMap() }
@@ -6635,6 +6653,17 @@ final class AppModel {
     /// The map's selected pebble and the sessions it took over from (juancode-l4im.15), so
     /// the sidebar's Needs you row for it highlights too. Empty while the map is closed.
     var agentMapSelection: Set<String> = []
+    /// The panel to restore when Back returns from Sessions; closing the panel clears it.
+    var agentMapLastSession: String?
+
+    /// Preview only: never changes selection, camera, terminal ownership or read state.
+    var agentMapHoveredSession: String?
+
+    func hoverOnAgentMap(_ id: String?, leaving: String? = nil) {
+        let leaving = leaving.map { sessionOnAgentMap($0)?.id ?? $0 }
+        guard showingAgentMap, leaving == nil || agentMapHoveredSession == leaving else { return }
+        agentMapHoveredSession = id.map { sessionOnAgentMap($0)?.id ?? $0 }
+    }
 
     /// The session whose terminal the map's session panel hosts (juancode-l4im.7). Its
     /// pooled pane stays hidden meanwhile, so one session never has two live surfaces

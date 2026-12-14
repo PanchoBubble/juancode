@@ -901,7 +901,10 @@ struct AgentMapView: View {
     @State private var latest = Latest()
     // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
     @State private var selected: String?
-    @State private var hovered: String?
+    private var hovered: String? {
+        get { model.agentMapHoveredSession }
+        nonmutating set { model.hoverOnAgentMap(newValue) }
+    }
     /// The truncated label under the pointer, shown in full (juancode-l4im.48).
     @State private var hoveredLabel: MapTruncatedLabels.Label?
     /// The chain under the pointer, for the right-click menu (juancode-l4im.58).
@@ -982,13 +985,11 @@ struct AgentMapView: View {
     @State private var live = AgentMapLiveActions()
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
 
-    /// Under the top bar and the LIVE NOW strip.
-    nonisolated private static let barsHeight = 52 + AgentMapLiveStrip.height
-    private static let insets = EdgeInsets(top: barsHeight + 4, leading: 24, bottom: 64, trailing: 24)
+    private static let insets = EdgeInsets(top: 4, leading: 24, bottom: 64, trailing: 24)
 
-    /// Where a pebble counts as on screen: below the header, above the bottom controls.
+    /// Where a pebble counts as on screen, above the bottom controls.
     nonisolated fileprivate static func viewport(_ size: CGSize) -> CGRect {
-        CGRect(x: 12, y: barsHeight, width: max(0, size.width - 24), height: max(0, size.height - barsHeight - 56))
+        CGRect(x: 12, y: 0, width: max(0, size.width - 24), height: max(0, size.height - 56))
     }
 
     /// One render's worth of map: what every helper below reads.
@@ -1036,8 +1037,7 @@ struct AgentMapView: View {
                                 attribution: attribution, groups: groups,
                                 expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], activeOnly: liveOnly, animate: !reduceMotion)
         let nav = store.nav
-        let sessionById = Dictionary(world.pebbles.map { ($0.session.id, $0.session) }, uniquingKeysWith: { a, _ in a })
-        let selectedSession = selected.flatMap { id in sessionById[id] ?? map.hidden.first { $0.id == id } }
+        let selectedSession = selected.flatMap { model.sessionOnAgentMap($0) }
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
         let lens = focusLens ?? (hoverPill ?? hoverScope).map { $0.resolve(in: shown, groups: groups) }
         GeometryReader { outer in
@@ -1074,14 +1074,12 @@ struct AgentMapView: View {
                           cam: cam, size: mapSize,
                           attribution: attribution, groups: groups, lens: lens)
             let _ = { latest.size = mapSize; latest.frame = f }()
-            // Under the top bar, which spans the map and the panel as in every frame.
-            let top: CGFloat = pw < total ? 52 : 0
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
                                                   tucked: tucks.ids)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
-            let panelHeight = max(0, outer.size.height - top)
+            let panelHeight = max(0, outer.size.height)
             ZStack(alignment: .topTrailing) {
                 if pw < total {
                     ZStack {
@@ -1095,7 +1093,6 @@ struct AgentMapView: View {
                         if let design {
                             DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
                                 .id(design.path)
-                                .padding(.top, top)
                         }
                     }
                     .frame(width: mapSize.width, height: outer.size.height)
@@ -1128,7 +1125,6 @@ struct AgentMapView: View {
                                              min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
                                 .offset(x: -7)
                         }
-                        .padding(.top, top)
                         .offset(x: -tw)
                         .transition(.move(edge: .trailing))
                         .zIndex(1)
@@ -1157,7 +1153,6 @@ struct AgentMapView: View {
                                     .offset(x: -7)
                             }
                         }
-                        .padding(.top, top)
                         .transition(.move(edge: .trailing))
                         .zIndex(2)
                 }
@@ -1169,18 +1164,9 @@ struct AgentMapView: View {
                                          tool: actionLabel, resume: { resume($0) }, dismiss: { tucks.close($0) },
                                          hover: { hovered = $0 })
                         .frame(maxHeight: .infinity, alignment: .center)
-                        .padding(.top, top)
                         .offset(x: -tw)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                         .zIndex(2.5)
-                }
-                if pw < total {
-                    let hk = headerKey(f, tab: tab)
-                    MapPartHost(key: hk) { header(hk) }
-                        .equatable()
-                        .frame(maxWidth: .infinity)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .zIndex(3)
                 }
             }
             .frame(width: outer.size.width, height: outer.size.height, alignment: .topTrailing)
@@ -1256,8 +1242,13 @@ struct AgentMapView: View {
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
         .onChange(of: selected) { _, id in
             selectionStamp = (id, Date())
+            model.agentMapLastSession = id
             // An open session is off the edge, however it was opened.
-            if let id { tucks.close(id) }
+            if let id {
+                tucks.close(id)
+                focused = false
+                model.suppressTerminalAutoFocus = false
+            }
         }
         .onChange(of: focusScope) { old, scope in focusStamp = (scope, old, Date()) }
         // The sidebar outlines the chains the lens lights, not a hover preview.
@@ -1267,7 +1258,20 @@ struct AgentMapView: View {
         .onChange(of: selected, initial: true) { _, _ in
             model.agentMapSelection = selectedSession.map { Set([$0.id] + $0.predecessors) } ?? []
         }
-        .onDisappear { model.agentMapSelection = []; model.agentMapAssistantSession = nil }
+        .onAppear {
+            if selected == nil, let id = model.agentMapLastSession ?? model.selection {
+                selected = model.sessionOnAgentMap(id)?.id
+            }
+        }
+        .onChange(of: panel ?? (model.designs.shown != nil ? .designs : nil), initial: true) { _, tab in
+            model.agentMapActivePanel = tab
+        }
+        .onDisappear {
+            model.agentMapSelection = []
+            model.agentMapAssistantSession = nil
+            model.agentMapActivePanel = nil
+            model.agentMapHoveredSession = nil
+        }
         // ⌘N clones the Assistant's scoped session (juancode-m3mt.44).
         .onChange(of: panel == .assistant ? selected : nil, initial: true) { _, id in model.agentMapAssistantSession = id }
         // A hovered or selected session's tool comes from the pushed rows; one bounded read
@@ -1917,7 +1921,7 @@ struct AgentMapView: View {
             }
         }
         .onAppear {
-            focused = true
+            focused = selected == nil
             panZoom.install(pan: { dx, dy in
                 let size = latest.size
                 let target = camera ?? cache.automaticFit(in: size, insets: Self.insets)
@@ -1957,12 +1961,10 @@ struct AgentMapView: View {
         // view does the camera fit what is left (juancode-l4im.27).
         .onChange(of: model.agentMapProject) { _, _ in
             hiddenAsk = nil
-            if let s = selected, f.byId[s] == nil { selected = nil }
             if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; focusScope = nil }
         }
         .onChange(of: model.agentMapOrigin) { _, _ in
             hiddenAsk = nil
-            if let s = selected, f.byId[s] == nil { selected = nil }
             if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; focusScope = nil }
         }
     }
@@ -2136,15 +2138,10 @@ struct AgentMapView: View {
                     .frame(width: f.size.width, height: f.size.height, alignment: .topLeading)
                 }
             }
-            .overlay(alignment: .top) {
-                AgentMapLiveStrip(map: f.map, live: live, travel: { travel($0, f) },
-                                  outsideFocus: focusScope != nil ? f.lens?.needsYouOutside ?? [] : [])
-                    .padding(.top, 52)
-                    .task(id: livePlan) {
-                        await live.poll(livePlan, pushed: pushesToolRecords) {
-                            try await model.core.recentToolRecords(sessionId: $0)
-                        }
-                    }
+            .task(id: livePlan) {
+                await live.poll(livePlan, pushed: pushesToolRecords) {
+                    try await model.core.recentToolRecords(sessionId: $0)
+                }
             }
             .overlay(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -2165,7 +2162,6 @@ struct AgentMapView: View {
                         .padding(.leading, 16)
                     }
                 }
-                .padding(.top, Self.barsHeight)
             }
             .overlay(alignment: .bottom) {
                 if let ask = hiddenAsk { hiddenBanner(ask).padding(.bottom, 64) }
@@ -2277,7 +2273,7 @@ struct AgentMapView: View {
                             AgentMapLayoutCache.tidy(f.map, store: model.mapSeats, projects: f.attribution)
                             cache = AgentMapLayoutCache()
                         })
-                    .padding(.top, Self.barsHeight + 4).padding(.trailing, 16)
+                    .padding(.top, 4).padding(.trailing, 16)
                 }
             }
             .overlay(alignment: .bottom) { AgentMapUndoToast().padding(.bottom, 16) }
@@ -2329,7 +2325,10 @@ struct AgentMapView: View {
         return scene.grounds.last { $0.chain != nil && $0.wall?.contains(w) == true }?.chain
     }
 
-    private func open(_ id: String) { model.revealSession(id) }
+    private func open(_ id: String) {
+        model.selectSidebarSession(id)
+        model.focusTerminal()
+    }
 
     /// A pebble's right-click actions, each the app's existing one (sidebar row menu, tucked handle).
     @ViewBuilder private func sessionMenu(_ s: MapSession, _ meta: SessionMeta) -> some View {
@@ -2357,160 +2356,6 @@ struct AgentMapView: View {
     /// The hollow a pebble sits in, or its own when it dispatched others.
     private func hollow(of id: String, _ f: Frame) -> String {
         f.byId[id]?.session.isDispatcher == true ? id : f.nav.dispatcher(of: id) ?? ""
-    }
-
-    /// The top bar (frame 'Overview', juancode-l4im.26): title and counts, Find, then
-    /// Needs you, PRs, Designs and Assistant.
-    /// What the header shows from the map, counted in the map's body; the rest it reads itself.
-    private struct HeaderKey: Equatable, Sendable {
-        var scope: String
-        var chains: Int
-        var unchained: Int
-        var asks: Int
-        var groups: [MapProjects.Group]
-        var tab: MapPanelTab?
-    }
-
-    private func headerKey(_ f: Frame, tab: MapPanelTab?) -> HeaderKey {
-        let map = f.shown
-        func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
-        func sub(_ s: MapSession) -> Int { chainCount(s.subchains) + s.children.reduce(0) { $0 + sub($1) } }
-        let filtering = model.agentMapProject != nil || model.agentMapOrigin != nil || liveOnly
-        let n = filtering && !liveOnly
-            ? MapProjects.sessionCount(in: f.groups, project: model.agentMapProject, origin: model.agentMapOrigin)
-            : map.sessions.count
-        // A filter says so: "3 of 200 sessions" beside the project pill (juancode-l4im.52).
-        let all = f.map.sessions.count
-        let scope = filtering
-            ? "\(n) of \(all) session\(all == 1 ? "" : "s")"
-            : "\(n) session\(n == 1 ? "" : "s")"
-        // Needs you counts every request: the rail lists them all whatever the filter.
-        return HeaderKey(scope: scope, chains: chainCount(map.chains),
-                         unchained: map.unchained.reduce(0) { $0 + AgentMapScene.count($1) },
-                         asks: f.map.tally[.needsYou] ?? 0, groups: f.groups, tab: tab)
-    }
-
-    private func header(_ k: HeaderKey) -> some View {
-        PerfMonitor.record(.mapHeader)
-        let asks = k.asks, tab = k.tab
-        return HStack(alignment: .center, spacing: 8) {
-            Text("Agents at work").font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                .fixedSize()
-            projectFilterMenu(k.groups)
-            Text("\(k.scope) · \(k.chains) chains · \(k.unchained) unchained")
-                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-                .padding(.leading, 2)
-            Spacer(minLength: 12)
-            AgentMapLiveOnlyToggle(liveOnly: $liveOnly)
-            topButton("+ New", key: "⌘N", on: false, help: "Start a chain or session; ⌘⇧N adds a task to the focused chain") {
-                compose(addTask: false)
-            }
-            searchButton
-            Button { run(.needsYou, current) } label: {
-                HStack(spacing: 6) {
-                    Canvas { ctx, size in
-                        PebbleArt.draw(&ctx, status: MapStatus(state: .needsYou, processGone: false),
-                                       at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13)
-                    }
-                    .frame(width: 16, height: 16)
-                    Text("Needs you").font(.system(size: 12))
-                    Text("\(asks)").font(.system(size: 12, weight: .bold).monospacedDigit())
-                }
-                .foregroundStyle(asks > 0 ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim)
-                .modifier(TopBarChip(on: asks > 0, tint: AgentMapStyle.color(.needsYou)))
-                .fixedSize()
-            }
-            .buttonStyle(.plain).clickCursor()
-            .help(asks == 0 ? "Nothing needs you" : "Travel to the next request")
-            .accessibilityLabel("Needs you, \(asks)")
-            topButton("PRs \(model.viewerPrs.rows.count)", key: "⌘P", on: tab == .prs, help: "Pull requests and the sessions watching them") {
-                run(.prs, current)
-            }
-            designsTopButton(on: tab == .designs, unseen: model.designs.unseenCount) { run(.designs, current) }
-            topButton("Tickets", key: "⌘⇧T", on: tab == .tickets, help: "Beads and Linear tickets, and the sessions on them") {
-                run(.tickets, current)
-            }
-            topButton("Assistant", key: "⌘J", on: tab == .assistant, help: "Ask the assistant about the selection") {
-                run(.assistant, current)
-            }
-        }
-        .padding(.horizontal, 20).frame(height: 52)
-        .background(AgentMapStyle.canvas.opacity(0.92))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1) }
-    }
-
-    private func projectFilterMenu(_ groups: [MapProjects.Group]) -> some View {
-        AgentMapProjectPicker(
-            groups: groups,
-            project: Binding(get: { model.agentMapProject }, set: { model.agentMapProject = $0 }),
-            origin: Binding(get: { model.agentMapOrigin }, set: { model.agentMapOrigin = $0 }),
-            showOriginTethers: $showOriginTethers,
-            followSidebar: $followSidebarProject,
-            sidebarProject: model.agentMapSidebarProject,
-            fallbackOriginTitle: { id in
-                model.sessions.first { $0.id == id }?.title
-            }
-        )
-    }
-
-    private func topButton(_ title: String, key: String, on: Bool, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(AgentMapStyle.label)
-                Text(key).font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
-            }
-            .modifier(TopBarChip(on: on, tint: .white))
-            .fixedSize()
-        }
-        .buttonStyle(.plain).clickCursor().help("\(help) (\(key))")
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
-    private func designsTopButton(on: Bool, unseen: Int, action: @escaping () -> Void) -> some View {
-        let hasUnseen = unseen > 0
-        let help = hasUnseen
-            ? "\(unseen) new or updated design\(unseen == 1 ? "" : "s") to review (⌘D)"
-            : "Design docs over the map (⌘D)"
-        return Button(action: action) {
-            HStack(spacing: 6) {
-                if hasUnseen {
-                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                }
-                Text("Designs")
-                    .font(.system(size: 12, weight: on || hasUnseen ? .semibold : .regular))
-                    .foregroundStyle(hasUnseen ? Color.accentColor : AgentMapStyle.label)
-                if hasUnseen {
-                    Text("\(unseen)")
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
-                        .foregroundStyle(Color.accentColor)
-                }
-                Text("⌘D").font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim)
-            }
-            .modifier(TopBarChip(on: on || hasUnseen, tint: hasUnseen ? Color.accentColor : .white))
-            .fixedSize()
-        }
-        .buttonStyle(.plain).clickCursor().help(help)
-        .accessibilityLabel(hasUnseen ? "Designs, \(unseen) to review" : "Designs")
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
-    /// Search: the ⌘K palette finds sessions, chains, PRs and History (juancode-l4im.63), and a
-    /// pick comes back as `.go`; ⌘F stays the terminal's find.
-    private var searchButton: some View {
-        Button { model.showingJumpPalette = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11))
-                Text("Search…").font(.system(size: 12))
-                Spacer(minLength: 0)
-                Text("⌘K").font(.system(size: 10.5))
-            }
-            .foregroundStyle(AgentMapStyle.labelDim)
-            .padding(.horizontal, 10).frame(minWidth: 110, idealWidth: 160, maxWidth: 160).frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).clickCursor().help("Find a session, chain or PR (⌘K)")
     }
 
     /// A Find hit: a session is travelled to and selected, a chain flown to like a sidebar
@@ -3302,19 +3147,6 @@ enum AgentMapCommand: Equatable {
     case compose(addTask: Bool)
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).
     case terminal(String)
-}
-
-/// A top-bar button's chip: tinted when on.
-private struct TopBarChip: ViewModifier {
-    let on: Bool
-    let tint: Color
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 10).frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(on ? 0.10 : 0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(on ? 0.50 : 0.1)))
-    }
 }
 
 /// A project's dot and name in its accent (juancode-l4im.60): the hover chip on the map.

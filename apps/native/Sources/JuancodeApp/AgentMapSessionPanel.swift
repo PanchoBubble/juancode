@@ -109,7 +109,7 @@ enum AgentMapPanelWidth: CaseIterable {
 /// The panel keys the design names (juancode-l4im.20): ⌘[ ⌘] siblings, ⌘↑ the dispatcher,
 /// ⌘\ the panel width. Nothing else is taken from the terminal.
 enum AgentMapPanelKey: Equatable {
-    case previousSibling, nextSibling, dispatcher, cycleWidth, close
+    case previousSibling, nextSibling, dispatcher, cycleWidth, close, focusTerminal
 
     init?(command: Bool, otherModifiers: Bool, key: String?, upArrow: Bool) {
         guard command, !otherModifiers else { return nil }
@@ -189,7 +189,11 @@ struct AgentMapSessionPanel: View {
             Button("Tuck the panel", action: tuck).keyboardShortcut(".", modifiers: .command)
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
-        .onAppear { model.agentMapPanelKeys = (session.id, handle) }
+        .onAppear {
+            model.attachRunningMapSession(session.id)
+            model.agentMapPanelKeys = (session.id, handle)
+            if tab == .terminal, !model.suppressTerminalAutoFocus { focusTerminal &+= 1 }
+        }
         .onDisappear { if model.agentMapPanelKeys?.session == session.id { model.agentMapPanelKeys = nil } }
         .onChange(of: tab) { _, new in
             if new == .terminal { focusTerminal &+= 1 }
@@ -210,6 +214,9 @@ struct AgentMapSessionPanel: View {
             let step = key == .nextSibling ? 1 : -1
             select(siblings[(i + step + siblings.count) % siblings.count].id)
         case .dispatcher: dispatcher.map(select)
+        case .focusTerminal:
+            tab = .terminal
+            focusTerminal &+= 1
         case .cycleWidth: width = width.next
         case .close: close()
         }
@@ -434,7 +441,7 @@ struct AgentMapSessionPanel: View {
             if width == .work {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Button { model.revealSession(session.id) } label: {
+                        Button { model.selectSidebarSession(session.id); model.focusTerminal() } label: {
                             Text("Open session  ↩").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.ink)
                                 .padding(.horizontal, 18).padding(.vertical, 7)
                                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.92)))
@@ -543,6 +550,7 @@ private struct AgentMapTerminal: View {
     var deferResize: Bool = false
 
     var body: some View {
+        let _ = model.activityBox(sessionId)?.activity
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
             GhosttyLive(session: session, remembersSize: false, focusToken: focusToken, resyncToken: model.terminalResyncToken,
@@ -564,7 +572,7 @@ private struct AgentMapTerminal: View {
             VStack(spacing: 10) {
                 Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
                     .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-                Button("Open session") { model.revealSession(sessionId) }.controlSize(.small)
+                Button("Open session") { model.selectSidebarSession(sessionId); model.focusTerminal() }.controlSize(.small)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.opacity(0.25))

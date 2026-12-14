@@ -35,6 +35,8 @@ import JuancodeCore
         defer { app.agentMapProject = project }
         app.agentMapProject = "/unrelated-project"
         #expect(app.result(id: first.id)?.result?.output == "Saved solo")
+        app.hoverOnAgentMap("orchestrator")
+        app.focusTerminal()
         #expect(app.unreadResultCount == 2)
         #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
         publish(nil)

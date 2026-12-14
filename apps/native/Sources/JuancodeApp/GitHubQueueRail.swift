@@ -135,7 +135,7 @@ struct RightRailPanels: View {
         .toolbar {
             // One stable item whose content changes, like the session's (see SessionContainer).
             ToolbarItem {
-                if !panelCollapsed { headRow.frame(width: max(0, headWidth - 16)) }
+                if !model.showingAgentMap && !panelCollapsed { headRow.frame(width: max(0, headWidth - 16)) }
             }
             .titlebarGlassHidden()
         }

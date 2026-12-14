@@ -281,7 +281,25 @@ final class RustCoreLiveTests: XCTestCase {
         // themselves as newly created panes.
         XCTAssertTrue(fresh.liveSessions().isEmpty,
                       "the backfill makes no handles: \(fresh.liveSessions().count)")
-        print("backfilled mirror: \(fresh.sessions().count) sessions")
+        let attached = expectation(description: "existing PTY attached without another activity event")
+        let stopCreated = fresh.onSessionCreated { joined in
+            if joined.id == session.id { attached.fulfill() }
+        }
+        defer { stopCreated() }
+        fresh.attachRunningSession(session.id)
+        wait(for: [attached], timeout: 5)
+        let joined = try XCTUnwrap(fresh.liveSession(session.id))
+        XCTAssertEqual(joined.id, session.id)
+        let echoed = expectation(description: "joined PTY delivers input to the original session")
+        let stopOutput = session.subscribeOutput(replay: false) { bytes in
+            if String(decoding: bytes, as: UTF8.self).contains("joined-existing-pty") { echoed.fulfill() }
+        }
+        defer { stopOutput() }
+        joined.write("ECHO joined-existing-pty\r")
+        wait(for: [echoed], timeout: 5)
+        fresh.attachRunningSession(session.id)
+        XCTAssertEqual(fresh.liveSessions().count, 1)
+        print("backfilled mirror: \(fresh.sessions().count) sessions; joined original PTY")
     }
 
     /// juancode-zzwl.8: a mirror that already has rows boots without waiting for the

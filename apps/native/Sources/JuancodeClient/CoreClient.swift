@@ -112,6 +112,10 @@ public protocol CoreClient: AnyObject, Sendable {
     /// The live handle for `id`, or nil when no pty is running for it.
     func liveSession(_ id: String) -> (any LiveSession)?
 
+    /// Join an existing running PTY's stream without reviving or restarting it.
+    /// The asynchronous result arrives through `onSessionCreated`.
+    func attachRunningSession(_ id: String)
+
     /// Every session with a live pty right now.
     func liveSessions() -> [any LiveSession]
 
@@ -426,6 +430,8 @@ public protocol CoreClient: AnyObject, Sendable {
 }
 
 public extension CoreClient {
+    func attachRunningSession(_ id: String) {}
+
     /// What a core with no `heavyQueue` capability does: nothing, visibly.
     ///
     /// Defaults rather than four no-op methods on every client, because the queue has

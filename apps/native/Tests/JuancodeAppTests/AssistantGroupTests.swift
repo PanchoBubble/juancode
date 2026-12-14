@@ -299,6 +299,8 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
         killedIds.withLock { $0.append(sessionId) }
         _ = live.withLock { $0.removeValue(forKey: sessionId) }
     }
+    let attachedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func attachRunningSession(_ id: String) { attachedIds.withLock { $0.append(id) } }
     func liveSession(_ id: String) -> (any LiveSession)? { live.withLock { $0[id] } }
     func liveSessions() -> [any LiveSession] { live.withLock { Array($0.values) } }
     func onSessionCreated(_ listener: @escaping (any LiveSession) -> Void) -> () -> Void { {} }
