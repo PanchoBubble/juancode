@@ -310,6 +310,45 @@ import JuancodeWire
         }
     }
 
+    /// juancode-2ij3: a click inside a cell hits that cell's chain, even where a nested chain's
+    /// ground covers it; outside every cell the innermost ground still answers.
+    @Test func aClickInsideACellHitsItsChainBeforeAnyGround() {
+        let scene = Self.cache().compacted(0.5)
+        let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: 0.5)
+        #expect(scene.cells.first { $0.id == "mapfix" }?.chain == "mapfix")
+        #expect(scene.cells.first { $0.id == "fable" }?.chain == "fable")
+        var cellPoints = 0
+        for cell in scene.cells {
+            let b = cell.wall.bounds
+            for i in 0...24 { for j in 0...24 {
+                let w = CGPoint(x: b.minX + b.width * Double(i) / 24, y: b.minY + b.height * Double(j) / 24)
+                guard cell.wall.contains(w) else { continue }
+                cellPoints += 1
+                #expect(AgentMapView.chainHit(cam.toScreen(w), scene: scene, camera: cam) == cell.chain, "\(cell.id) at \(w)")
+            } }
+        }
+        #expect(cellPoints > 0)
+        // A nested chain's ground reaching over its parent's cell: the cell wins.
+        func piece(_ c: CGPoint, _ r: Double) -> OrganicPiece {
+            OrganicContourCache().piece(OrganicShape([.disc(.zero, radius: r, weight: 1)], origin: .zero, params: .cellWorld), at: c)
+        }
+        var nested = AgentMapScene()
+        let outer = piece(CGPoint(x: 0, y: 0), 300), inner = piece(CGPoint(x: 100, y: 0), 120), cell = piece(CGPoint(x: 10, y: 0), 40)
+        nested.grounds = [(AgentMapScene.wallPath(outer), outer.bounds, true, "outer", nil, outer),
+                          (AgentMapScene.wallPath(inner), inner.bounds, false, "inner", nil, inner)]
+        nested.cells = [.init(id: "lead", path: AgentMapScene.wallPath(cell), wall: cell, chain: "outer")]
+        let one = AgentMapCamera(zoom: 1, offset: .zero)
+        #expect(inner.contains(CGPoint(x: 30, y: 0)) && cell.contains(CGPoint(x: 30, y: 0)))
+        #expect(AgentMapView.chainHit(one.toScreen(CGPoint(x: 30, y: 0)), scene: nested, camera: one) == "outer")
+        #expect(AgentMapView.chainHit(one.toScreen(CGPoint(x: 150, y: 0)), scene: nested, camera: one) == "inner")
+        // Ground outside every cell still answers.
+        let fable = try! #require(scene.grounds.first { $0.chain == "fable" }?.wall)
+        let rim = try! #require(fable.dock(x: fable.origin.x, top: true))
+        let inGround = CGPoint(x: rim.x, y: rim.y + 2)
+        #expect(!scene.cells.contains { $0.wall.contains(inGround) })
+        #expect(AgentMapView.chainHit(cam.toScreen(inGround), scene: scene, camera: cam) == "fable")
+    }
+
     @Test func liveStatusChangesNeverShiftCompactedLayoutOrFitCamera() {
         let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-status-\(UUID())")!)
         let cache = AgentMapLayoutCache()

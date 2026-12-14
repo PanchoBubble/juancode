@@ -150,6 +150,8 @@ struct AgentMapScene {
         var id: String
         var path: Path
         var wall: OrganicPiece
+        /// The innermost chain its dispatcher belongs to; nil outside every chain.
+        var chain: String? = nil
     }
 
     /// An organic wall's cubic Béziers placed at its origin.
@@ -279,7 +281,20 @@ struct AgentMapScene {
         let organic = OrganicShapes(layout, diameters: compacted)
         let cellWall = organic.cells.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
         let groundWall = organic.grounds.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
-        cells = layout.hollows.compactMap { h in cellWall[h.id].map { Cell(id: h.id, path: Self.wallPath($0), wall: $0) } }
+        // A cell's chain: the nearest dispatcher up its tree that leads a chain.
+        let parentOf = Dictionary(layout.pebbles.map { ($0.id, $0.parent) }, uniquingKeysWith: { a, _ in a })
+        func chainOf(_ id: String) -> String? {
+            var id = id
+            for _ in 0..<64 {
+                if let c = chains[id] { return c.slug }
+                guard let p = parentOf[id], p != id, p != PebbleLayout.origin else { return nil }
+                id = p
+            }
+            return nil
+        }
+        cells = layout.hollows.compactMap { h in
+            cellWall[h.id].map { Cell(id: h.id, path: Self.wallPath($0), wall: $0, chain: chainOf(h.id)) }
+        }
         // A tween frame's leavers draw as bare shapes; the rest of the scene never sees them.
         var layout = layout
         var gone: (pebbles: [PebblePlacement], grounds: [PebbleGround]) = ([], [])
@@ -2263,9 +2278,11 @@ struct AgentMapView: View {
         return nil
     }
 
-    /// The innermost chain ground under a screen point.
+    /// The chain under a screen point (spec §6): a cell first, since grounds cover their cells
+    /// (a nested chain's ground can reach over its parent's cell), then the innermost ground.
     static func chainHit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> String? {
         let w = cam.toWorld(point)
+        if let cell = scene.cells.last(where: { $0.wall.contains(w) }) { return cell.chain }
         return scene.grounds.last { $0.chain != nil && $0.wall?.contains(w) == true }?.chain
     }
 
