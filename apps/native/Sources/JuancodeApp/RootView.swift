@@ -2159,7 +2159,7 @@ struct SidebarView: View {
                 }
             }
         } message: { meta in
-            Text(model.deleteBlockReason(forSession: meta) ?? closeWarning(meta))
+            Text(model.deleteBlockReason(forSession: meta) ?? model.closeWarning(meta))
         }
         .alert("Delete \(multiSelected.count) sessions?", isPresented: $confirmingBulkClose) {
             Button("Cancel", role: .cancel) {}
@@ -2834,15 +2834,6 @@ struct SidebarView: View {
         if running > 0 { parts.append("terminate \(running) running agent\(running == 1 ? "" : "s")") }
         parts.append("delete the sessions and their scrollback")
         if worktrees > 0 { parts.append("remove \(worktrees) worktree\(worktrees == 1 ? "" : "s")") }
-        return "This will " + parts.joined(separator: ", ") + "."
-    }
-
-    /// What closing this session actually discards, spelled out in the confirm alert.
-    private func closeWarning(_ meta: SessionMeta) -> String {
-        var parts: [String] = []
-        if model.isLive(meta.id) { parts.append("terminate its running agent") }
-        parts.append("delete the session and its scrollback")
-        if meta.worktreePath != nil { parts.append("remove its worktree") }
         return "This will " + parts.joined(separator: ", ") + "."
     }
 

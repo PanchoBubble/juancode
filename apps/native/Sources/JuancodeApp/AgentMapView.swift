@@ -1072,6 +1072,9 @@ struct AgentMapView: View {
     @State private var hoveredLabel: MapTruncatedLabels.Label?
     /// The chain under the pointer, for the right-click menu (juancode-l4im.58).
     @State private var hoveredChain: String?
+    /// A pebble's Hand Off… / Delete… awaiting the same confirmation the sidebar asks.
+    @State private var handingOff: MapSession?
+    @State private var deleting: SessionMeta?
     @State private var truncatedLabels = MapTruncatedLabels()
     /// Where the shelf chips were last drawn, for the tap.
     @State private var shelfRects = MapShelfRects()
@@ -2013,6 +2016,9 @@ struct AgentMapView: View {
             }
         })
         .contextMenu {
+            if let id = hovered, let s = f.byId[id]?.session, let meta = model.sessions.first(where: { $0.id == id }) {
+                sessionMenu(s, meta)
+            }
             if let slug = hoveredChain, model.chains.active.contains(where: { $0.slug == slug }) {
                 if let id = hovered {
                     Button("New Child Session…") { model.openMapComposer(.startInChain(session: id, sibling: false)) }
@@ -2024,6 +2030,25 @@ struct AgentMapView: View {
                     model.openMapComposer(.addTask(chain: slug, selected: hovered))
                 }
             }
+        }
+        .confirmationDialog("Hand off “\(handingOff?.title ?? "")” to a fresh session?",
+                            isPresented: Binding(get: { handingOff != nil }, set: { if !$0 { handingOff = nil } }),
+                            titleVisibility: .visible) {
+            Button("Hand Off") { handingOff.map { model.handOffSession($0.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It writes a short note first, which can take up to 15 minutes. The new session "
+                 + "starts in the same checkout with the note, then this one goes to sleep.")
+        }
+        .alert("Delete \"\(deleting?.title ?? "session")\"?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { meta in
+            Button("Cancel", role: .cancel) {}
+            if model.deleteBlockReason(forSession: meta) == nil {
+                Button("Delete Session", role: .destructive) { model.delete(meta.id) }
+            }
+        } message: { meta in
+            Text(model.deleteBlockReason(forSession: meta) ?? model.closeWarning(meta))
         }
         .onContinuousHover { phase in
             switch phase {
@@ -2434,6 +2459,29 @@ struct AgentMapView: View {
     }
 
     private func open(_ id: String) { model.revealSession(id) }
+
+    /// A pebble's right-click actions, each the app's existing one (sidebar row menu, tucked handle).
+    @ViewBuilder private func sessionMenu(_ s: MapSession, _ meta: SessionMeta) -> some View {
+        Button("Open") { open(s.id) }
+        if TerminalBackend.shared.useGhostty, model.liveSession(s.id) != nil,
+           !model.sessionPopOuts.poppedOut.contains(s.id) {
+            Button("Pop Out") {
+                let id = s.id, title = s.title
+                model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
+            }
+        }
+        if model.isLive(s.id) {
+            if model.activities[s.id] == .busy {
+                Button("Stop Turn") { model.liveSession(s.id)?.write(AssistantChatView.stopKeystroke) }
+            }
+            if meta.kind == .agent {
+                Button("Hand Off…") { handingOff = s }.disabled(model.handoffsInFlight.contains(s.id))
+            }
+            Button("Kill Agent", role: .destructive) { model.killSession(s.id) }
+        }
+        Button("Delete Session…", role: .destructive) { deleting = meta }
+        Divider()
+    }
 
     /// The hollow a pebble sits in, or its own when it dispatched others.
     private func hollow(of id: String, _ f: Frame) -> String {

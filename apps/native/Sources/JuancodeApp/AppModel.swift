@@ -7272,6 +7272,16 @@ final class AppModel {
         return "Blocked: its worktree has " + parts.joined(separator: " and ")
     }
 
+    /// What deleting this session actually discards, spelled out in the confirm alert
+    /// (the sidebar's and the map's share it).
+    func closeWarning(_ meta: SessionMeta) -> String {
+        var parts: [String] = []
+        if isLive(meta.id) { parts.append("terminate its running agent") }
+        parts.append("delete the session and its scrollback")
+        if meta.worktreePath != nil { parts.append("remove its worktree") }
+        return "This will " + parts.joined(separator: ", ") + "."
+    }
+
     /// A raised "this session's work is about to be forgotten" notice, listed in
     /// the sidebar's unread state until dismissed. One per session at a time.
     struct WorkAtRiskNotice: Identifiable, Equatable, Sendable {
