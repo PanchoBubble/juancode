@@ -206,12 +206,10 @@ struct LinkFlowPlan: Equatable {
     }
 
     /// True when at least one looping flow intersects `visible`, so off-screen flows never wake the timeline.
-    func hasVisibleLoopingFlow(scene: AgentMapScene, camera cam: AgentMapCamera, visible: CGRect,
-                               moves: [String: PebbleMotion.Move], now: Date) -> Bool {
+    func hasVisibleLoopingFlow(scene: AgentMapScene, camera cam: AgentMapCamera, visible: CGRect) -> Bool {
         guard hasLoopingFlow else { return false }
         for (st, flow) in zip(scene.stems, stems) where flow.direction != nil && flow.pulses > 0 {
-            let a = cam.toScreen(st.fromHollow ? st.from : (moves[st.fromId]?.position(at: now, to: st.from) ?? st.from))
-            let b = cam.toScreen(st.toHollow ? st.to : (moves[st.toId]?.position(at: now, to: st.to) ?? st.to))
+            let a = cam.toScreen(st.from), b = cam.toScreen(st.to)
             let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
                 .insetBy(dx: -40, dy: -40)
             if visible.intersects(box) { return true }
@@ -221,8 +219,7 @@ struct LinkFlowPlan: Equatable {
         for l in scene.links {
             guard case let .handoff(h) = l.kind, handoffs[h.id]?.continuous == true,
                   let pa = at[l.from], let pb = at[l.to] else { continue }
-            let a = cam.toScreen(moves[pa.session.id]?.position(at: now, to: pa.center) ?? pa.center)
-            let b = cam.toScreen(moves[pb.session.id]?.position(at: now, to: pb.center) ?? pb.center)
+            let a = cam.toScreen(pa.center), b = cam.toScreen(pb.center)
             let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
                 .insetBy(dx: -40, dy: -40)
             if visible.intersects(box) { return true }
@@ -328,12 +325,9 @@ extension AgentMapView {
         return CGPoint(x: from.x + (to.x - from.x) / len * r, y: from.y + (to.y - from.y) / len * r)
     }
 
-    private static func stemRoute(_ st: AgentMapScene.Stem, camera cam: AgentMapCamera,
-                                  moves: [String: PebbleMotion.Move], now: Date) -> ArcRoute? {
+    private static func stemRoute(_ st: AgentMapScene.Stem, camera cam: AgentMapCamera) -> ArcRoute? {
         let s = cam.pebbleScale
-        let fromW = st.fromHollow ? st.from : (moves[st.fromId]?.position(at: now, to: st.from) ?? st.from)
-        let toW = st.toHollow ? st.to : (moves[st.toId]?.position(at: now, to: st.to) ?? st.to)
-        let a = cam.toScreen(fromW), b = cam.toScreen(toW)
+        let a = cam.toScreen(st.from), b = cam.toScreen(st.to)
         let pad = st.isGroup ? 0.0 : 2.0 * s
         let rFrom = st.fromHollow ? st.fromRadius * cam.zoom : st.fromRadius * s + pad
         let rTo = st.toHollow ? st.toRadius * cam.zoom : st.toRadius * s + pad
@@ -345,11 +339,9 @@ extension AgentMapView {
     }
 
     private static func handoffRoute(_ pa: AgentMapScene.Pebble, _ pb: AgentMapScene.Pebble,
-                                     camera cam: AgentMapCamera, moves: [String: PebbleMotion.Move],
-                                     now: Date) -> ArcRoute? {
+                                     camera cam: AgentMapCamera) -> ArcRoute? {
         let s = cam.pebbleScale
-        let a = cam.toScreen(moves[pa.session.id]?.position(at: now, to: pa.center) ?? pa.center)
-        let b = cam.toScreen(moves[pb.session.id]?.position(at: now, to: pb.center) ?? pb.center)
+        let a = cam.toScreen(pa.center), b = cam.toScreen(pb.center)
         let rA = pa.diameter * s / 2 + 3 * s
         let rB = pb.diameter * s / 2 + 3 * s
         guard hypot(b.x - a.x, b.y - a.y) > rA + rB + 4 else { return nil }
@@ -369,13 +361,12 @@ extension AgentMapView {
     /// field layer over hollows and under pebbles.
     static func drawLinks(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera,
                           selected: String?, hovered: String? = nil, flowPlan: LinkFlowPlan,
-                          moves: [String: PebbleMotion.Move] = [:], now: Date = Date(),
                           animated: Bool = true, view: CGRect? = nil) {
         let s = cam.pebbleScale
         let focus = hovered ?? selected
 
         for (st, flow) in zip(scene.stems, flowPlan.stems) {
-            guard let route = stemRoute(st, camera: cam, moves: moves, now: now) else { continue }
+            guard let route = stemRoute(st, camera: cam) else { continue }
             if let view, !view.intersects(route.bounds.insetBy(dx: -12, dy: -12)) { continue }
 
             let baseColor: Color = {
@@ -435,7 +426,7 @@ extension AgentMapView {
             guard case let .handoff(h) = l.kind, let pa = at[l.from], let pb = at[l.to] else { continue }
             // Closed handoffs are history: only for the selection/hover, faded.
             if !h.isOpen, focus != l.from, focus != l.to, selected != l.from, selected != l.to { continue }
-            guard let route = handoffRoute(pa, pb, camera: cam, moves: moves, now: now) else { continue }
+            guard let route = handoffRoute(pa, pb, camera: cam) else { continue }
             if let view, !view.intersects(route.bounds.insetBy(dx: -12, dy: -12)) { continue }
 
             let hf = flowPlan.handoffs[h.id]
@@ -465,13 +456,12 @@ extension AgentMapView {
     /// ticking moving layer so the static field layer stays paused while pulses run.
     static func drawLinkFlows(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera,
                               time: Double, flowPlan: LinkFlowPlan,
-                              moves: [String: PebbleMotion.Move] = [:], now: Date = Date(),
                               view: CGRect? = nil) {
         let s = cam.pebbleScale
 
         for (st, flow) in zip(scene.stems, flowPlan.stems) {
             guard let dir = flow.direction, flow.pulses > 0, flow.period > 0 else { continue }
-            guard let route = stemRoute(st, camera: cam, moves: moves, now: now) else { continue }
+            guard let route = stemRoute(st, camera: cam) else { continue }
             if let view, !view.intersects(route.bounds.insetBy(dx: -16, dy: -16)) { continue }
 
             let color: Color = flow.state.map(AgentMapStyle.color)
@@ -498,7 +488,7 @@ extension AgentMapView {
         let nowMs = Int(Date(timeIntervalSinceReferenceDate: time).timeIntervalSince1970 * 1000)
         for l in scene.links {
             guard case let .handoff(h) = l.kind, h.isOpen, let pa = at[l.from], let pb = at[l.to] else { continue }
-            guard let route = handoffRoute(pa, pb, camera: cam, moves: moves, now: now) else { continue }
+            guard let route = handoffRoute(pa, pb, camera: cam) else { continue }
             if let view, !view.intersects(route.bounds.insetBy(dx: -16, dy: -16)) { continue }
 
             let hf = flowPlan.handoffs[h.id]
@@ -538,15 +528,14 @@ extension AgentMapView {
 
     /// Dotted PR watch links, only while the watcher is selected: one chip per tracked PR.
     static func drawPrWatch(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, selected: String?,
-                            only: String? = nil, moves: [String: PebbleMotion.Move] = [:], now: Date = Date()) {
+                            only: String? = nil) {
         guard let selected, let p = scene.pebbles.first(where: { $0.session.id == selected }) else { return }
         let prs = scene.links.compactMap { l -> Int? in
             guard l.from == selected, case let .prWatch(key, number) = l.kind, only == nil || key == only else { return nil }
             return number
         }
         guard !prs.isEmpty else { return }
-        let worldCenter = moves[p.session.id]?.position(at: now, to: p.center) ?? p.center
-        let c = cam.toScreen(worldCenter), r = p.diameter * cam.pebbleScale / 2 + 8
+        let c = cam.toScreen(p.center), r = p.diameter * cam.pebbleScale / 2 + 8
         for (i, n) in prs.enumerated() {
             let y = c.y + (Double(i) - Double(prs.count - 1) / 2) * 28
             let chip = CGRect(x: c.x + r + prChipGap, y: y - 11, width: 52, height: 22)

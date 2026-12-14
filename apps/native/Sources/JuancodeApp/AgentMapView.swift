@@ -546,13 +546,82 @@ final class AgentMapLayoutCache {
     private var compactedOrder: [Double] = []
     private static let compactedLimit = 48
     private var fits: [String: AgentMapCamera] = [:]
+    private var tween: Tween?
+
+    private typealias Ends = (layout: PebbleLayoutResult, diameters: [String: Double])
+
+    /// A layout change easing in (juancode-8f6n.3): what the canvas draws until it lands. Both
+    /// ends are taken at the drawn zoom, so a zoom alone never tweens and a tween survives one.
+    private final class Tween {
+        static let duration: TimeInterval = 0.36
+        /// The old layout at a zoom key.
+        let from: (Double) -> Ends
+        let to: Inputs
+        let start: Date
+        /// How many tweens this one retargets mid-flight, to bound the chain of `from`s.
+        let depth: Int
+        private var memo: [Double: (from: Ends, to: Ends)] = [:]
+
+        init(from: @escaping (Double) -> Ends, to: Inputs, start: Date, depth: Int) {
+            self.from = from
+            self.to = to
+            self.start = start
+            self.depth = depth
+        }
+
+        var end: Date { start.addingTimeInterval(Self.duration) }
+
+        /// 0…1 through the tween (cubic ease-out, as pebble moves had); nil once it has landed.
+        func progress(at now: Date) -> Double? {
+            let p = now.timeIntervalSince(start) / Self.duration
+            guard p < 1 else { return nil }
+            let q = max(0, p)
+            return 1 - (1 - q) * (1 - q) * (1 - q)
+        }
+
+        /// The layout `k` of the way through, at zoom `key`.
+        func blend(_ key: Double, _ k: Double) -> Ends {
+            let e = memo[key] ?? (from(key), AgentMapLayoutCache.ends(to, key))
+            memo[key] = e
+            let d = e.to.diameters.isEmpty ? [:] : e.to.diameters.reduce(into: [String: Double]()) { out, kv in
+                out[kv.key] = e.from.diameters[kv.key].map { $0 * (1 - k) + kv.value * k } ?? kv.value
+            }
+            return (e.to.layout.interpolated(from: e.from.layout, t: k), d)
+        }
+    }
+
+    /// `i`'s layout as a camera at zoom `key` places it (`compacted`'s geometry).
+    nonisolated private static func ends(_ i: Inputs, _ key: Double) -> Ends {
+        key < MapCompaction.identityZoom ? MapCompaction.layout(i.layout, plan: i.plan, zoom: key) : (i.layout, [:])
+    }
+
+    private static func key(_ zoom: Double) -> Double {
+        zoom < MapCompaction.identityZoom ? max(zoom, MapCompaction.compactZoom) : MapCompaction.identityZoom
+    }
+
+    /// When the running layout tween lands; nil when none runs.
+    func tweenEnd(after now: Date = Date()) -> Date? {
+        guard let tween, tween.progress(at: now) != nil else { return nil }
+        return tween.end
+    }
+
+    /// What the canvas draws at `zoom` at `now`: mid-tween the layout eased from the old one,
+    /// else `compacted(zoom)`. Tween frames are never cached.
+    func frame(_ zoom: Double, at now: Date) -> AgentMapScene {
+        guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted(zoom) }
+        let e = tween.blend(Self.key(zoom), k)
+        return AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
+                             attribution: i.attribution, groups: i.groups, shelves: i.shelves,
+                             compacted: e.diameters, chainMembers: i.chainMembers)
+    }
 
     /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
     /// Live chains' settled members fold onto their hollows' shelves (`MapShelf`) unless their
     /// shelf is in `expanded` or they are in `onMap` (the selection).
     func scene(for full: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
                attribution: [String: String] = [:], groups: [MapProjects.Group] = [],
-               expanded: Set<MapShelf.Host> = [], onMap: Set<String> = []) -> AgentMapScene {
+               expanded: Set<MapShelf.Host> = [], onMap: Set<String> = [], animate: Bool = false,
+               now: Date = Date()) -> AgentMapScene {
         let (map, shelves) = MapShelf.fold(full, expanded: expanded, keep: onMap)
         let kept = keep.map { (0..<(map.chains.count + map.unchained.count)).filter($0) }
         if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map,
@@ -606,6 +675,9 @@ final class AgentMapLayoutCache {
             && inputs?.layout == shown
             && inputs?.hasTerritories == hasTerritories
             && inputs?.topLevelProjects == topLevelProjects
+        let old = inputs
+        defer { if animate, let old, old.layout != shown || !sameCompaction { startTween(from: old, now: now) } }
+        if !animate { tween = nil }
         inputs = Inputs(map: map, layout: shown, sessions: sessions, chains: chains, numbers: numbers,
                         attribution: attribution, groups: groups, shelves: shelves,
                         hollows: hollows, plan: plan, chainMembers: chainMembers, worldHollowById: worldHollowById,
@@ -615,6 +687,22 @@ final class AgentMapLayoutCache {
         compactedOrder = []
         if !sameGeometry { fits = [:] }
         return scene
+    }
+
+    /// Eases from `old` to the new `inputs`; a tween still running is retargeted from where it is.
+    private func startTween(from old: Inputs, now: Date) {
+        guard let to = inputs else { return }
+        let from: (Double) -> Ends
+        let depth: Int
+        // shortcut: past 3 retargets in one 0.36 s the old end snaps to its target; fine for bursts of map updates.
+        if let prev = tween, let k = prev.progress(at: now), prev.depth < 3 {
+            from = { prev.blend($0, k) }
+            depth = prev.depth + 1
+        } else {
+            from = { Self.ends(old, $0) }
+            depth = 0
+        }
+        tween = Tween(from: from, to: to, start: now, depth: depth)
     }
 
     /// The last scene as a camera at `zoom` draws it: below `MapCompaction.identityZoom` its
@@ -1044,7 +1132,7 @@ struct AgentMapView: View {
                                 keep: filtering ? { groups[$0].matches(project: project, origin: origin)
                                     && (!liveOnly || MapLiveCue.keeps(groups[$0].sessions, states: states)) } : nil,
                                 attribution: attribution, groups: groups,
-                                expanded: expandedShelves, onMap: selected.map { [$0] } ?? [])
+                                expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], animate: !reduceMotion)
         let nav = MapNavigation(map)
         let sessionById = Dictionary(world.pebbles.map { ($0.session.id, $0.session) }, uniquingKeysWith: { a, _ in a })
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
@@ -1622,12 +1710,10 @@ struct AgentMapView: View {
                                  uniquingKeysWith: { a, _ in a })
         _ = motionTick
         let now = Date()
-        // Zoom reshapes the compacted scene; only a seat shift in the world one is a move.
         let motionEnds = motion.update(f.world.pebbles, now: now, animate: !reduceMotion)
         let changes = motion.changes
-        // Below the identity zoom the compacted centres carry each move's world offset.
-        let moves = cam.zoom < MapCompaction.identityZoom
-            ? motion.moves(carriedOnto: scene.pebbles, from: f.world.pebbles) : motion.moves
+        // Seat shifts, new pebbles and hollows ease by tweening the whole layout (juancode-8f6n.3).
+        let tweenEnd = reduceMotion ? nil : cache.tweenEnd(after: now)
         let recentlyFinished = reduceMotion ? Set<String>() : motion.recentlyFinished(at: now)
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
         let activeCam = flying?.camera(at: now, to: cam, in: f.size) ?? cam
@@ -1642,14 +1728,14 @@ struct AgentMapView: View {
         let lit = f.lens?.sessions
         let moving = PebbleMotion.movingLayer(scene.pebbles, reduceMotion: reduceMotion) { p in
             (lit?.contains(p.session.id) ?? true || p.session.status.state == .needsYou)
-                && visible.contains(activeCam.toScreen(moves[p.session.id]?.position(at: now, to: p.center) ?? p.center))
-        }.union(changes.keys).union(moves.keys).union(shakes.keys)
+                && visible.contains(activeCam.toScreen(p.center))
+        }.union(changes.keys).union(shakes.keys)
         let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
         let focus = ticketFocus ?? lit
         let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                           recentlyFinished: recentlyFinished, animate: !reduceMotion)
         let hasVisibleFlow = !reduceMotion && (
-            flowPlan.hasVisibleLoopingFlow(scene: scene, camera: activeCam, visible: visible, moves: moves, now: now)
+            flowPlan.hasVisibleLoopingFlow(scene: scene, camera: activeCam, visible: visible)
                 || (flying != nil && flowPlan.hasLoopingFlow)
         )
         // Eases (juancode-l4im.59): a stamp not yet caught up with its change starts at 0, not snapped.
@@ -1664,8 +1750,8 @@ struct AgentMapView: View {
                                       strength: focusScope == nil && ticketFocus == nil ? 0.5 : 1)
         let selectionEasing = selectedAt.map { $0 > now - HighlightEase.selectDuration } ?? false
         let focusEasing = focusAt.map { $0 > now - HighlightEase.focusDuration } ?? false
-        let hasMoves = !moves.isEmpty
-        let wake = [motion.nextWake(after: now) ?? motionEnds, landing, flying?.end,
+        let hasMoves = tweenEnd != nil
+        let wake = [motion.nextWake(after: now) ?? motionEnds, landing, flying?.end, tweenEnd,
                     selectionEasing ? selectionStamp.at + HighlightEase.selectDuration : nil,
                     focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.min()
         func layer(_ layer: Layer, ticking: Bool) -> some View {
@@ -1673,11 +1759,13 @@ struct AgentMapView: View {
                 Canvas { ctx, size in
                     let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
                     // Mid-flight the scene follows the drawn zoom, so a flight starts and lands without a jump.
-                    Self.draw(&ctx, size: size, scene: drawn.zoom == cam.zoom ? scene : cache.compacted(drawn.zoom),
+                    let drawnScene = hasMoves ? cache.frame(drawn.zoom, at: timeline.date)
+                        : drawn.zoom == cam.zoom ? scene : cache.compacted(drawn.zoom)
+                    Self.draw(&ctx, size: size, scene: drawnScene,
                               camera: drawn, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
                               hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
-                              moves: moves, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
+                              flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
                               showOriginTethers: showOriginTethers, originFocus: f.lens?.origins,
                               shelfRects: layer == .moving ? nil : shelfRects)
@@ -1965,14 +2053,16 @@ struct AgentMapView: View {
             ? AgentMapLiveActions.Plan(ids: [], working: [])
             : AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > Date() ? $0 : nil }
+        let tweening = !reduceMotion && cache.tweenEnd() != nil
         return base
             .overlay(alignment: .topLeading) {
                 // World-anchored overlays follow an active CameraFlight frame-for-frame so pills,
                 // cues, and cards glide with their pebbles instead of teleporting ahead.
-                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: flying == nil || covered)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
                     let drawnCam = flying?.camera(at: timeline.date, to: f.cam, in: f.size) ?? f.cam
-                    let drawnScene = drawnCam.zoom == f.cam.zoom ? f.scene : cache.compacted(drawnCam.zoom)
-                    let drawnById: [String: AgentMapScene.Pebble] = drawnCam.zoom == f.cam.zoom
+                    let drawnScene = tweening ? cache.frame(drawnCam.zoom, at: timeline.date)
+                        : drawnCam.zoom == f.cam.zoom ? f.scene : cache.compacted(drawnCam.zoom)
+                    let drawnById: [String: AgentMapScene.Pebble] = drawnCam.zoom == f.cam.zoom && !tweening
                         ? f.byId
                         : Dictionary(drawnScene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
                     let screenOf: (String) -> (center: CGPoint, radius: Double)? = { id in
@@ -2538,7 +2628,7 @@ struct AgentMapView: View {
                      spotlight: MapState? = nil, watch: (session: String, prKey: String)? = nil,
                      focus: Set<String>? = nil, motion: [String: PebbleMotion.Change] = [:],
                      shakes: [String: Date] = [:],
-                     moves: [String: PebbleMotion.Move] = [:], flowPlan: LinkFlowPlan? = nil,
+                     flowPlan: LinkFlowPlan? = nil,
                      now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
                      moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
                      reduceMotion: Bool = false, showOriginTethers: Bool = true,
@@ -2575,11 +2665,11 @@ struct AgentMapView: View {
                 ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.hollow))
             }
             drawLinks(&ctx, scene: scene, camera: cam, selected: selected, hovered: hovered,
-                      flowPlan: plan, moves: moves, now: now, animated: !reduceMotion, view: view)
+                      flowPlan: plan, animated: !reduceMotion, view: view)
         }
         if (layer == .moving || layer == .all), let time, !reduceMotion {
             drawLinkFlows(&ctx, scene: scene, camera: cam, time: time, flowPlan: plan,
-                          moves: moves, now: now, view: view)
+                          view: view)
         }
         let s = cam.pebbleScale
         let labels = cam.zoom >= AgentMapCamera.labelZoom
@@ -2603,8 +2693,7 @@ struct AgentMapView: View {
             for p in scene.pebbles {
                 let isMoving = moving.contains(p.session.id)
                 if layer == .moving, !isMoving { continue }
-                let worldCenter = moves[p.session.id]?.position(at: now, to: p.center) ?? p.center
-                let c = cam.toScreen(worldCenter)
+                let c = cam.toScreen(p.center)
                 guard view.contains(c) else { continue }
                 // The top layer only needs where the pebble sits, for its label and brackets.
                 let paint = layer == .all || layer == .moving || layer == .field && !isMoving
@@ -2703,8 +2792,7 @@ struct AgentMapView: View {
         drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects + docked, truncated: truncated,
                    pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
         // A PR picked in the PRs panel shows its own watch link only.
-        drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey,
-                    moves: moves, now: now)
+        drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
     }
 
     /// Every floating label, placed so none crosses another, a pebble or a docked tab

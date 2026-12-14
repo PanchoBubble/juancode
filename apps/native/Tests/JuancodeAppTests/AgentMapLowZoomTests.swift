@@ -94,6 +94,59 @@ import JuancodeWire
         }
     }
 
+    /// juancode-8f6n.3: at 30%, one more worker growing a hollow re-packs the hollows; every drawn pebble eases
+    /// there (no frame steps further than the ease allows) and lands exactly on the new scene.
+    /// A zoom alone never tweens, and Reduce Motion jumps.
+    @Test func aLayoutChangeEasesAtLowZoom() throws {
+        let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-tween-\(UUID())")!)
+        let cache = AgentMapLayoutCache()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let epic = { (n: Int) in
+            var chains = Self.map.chains
+            chains[1] = Self.chain("epic", "Epic Coordinator", workers: n)
+            return AgentMap(chains: chains, unchained: Self.map.unchained, links: [])
+        }
+        _ = cache.scene(for: epic(5), store: store, animate: true, now: t0)
+        #expect(cache.tweenEnd(after: t0) == nil)
+        let z = 0.3
+        let centres = { (s: AgentMapScene) in
+            Dictionary(s.pebbles.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        }
+        let before = centres(cache.compacted(z))
+        // Zooming with nothing changed: no tween, the cached compacted scene.
+        #expect(cache.tweenEnd(after: t0) == nil)
+        #expect(centres(cache.frame(0.5, at: t0)) == centres(cache.compacted(0.5)))
+
+        // A sixth worker outgrows the Fibonacci 5 hollow.
+        _ = cache.scene(for: epic(6), store: store, animate: true, now: t0)
+        let end = try #require(cache.tweenEnd(after: t0))
+        let after = centres(cache.compacted(z))
+        let moved = before.keys.filter { id in after[id].map { hypot($0.x - before[id]!.x, $0.y - before[id]!.y) > 1 } ?? false }
+        #expect(moved.count > 3, "the re-pack should move other hollows too: \(moved)")
+
+        let first = centres(cache.frame(z, at: t0))
+        for (id, c) in before { #expect(first[id] == c, "\(id) jumped at the start") }
+        // Cubic ease-out is steepest at the start: 3 × the whole way per duration.
+        let dt = 0.01, duration = end.timeIntervalSince(t0)
+        var prev = first
+        for i in 1...Int(duration / dt) + 2 {
+            let frame = centres(cache.frame(z, at: t0.addingTimeInterval(Double(i) * dt)))
+            for (id, c) in frame {
+                guard let p = prev[id], let a = before[id] ?? first[id], let b = after[id] else { continue }
+                let step = hypot(c.x - p.x, c.y - p.y), whole = hypot(b.x - a.x, b.y - a.y)
+                #expect(step <= whole * 3 * dt / duration + 1e-6, "\(id) jumped at frame \(i)")
+            }
+            prev = frame
+        }
+        #expect(prev == after)
+        #expect(cache.tweenEnd(after: end) == nil)
+
+        // Reduce Motion: the change lands at once.
+        _ = cache.scene(for: epic(5), store: store, animate: false, now: end)
+        #expect(cache.tweenEnd(after: end) == nil)
+        #expect(centres(cache.frame(z, at: end)) == centres(cache.compacted(z)))
+    }
+
     /// juancode-map-lowzoom-fix: Fit frames a big map whole, however far out that takes it.
     @Test func fitFramesABigMapWhole() {
         let chains = (1...14).map { Self.chain("c\($0)", "Chain \($0)", workers: 5,
