@@ -2,6 +2,7 @@ import AppKit
 import JuancodeCore
 import JuancodeWire
 import SwiftUI
+import JuancodeClient
 
 // The PRs panel on the Agents at work map (juancode-l4im.9). Design: designs/pebbles-v2-fable.fig,
 // frames 'PRs open' and 'PR review'. It reads the rail's own queue (`viewerPrs`, tracked PRs
@@ -91,6 +92,7 @@ struct AgentMapPrsPanel: View {
     /// The right panel's tab strip (juancode-l4im.41).
     let tabs: AgentMapPanelTabs
 
+    @Environment(AppModel.self) private var model
     @AppStorage(PrSort.storageKey) private var sortRaw = PrSort.needsYou.rawValue
     private var sort: PrSort { PrSort(rawValue: sortRaw) ?? .needsYou }
     @FocusState private var focused: Bool
@@ -123,7 +125,7 @@ struct AgentMapPrsPanel: View {
                             if let fetchedAt, let age = prAgeLabel(ISO8601DateFormatter().string(from: fetchedAt)) {
                                 Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
                             }
-                            Button("+ Track a PR URL") {
+                            Button("+ Review or track a PR URL") {
                                 tracking.toggle()
                                 if !tracking { focused = true }
                             }
@@ -210,7 +212,8 @@ struct AgentMapPrsPanel: View {
             HStack(spacing: 6) {
                 TextField("https://github.com/owner/repo/pull/123", text: $trackText)
                     .textFieldStyle(.roundedBorder).font(.system(size: 11)).disabled(trackBusy)
-                    .onSubmit(submitTrack).onChange(of: trackText) { _, _ in trackError = nil }
+                    .onSubmit(submitReview).onChange(of: trackText) { _, _ in trackError = nil }
+                Button("Review", action: submitReview).controlSize(.small).disabled(trackBusy || trackText.isEmpty)
                 Button("Track", action: submitTrack).controlSize(.small).disabled(trackBusy || trackText.isEmpty)
             }
             if let trackError {
@@ -219,10 +222,23 @@ struct AgentMapPrsPanel: View {
         }
     }
 
-    private func submitTrack() {
+    /// Review any PR by URL, no checkout needed (the PRs tab's old URL field, juancode-99l).
+    private func submitReview() {
+        submit {
+            guard let address = PrAddress(parsing: trackText) else {
+                return "Paste a GitHub PR URL: https://github.com/owner/repo/pull/123"
+            }
+            return await model.reviewPr(at: address)
+        }
+    }
+
+    private func submitTrack() { submit { await track(trackText) } }
+
+    private func submit(_ action: @escaping () async -> String?) {
+        guard !trackBusy else { return }
         trackBusy = true
         Task {
-            trackError = await track(trackText)
+            trackError = await action()
             trackBusy = false
             if trackError == nil {
                 trackText = ""
