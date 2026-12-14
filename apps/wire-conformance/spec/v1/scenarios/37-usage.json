@@ -10,10 +10,12 @@
     "sessionMeta"
   ],
   "ignore": [
+    "sessionMeta",
     "activity",
     "output",
     "gridChange",
     "transcript",
+    "toolRecords",
     "exit"
   ],
   "steps": [
