@@ -1,8 +1,7 @@
 import Foundation
 
-/// The right panel's attention model (juancode-gxoe.4): ordering, progress and tab
-/// counts for the Chains and PRs tabs and the collapsed strip, as pure functions so the
-/// views stay thin. Design: docs/design/right-panel/README.md.
+/// The chains' attention model (juancode-gxoe.4): progress and what needs you per chain,
+/// and the PR sort orders, as pure functions so the views stay thin.
 ///
 /// Nothing here reads live state itself. The caller passes what it knows in
 /// `RightPanelLive`, keyed by the ids the book already uses.
@@ -75,22 +74,6 @@ public struct ChainPanelRow: Sendable, Equatable, Identifiable {
     public var needsYou: Bool { !questions.isEmpty || !failingPrs.isEmpty }
 }
 
-/// The Chains tab: what needs you, then the running chains, then the inactive ones
-/// (shown as "N inactive · Show").
-public struct ChainsPanel: Sendable, Equatable {
-    public var needsYou: [ChainPanelRow]
-    public var running: [ChainPanelRow]
-    public var inactive: [ChainPanelRow]
-}
-
-public func chainsPanel(_ book: ChainBook, live: RightPanelLive) -> ChainsPanel {
-    var live = live // narrow to open questions once, not once per chain
-    live.handoffs = live.handoffs.filter { $0.isOpen && $0.isQuestion }
-    let active = book.chains.filter(\.isActive).map { chainPanelRow($0, live: live) }
-    return ChainsPanel(needsYou: active.filter(\.needsYou), running: active.filter { !$0.needsYou },
-                       inactive: book.inactive.map { chainPanelRow($0, live: live) })
-}
-
 public func chainPanelRow(_ chain: Chain, live: RightPanelLive) -> ChainPanelRow {
     let questions = live.handoffs
         .filter { $0.chainSlug == chain.slug && $0.isOpen && $0.isQuestion }
@@ -149,23 +132,6 @@ func workState(_ m: ChainMember, live: RightPanelLive, asking: Set<String>) -> R
 
 // MARK: - PRs
 
-/// Narrow viewer PR rows to `scope`: `.project(path)` keeps only rows whose repo maps
-/// to `path`; `.all` and `.epic` leave the list untouched (PRs are not epic-scoped).
-public func scopedViewerPrRows(_ rows: [ViewerPr], scope: RightRailPrefs.Scope,
-                               folderForRepo: (String) -> String?) -> [ViewerPr] {
-    guard case .project(let project) = scope else { return rows }
-    return rows.filter { folderForRepo($0.repo) == project }
-}
-
-/// Narrow a viewer PR queue to `scope`, preserving `available`, `viewer` and `error`.
-public func scopedViewerPrs(_ result: ViewerPrResult, scope: RightRailPrefs.Scope,
-                            folderForRepo: (String) -> String?) -> ViewerPrResult {
-    guard case .project = scope else { return result }
-    var out = result
-    out.rows = scopedViewerPrRows(result.rows, scope: scope, folderForRepo: folderForRepo)
-    return out
-}
-
 /// The PRs panel's "Sort:" pull-down (juancode-bgji). `needsYou` is the grouped view
 /// above; every other order is one flat list.
 public enum PrSort: String, Sendable, CaseIterable, Identifiable {
@@ -221,146 +187,4 @@ public enum PrSort: String, Sendable, CaseIterable, Identifiable {
             .map(\.row)
         return pinned + rest
     }
-}
-
-/// The flat list for a sort other than `needsYou`: the rows in `slice`, decision rows
-/// pinned on top (a stopped agent outranks any sort), the rest newest / most threads /
-/// failing CI first. Ties and missing stamps keep the queue's own order, missing stamps last.
-public func prPanelFlat(_ result: ViewerPrResult, slice: ViewerPrSlice, sort: PrSort,
-                        decisions: Set<String> = []) -> [ViewerPr] {
-    let rows = viewerPrRows(result, slice: slice, decisions: decisions)
-    return sort.sorted(rows, pr: \.pr) { decisions.contains($0.id) }
-}
-
-/// The queue's age older than this reads as stale: two foreground intervals, so a
-/// missed tick or a sleep shows.
-public let viewerPrStaleAfter: TimeInterval = 2 * viewerPrRefreshInterval
-
-/// What the PRs panel's "Updated …" label says about the queue it is showing.
-public enum PrQueueFreshness: Equatable, Sendable {
-    case refreshing
-    /// `stale` once the last good fetch is older than `viewerPrStaleAfter`.
-    case updated(age: TimeInterval, stale: Bool)
-    /// The last fetch failed; `age` is the last good one's, nil when there never was one.
-    case failed(age: TimeInterval?, reason: String)
-    /// Nothing fetched yet and nothing in flight.
-    case never
-}
-
-public func prQueueFreshness(fetchedAt: Date?, now: Date, loading: Bool,
-                             error: String?) -> PrQueueFreshness {
-    if loading { return .refreshing }
-    let age = fetchedAt.map { max(0, now.timeIntervalSince($0)) }
-    if let error { return .failed(age: age, reason: error) }
-    guard let age else { return .never }
-    return .updated(age: age, stale: age > viewerPrStaleAfter)
-}
-
-/// "just now", "4m ago", "2h ago", "3d ago".
-public func freshnessAgo(_ age: TimeInterval) -> String {
-    let minutes = Int(age / 60)
-    if minutes < 1 { return "just now" }
-    if minutes < 60 { return "\(minutes)m ago" }
-    if minutes < 24 * 60 { return "\(minutes / 60)h ago" }
-    return "\(minutes / (24 * 60))d ago"
-}
-
-// MARK: - tab counts
-
-/// The orange counts on the tabs and the collapsed strip. Tickets has no count, by design.
-public struct RightPanelCounts: Sendable, Equatable {
-    public var chains: Int
-    public var prs: Int
-    /// A PR's CI is red: the collapsed strip shows a red dot instead of the PRs count.
-    public var ciFailing: Bool
-}
-
-public func rightPanelCounts(_ book: ChainBook, live: RightPanelLive, prs: ViewerPrResult,
-                             decisions: Set<String> = []) -> RightPanelCounts {
-    rightPanelCounts(chainsPanel(book, live: live), prs: prs, decisions: decisions)
-}
-
-/// The same counts from a `ChainsPanel` the caller already built.
-public func rightPanelCounts(_ panel: ChainsPanel, prs: ViewerPrResult,
-                             decisions: Set<String> = []) -> RightPanelCounts {
-    let queueRed = prs.available && prs.rows.contains { $0.reason == .mine && $0.pr.checks == .failing }
-    return RightPanelCounts(
-        chains: panel.needsYou.count,
-        prs: viewerPrsNeedingYou(prs, decisions: decisions),
-        ciFailing: queueRed || panel.needsYou.contains { !$0.failingPrs.isEmpty })
-}
-
-// MARK: - the Chain tab beside a followed session (juancode-lrb3.3)
-
-/// Where the followed session sits in its chain: the path up to the orchestrator
-/// (top first), what it dispatched or handed off to, and the rest.
-public struct ChainSessionPlace: Sendable, Equatable {
-    public var above: [String] = []
-    public var below: [String] = []
-    public var more: [String] = []
-}
-
-/// `parents` maps a session id to the session that started it (`SessionMeta.parentSessionId`).
-/// Only the chain's session members are placed; a parent cycle stops the walk.
-public func chainSessionPlace(_ chain: Chain, session: String,
-                              parents: [String: String]) -> ChainSessionPlace {
-    let members = chain.members.filter { $0.kind == .session }.map(\.ref)
-    let inChain = Set(members)
-    var above: [String] = []
-    var seen: Set<String> = [session]
-    var cur = parents[session]
-    while let p = cur, seen.insert(p).inserted {
-        if inChain.contains(p) { above.insert(p, at: 0) }
-        cur = parents[p]
-    }
-    if let orch = chain.members.first(where: { $0.kind == .session && $0.role == "orchestrator" })?.ref,
-       orch != session, !above.contains(orch) {
-        above.insert(orch, at: 0)
-    }
-    var below: [String] = []
-    var frontier: Set<String> = [session]
-    while !frontier.isEmpty {
-        let next = members.filter { m in
-            !seen.contains(m) && !below.contains(m) && parents[m].map(frontier.contains) == true
-        }
-        below += next
-        frontier = Set(next)
-    }
-    let placed = Set(above + below + [session])
-    return ChainSessionPlace(above: above, below: below, more: members.filter { !placed.contains($0) })
-}
-
-/// The Chain tab's foldable sections; `head` folds the whole chain block.
-public enum ChainPanelSection: String, CaseIterable, Sendable {
-    case head, brief, tickets, sessions, notes
-}
-
-/// Which sections are folded, stored per chain as a comma-separated string.
-public struct ChainPanelFold: Sendable, Equatable {
-    public var folded: Set<ChainPanelSection>
-
-    public init(raw: String) {
-        folded = Set(raw.split(separator: ",").compactMap { ChainPanelSection(rawValue: String($0)) })
-    }
-
-    public var raw: String { folded.map(\.rawValue).sorted().joined(separator: ",") }
-
-    public func isFolded(_ s: ChainPanelSection) -> Bool { folded.contains(s) }
-
-    /// A click flips one section; ⌥-click folds every section when any is open, else opens them all.
-    public mutating func toggle(_ s: ChainPanelSection, all: Bool) {
-        if all {
-            let every = Set(ChainPanelSection.allCases)
-            folded = folded == every ? [] : every
-        } else if folded.contains(s) {
-            folded.remove(s)
-        } else {
-            folded.insert(s)
-        }
-    }
-}
-
-/// Notes the strip badges: agents' notes (not yours, not summaries) newer than `seenAt`.
-public func unseenChainNotes(_ notes: [ChainNote], seenAt: Int) -> Int {
-    notes.filter { $0.at > seenAt && !$0.byYou && !$0.isSummary }.count
 }

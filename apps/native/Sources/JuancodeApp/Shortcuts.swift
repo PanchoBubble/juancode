@@ -36,7 +36,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case refreshTerminal
     case toggleChanges
     case openChangesForCurrentSession
-    case toggleFileTree
     case githubView
     case beadsView
     case toggleProjects
@@ -51,12 +50,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case nextChainTab
     case previousChainTab
     case focusSessionsPanel
-    case focusPrsPanel
-    case focusLinearTicketsPanel
-    case focusChainsPanel
     case hintMode
     case closeSession
-    case toggleRightPanelCollapsed
     case agentsAtWork
 
     var id: String { rawValue }
@@ -84,7 +79,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .refreshTerminal: return "Refresh Terminal"
         case .toggleChanges: return "Toggle Code Changes"
         case .openChangesForCurrentSession: return "Open Changes for Current Session"
-        case .toggleFileTree: return "Toggle File Tree"
         case .githubView: return "GitHub"
         case .beadsView: return "Beads"
         case .toggleProjects: return "Toggle Projects Panel"
@@ -99,12 +93,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .nextChainTab: return "Next Chain Tab"
         case .previousChainTab: return "Previous Chain Tab"
         case .focusSessionsPanel: return "Focus Sessions"
-        case .focusPrsPanel: return "Focus PRs"
-        case .focusLinearTicketsPanel: return "Focus Linear Tickets"
-        case .focusChainsPanel: return "Focus Chains"
         case .hintMode: return "Show Keyboard Hints"
         case .closeSession: return "Close Session (keep history)"
-        case .toggleRightPanelCollapsed: return "Collapse / Expand Right Panel"
         case .agentsAtWork: return "Agents at Work"
         }
     }
@@ -144,8 +134,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         // vs ⌘C which just toggles the panel's visibility. It was ⌘⇧C until that
         // went to Focus Chains (juancode-2wp).
         case .openChangesForCurrentSession: return KeyBinding(key: "c", command: true, option: true)
-        // Kept unbound after moving ⌘⇧E to the editor.
-        case .toggleFileTree: return KeyBinding(key: "")
         // ⌘⇧G toggles the GitHub view — all open PRs per project (juancode-2t6).
         case .githubView: return KeyBinding(key: "g", command: true, shift: true)
         case .beadsView: return KeyBinding(key: "")
@@ -172,17 +160,12 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         // ⌘⇧ + a panel's letter reveals that panel and asks it for the keyboard
         // (juancode-2wp). One simultaneous chord, not a modifier-only leader.
         case .focusSessionsPanel: return KeyBinding(key: "s", command: true, shift: true)
-        case .focusPrsPanel: return KeyBinding(key: "p", command: true, shift: true)
-        case .focusLinearTicketsPanel: return KeyBinding(key: "l", command: true, shift: true)
-        case .focusChainsPanel: return KeyBinding(key: "c", command: true, shift: true)
         // ⌃F labels every visible control with letters to type (Vimium-style). From a
         // terminal it shadows readline's forward-char; from the editor it is nvim's
         // page-down, so there the key stays the pty's (see `HintActivation`).
         case .hintMode: return KeyBinding(key: "f", control: true)
         // Replaces the window's ⌘W: the app is single-window, a session is what you close.
         case .closeSession: return KeyBinding(key: "w", command: true)
-        // ⌥⌘0 folds the right panel to its strip (juancode-gxoe.14); ⌘0 is font reset.
-        case .toggleRightPanelCollapsed: return KeyBinding(key: "0", command: true, option: true)
         // The map the app opens on (juancode-l4im.30), from any view, a terminal included.
         case .agentsAtWork: return KeyBinding(key: "a", command: true, shift: true)
         }
@@ -202,16 +185,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
 
     /// The ⌘⇧ panel shortcuts, in menu order.
     static let panelFocusActions: [ShortcutAction] = [
-        .focusSessionsPanel, .focusPrsPanel, .focusLinearTicketsPanel, .focusChainsPanel,
+        .focusSessionsPanel,
     ]
 
     /// The panel this action focuses, if it is one of the ⌘⇧ panel shortcuts.
     var panelFocusTarget: PanelFocusTarget? {
         switch self {
         case .focusSessionsPanel: .sessions
-        case .focusPrsPanel: .prs
-        case .focusLinearTicketsPanel: .linearTickets
-        case .focusChainsPanel: .chains
         default: nil
         }
     }
@@ -469,7 +449,6 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .toggleChanges: model.toggleChangesPanel()
     case .openChangesForCurrentSession:
         if let id = model.selection { model.openChanges(for: id) }
-    case .toggleFileTree: model.toggleFileTreePanel()
     case .githubView: model.toggleGitHubView()
     case .beadsView: model.toggleBeadsView()
     case .toggleProjects: model.toggleProjectsSidebar()
@@ -488,12 +467,9 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .toggleChain: model.toggleChainForSelection()
     case .nextChainTab: model.stepChainTab(by: 1)
     case .previousChainTab: model.stepChainTab(by: -1)
-    case .focusSessionsPanel, .focusPrsPanel, .focusLinearTicketsPanel,
-         .focusChainsPanel:
+    case .focusSessionsPanel:
         if let target = action.panelFocusTarget { model.requestPanelFocus(target) }
     case .hintMode: HintController.shared.toggle(in: model.hostWindow)
-    case .toggleRightPanelCollapsed:
-        RightRailPrefs.toggleCollapsed()
     case .agentsAtWork: model.openAgentMap()
     case .closeSession:
         let chat = model.selection.flatMap { id in oracle.oracleSessions.contains { $0.id == id } ? id : nil }

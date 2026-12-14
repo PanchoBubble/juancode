@@ -94,11 +94,6 @@ private struct WindowContent: View {
     /// Shown once at launch when the on-disk database failed to open and the app
     /// fell back to an in-memory store (juancode-4zk).
     @State private var showDbRecovery = false
-    /// Whether the right rail is shown (`RightRailPrefs.railShownKey`).
-    @AppStorage("oracle.sessionRail.shown") private var oracleRailShown = true
-    /// The rail's width — drag its left edge to adjust; persisted.
-    @AppStorage("oracle.sessionRail.width") private var oracleRailWidth: Double = 340
-    @AppStorage(RightRailPrefs.panelCollapsedKey) private var railCollapsed = false
     @AppStorage("questions.dock.width") private var questionsDockWidth: Double = 420
     /// Height of the PR queue under the Oracles in the rail — drag the divider; persisted.
 
@@ -125,26 +120,6 @@ private struct WindowContent: View {
                 .titlebarBand(Color(nsColor: .appWindow))
                 // Zero-size: a full-pane overlay sat over the terminal and ate file drops.
                 .overlay(alignment: .topTrailing) { GlobalToolbarHost().frame(width: 0, height: 0) }
-        }
-        // The right rail is the split view's inspector, not a view beside it: only then
-        // does the titlebar split at the rail's edge, so the session's toolbar items sit
-        // above the session and the rail's own items above the rail (juancode-54qd).
-        // The divider is native, like the sidebar's: the terminals hold their grid
-        // through its live resize and reflow once when it ends.
-        // Not over the map: its own PRs / Designs / Tickets / Assistant panels replace the
-        // rail, which there was an empty column with a strip of icons (juancode-m3mt.1).
-        .inspector(isPresented: Binding(
-            get: { oracleRailShown && !model.showingAgentMap },
-            set: { if !model.showingAgentMap { oracleRailShown = $0 } }
-        )) {
-            RightRailPanels()
-                .titlebarBand(Color.appSurface)
-                .inspectorColumnWidth(min: railCollapsed ? 36 : 170,
-                                      ideal: railCollapsed ? 36 : oracleRailWidth,
-                                      max: railCollapsed ? 36 : 480)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                    if !railCollapsed, width >= 170 { oracleRailWidth = width }
-                }
         }
         // Publish the window content width; drives all auto panel defaults.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.windowWidth = $0 }
@@ -1962,7 +1937,7 @@ struct SidebarView: View {
     ) -> [String: ChainProgress] {
         guard !chains.isEmpty else { return [:] }
         var live = makeLive()
-        // Narrow to open questions once, not once per chain (matches `chainsPanel`).
+        // Narrow to open questions once, not once per chain.
         live.handoffs = live.handoffs.filter { $0.isOpen && $0.isQuestion }
         var out: [String: ChainProgress] = [:]
         out.reserveCapacity(chains.count)
@@ -4202,24 +4177,10 @@ struct SessionContainer: View {
     var chromeShown = true
     /// The handoff line the usage badge is tinted against (juancode-u5q).
     @AppStorage(contextHandoffTokensKey) private var handoffTokens = ContextPressure.defaultHandoffTokens
-    /// Whether the floating Worktree panel is shown, while the right rail does not host
-    /// it (`AppModel.worktreeInRail`). Toggled from the header CTA, ⌘C and Files.
-    @AppStorage(SessionSidePanel.shownKey) private var panelShown: Bool = true
-    /// Width of the right-side panel, persisted once the user drags its edge. Nil =
-    /// never resized → the screen-size-proportional default applies (juancode-it1).
-    @AppStorage("session.sidePanel.width") private var storedPanelWidth: Double?
     /// The half a session dragged over the pane would land in, while one is.
     @State private var dropZone: SessionDropZone?
     /// Persisted height of the bottom terminal panel in the split.
     @AppStorage("session.bottomPanel.height") private var bottomHeight: Double = 240
-
-    /// Effective panel width: the user's persisted width if they ever dragged the
-    /// edge, else ~32% of the window (capped — the cap bounds the auto default
-    /// only; a manual drag can go wider).
-    private var panelWidth: Double {
-        storedPanelWidth ?? PanelAutoSize.width(window: model.windowWidth,
-                                                fraction: 0.32, min: 420, max: 640)
-    }
 
     /// What this pane is running (provider, and the model the CLI reports right now, which
     /// a `/model` switch moves) and the session's actual cwd (the worktree path, for a
@@ -4318,19 +4279,6 @@ struct SessionContainer: View {
                 // The editor (⌘2 / ⌘⇧E) and the bottom terminal (⌃T) keep their shortcuts;
                 // their buttons left the titlebar at the owner's ask.
                 if meta.kind != .editor { splitButton }
-                if !AppModel.worktreeInRail {
-                    Button {
-                        // The panel floats over the terminal (see the overlay below), so
-                        // toggling it never relayouts the terminal — no transition gate.
-                        // Animated: it slides in from the right edge instead of popping.
-                        withAnimation(.easeOut(duration: 0.18)) { panelShown.toggle() }
-                    } label: {
-                        Image(systemName: panelShown ? "sidebar.right" : "sidebar.squares.right")
-                    }
-                    .help(panelShown ? "Hide the Worktree panel" : "Show the Worktree panel (files and changes)")
-                    .hintTarget { withAnimation(.easeOut(duration: 0.18)) { panelShown.toggle() } }
-                    .clickCursor()
-                }
             }
             .buttonStyle(TitlebarIconStyle())
             Divider().frame(height: 16)
@@ -4494,32 +4442,6 @@ struct SessionContainer: View {
             .padding(.horizontal, 10)
             .padding(.top, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The Worktree panel floats OVER the terminal instead of splitting
-            // the space with it. Squeezing the terminal ~400pt narrower rewraps the
-            // whole scrollback and forces the CLI's TUI to redraw across a huge width
-            // jump — no SIGWINCH choreography made that clean (juancode-1th.2,
-            // juancode-qxb). Overlaying keeps the pty grid untouched, so toggling or
-            // drag-resizing the panel can never disturb the terminal render.
-            .overlay(alignment: .trailing) {
-                if panelShown && !AppModel.worktreeInRail {
-                    HStack(spacing: 0) {
-                        // Live resize is fine here: the drag moves only the floating
-                        // panel's edge, never the terminal grid. Writing through the
-                        // binding persists the width — manual wins over the auto default.
-                        DragResizeHandle(axis: .vertical,
-                                         value: Binding(get: { panelWidth },
-                                                        set: { storedPanelWidth = $0 }),
-                                         min: 280, max: .infinity)
-                        sidePanel
-                            .frame(width: CGFloat(panelWidth))
-                    }
-                    .background(Color.appPanel)
-                    .shadow(color: .black.opacity(0.45), radius: 14, x: -6, y: 0)
-                    // Slide in/out over the terminal — safe to animate because the
-                    // panel is an overlay: the pty grid never reflows.
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-            }
         }
         .navigationTitle(model.showingAgentMap ? "" : meta.title)
         .navigationSubtitle(chromeShown ? sessionSubtitle : "")
@@ -4564,15 +4486,6 @@ struct SessionContainer: View {
         // Covered (the map, GitHub, a design…), its terminals still sit in AppKit's drag
         // routing: a file dropped on the cover must not type into them (juancode-l4im.49).
         .environment(\.terminalDropsAllowed, chromeShown)
-    }
-
-    /// The right-side panel: the Worktree viewer over the selected session's checkout,
-    /// until the right rail hosts it. Issues live in Beads (⌘⇧B) and the rail's
-    /// Tickets. Keyed inside by session and checkout, so the always-mounted container
-    /// never carries one session's viewer state into another.
-    private var sidePanel: some View {
-        WorktreeRailPanel()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// "Restored from disk" banner (juancode-mya): shown top-leading over a pane a

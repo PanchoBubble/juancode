@@ -107,10 +107,9 @@ struct ChainLinkedWorkView: View {
                             .buttonStyle(.plain).foregroundStyle(Color.accentColor).clickCursor()
                     }
                     Spacer()
-                    if let epic = chain.epic {
+                    if chain.epic != nil {
                         Button("Open epic in Tickets ›") {
-                            RightRailPrefs.setScope(.epic(epic), for: RightRailPanel.tickets.rawValue)
-                            model.setRailPanelShown(.tickets, true)
+                            model.agentMap(.tickets)
                         }
                         .buttonStyle(.plain).foregroundStyle(Color.accentColor).clickCursor()
                     }

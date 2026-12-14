@@ -42,21 +42,6 @@ import Testing
         #expect(row.build.total == 1)
     }
 
-    @Test func chainsOrderNeedsYouThenRunningThenInactive() {
-        let book = ChainBook([
-            Chain(slug: "quiet", members: [member("a", role: "implementer")]),
-            Chain(slug: "asks", members: [member("b", role: "implementer")]),
-            Chain(slug: "red", members: [member("o/r#1", role: nil, kind: .trackedPr)]),
-            Chain(slug: "old", state: .inactive, closedAt: 5),
-        ])
-        let live = RightPanelLive(handoffs: [question(chain: "asks", from: "b")],
-                                  prChecks: ["o/r#1": .failing])
-        let panel = chainsPanel(book, live: live)
-        #expect(panel.needsYou.map(\.chain.slug) == ["asks", "red"])
-        #expect(panel.running.map(\.chain.slug) == ["quiet"])
-        #expect(panel.inactive.map(\.chain.slug) == ["old"])
-    }
-
     @Test func closedQuestionsAndNonQuestionsDoNotNeedYou() {
         var closed = question(chain: "c", from: "a")
         closed.state = .closed
@@ -96,61 +81,6 @@ import Testing
         #expect(chainPanelRow(Chain(slug: "e"), live: RightPanelLive()).progress.caption == "no sessions yet")
     }
 
-    @Test func prGroupsFollowTheDesign() {
-        let rows = [pr(1, .mine), pr(2, .reviewRequested, attention: .reviewRequested),
-                    pr(3, .mine, checks: .failing, attention: .ciFailing), pr(4, .mine)]
-        let result = ViewerPrResult(available: true, rows: rows, viewer: "me")
-        let merged = [pr(9, .mine)]
-        let all = prPanelGroups(result, slice: .all, decisions: ["o/r#4"], mergedToday: merged)
-        #expect(all.decisionNeeded.map(\.pr.number) == [4])
-        #expect(all.reviewRequested.map(\.pr.number) == [2])
-        #expect(all.mineWaiting.map(\.pr.number) == [3, 1])  // wanting you first
-        #expect(all.mergedToday.map(\.pr.number) == [9])
-
-        let review = prPanelGroups(result, slice: .review, mergedToday: merged)
-        #expect(review.reviewRequested.map(\.pr.number) == [2])
-        #expect(review.mineWaiting.isEmpty && review.mergedToday.isEmpty)
-        let needs = prPanelGroups(result, slice: .needsYou, decisions: ["o/r#4"], mergedToday: merged)
-        #expect(needs.decisionNeeded.map(\.pr.number) == [4])
-        #expect(needs.mineWaiting.map(\.pr.number) == [3] && needs.mergedToday.isEmpty)
-    }
-
-    @Test func prScopeFiltersRowsByProjectFolderAndLeavesAllAndEpicUntouched() {
-        func repoPr(_ n: Int, repo: String, _ reason: ViewerPrReason,
-                    attention: PrAttentionReason? = nil) -> ViewerPr {
-            ViewerPr(pr: PullRequest(number: n, title: "t\(n)", url: "u", branch: "b", draft: false,
-                                     checks: .passing, author: "me"),
-                     repo: repo, reason: reason, attention: attention)
-        }
-        let folders = ["o/alpha": "/work/alpha", "o/beta": "/work/beta"]
-        let rows = [
-            repoPr(1, repo: "o/alpha", .mine, attention: .ciFailing),
-            repoPr(2, repo: "o/beta", .reviewRequested, attention: .reviewRequested),
-            repoPr(3, repo: "o/uncloned", .mine),
-            repoPr(4, repo: "o/alpha", .mine),
-        ]
-        let queue = ViewerPrResult(available: true, rows: rows, viewer: "me", error: "stale")
-
-        let all = scopedViewerPrs(queue, scope: .all) { folders[$0] }
-        #expect(all.rows.map(\.pr.number) == [1, 2, 3, 4])
-
-        let epic = scopedViewerPrs(queue, scope: .epic("juancode-gxoe")) { folders[$0] }
-        #expect(epic.rows.map(\.pr.number) == [1, 2, 3, 4])
-
-        let alpha = scopedViewerPrs(queue, scope: .project("/work/alpha")) { folders[$0] }
-        #expect(alpha.rows.map(\.pr.number) == [1, 4])
-        #expect(alpha.available && alpha.viewer == "me" && alpha.error == "stale")
-        #expect(viewerPrCount(alpha, slice: .all) == 2)
-        #expect(viewerPrCount(alpha, slice: .needsYou) == 1)
-        #expect(prPanelGroups(alpha, slice: .all, decisions: ["o/alpha#4"]).decisionNeeded.map(\.pr.number) == [4])
-
-        let other = scopedViewerPrs(queue, scope: .project("/work/gamma")) { folders[$0] }
-        #expect(other.rows.isEmpty)
-
-        let merged = [repoPr(9, repo: "o/alpha", .mine), repoPr(10, repo: "o/beta", .mine)]
-        #expect(scopedViewerPrRows(merged, scope: .project("/work/alpha")) { folders[$0] }.map(\.pr.number) == [9])
-    }
-
     @Test func flatSortsPinDecisionsAndOrderNewestFirst() {
         func row(_ n: Int, updated: String?, created: String?, threads: Int) -> ViewerPr {
             var r = pr(n, .mine)
@@ -164,7 +94,7 @@ import Testing
             row(4, updated: "2026-11-30T10:00:00Z", created: nil, threads: 2),
             row(5, updated: "2026-12-07T10:00:00Z", created: "2026-11-25T00:00:00Z", threads: 9),
         ], viewer: "me")
-        let nums = { (s: PrSort) in prPanelFlat(result, slice: .all, sort: s, decisions: ["o/r#5"]).map(\.pr.number) }
+        let nums = { (s: PrSort) in s.sorted(result.rows, pr: \.pr) { $0.id == "o/r#5" }.map(\.pr.number) }
         #expect(nums(.recentlyUpdated) == [5, 3, 1, 4, 2])  // decision pinned, nil stamp last
         #expect(nums(.recentlyOpened) == [5, 2, 1, 3, 4])   // fractional stamp parses
         #expect(nums(.mostThreads) == [5, 3, 1, 4, 2])      // ties keep queue order
@@ -185,53 +115,8 @@ import Testing
             row(5, .none, updated: "2026-12-09T10:00:00Z"),
             row(6, .pending, updated: nil),
         ], viewer: "me")
-        let nums = prPanelFlat(result, slice: .all, sort: .ciFailingFirst).map(\.pr.number)
+        let nums = PrSort.ciFailingFirst.sorted(result.rows, pr: \.pr).map(\.pr.number)
         #expect(nums == [4, 2, 3, 6, 5, 1])
         #expect(PrSort(rawValue: "ciFailingFirst") == .ciFailingFirst)
-    }
-
-    @Test func freshnessStates() {
-        let now = Date(timeIntervalSince1970: 10_000)
-        #expect(prQueueFreshness(fetchedAt: now, now: now, loading: true, error: "x") == .refreshing)
-        #expect(prQueueFreshness(fetchedAt: now.addingTimeInterval(-120), now: now, loading: false, error: nil)
-                == .updated(age: 120, stale: false))
-        #expect(prQueueFreshness(fetchedAt: now.addingTimeInterval(-840), now: now, loading: false, error: nil)
-                == .updated(age: 840, stale: true))
-        #expect(prQueueFreshness(fetchedAt: now.addingTimeInterval(-360), now: now, loading: false, error: "no")
-                == .failed(age: 360, reason: "no"))
-        #expect(prQueueFreshness(fetchedAt: nil, now: now, loading: false, error: nil) == .never)
-        #expect(freshnessAgo(30) == "just now" && freshnessAgo(840) == "14m ago")
-    }
-
-    @Test func tabCountsAndRedDot() {
-        let book = ChainBook([Chain(slug: "asks", members: [member("b", role: "implementer")]),
-                              Chain(slug: "quiet")])
-        let live = RightPanelLive(handoffs: [question(chain: "asks", from: "b")])
-        let rows = [pr(1, .mine), pr(2, .reviewRequested, attention: .reviewRequested)]
-        let result = ViewerPrResult(available: true, rows: rows, viewer: "me")
-        #expect(rightPanelCounts(book, live: live, prs: result)
-                == RightPanelCounts(chains: 1, prs: 1, ciFailing: false))
-        // decision on #1 adds a PR; a red PR of mine lights the strip dot
-        let red = ViewerPrResult(available: true, rows: [pr(3, .mine, checks: .failing, attention: .ciFailing)])
-        #expect(rightPanelCounts(book, live: live, prs: red).ciFailing)
-        #expect(rightPanelCounts(book, live: live, prs: result, decisions: ["o/r#1"]).prs == 2)
-        // chains with a failing member PR light it too, even when the queue is unavailable
-        let failing = RightPanelLive(prChecks: ["o/r#7": .failing])
-        let b2 = ChainBook([Chain(slug: "x", members: [member("o/r#7", role: nil, kind: .trackedPr)])])
-        #expect(rightPanelCounts(b2, live: failing, prs: ViewerPrResult(available: false)).ciFailing)
-    }
-
-    /// A parent cycle must not hang the panel; placement keeps orchestrator above, children below.
-    @Test func chainSessionPlaceWalksParentsAndSurvivesCycles() {
-        let chain = Chain(slug: "c", members: ["o", "me", "kid", "grandkid", "sib"].map {
-            member($0, role: $0 == "o" ? "orchestrator" : "implementer")
-        })
-        let parents = ["me": "o", "kid": "me", "grandkid": "kid", "sib": "o"]
-        let place = chainSessionPlace(chain, session: "me", parents: parents)
-        #expect(place.above == ["o"])
-        #expect(place.below == ["kid", "grandkid"])
-        #expect(place.more == ["sib"])
-        let loop = chainSessionPlace(chain, session: "me", parents: ["me": "kid", "kid": "me"])
-        #expect(loop.above == ["o", "kid"] && loop.below.isEmpty)
     }
 }

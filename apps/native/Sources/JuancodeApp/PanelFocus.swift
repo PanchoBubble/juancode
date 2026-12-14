@@ -2,18 +2,6 @@ import AppKit
 import JuancodeCore
 import SwiftUI
 
-extension PanelFocusTarget {
-    /// The right-rail panel that shows this target; nil for the sessions sidebar.
-    var railPanel: RightRailPanel? {
-        switch self {
-        case .sessions: nil
-        case .prs: .prs
-        case .linearTickets: .tickets
-        case .chains: .chains
-        }
-    }
-}
-
 private struct PanelRowsKey: PreferenceKey {
     static var defaultValue: [PanelNavigationRow] { [] }
     static func reduce(value: inout [PanelNavigationRow], nextValue: () -> [PanelNavigationRow]) {
@@ -27,7 +15,7 @@ extension View {
         preference(key: PanelRowsKey.self, value: rows)
     }
 
-    /// Install once around a panel. RightRailPanels already installs this for every rail.
+    /// Install once around a panel.
     func panelNavigation(_ target: PanelFocusTarget) -> some View {
         modifier(PanelNavigationHost(target: target))
     }
@@ -144,22 +132,6 @@ final class PanelKeyView: NSView {
         }
         return super.resignFirstResponder()
     }
-    /// ⌘R refreshes and ⌘1–⌘5 pick the PRs panel's sort, only while it has focus
-    /// (juancode-bgji). Here rather than as menu shortcuts so they never shadow ⌘-digits
-    /// anywhere else; the sort's `@AppStorage` picks the write up.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard target == .prs, let model, window?.firstResponder === self,
-              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
-              let key = event.charactersIgnoringModifiers?.lowercased()
-        else { return super.performKeyEquivalent(with: event) }
-        if key == "r" { model.refreshViewerPrs(force: true); return true }
-        if let n = Int(key), PrSort.allCases.indices.contains(n - 1) {
-            UserDefaults.standard.set(PrSort.allCases[n - 1].rawValue, forKey: PrSort.storageKey)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
     override func keyDown(with event: NSEvent) {
         // ⌘⌫ deletes the highlighted session. Handled here, not as a window-wide
         // shortcut, so it never reaches past a text field, sheet or terminal.
@@ -187,10 +159,8 @@ func focusAdjacentPane(_ direction: PaneFocusDirection, window: NSWindow, model:
     func collect(_ view: NSView) {
         guard !view.isHiddenOrHasHiddenAncestor, view.alphaValue > 0,
               view.visibleRect.width > 1, view.visibleRect.height > 1 else { return }
-        if let panel = view as? PanelKeyView, let target = panel.target {
-            if let rail = target.railPanel {
-                if RightRailPrefs.isFocusable(rail.rawValue) { views.append(panel) }
-            } else if model.projectsSidebarVisible { views.append(panel) }
+        if let panel = view as? PanelKeyView, panel.target != nil {
+            if model.projectsSidebarVisible { views.append(panel) }
         } else if view is JuancodeTerminalResponder {
             let center = view.convert(NSPoint(x: view.visibleRect.midX, y: view.visibleRect.midY), to: content.superview)
             if let hit = content.hitTest(center), hit === view || hit.isDescendant(of: view) {

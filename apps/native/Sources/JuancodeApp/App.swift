@@ -460,12 +460,8 @@ struct JuancodeApp: App {
                     Button("Assistant") { model.agentMap(.assistant) }.keyboardShortcut("j", modifiers: .command)
                 }
                 Button("Attention Inbox…") { model.showingAttention = true }
-                Button(ShortcutAction.toggleRightPanelCollapsed.title) {
-                    performShortcut(.toggleRightPanelCollapsed, model: model, oracle: oracle)
-                }
-                .appShortcut(.toggleRightPanelCollapsed, shortcuts)
                 Divider()
-                // ⌥⌘P shows the performance HUD (⌘⇧P is Focus PRs).
+                // ⌥⌘P shows the performance HUD.
                 Button("Toggle Performance HUD") {
                     performShortcut(.togglePerfHud, model: model, oracle: oracle)
                 }

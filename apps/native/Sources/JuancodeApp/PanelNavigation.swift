@@ -1,13 +1,13 @@
 import Observation
 import JuancodeCore
 
-// The panels ⌘⇧S / P / L / C / O focus (juancode-2wp). `AppModel.requestPanelFocus`
+// The panel ⌘⇧S focuses (juancode-2wp). `AppModel.requestPanelFocus`
 // reveals the panel and publishes a `PanelFocusRequest`; the panel's own view
 // consumes the request to take the keyboard and start a browse highlight.
 
 /// A panel a ⌘⇧ shortcut can focus.
 enum PanelFocusTarget: String, CaseIterable, Sendable {
-    case sessions, prs, linearTickets, chains
+    case sessions
 }
 
 /// One focus request. `serial` grows with every request, so pressing the same
@@ -78,15 +78,6 @@ final class PanelNavigation {
             if let action { _ = performAction(action); return true }
             // The "N more" disclosure row also toggles with Space or → (juancode-q876 1·B).
             if key == 49 || key == 124, let row = currentRow, row.id.hasPrefix("fold:") { row.open(); return true }
-        }
-        if target == .prs {
-            let action: String? = switch key {
-            case 15: "review" // r
-            case 1: "session" // s
-            case 5: "github" // g
-            default: nil
-            }
-            if let action { _ = performAction(action); return true }
         }
         switch key {
         case 38, 125: cursor.moveRow(1) // j / ↓

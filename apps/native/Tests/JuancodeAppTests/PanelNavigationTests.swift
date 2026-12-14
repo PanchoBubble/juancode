@@ -65,7 +65,7 @@ import Testing
         let nav = PanelNavigation()
         var opened = false
         var acted = false
-        nav.begin(.prs, rows: [
+        nav.begin(.sessions, rows: [
             PanelNavigationRow(id: "repo", open: {}),
             PanelNavigationRow(id: "pr", actions: [
                 PanelRowAction(id: "review", label: "Review", perform: { acted = true })
@@ -94,7 +94,7 @@ import Testing
         let actions = ["tracking", "agent", "review", "github"].map { id in
             PanelRowAction(id: id, label: id, perform: { activated.append(id) })
         }
-        nav.begin(.prs, rows: [
+        nav.begin(.sessions, rows: [
             PanelNavigationRow(id: "local", actions: actions, open: { activated.append("row") }),
             PanelNavigationRow(id: "remote", actions: [actions[3]], open: {})
         ])
@@ -121,7 +121,7 @@ import Testing
     @Test func updatesReplaceClosuresAndRemoveUnavailableActions() {
         let nav = PanelNavigation()
         var value = 0
-        nav.begin(.prs, rows: [PanelNavigationRow(id: "a", actions: [
+        nav.begin(.sessions, rows: [PanelNavigationRow(id: "a", actions: [
             PanelRowAction(id: "close", label: "Close", perform: { value = -1 })
         ], open: { value = 1 })])
         _ = nav.handle(124)
@@ -134,7 +134,7 @@ import Testing
         #expect(value == 2)
     }
 
-    @Test func initialRowAndPanelSwitch() {
+    @Test func initialRow() {
         let nav = PanelNavigation()
         nav.begin(.sessions, rows: [])
         nav.update([
@@ -146,8 +146,5 @@ import Testing
         nav.update([PanelNavigationRow(id: "a", open: {}),
                     PanelNavigationRow(id: "active", isInitial: true, open: {})])
         #expect(nav.cursor.rowID == "a")
-        nav.begin(.chains, rows: [PanelNavigationRow(id: "chain", open: {})])
-        #expect(nav.cursor.rowID == "chain")
-        #expect(!nav.isFocused(.sessions, row: "chain"))
     }
 }

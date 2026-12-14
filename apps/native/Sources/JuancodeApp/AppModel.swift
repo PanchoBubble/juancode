@@ -1411,15 +1411,10 @@ final class AppModel {
         sidebarFocusToken &+= 1
     }
 
-    /// Reveal a panel and ask it for the keyboard (⌘⇧S / P / L / C / O). The sessions
-    /// and rails claim the keyboard through the shared panel host.
+    /// Reveal a panel and ask it for the keyboard (⌘⇧S). It claims the keyboard
+    /// through the shared panel host.
     func requestPanelFocus(_ target: PanelFocusTarget) {
-        switch target.railPanel {
-        case nil:
-            projectsSidebarVisible = true
-        case .prs?: openViewerPrQueue()
-        case let panel?: setRailPanelShown(panel, true)
-        }
+        projectsSidebarVisible = true
         suppressTerminalAutoFocus = true
         panelFocusRequest = PanelFocusRequest(target: target, serial: (panelFocusRequest?.serial ?? 0) &+ 1)
     }
@@ -1665,30 +1660,9 @@ final class AppModel {
         projectsSidebarVisible.toggle()
     }
 
-    /// ⌘C: the Worktree viewer on Changes (`toggleWorktree`), hidden when it already
-    /// shows them.
+    /// ⌘C: the session's diff review (⌘⇧D), closed when it already shows.
     func toggleChangesPanel() {
-        toggleWorktree(section: .changes)
-    }
-
-    var isRailDiffShown: Bool { isRailPanelOpen(Self.worktreeRailPanel) }
-
-    /// Whether `panel` is open in the rail. Its visibility lives in @AppStorage inside
-    /// `RightRailPanels`; reading the same UserDefaults keys keeps that view the single
-    /// owner of the state.
-    func isRailPanelOpen(_ panel: RightRailPanel) -> Bool {
-        RightRailPrefs.isOpen(panel.rawValue)
-    }
-
-    /// Showing it also un-hides it if the user hid it in the rail's edit mode.
-    func setRailDiffShown(_ shown: Bool) { setRailPanelShown(Self.worktreeRailPanel, shown) }
-
-    /// Open (or collapse) one rail panel. Showing it also shows the rail and un-hides
-    /// the panel if the user hid it in the rail's edit mode.
-    func setRailPanelShown(_ panel: RightRailPanel, _ shown: Bool) {
-        // The rail's own rules: opening a global queue selects it and collapses the
-        // others except the pinned one; Worktree only opens.
-        RightRailPrefs.setOpen(panel.rawValue, shown)
+        toggleDiffReview()
     }
 
     func scrollback(_ id: String) -> [UInt8] {
@@ -3079,34 +3053,6 @@ final class AppModel {
         }
     }
 
-    /// The Tickets rail's "Work on": a fresh session in `cwd`, on its own worktree
-    /// named after the ticket, seeded with the ticket and the user's prompt and selected.
-    /// The ticket's Linear state is left alone.
-    ///
-    /// The session joins the ticket's chain, reopening it if it was closed. A ticket in
-    /// no chain starts one named after it, holding the ticket and then the session —
-    /// the same rule a dispatch from an unchained session follows.
-    @discardableResult
-    func workOnLinearTicket(_ ticket: LinearTicket, cwd: String,
-                            provider: ProviderId, prompt: String) async -> Bool {
-        let worktreeName = "\(ticket.identifier.lowercased())-\(String(UUID().uuidString.prefix(4)).lowercased())"
-        let initialInput = "\(linearTicketPrompt(ticket))\n\n\(prompt)"
-        guard let session = await create(provider: provider, cwd: cwd, skipPermissions: true,
-                                         isolateWorktree: true, initialInput: initialInput,
-                                         select: true, worktreeName: worktreeName) else { return false }
-        if supportsChains {
-            let slug: String?
-            if let chain = chain(of: .linear, ref: ticket.identifier) {
-                if !chain.isActive { await reopenChain(chain.slug) }
-                slug = chain.slug
-            } else {
-                slug = await startChain(forTicket: ticket)
-            }
-            if let slug { await setChain(slug, for: .session, ref: session.id) }
-        }
-        return true
-    }
-
     // MARK: - GitHub view (juancode-2t6)
 
     /// The project folders the GitHub view lists: the trackable project roots of
@@ -3163,12 +3109,12 @@ final class AppModel {
         if let scope { loadPrs(scope) }
     }
 
-    /// The global GitHub shortcut reveals the sole PR list in the right rail.
+    /// The global GitHub shortcut toggles the map's PRs panel.
     func toggleGitHubView() { openViewerPrQueue() }
 
     func openViewerPrQueue() {
         showingGitHub = false
-        setRailPanelShown(.prs, true)
+        agentMap(.prs)
         refreshViewerPrs()
     }
 
@@ -5490,11 +5436,9 @@ final class AppModel {
         }
     }
 
-    /// Whether `id`'s Changes panel is the visible, working-tree source right now —
-    /// i.e. the user is already looking at this session's diff.
+    /// Whether the user is already looking at `id`'s diff in the review.
     private func isChangesPanelOpen(for id: String) -> Bool {
-        guard selection == id else { return false }
-        return isRailDiffShown
+        selection == id && showingDiffReview && diffReviewPrId == nil
     }
 
     /// Record that a session's changes have been viewed — clears its badge by taking
@@ -5503,7 +5447,7 @@ final class AppModel {
         viewedChangeSignatureBySession[id] = changeStatBySession[id]?.signature ?? ""
     }
 
-    /// Open the Worktree viewer's Changes for a session and clear its review badge. The action behind the sidebar badge, the session banner, and
+    /// Open the diff review for a session and clear its review badge. The action behind the sidebar badge, the session banner, and
     /// the "Open Changes for current session" shortcut.
     ///
     /// Lands on the session first: reviewing a diff without its terminal in view means
@@ -5513,7 +5457,7 @@ final class AppModel {
     /// (the ⌥⌘C shortcut, the in-pane banner) just get the panel toggled open.
     func openChanges(for id: String) {
         if selection != id, sessions.contains(where: { $0.id == id }) { selection = id }
-        openWorktree(section: .changes)
+        if !showingDiffReview || diffReviewPrId != nil { openDiffReview() }
         markChangesViewed(id)
     }
 
@@ -5710,12 +5654,6 @@ final class AppModel {
             fileTreeByPath[path] = tree
             fileTreeLoading.remove(path)
         }
-    }
-
-    /// The Worktree viewer on Files (every file in the checkout). Mirrors
-    /// `toggleChangesPanel`: hides only when Files is already showing.
-    func toggleFileTreePanel() {
-        toggleWorktree(section: .files)
     }
 
     /// Spawn the user's real editor (`$VISUAL`/`$EDITOR`, default nvim) on `file`,
@@ -6325,8 +6263,6 @@ final class AppModel {
     /// tagging at once cannot leave this window disagreeing with the daemon. Empty on
     /// a core with no `chains` capability.
     private(set) var chains = ChainBook()
-    /// Last `chainsPanel` and the inputs it was built from, shared by the rail and the strip (juancode-m3mt.39).
-    @ObservationIgnored let chainsPanelMemo = ChainsPanelMemo()
     @ObservationIgnored private var chainsCancel: (@Sendable () -> Void)?
 
     var supportsChains: Bool { core.supports(.chains) }
@@ -6841,22 +6777,6 @@ final class AppModel {
         await chainWrite {
             try await $0.setChainMember(kind, ref: ref, slug: slug, title: title, url: url, ticket: ticket)
         }
-    }
-
-    /// Put a Linear ticket in `slug`, or take it out of its chain with nil. Its title and
-    /// url go along, since the daemon cannot look a ticket up itself.
-    @discardableResult
-    func setChain(_ slug: String?, forTicket t: LinearTicket) async -> Bool {
-        await setChain(slug, for: .linear, ref: t.identifier, title: t.title, url: t.url)
-    }
-
-    /// Start a UUID chain named after the ticket and put the ticket in it.
-    /// Returns the routing ID, or nil when either write failed.
-    @discardableResult
-    func startChain(forTicket t: LinearTicket) async -> String? {
-        guard let slug = await createChain(named: t.identifier),
-              await setChain(slug, forTicket: t) else { return nil }
-        return slug
     }
 
     /// Start a chain named after `session` with it as the only member, so it leads the chain

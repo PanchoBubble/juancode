@@ -27,7 +27,6 @@ import Testing
     @Test func deleteAlsoNeedsTheSessionsPanelFocused() {
         #expect(SessionKeyGate.deletesSession(free, focused: .sessions))
         #expect(!SessionKeyGate.deletesSession(free, focused: nil))
-        #expect(!SessionKeyGate.deletesSession(free, focused: .chains))
         #expect(!SessionKeyGate.deletesSession(K(mainWindowIsKey: true, sheetAttached: false, editingText: true), focused: .sessions))
         #expect(!SessionKeyGate.deletesSession(K(mainWindowIsKey: false, sheetAttached: false, editingText: false), focused: .sessions))
     }

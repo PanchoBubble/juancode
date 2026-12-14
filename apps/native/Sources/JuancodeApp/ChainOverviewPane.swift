@@ -84,8 +84,7 @@ struct ChainEpicProgress: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Button {
-                        RightRailPrefs.setScope(.epic(epic), for: RightRailPanel.tickets.rawValue)
-                        model.setRailPanelShown(.tickets, true)
+                        model.agentMap(.tickets)
                     } label: {
                         HStack(spacing: 6) {
                             Text(epic).fontWeight(.semibold)
