@@ -92,7 +92,7 @@ import Testing
         for m in Self.hollows.flatMap(\.members) {
             let today08 = MapShelf.cellDiameter(base: m.diameter, fill: m.fill, zoom: 0.8, lead: m.lead)
             // Where today's size at 0.8 falls short of the floor, it may ease down by that much.
-            let slack = max(0, (m.lead ? MapCompaction.leadFloor : MapCompaction.workerFloor) - today08)
+            let slack = max(0, MapCompaction.floor(m) - today08)
             var last = 0.0, peak = 0.0
             for z in Self.zooms where z >= MapCompaction.compactZoom {
                 let d = MapCompaction.diameter(m, zoom: z)
@@ -110,10 +110,30 @@ import Testing
             for (h, p) in zip(Self.hollows, MapCompaction.compact(Self.hollows, zoom: z)) {
                 for (m, s) in zip(h.members, p.seats) where !m.lead {
                     let world = atan2(m.center.y - h.circle.center.y, m.center.x - h.circle.center.x)
-                    #expect(abs(remainder(atan2(s.offset.y, s.offset.x) - world, 2 * .pi)) < 1e-9)
+                    // From the lead: packed, the cell's centre is its cluster's, not the lead's.
+                    let o = CGPoint(x: s.offset.x - p.lead.x, y: s.offset.y - p.lead.y)
+                    #expect(abs(remainder(atan2(o.y, o.x) - world, 2 * .pi)) < 1e-9)
                 }
             }
         }
+    }
+
+    /// juancode-m3mt.35 (anisotropic packing): a lead with one worker packs as a capsule, so its
+    /// cell is the tight circle round the pair, centred between them, not a ring round the lead.
+    @Test func aSmallClusterPacksIntoItsTightCircle() {
+        let h = MapCompaction.hollows(from: PebbleLayout.layout([Self.chain("pair", workers: 1)]))
+        let p = MapCompaction.compact(h, zoom: MapCompaction.compactZoom)[0]
+        let lead = p.seats.first { $0.id == "pair" }!, worker = p.seats.first { $0.id != "pair" }!
+        #expect(lead.offset == p.lead)
+        let span = hypot(worker.offset.x - lead.offset.x, worker.offset.y - lead.offset.y) + (lead.diameter + worker.diameter) / 2
+        // Within 2 pt of the pair's exact enclosing circle (the box centre is exact only on an axis),
+        // where a ring round the lead would reach a whole worker further.
+        #expect(p.radius < span / 2 + MapCompaction.rim + 2, "\(p) \(span)")
+        for s in p.seats { #expect(hypot(s.offset.x, s.offset.y) + s.diameter / 2 <= p.radius) }
+        // A lead's floor scales with its D_o: a big dispatcher packs bigger than a small one.
+        let small = MapCompaction.Member(id: "a", center: .zero, diameter: PebbleLayout.dispatcher, lead: true)
+        let big = MapCompaction.Member(id: "b", center: .zero, diameter: PebbleLayout.dispatcherMax, lead: true)
+        #expect(MapCompaction.floor(big) == 2 * MapCompaction.floor(small))
     }
 
     @Test func aCrowdedHollowTakesASecondRingWithoutOverlap() {

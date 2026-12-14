@@ -24,9 +24,15 @@ public enum MapCompaction {
 
     /// The zoom whose compaction a camera at `zoom` draws: `compactZoom` below it, `freezeZoom` above.
     public static func layoutZoom(_ zoom: Double) -> Double { min(max(zoom, compactZoom), freezeZoom) }
-    /// Target diameters at `compactZoom`, rising to `MapShelf.leadCap` / `workerCap`.
+    /// Target diameters at `compactZoom`, rising to `MapShelf.leadCap` / `workerCap`. A lead's
+    /// grows with its `D_o(n_eff)` (`floor(_:)`): this is the smallest dispatcher's.
     public static let leadFloor = 46.0
     public static let workerFloor = 34.0
+    /// A member's target diameter at `compactZoom`: a lead's scaled by its world diameter over the
+    /// smallest dispatcher's, so a 40-agent lead packs twice a one-worker lead's size.
+    public static func floor(_ m: Member) -> Double {
+        m.lead ? leadFloor * max(1, m.diameter / PebbleLayout.dispatcher) : workerFloor
+    }
     /// Room between two packed pebbles, and between the lead and the first ring.
     public static let pebbleGap = 4.0
     /// How far a packed hollow reaches past its outermost pebble edge.
@@ -104,9 +110,12 @@ public enum MapCompaction {
 
     public struct Placed: Equatable, Sendable {
         public var id: String
+        /// The packed cell's centre: its cluster's, not its lead's (anisotropic packing).
         public var center: CGPoint
         public var radius: Double
         public var seats: [Seat]
+        /// Where the hollow's lead `c_o` sits, from `center`: what undrawn points carry with.
+        public var lead: CGPoint = .zero
     }
 
     /// 0 at `compactZoom` and below, 1 at `identityZoom` and above, smooth between.
@@ -127,22 +136,24 @@ public enum MapCompaction {
     public static func diameter(_ m: Member, zoom: Double) -> Double {
         if zoom >= identityZoom { return today(m, zoom) }
         if zoom < compactZoom { return diameter(m, zoom: compactZoom) * zoom / compactZoom }
-        let floor = m.lead ? leadFloor : workerFloor, cap = m.lead ? MapShelf.leadCap : MapShelf.workerCap
+        let lo = floor(m), cap = max(lo, m.lead ? MapShelf.leadCap : MapShelf.workerCap)
         let hi = today(m, identityZoom)
         let t = min(1, max(0, (zoom - compactZoom) / (identityZoom - compactZoom)))
-        let target = min(floor + (cap - floor) * t, max(floor, hi))
+        let target = min(lo + (cap - lo) * t, max(lo, hi))
         let w = weight(zoom)
         return max(today(m, zoom), (1 - w) * target + w * hi)
     }
 
-    /// One hollow at `zoom` around its own centre: radius and seats, before any spread.
-    static func pack(_ h: Hollow, zoom: Double) -> (radius: Double, seats: [Seat]) {
+    /// One hollow at `zoom`: radius and seats around the cell's centre, and its lead's offset from
+    /// that centre, before any spread. Packed, the cell is the tight circle round its cluster, so a
+    /// lead with one or two workers is a capsule-sized cell, not a ring round the lead.
+    static func pack(_ h: Hollow, zoom: Double) -> (radius: Double, seats: [Seat], lead: CGPoint) {
         let c = h.circle.center
         func off(_ m: Member) -> CGPoint { CGPoint(x: m.center.x - c.x, y: m.center.y - c.y) }
         if zoom >= identityZoom {
             return (h.circle.radius * zoom, h.members.map {
                 Seat(id: $0.id, offset: CGPoint(x: off($0).x * zoom, y: off($0).y * zoom), diameter: today($0, zoom))
-            })
+            }, .zero)
         }
         let w = weight(zoom)
         let d = Dictionary(h.members.map { ($0.id, diameter($0, zoom: zoom)) }, uniquingKeysWith: { a, _ in a })
@@ -180,7 +191,7 @@ public enum MapCompaction {
         }
         var packed: [String: Double] = [:]
         packed.reserveCapacity(workers.count)
-        var base = 0.65 * lead + pebbleGap + wide / 2, outer = 0.0, i = 0
+        var base = 0.65 * lead + pebbleGap + wide / 2, i = 0
         var baseRef = 0.65 * leadRef + pebbleGap + wideRef / 2
         var ring: [Double] = []
         ring.reserveCapacity(workers.count)
@@ -201,11 +212,9 @@ public enum MapCompaction {
             baseRef = rRef + pitchRef
             let r = max(base, fit(ring, pitch: pitch))
             for idx in i..<j { packed[workers[idx].m.id] = r }
-            outer = r
             base = r + pitch
             i = j
         }
-        let floor = workers.isEmpty ? max(lead, wide) / 2 + rim : outer + wide / 2 + rim
         var seats: [Seat] = []
         seats.reserveCapacity(h.members.count)
         var edge = 0.0
@@ -233,16 +242,26 @@ public enum MapCompaction {
             placedWorkers.append((r * ux, r * uy, dm))
             workerRadius[m.id] = r
         }
+        var box = CGRect.null
         for m in h.members {
             let o = off(m), world = hypot(o.x, o.y) * zoom
             let r = workerRadius[m.id] ?? world
             let u = world > 0 ? r / world * zoom : 0
-            seats.append(Seat(id: m.id, offset: CGPoint(x: o.x * u, y: o.y * u), diameter: d[m.id]!))
-            edge = max(edge, r + d[m.id]! / 2)
+            let s = Seat(id: m.id, offset: CGPoint(x: o.x * u, y: o.y * u), diameter: d[m.id]!)
+            seats.append(s)
+            box = box.union(CGRect(x: s.offset.x - s.diameter / 2, y: s.offset.y - s.diameter / 2, width: s.diameter, height: s.diameter))
+        }
+        // The cluster's tight circle (centred on its discs' bounding box: a point or two off the
+        // exact one off-axis), eased onto the lead-centred world one by `identityZoom`.
+        let mid = box.isNull ? CGPoint.zero : CGPoint(x: box.midX * (1 - w), y: box.midY * (1 - w))
+        for i in seats.indices {
+            seats[i].offset.x -= mid.x
+            seats[i].offset.y -= mid.y
+            edge = max(edge, hypot(seats[i].offset.x, seats[i].offset.y) + seats[i].diameter / 2)
         }
         let today = h.circle.radius * zoom
         // Sized to what it draws, not to today's room for folded seats; today's by `identityZoom`.
-        return (max((1 - w) * floor + w * today, edge + rim * (1 - w)), seats)
+        return (max((1 - w) * (edge + rim) + w * today, edge + rim * (1 - w)), seats, CGPoint(x: -mid.x, y: -mid.y))
     }
 
     /// A ground's on-screen pad at `zoom` for its world `pad`: floored at `padZoom`'s below
@@ -345,7 +364,7 @@ public enum MapCompaction {
             frames[n] = hollows.map { CGPoint(x: $0.circle.center.x * identityZoom, y: $0.circle.center.y * identityZoom) }
             Self.separateProjects(&frames[n], hollows: hollows, radii: hollows.map { MapCompaction.pack($0, zoom: identityZoom).radius },
                                   projects: projects, zoom: identityZoom)
-            var compactPacks: [(radius: Double, seats: [Seat])] = []
+            var compactPacks: [(radius: Double, seats: [Seat], lead: CGPoint)] = []
             // Walk backward from `identityZoom` to `compactZoom`, warm-starting each step from the
             // scaled previous step so chains ease apart smoothly without ever crossing a neighbour
             // or flipping across a header line.
@@ -372,7 +391,7 @@ public enum MapCompaction {
             }
             self.keyframes = frames
             self.compactPlaced = zip(hollows, zip(frames[0], compactPacks)).map { h, cp in
-                Placed(id: h.id, center: cp.0, radius: cp.1.radius, seats: cp.1.seats)
+                Placed(id: h.id, center: cp.0, radius: cp.1.radius, seats: cp.1.seats, lead: cp.1.lead)
             }
         }
 
@@ -561,7 +580,8 @@ public enum MapCompaction {
                 return compactPlaced.map { p in
                     Placed(id: p.id, center: CGPoint(x: p.center.x * k, y: p.center.y * k), radius: p.radius * k,
                            seats: p.seats.map { Seat(id: $0.id, offset: CGPoint(x: $0.offset.x * k, y: $0.offset.y * k),
-                                                     diameter: $0.diameter * k) })
+                                                     diameter: $0.diameter * k) },
+                           lead: CGPoint(x: p.lead.x * k, y: p.lead.y * k))
                 }
             }
             let packs = hollows.map { MapCompaction.pack($0, zoom: zoom) }
@@ -586,7 +606,7 @@ public enum MapCompaction {
             Self.relax(&c, rules: rules, hollows: hollows, groupMembers: groupMembers, maxIterations: 32)
             Self.separateProjects(&c, hollows: hollows, radii: radii, projects: projects, zoom: zoom)
             return zip(hollows, zip(c, packs)).map { h, cp in
-                Placed(id: h.id, center: cp.0, radius: cp.1.radius, seats: cp.1.seats)
+                Placed(id: h.id, center: cp.0, radius: cp.1.radius, seats: cp.1.seats, lead: cp.1.lead)
             }
         }
     }
@@ -683,27 +703,28 @@ extension MapCompaction {
         let z = layoutZoom(zoom)
         let input = plan.hollows
         let placed = plan.compact(zoom: z)
-        var circle: [String: (from: PebbleCircle, to: PebbleCircle)] = [:]
+        var circle: [String: (from: PebbleCircle, to: PebbleCircle, lead: CGPoint)] = [:]
         circle.reserveCapacity(input.count)
         var center: [String: CGPoint] = [:], diameters: [String: Double] = [:]
         for (h, p) in zip(input, placed) {
             let c = CGPoint(x: p.center.x / z, y: p.center.y / z)
-            circle[h.id] = (h.circle, PebbleCircle(center: c, radius: p.radius / z))
+            circle[h.id] = (h.circle, PebbleCircle(center: c, radius: p.radius / z),
+                            CGPoint(x: c.x + p.lead.x / z, y: c.y + p.lead.y / z))
             for s in p.seats {
                 center[s.id] = CGPoint(x: c.x + s.offset.x / z, y: c.y + s.offset.y / z)
                 diameters[s.id] = s.diameter / z
             }
         }
-        // A point of hollow `id`: moved with it, its offset grown as the hollow grew.
+        // A point of hollow `id`: moved with its lead, its offset grown as the hollow grew.
         func carry(_ pt: CGPoint, in id: String) -> CGPoint {
-            guard let (from, to) = circle[id] else { return pt }
+            guard let (from, to, lead) = circle[id] else { return pt }
             let u = from.radius > 0 ? to.radius / from.radius : 1
-            return CGPoint(x: to.center.x + (pt.x - from.center.x) * u, y: to.center.y + (pt.y - from.center.y) * u)
+            return CGPoint(x: lead.x + (pt.x - from.center.x) * u, y: lead.y + (pt.y - from.center.y) * u)
         }
         var out = layout
         for i in out.pebbles.indices {
             let p = out.pebbles[i]
-            out.pebbles[i].center = center[p.id] ?? circle[p.id]?.to.center ?? carry(p.center, in: p.parent)
+            out.pebbles[i].center = center[p.id] ?? circle[p.id]?.lead ?? carry(p.center, in: p.parent)
         }
         for i in out.hollows.indices { if let c = circle[out.hollows[i].id] { out.hollows[i].circle = c.to } }
         let moved = circle.values

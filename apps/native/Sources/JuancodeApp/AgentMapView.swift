@@ -836,25 +836,25 @@ final class AgentMapLayoutCache {
         let placed = i.plan.compact(zoom: z)
         var hollowById: [String: PebbleCircle] = [:]
         hollowById.reserveCapacity(i.hollows.count)
-        var circleFrom: [String: (from: PebbleCircle, to: PebbleCircle)] = [:]
+        var circleFrom: [String: (from: PebbleCircle, to: PebbleCircle, lead: CGPoint)] = [:]
         circleFrom.reserveCapacity(i.hollows.count)
         var center: [String: CGPoint] = [:]
         for (h, p) in zip(i.hollows, placed) {
             let c = CGPoint(x: p.center.x / z, y: p.center.y / z)
             let to = PebbleCircle(center: c, radius: p.radius / z)
             hollowById[h.id] = to
-            circleFrom[h.id] = (h.circle, to)
+            circleFrom[h.id] = (h.circle, to, CGPoint(x: c.x + p.lead.x / z, y: c.y + p.lead.y / z))
             for s in p.seats { center[s.id] = CGPoint(x: c.x + s.offset.x / z, y: c.y + s.offset.y / z) }
         }
         var box = CGRect.null
         func grow(_ c: CGPoint, _ r: Double) { box = box.union(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
         func carry(_ pt: CGPoint, in id: String) -> CGPoint {
-            guard let (from, to) = circleFrom[id] else { return pt }
+            guard let (from, to, lead) = circleFrom[id] else { return pt }
             let u = from.radius > 0 ? to.radius / from.radius : 1
-            return CGPoint(x: to.center.x + (pt.x - from.center.x) * u, y: to.center.y + (pt.y - from.center.y) * u)
+            return CGPoint(x: lead.x + (pt.x - from.center.x) * u, y: lead.y + (pt.y - from.center.y) * u)
         }
         for p in i.layout.pebbles where i.sessions[p.id] != nil {
-            let c = center[p.id] ?? circleFrom[p.id]?.to.center ?? carry(p.center, in: p.parent)
+            let c = center[p.id] ?? circleFrom[p.id]?.lead ?? carry(p.center, in: p.parent)
             grow(c, p.diameter)
         }
         for h in i.layout.hollows where h.visible && h.size > 0 {
@@ -891,7 +891,7 @@ final class AgentMapLayoutCache {
                 if let gr = groundRectById[item.id] {
                     r = gr
                 } else {
-                    let c = center[item.id] ?? circleFrom[item.id]?.to.center ?? item.worldCenter
+                    let c = center[item.id] ?? circleFrom[item.id]?.lead ?? item.worldCenter
                     r = CGRect(x: c.x - item.diameter / 2, y: c.y - item.diameter / 2, width: item.diameter, height: item.diameter)
                 }
                 projectRects[item.project] = (projectRects[item.project] ?? .null).union(r)
