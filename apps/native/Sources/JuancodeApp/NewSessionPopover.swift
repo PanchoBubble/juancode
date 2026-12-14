@@ -529,8 +529,6 @@ struct NewSessionPopover: View {
         started = true
         let choice = choice, worktree = effectiveWorktree, project = project, newChainName = newChainName
         let inChain = inChain, cwd = cwd, skipPermissions = skipPermissions
-        // On Agents at work the new session opens as a pebble there: selecting it would close the map.
-        let onMap = model.showingAgentMap
         var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments) ?? ""
         if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
         var remembered = choice
@@ -549,12 +547,11 @@ struct NewSessionPopover: View {
             }
             guard let session = await model.create(
                 provider: choice.provider, cwd: cwd, skipPermissions: skipPermissions,
-                isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: !onMap,
+                isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
                 model: choice.models[choice.provider.rawValue],
                 // The daemon records the parent and puts the session in the parent's chain.
                 fromSessionId: inChain?.parent) else { return }
             if let chain { await model.setChain(chain, for: .session, ref: session.id) }
-            if onMap { await model.focusAgentMapWhenPlaced(session.id) }
         }
         dismiss()
     }

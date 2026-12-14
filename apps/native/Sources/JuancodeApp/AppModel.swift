@@ -2242,28 +2242,12 @@ final class AppModel {
         // would land in a section nobody can see.
         unhideProject(cwd)
         unhideProject(projectCwd(for: cwd))
-        var pending: PendingCreate? = nil
-        let selectionBefore = selection
+        // A new session lands on Agents at work as a selected pebble with its terminal in the
+        // side panel, never the full-screen pane.
         if select {
-            let p = PendingCreate(id: Self.pendingCreatePrefix + UUID().uuidString,
-                                  provider: provider, cwd: cwd, isolateWorktree: isolateWorktree,
-                                  backdrop: selectionBefore.flatMap { pendingCreate($0)?.backdrop ?? $0 })
-            pendingCreates.append(p)
-            selection = p.id
-            pending = p
-            // The backdrop's terminal is still mounted under the placeholder; typing
-            // during the spawn must not land in it.
+            openAgentMap()
+            // Typing during the spawn must not land in whatever terminal had focus.
             NSApp.keyWindow?.makeFirstResponder(nil)
-        }
-        // The placeholder only owns the selection while it's still selected: if the
-        // user moved on during the spawn, the finished session must not yank them back.
-        func settlePending(landingOn id: String?) {
-            guard let p = pending else { return }
-            pendingCreates.removeAll { $0.id == p.id }
-            guard selection == p.id else { return }
-            navigatingHistory = true
-            selection = id
-            navigatingHistory = false
         }
         do {
             var worktree: SessionWorktree? = nil
@@ -2310,18 +2294,10 @@ final class AppModel {
             }.value
             insertLiveRow(s.meta)
             scheduleRefresh()
-            let stillWanted = pending.map { selection == $0.id } ?? false
-            settlePending(landingOn: s.id)
-            if stillWanted {
-                // Creating a session is an explicit "take me there": clear any j/k
-                // nav focus suppression and request focus, so the fresh terminal is
-                // typeable whether it appeared behind the New Session sheet, from
-                // the folder "+" popover, or mid keyboard navigation.
-                focusTerminal()
-            }
+            // The map's session panel focuses its terminal itself, as a pebble click does.
+            if select { Task { await focusAgentMapWhenPlaced(s.id) } }
             return s
         } catch let confirm as WorktreeReclaimConfirm {
-            settlePending(landingOn: selectionBefore)
             pendingReclaim = PendingReclaim(confirm: confirm) { [weak self] in
                 await self?.create(provider: provider, cwd: cwd, skipPermissions: skipPermissions,
                                    isolateWorktree: isolateWorktree, initialInput: initialInput,
@@ -2332,7 +2308,6 @@ final class AppModel {
             }
             return nil
         } catch {
-            settlePending(landingOn: selectionBefore)
             errorMessage = "Failed to start \(provider.rawValue): \(error)"
             return nil
         }
@@ -2377,8 +2352,8 @@ final class AppModel {
     /// Start a new session directly in a given folder + provider, bypassing the
     /// NewSessionView sheet. Mirrors the web sidebar's per-folder "+" agent menu
     /// (accept-all off). Both callers — the folder "+" popover and ⌘N
-    /// (`quickNewSession`) — are explicit "give me a new session" gestures, so we
-    /// select it and move the grid + terminal focus to it once it's up.
+    /// (`quickNewSession`) — are explicit "give me a new session" gestures, so it
+    /// opens selected on Agents at work, its terminal in the side panel.
     /// Honors the project's worktree default unless a caller overrides it.
     func createInFolder(provider: ProviderId, cwd: String, isolateWorktree: Bool? = nil) {
         let worktree = isolateWorktree ?? worktreeDefault(forProject: cwd)

@@ -25,11 +25,11 @@ extension AppModel {
         return composerProject(preferring: members.map(repoRoot(forSession:)))
     }
 
-    /// Travels the open map to a just-created session once its pebble is placed (the map
-    /// rebuilds on the next refresh). Gives up after ~3s or when the map closes.
+    /// Selects a just-created session on the open map, its terminal in the side panel, once
+    /// its pebble is placed (the map rebuilds on the next refresh). Gives up after ~3s or when the map closes.
     func focusAgentMapWhenPlaced(_ sessionId: String) async {
         for _ in 0..<30 where showingAgentMap {
-            if focusAgentMap(sessionId) { return }
+            if pickOnAgentMap(.session(sessionId)) { return }
             await Nap.ms(100)
         }
     }
