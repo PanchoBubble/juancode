@@ -350,7 +350,7 @@ enum AgentMapChrome {
             let at = cam.toScreen(tab.at)
             guard dockView.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
             let font = Font.system(size: tab.kind == .chain ? 12 : 11, weight: tab.kind == .hollow ? .medium : .semibold)
-            let limit = cam.zoom < MapCompaction.freezeZoom ? 18 : 34
+            let limit = 34
             let name = tab.text.count > limit ? String(tab.text.prefix(limit - 1)) + "…" : tab.text
             var pieces: [Piece] = [.text((tab.kind == .subchain ? "↳ " : "") + name, font,
                                          tab.kind == .hollow ? tabTitle.opacity(0.8) : tabTitle)]

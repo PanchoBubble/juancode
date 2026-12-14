@@ -240,6 +240,8 @@ struct AgentMapLiveCues: View {
                 if s.status.state == .needsYou {
                     if s.id != selected { questionPill(s).offset(x: c.x + r + 8, y: c.y - 11) }
                 } else if s.status.state != .idle || close,
+                          // Overview rings show working state; pills would cover project and dispatch labels.
+                          s.status.state != .working || labelled,
                           let cue = MapLiveCue.text(s, action: live.action(s.id, live: s.status.state == .working), updatedAtMs: metas[s.id]?.updatedAt, now: now),
                           Self.roomForCue(cue, id: s.id, center: c, radius: r, among: projected, labelled: labelled) {
                     VStack(spacing: 2) {

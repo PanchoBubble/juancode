@@ -21,13 +21,13 @@ import JuancodeWire
 /// The panel's two snap widths (no Peek, owner 2026-12-13). The map keeps its zoom and position;
 /// only its width changes.
 enum AgentMapPanelWidth: CaseIterable {
-    /// Typing goes to the pty; the map keeps 521, or the owner drags the divider to any width.
+    /// Typing goes to the pty; the map keeps 740, or the owner drags the divider to any width.
     case work
     /// Full width, with the sibling list and minimap in place of the map.
     case focus
 
     static let peekWidth = 521.0
-    static let mapAtWork = 521.0
+    static let mapAtWork = 740.0
 
     func width(in total: Double) -> Double {
         switch self {
