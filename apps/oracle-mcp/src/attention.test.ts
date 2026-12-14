@@ -15,6 +15,21 @@ const item: AttentionItem = {
   resolved: false,
 };
 describe("shared attention", () => {
+  it("retains closed result identity and output across replacement snapshots", () => {
+    const result = {
+      session: { id: "closed", title: "Restore tabs", provider: "codex", cwd: "/project" },
+      chainId: "chain",
+      chainName: "Workspace",
+      role: "orchestrator",
+      messages: [{ seq: 1, role: "assistant", text: "Final output" }],
+      output: "Final output",
+      closedAt: 3,
+    };
+    const saved = { ...item, resolved: true, result };
+    expect(parseAttention([saved])).toEqual([saved]);
+    expect(parseAttention([{ ...saved, acknowledged: true }])?.[0]?.result).toEqual(result);
+    expect(parseAttention([{ ...saved, result: { ...result, messages: [null] } }])).toBeNull();
+  });
   it("orders oldest first and keeps waiting actionable after acknowledgment", () => {
     expect(
       actionableAttention([

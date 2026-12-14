@@ -1317,7 +1317,7 @@ fn handle_client_message(
     outbound: &mut Vec<ServerMessage>,
 ) {
     let Tree {
-        attention: _,
+        attention,
         sessions,
         contributions,
         queue,
@@ -2071,7 +2071,26 @@ fn handle_client_message(
             // own delete twice is a client that dropped the row twice. Off-task,
             // because releasing the worktree is git (seconds in a big repo).
             let id = session_id.clone();
+            let attention = attention.cloned();
+            let transcripts = transcripts.cloned();
             start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                if let Some(attention) = attention {
+                    if let Some(plane) = transcripts {
+                        crate::transcript_pump::Pump::new().poll_session(
+                            sessions,
+                            &plane,
+                            &session_id,
+                            std::time::Instant::now(),
+                        );
+                    }
+                    if let Err(e) = attention.retain_before_close(&session_id) {
+                        reply.push(ServerMessage::Error {
+                            session_id: Some(session_id),
+                            message: e.to_string(),
+                        });
+                        return None;
+                    }
+                }
                 if let Err(e) = sessions.delete(&session_id) {
                     reply.push(ServerMessage::Error {
                         session_id: Some(session_id),
@@ -4779,6 +4798,80 @@ mod tests {
         wire.tracked_prs().untrack("nothing-tracked-under-this-id");
         assert!(wire.queued_tracked_frames(&mut fanout).is_empty());
         assert!(fanout.tracked_prs.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_a_session_retains_its_result_before_removing_transcript_history() {
+        use juancoded_persistence::TranscriptRow;
+        let mut wire = Wire::new();
+        let id = wire.session();
+        let store = wire.handles.transcripts.as_ref().unwrap().store.clone();
+        store
+            .append_transcript(
+                &id,
+                &[TranscriptRow {
+                    seq: 1,
+                    json: serde_json::json!({
+                        "session": id, "source": "claude-jsonl", "seq": 1,
+                        "kind": "assistant", "text": "Final saved output"
+                    })
+                    .to_string(),
+                }],
+                0,
+            )
+            .unwrap();
+        // An older persisted completion has no snapshot yet; delete must save it first.
+        store
+            .save_attention(
+                &serde_json::json!([{
+                    "id": "result", "sessionId": id, "kind": "completion", "createdAt": 1,
+                    "updatedAt": 1, "acknowledged": false, "resolved": false
+                }])
+                .to_string(),
+            )
+            .unwrap();
+        let attention =
+            crate::attention::Attention::new(wire.sessions().clone(), store.clone()).unwrap();
+        wire.handles.attention = Some(attention.clone());
+        // The fixture supplies the persisted transcript, without reading a real CLI file.
+        wire.handles.transcripts = None;
+        let frames = wire.step(
+            ClientMessage::DeleteSession {
+                session_id: id.clone(),
+            },
+            &mut fanout(),
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|f| matches!(f, ServerMessage::Error { .. })),
+            "{frames:?}"
+        );
+        assert!(wire.sessions().meta(&id).is_none());
+        assert!(store.transcript(&id, 0).unwrap().is_empty());
+        let items: Vec<_> = attention
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter(|i| i.result.is_some())
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "result");
+        assert!(!items[0].acknowledged);
+        let result = items[0].result.as_ref().unwrap();
+        assert_eq!(result.output, "Final saved output");
+        assert_eq!(result.session.id, id);
+        assert!(result.closed_at.is_some());
+        let restored = crate::attention::Attention::new(wire.sessions().clone(), store).unwrap();
+        assert_eq!(
+            restored
+                .list()
+                .unwrap()
+                .into_iter()
+                .filter(|i| i.result.is_some())
+                .collect::<Vec<_>>(),
+            items
+        );
     }
 
     #[tokio::test]

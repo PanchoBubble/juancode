@@ -1,5 +1,17 @@
 import Foundation
 
+/// A completion snapshot kept in the daemon inbox independently of session retention.
+public struct SavedSessionResult: Codable, Equatable, Sendable {
+    public let session: SessionMeta
+    public let chainId: String?
+    public let chainName: String?
+    public let role: String?
+    public let messages: [ChatTranscript.Message]
+    /// Final assistant prose, or recorded terminal output when no transcript exists.
+    public let output: String
+    public let closedAt: Int64?
+}
+
 /// Daemon-owned lifecycle evidence, shared with the sidecar. Unknown blocking
 /// reasons stay `waiting`; acknowledging never sends input to a provider.
 public struct AttentionItem: Codable, Identifiable, Equatable, Sendable {
@@ -11,6 +23,15 @@ public struct AttentionItem: Codable, Identifiable, Equatable, Sendable {
     public let acknowledged: Bool
     public let resolved: Bool
     public let source: String?
+    public let result: SavedSessionResult?
+
+    /// Resolution is lifecycle bookkeeping; only explicit acknowledgement reads a result.
+    public var isUnreadResult: Bool { result != nil && !acknowledged }
+    public static func savedResults(_ items: [AttentionItem]) -> [AttentionItem] {
+        items.filter { $0.result != nil }.sorted {
+            $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
+        }
+    }
 
     public var isActionable: Bool {
         !resolved && (kind == "waiting" || !acknowledged)

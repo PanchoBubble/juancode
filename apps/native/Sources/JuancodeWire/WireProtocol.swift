@@ -9,6 +9,11 @@ import Foundation
 /// The living TS mirror is the oracle sidecar's `apps/oracle-mcp/src/native-events.ts`;
 /// keep the two in sync (field names, casing, tags).
 
+// The attention extension is decoded by JuancodeClient/RustCoreAttention.swift:
+// `attention.items[].result` is an optional SavedSessionResult (session, chainId,
+// chainName, role, messages, output, closedAt); acknowledgeAttention reads its ID.
+// Its additive TS mirror lives in attention.ts, imported by native-events.ts.
+
 // MARK: - Client → server
 
 public enum ClientMessage: Sendable {

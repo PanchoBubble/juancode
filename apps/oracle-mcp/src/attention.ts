@@ -1,3 +1,14 @@
+/** Durable identity and output, independent of the original session's lifetime. */
+export interface SavedSessionResult {
+  session: { id: string; title: string; provider: string; cwd: string; [key: string]: unknown };
+  chainId: string | null;
+  chainName: string | null;
+  role: string | null;
+  messages: { seq: number; role: string; tool?: string; text: string }[];
+  output: string;
+  closedAt: number | null;
+}
+
 /** Mirrors the daemon's full replacement snapshots. No client infers attention
  * from terminal text or treats acknowledgement as provider approval. */
 export interface AttentionItem {
@@ -9,11 +20,38 @@ export interface AttentionItem {
   acknowledged: boolean;
   resolved: boolean;
   source?: "program";
+  result?: SavedSessionResult;
 }
 export interface AttentionResult {
   ok: boolean;
   error?: string;
 }
+function isSavedResult(value: unknown): value is SavedSessionResult {
+  if (!value || typeof value !== "object") return false;
+  const r = value as Record<string, unknown>;
+  const s = r.session as Record<string, unknown> | undefined;
+  return (
+    !!s &&
+    typeof s === "object" &&
+    typeof s.id === "string" &&
+    typeof s.title === "string" &&
+    typeof s.cwd === "string" &&
+    typeof s.provider === "string" &&
+    typeof r.output === "string" &&
+    Array.isArray(r.messages) &&
+    r.messages.every(
+      (m: unknown) =>
+        !!m &&
+        typeof m === "object" &&
+        typeof (m as Record<string, unknown>).seq === "number" &&
+        typeof (m as Record<string, unknown>).role === "string" &&
+        typeof (m as Record<string, unknown>).text === "string",
+    ) &&
+    [r.chainId, r.chainName, r.role].every((v) => v === null || typeof v === "string") &&
+    (r.closedAt === null || (typeof r.closedAt === "number" && Number.isFinite(r.closedAt)))
+  );
+}
+
 export function parseAttention(raw: unknown): AttentionItem[] | null {
   if (!Array.isArray(raw)) return null;
   const items: AttentionItem[] = [];
@@ -31,7 +69,8 @@ export function parseAttention(raw: unknown): AttentionItem[] | null {
       typeof row.updatedAt !== "number" ||
       !Number.isFinite(row.updatedAt) ||
       typeof row.acknowledged !== "boolean" ||
-      typeof row.resolved !== "boolean"
+      typeof row.resolved !== "boolean" ||
+      (row.result !== undefined && !isSavedResult(row.result))
     )
       return null;
     items.push({
@@ -43,6 +82,7 @@ export function parseAttention(raw: unknown): AttentionItem[] | null {
       acknowledged: row.acknowledged,
       resolved: row.resolved,
       ...(row.source === "program" ? { source: "program" as const } : {}),
+      ...(isSavedResult(row.result) ? { result: row.result } : {}),
     });
   }
   return items;

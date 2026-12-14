@@ -36,4 +36,27 @@ struct AttentionTests {
         #expect(AttentionItem.actionable([z, a]).map(\.id) == ["a", "z"])
         #expect(a.title == "Session needs attention")
     }
+    @Test func savedOutputRemainsUnreadAfterResolutionAndRoundTrip() throws {
+        let meta = SessionMeta(id: "closed", provider: .codex, cwd: "/project", title: "Restore tabs",
+                               status: .exited, exitCode: 0, createdAt: 1, updatedAt: 2,
+                               cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(try item("result", resolved: true))) as? [String: Any])
+        body["result"] = ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)),
+                          "chainId": "chain", "chainName": "Workspace", "role": "orchestrator",
+                          "messages": [["seq": 1, "role": "assistant", "text": "Final output"]],
+                          "output": "Final output", "closedAt": 3]
+        let saved = try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
+        let restored = try JSONDecoder().decode(AttentionItem.self, from: JSONEncoder().encode(saved))
+        #expect(restored.id == saved.id)
+        #expect(restored.isUnreadResult)
+        #expect(restored.result?.session == meta)
+        #expect(restored.result?.messages.last?.text == "Final output")
+        #expect(restored.result?.role == "orchestrator")
+        #expect(AttentionItem.savedResults([try item("waiting", kind: "waiting"), restored]) == [restored])
+        body["acknowledged"] = true
+        let read = try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
+        #expect(!read.isUnreadResult)
+        #expect(read.result == restored.result)
+    }
+
 }

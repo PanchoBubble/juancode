@@ -117,7 +117,11 @@ impl CoreHandles {
             .resolve::<StoreService>()
             .ok()
             .and_then(|store| {
-                match crate::attention::Attention::new(Arc::clone(&sessions), store) {
+                match crate::attention::Attention::with_results(
+                    Arc::clone(&sessions),
+                    store,
+                    loader.services().resolve::<ChainStoreService>().ok(),
+                ) {
                     Ok(engine) => Some(engine),
                     Err(e) => {
                         warn!("attention unavailable: {e:#}");

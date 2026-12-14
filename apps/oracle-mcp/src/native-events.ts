@@ -9,6 +9,8 @@
 
 import { WebSocket } from "ws";
 import { AttentionMirror } from "./attention.ts";
+// Additive attention.items[].result snapshots mirror SavedSessionResult in Swift.
+export type { SavedSessionResult } from "./attention.ts";
 
 /** Shared daemon inbox for Oracle/Telegram consumers; null while unavailable. */
 export const attention = new AttentionMirror((frame) => sendToNative(frame));

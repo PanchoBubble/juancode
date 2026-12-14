@@ -804,7 +804,11 @@ final class AppModel {
         subscribeTrackedMirror()
         subscribeChainsMirror()
         attentionCancel = core.subscribeAttention { [weak self] items in
-            Task { @MainActor in self?.attentionItems = items }
+            Task { @MainActor in
+                guard let self else { return }
+                self.attentionItems = items
+                if let items { self.savedResults = AttentionItem.savedResults(items) }
+            }
         }
         subscribeHandoffsMirror()
         restoreTrackedIssues()
@@ -888,6 +892,7 @@ final class AppModel {
     func markRead(sessionIds: [String]) {
         let ids = Set(sessionIds)
         for id in ids { clearUnread(id) }
+        markResultsRead(sessionIds: ids)
         workAtRiskNotices.removeAll { ids.contains($0.sessionId) }
     }
 
@@ -896,6 +901,7 @@ final class AppModel {
     func unreadOrNoticed(sessionIds: [String]) -> Int {
         let ids = Set(sessionIds)
         var hits = ids.filter { unreadSessions.contains($0) || unseenCompletions.contains($0) }
+        hits.formUnion(unreadResults.map(\.sessionId).filter { ids.contains($0) })
         for notice in workAtRiskNotices where ids.contains(notice.sessionId) {
             hits.insert(notice.sessionId)
         }
@@ -904,6 +910,7 @@ final class AppModel {
 
     /// Clear the colours on every visible session at once — the bell's "Mark all read".
     func markAllRead() {
+        markResultsRead(sessionIds: Set(unreadResults.map(\.sessionId)))
         for id in Set(sessions.map(\.id)).union(unreadSessions) { clearUnread(id) }
     }
 
@@ -6244,6 +6251,20 @@ final class AppModel {
     // MARK: - Shared attention inbox (juancode-01n)
 
     private(set) var attentionItems: [AttentionItem]?
+    /// Kept across a temporary disconnect; authoritative snapshots replace it on reconnect.
+    private(set) var savedResults: [AttentionItem] = []
+    var unreadResults: [AttentionItem] { savedResults.filter(\.isUnreadResult) }
+    var unreadResultCount: Int { unreadResults.count }
+    func result(id: String) -> AttentionItem? { savedResults.first { $0.id == id } }
+    func markResultRead(id: String) async throws { try await core.acknowledgeAttention(id) }
+
+    private func markResultsRead(sessionIds: Set<String>) {
+        let ids = unreadResults.filter { sessionIds.contains($0.sessionId) }.map(\.id)
+        Task { @MainActor in
+            do { for id in ids { try await markResultRead(id: id) } }
+            catch { errorMessage = error.localizedDescription }
+        }
+    }
     @ObservationIgnored private var attentionCancel: (@Sendable () -> Void)?
     var showingAttention = false
     var supportsAttention: Bool { core.supports(.attention) }

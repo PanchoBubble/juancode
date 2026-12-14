@@ -238,6 +238,16 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     let deletedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
     let created = OSAllocatedUnfairLock<[SessionMeta]>(initialState: [])
     let initialInputs = OSAllocatedUnfairLock<[String?]>(initialState: [])
+    let attentionListener = OSAllocatedUnfairLock<(@Sendable ([AttentionItem]?) -> Void)?>(initialState: nil)
+    let acknowledgedAttention = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func subscribeAttention(_ listener: @escaping @Sendable ([AttentionItem]?) -> Void) -> @Sendable () -> Void {
+        attentionListener.withLock { $0 = listener }
+        return { [attentionListener] in attentionListener.withLock { $0 = nil } }
+    }
+    func acknowledgeAttention(_ id: String) async throws {
+        acknowledgedAttention.withLock { $0.append(id) }
+    }
+
 
     init(_ initial: [SessionMeta], liveIds: Set<String> = []) {
         self.metas = OSAllocatedUnfairLock(initialState: initial)

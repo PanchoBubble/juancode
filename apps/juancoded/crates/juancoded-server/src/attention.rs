@@ -1,6 +1,8 @@
 //! Shared attention state. Only lifecycle evidence creates items; terminal text is
 //! never interpreted as an approval contract. Full snapshots are replacement values.
-use juancoded_core::model::{now_ms, SessionActivity};
+use juancoded_core::chain::ChainMemberKind;
+use juancoded_core::model::{now_ms, SessionActivity, SessionMeta};
+use juancoded_persistence::chain_store::ChainStore;
 use juancoded_persistence::SessionStore;
 use juancoded_state::{registry::SessionEvent, SessionsApi};
 use juancoded_vt::program_status::ProgramStatusRecord;
@@ -9,7 +11,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSessionResult {
+    pub session: SessionMeta,
+    pub chain_id: Option<String>,
+    pub chain_name: Option<String>,
+    pub role: Option<String>,
+    pub messages: Vec<serde_json::Value>,
+    pub output: String,
+    pub closed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionItem {
     pub id: String,
@@ -22,6 +36,8 @@ pub struct AttentionItem {
     /// Absent for agent lifecycle evidence; program text never supplies this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<SavedSessionResult>,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -42,11 +58,19 @@ pub struct Attention {
     sessions: Arc<dyn SessionsApi>,
     store: Arc<dyn SessionStore>,
     book: Mutex<Book>,
+    chains: Option<Arc<dyn ChainStore>>,
 }
 impl Attention {
     pub fn new(
         sessions: Arc<dyn SessionsApi>,
         store: Arc<dyn SessionStore>,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::with_results(sessions, store, None)
+    }
+    pub fn with_results(
+        sessions: Arc<dyn SessionsApi>,
+        store: Arc<dyn SessionStore>,
+        chains: Option<Arc<dyn ChainStore>>,
     ) -> anyhow::Result<Arc<Self>> {
         let events = sessions.subscribe();
         let items = serde_json::from_str(&store.attention()?)?;
@@ -63,6 +87,7 @@ impl Attention {
             sessions,
             store,
             book: Mutex::new(book),
+            chains,
         }))
     }
     // Drain while holding the same lock as acknowledgements. A delayed activity
@@ -79,7 +104,23 @@ impl Attention {
                 {
                     book.program_status(&session_id, &[], false);
                 }
-                Ok(event) => book.apply(event),
+                Ok(event) => {
+                    let refresh = match &event {
+                        SessionEvent::Activity {
+                            session_id,
+                            state: SessionActivity::Idle,
+                            notify: true,
+                            ..
+                        }
+                        | SessionEvent::ToolRecords { session_id, .. } => Some(session_id.clone()),
+                        _ => None,
+                    };
+                    book.apply(event);
+                    if let Some(id) = refresh {
+                        book.dirty |= book.items != before;
+                        self.capture_result(book, &id)?;
+                    }
+                }
                 Err(TryRecvError::Lagged(_)) => book.reconcile(self.sessions.as_ref()),
                 Err(_) => break,
             }
@@ -91,6 +132,93 @@ impl Attention {
         }
         book.dirty = false;
         Ok(())
+    }
+    // Transcript polling can follow the idle edge; ToolRecords refreshes that same result.
+    fn capture_result(&self, book: &mut Book, id: &str) -> anyhow::Result<()> {
+        if book.states.get(id) != Some(&SessionActivity::Idle) {
+            return Ok(());
+        }
+        let Some(item) = book.items.iter_mut().rev().find(|i| {
+            i.session_id == id
+                && i.kind == AttentionKind::Completion
+                && !i.resolved
+                && i.source.is_none()
+        }) else {
+            return Ok(());
+        };
+        let Some(session) = self.sessions.meta(id) else {
+            return Ok(());
+        };
+        if session.kind == juancoded_core::model::SessionKind::Editor {
+            return Ok(());
+        }
+        let records = self
+            .store
+            .transcript(id, 0)?
+            .into_iter()
+            .filter_map(|r| serde_json::from_str(&r.json).ok())
+            .collect::<Vec<_>>();
+        let messages: Vec<_> = crate::reads::chat(&records)
+            .into_iter()
+            .filter(|m| matches!(m.role, "user" | "assistant"))
+            .collect();
+        let output = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.text.clone())
+            .unwrap_or_else(|| self.sessions.scrollback(id).unwrap_or_default());
+        if let Some(result) = &mut item.result {
+            if !messages.is_empty() {
+                result.messages = messages
+                    .iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()?;
+                result.output = output;
+            }
+        } else {
+            let chain = self
+                .chains
+                .as_ref()
+                .map(|s| s.chains())
+                .transpose()?
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| {
+                    c.members
+                        .iter()
+                        .any(|m| m.kind == ChainMemberKind::Session && m.ref_id == id)
+                });
+            let role = chain
+                .as_ref()
+                .and_then(|c| {
+                    c.members
+                        .iter()
+                        .find(|m| m.kind == ChainMemberKind::Session && m.ref_id == id)
+                })
+                .and_then(|m| m.role.clone());
+            item.result = Some(SavedSessionResult {
+                session,
+                chain_id: chain.as_ref().map(|c| c.id.clone()),
+                chain_name: chain.as_ref().map(|c| c.name.clone()),
+                role,
+                messages: messages
+                    .iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<_, _>>()?,
+                output,
+                closed_at: None,
+            });
+        }
+        Ok(())
+    }
+    /// A delete must not outrun the periodic inbox drain or the final transcript flush.
+    pub fn retain_before_close(&self, id: &str) -> anyhow::Result<()> {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh(&mut book)?;
+        self.capture_result(&mut book, id)?;
+        self.store
+            .save_attention(&serde_json::to_string(&book.items)?)
     }
     pub fn list(&self) -> anyhow::Result<Vec<AttentionItem>> {
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
@@ -137,6 +265,16 @@ impl Drop for AttentionTask {
     }
 }
 impl Book {
+    fn close_results(&mut self, id: &str) {
+        for item in &mut self.items {
+            if item.session_id == id {
+                if let Some(result) = &mut item.result {
+                    result.closed_at.get_or_insert_with(now_ms);
+                }
+            }
+        }
+    }
+
     fn open(&mut self, session: &str, kind: AttentionKind) {
         self.open_source(session, kind, None);
     }
@@ -154,9 +292,9 @@ impl Book {
             }
             return;
         }
-        // Keep the latest occurrence of each kind per session, not an unbounded log.
+        // Transient attention keeps only its latest occurrence; saved output survives new turns.
         self.items
-            .retain(|i| i.session_id != session || i.kind != kind);
+            .retain(|i| i.result.is_some() || i.session_id != session || i.kind != kind);
         let now = now_ms();
         self.items.push(AttentionItem {
             id: uuid::Uuid::new_v4().to_string(),
@@ -167,6 +305,7 @@ impl Book {
             acknowledged: false,
             resolved: false,
             source: source.map(str::to_string),
+            result: None,
         });
     }
     fn resolve(&mut self, session: &str, kind: AttentionKind) {
@@ -238,8 +377,20 @@ impl Book {
         }
     }
     fn reconcile(&mut self, sessions: &dyn SessionsApi) {
-        self.items
-            .retain(|i| sessions.meta(&i.session_id).is_some_and(|m| !m.archived));
+        for item in &mut self.items {
+            if let Some(result) = &mut item.result {
+                if sessions.meta(&item.session_id).is_none_or(|m| {
+                    m.status == juancoded_core::model::SessionStatus::Exited
+                        || m.dormant
+                        || m.archived
+                }) {
+                    result.closed_at.get_or_insert_with(now_ms);
+                }
+            }
+        }
+        self.items.retain(|i| {
+            i.result.is_some() || sessions.meta(&i.session_id).is_some_and(|m| !m.archived)
+        });
         self.program.clear();
         for id in sessions.ids() {
             if sessions.meta(&id).is_some_and(|m| m.archived || m.dormant) {
@@ -298,19 +449,24 @@ impl Book {
                 self.resolve(&session_id, AttentionKind::Waiting);
                 self.states
                     .insert(session_id.clone(), SessionActivity::Idle);
+                self.close_results(&session_id);
                 if exit_code.is_some_and(|c| c != 0) {
                     self.open(&session_id, AttentionKind::Error);
                 }
             }
             SessionEvent::Deleted { session_id, .. } => {
-                self.items.retain(|i| i.session_id != session_id);
+                self.close_results(&session_id);
+                self.items
+                    .retain(|i| i.result.is_some() || i.session_id != session_id);
                 self.states.remove(&session_id);
                 self.program.remove(&session_id);
             }
             SessionEvent::Meta { session_id, meta } if meta.archived || meta.dormant => {
                 self.program_status(&session_id, &[], false);
                 if meta.archived {
-                    self.items.retain(|i| i.session_id != session_id);
+                    self.close_results(&session_id);
+                    self.items
+                        .retain(|i| i.result.is_some() || i.session_id != session_id);
                 } else {
                     self.resolve(&session_id, AttentionKind::Waiting);
                 }
@@ -352,6 +508,110 @@ mod tests {
                 .collect(),
         });
     }
+    #[test]
+    fn saved_solo_and_orchestrator_results_survive_deletion_restart_and_individual_ack() {
+        use juancoded_core::chain::ChainMember;
+        use juancoded_persistence::TranscriptRow;
+        let path =
+            std::env::temp_dir().join(format!("saved-results-{}.sqlite", uuid::Uuid::new_v4()));
+        let child = FakeChild::new(false);
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        store.upsert(&child.meta("fake").unwrap()).unwrap();
+        let row = |seq, text| TranscriptRow {
+            seq,
+            json: serde_json::json!({
+                "session": "fake", "source": "claude-jsonl", "seq": seq,
+                "kind": "assistant", "text": text
+            })
+            .to_string(),
+        };
+        store
+            .append_transcript("fake", &[row(1, "Solo final")], 0)
+            .unwrap();
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+        activity(&child, SessionActivity::Busy, false);
+        activity(&child, SessionActivity::Idle, true);
+        engine.retain_before_close("fake").unwrap();
+        let solo = engine.list().unwrap().pop().unwrap();
+        assert_eq!(solo.result.as_ref().unwrap().output, "Solo final");
+        assert!(solo.result.as_ref().unwrap().chain_id.is_none());
+        activity(&child, SessionActivity::Idle, true);
+        assert_eq!(engine.list().unwrap(), vec![solo.clone()]);
+        store
+            .create_named_chain("work", "Approved workspace", 1)
+            .unwrap();
+        let member: ChainMember = serde_json::from_value(serde_json::json!({
+            "kind": "session", "ref": "fake", "addedAt": 1, "role": "orchestrator"
+        }))
+        .unwrap();
+        store.set_member("work", &member).unwrap();
+        activity(&child, SessionActivity::Busy, false);
+        store
+            .append_transcript("fake", &[row(2, "Orchestrator final")], 0)
+            .unwrap();
+        activity(&child, SessionActivity::Idle, true);
+        let items = engine.list().unwrap();
+        assert_eq!(items.len(), 2);
+        let orchestrator = items.iter().find(|i| i.id != solo.id).unwrap();
+        let result = orchestrator.result.as_ref().unwrap();
+        assert_eq!(result.output, "Orchestrator final");
+        assert_eq!(result.role.as_deref(), Some("orchestrator"));
+        assert_eq!(result.chain_name.as_deref(), Some("Approved workspace"));
+        let second_id = orchestrator.id.clone();
+        // A late transcript flush must update output without minting another result.
+        store
+            .append_transcript("fake", &[row(3, "Flushed final output")], 0)
+            .unwrap();
+        child.publish(SessionEvent::ToolRecords {
+            session_id: "fake".into(),
+            records: vec![],
+        });
+        assert_eq!(engine.list().unwrap().len(), 2);
+        store.delete("fake").unwrap();
+        child.publish(SessionEvent::Deleted {
+            session_id: "fake".into(),
+            worktree_path: None,
+            worktree_removed: None,
+        });
+        let closed = engine.list().unwrap();
+        assert!(closed
+            .iter()
+            .all(|i| i.result.as_ref().unwrap().closed_at.is_some()));
+        assert!(closed.iter().all(|i| !i.acknowledged));
+        engine.acknowledge(&solo.id).unwrap();
+        drop(engine);
+        drop(store);
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        let engine = Attention::new(child.api(), store.clone()).unwrap();
+        let recovered = engine.list().unwrap();
+        assert_eq!(recovered.len(), 2);
+        assert!(
+            recovered
+                .iter()
+                .find(|i| i.id == solo.id)
+                .unwrap()
+                .acknowledged
+        );
+        let unread = recovered.iter().find(|i| i.id == second_id).unwrap();
+        assert!(!unread.acknowledged);
+        assert_eq!(
+            unread.result.as_ref().unwrap().output,
+            "Flushed final output"
+        );
+        assert_eq!(
+            unread.result.as_ref().unwrap().session.provider,
+            child.provider
+        );
+        assert!(store.get("fake").unwrap().is_none());
+        engine.acknowledge(&second_id).unwrap();
+        assert!(engine.list().unwrap().iter().all(|i| i.acknowledged));
+        assert!(child.written().is_empty());
+        drop(engine);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn program_and_agent_evidence_share_items_without_erasing_each_other() {
         let child = FakeChild::new(false);
@@ -423,7 +683,12 @@ mod tests {
         let old = engine.list().unwrap()[0].id.clone();
         engine.acknowledge(&old).unwrap();
         program(&child, &["done"]);
-        let new = engine.list().unwrap()[0].clone();
+        let new = engine
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|i| !i.resolved)
+            .unwrap();
         assert_ne!(new.id, old);
         assert!(!new.acknowledged);
         engine.acknowledge(&new.id).unwrap();
@@ -523,7 +788,7 @@ mod tests {
         let items = engine.list().unwrap();
         let next = items
             .iter()
-            .find(|i| i.kind == AttentionKind::Completion)
+            .find(|i| i.kind == AttentionKind::Completion && !i.resolved)
             .unwrap();
         assert_ne!(next.id, id);
         assert!(!next.acknowledged);
