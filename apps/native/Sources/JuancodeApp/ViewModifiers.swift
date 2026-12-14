@@ -21,8 +21,10 @@ extension View {
 
     /// Apply to a `.popover`'s root content so its first click isn't swallowed by
     /// window activation (juancode-7kc). See `PopoverFirstClickFix`.
-    func fixesPopoverFirstClick() -> some View {
-        background(PopoverFirstClickFix())
+    /// `survivesAppSwitch`: keep the popover open (and key again) across switching to
+    /// another app and back; a transient popover closes on deactivation (juancode-60om).
+    func fixesPopoverFirstClick(survivesAppSwitch: Bool = false) -> some View {
+        background(PopoverFirstClickFix(survivesAppSwitch: survivesAppSwitch))
     }
 
     /// Browser-tab-style middle click (the wheel button) on a row or tab chip. See
@@ -184,15 +186,45 @@ private struct MiddleClickCatcher: NSViewRepresentable {
 /// `.fixesPopoverFirstClick()`) makes the popover window key, so the very first
 /// click on a control registers and the controls paint active.
 struct PopoverFirstClickFix: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { KeyOnAttachView() }
+    var survivesAppSwitch = false
+
+    func makeNSView(context: Context) -> NSView {
+        let view = KeyOnAttachView()
+        view.survivesAppSwitch = survivesAppSwitch
+        return view
+    }
     func updateNSView(_ nsView: NSView, context: Context) {
         (nsView as? KeyOnAttachView)?.claimKey()
     }
 
     private final class KeyOnAttachView: NSView {
+        var survivesAppSwitch = false
+        private var observers: [NSObjectProtocol] = []
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            if survivesAppSwitch, window != nil { observeAppSwitch() }
             claimKey()
+        }
+
+        /// SwiftUI's `.popover` is a `.transient` NSPopover, which AppKit closes when the app
+        /// deactivates; the main window then takes Return (map / sidebar open a session).
+        /// `.semitransient` still closes on a click elsewhere in the app's window, not on
+        /// an app switch. There is no public way from the content to its NSPopover, so
+        /// catch it showing and match it by window.
+        private func observeAppSwitch() {
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(forName: NSPopover.didShowNotification, object: nil,
+                                                queue: .main) { [weak self] note in
+                guard let popover = note.object as? NSPopover, let window = self?.window,
+                      popover.contentViewController?.view.window === window else { return }
+                popover.behavior = .semitransient
+            })
+            // Back in the app: the main window became key; hand keys back to the popover.
+            observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                                queue: .main) { [weak self] _ in self?.claimKey() })
         }
 
         /// `makeKey()` is a no-op on a window that isn't on screen yet, and the

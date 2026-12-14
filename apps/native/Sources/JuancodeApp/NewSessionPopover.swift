@@ -304,7 +304,7 @@ struct NewSessionPopover: View {
             if let promptMonitor { NSEvent.removeMonitor(promptMonitor) }
             promptMonitor = nil
         }
-        .fixesPopoverFirstClick()
+        .fixesPopoverFirstClick(survivesAppSwitch: true)
     }
 
     private func tile(_ p: ProviderId, key: Int) -> some View {
