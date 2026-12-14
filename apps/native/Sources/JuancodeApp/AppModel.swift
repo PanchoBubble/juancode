@@ -4190,7 +4190,10 @@ final class AppModel {
     private func persistTrackedIssues() {
         let list = Array(trackedIssues.values)
         if let data = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(data, forKey: Self.trackedIssuesDefaultsKey)
+            // Polled on a timer: skip an identical write (each one re-renders every @AppStorage view).
+            if UserDefaults.standard.data(forKey: Self.trackedIssuesDefaultsKey) != data {
+                UserDefaults.standard.set(data, forKey: Self.trackedIssuesDefaultsKey)
+            }
         } else {
             UserDefaults.standard.removeObject(forKey: Self.trackedIssuesDefaultsKey)
         }
@@ -4866,7 +4869,10 @@ final class AppModel {
     private func persistRecurringTasks() {
         let list = Array(recurringTasks.values)
         if let data = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(data, forKey: Self.recurringTasksDefaultsKey)
+            // The scheduler tick persists every pass; skip an identical write.
+            if UserDefaults.standard.data(forKey: Self.recurringTasksDefaultsKey) != data {
+                UserDefaults.standard.set(data, forKey: Self.recurringTasksDefaultsKey)
+            }
         } else {
             UserDefaults.standard.removeObject(forKey: Self.recurringTasksDefaultsKey)
         }

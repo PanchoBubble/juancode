@@ -222,7 +222,8 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     @discardableResult
     func reconcileRouter(_ items: [RouterNotice],
                          heading: (RouterNotice) -> (title: String, subtitle: String)) -> [Task<Void, Never>] {
-        var posted = routerPosted
+        let before = routerPosted
+        var posted = before
         let open = Set(items.map(\.id))
         for id in posted.keys where !open.contains(id) {
             clear(sessionId: Self.routerPrefix + id)
@@ -235,7 +236,8 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
             tasks.append(post(sessionId: Self.routerPrefix + item.id, title: title, subtitle: subtitle,
                               body: item.body, critical: item.kind != "info"))
         }
-        routerPosted = posted
+        // The 10 s poll calls this; any UserDefaults write posts didChange and re-renders every @AppStorage view.
+        if posted != before { routerPosted = posted }
         return tasks
     }
 

@@ -105,4 +105,28 @@ import UserNotifications
         #expect(removed == ["juancode.agent.router.q1"])
         #expect(relaunched.routerSession("router.q1") == nil)
     }
+
+    /// Counts writes: every real UserDefaults write posts didChange and re-renders each @AppStorage view.
+    final class CountingDefaults: UserDefaults {
+        var writes = 0
+        override func set(_ value: Any?, forKey key: String) { writes += 1; super.set(value, forKey: key) }
+    }
+
+    @Test func unchangedRouterPollDoesNotWriteDefaults() async throws {
+        let defaults = try #require(CountingDefaults(suiteName: "router-\(UUID().uuidString)"))
+        let notifier = AgentNotifier(authorize: { true }, submit: { _ in }, remove: { _ in }, defaults: defaults)
+        let ask = RouterNotice(id: "q1", kind: "blocking", title: "Question", body: "?",
+                               sessionId: "s1", heldUntil: nil)
+        let heading: (RouterNotice) -> (title: String, subtitle: String) = { ($0.title, "") }
+
+        notifier.reconcileRouter([], heading: heading) // empty router: nothing to record
+        #expect(defaults.writes == 0)
+        for task in notifier.reconcileRouter([ask], heading: heading) { await task.value }
+        let afterPost = defaults.writes
+        #expect(afterPost >= 1)
+        notifier.reconcileRouter([ask], heading: heading) // the 10 s poll, nothing changed
+        #expect(defaults.writes == afterPost)
+        notifier.reconcileRouter([], heading: heading) // answered: one write
+        #expect(defaults.writes == afterPost + 1)
+    }
 }
