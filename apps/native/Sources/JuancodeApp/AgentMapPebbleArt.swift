@@ -24,7 +24,7 @@ import SwiftUI
     /// - shake: 0…1 through a failed pebble's one-shot entry shake.
     static func draw(_ ctx: inout GraphicsContext, status: MapStatus, provider: ProviderId? = nil, lead: Bool = false,
                      at center: CGPoint, diameter d: Double, time: Double? = nil, phase: Double = 0,
-                     shake: Double? = nil) {
+                     shake: Double? = nil, marks: [ProviderId: GraphicsContext.ResolvedImage] = [:]) {
         var c = center
         if let k = shake, status.state == .failed { c.x += sin(k * 6 * .pi) * (1 - k) * max(1.5, d * 0.08) }
         let state = status.state, color = AgentMapStyle.color(state), r = d / 2
@@ -67,9 +67,7 @@ import SwiftUI
 
         // The mark: the provider's own icon, more than half the disc, dimmed when at rest.
         let markOpacity = state == .exited ? 0.4 : state == .idle ? 0.55 : status.processGone ? 0.6 : 1
-        if let provider, let image = ProviderIcon.templateImage(for: provider) {
-            var resolved = ctx.resolve(Image(nsImage: image).renderingMode(.template).interpolation(.high))
-            resolved.shading = .color(AgentMapStyle.providerInk)
+        if let provider, let resolved = marks[provider] ?? resolveMark(ctx, provider) {
             var mark = ctx
             mark.opacity *= markOpacity
             let m = d * 0.56
@@ -86,6 +84,18 @@ import SwiftUI
             ctx.fill(disc(b), with: .color(state == .exited ? color.opacity(0.6) : color))
             glyph(&ctx, status, at: bc, size: b * 1.3, color: AgentMapStyle.badgeInk)
         }
+    }
+
+    /// Every provider's mark resolved once, for a frame that draws many pebbles (juancode-m3mt.28).
+    static func resolveMarks(_ ctx: GraphicsContext) -> [ProviderId: GraphicsContext.ResolvedImage] {
+        Dictionary(uniqueKeysWithValues: ProviderId.allCases.compactMap { p in resolveMark(ctx, p).map { (p, $0) } })
+    }
+
+    private static func resolveMark(_ ctx: GraphicsContext, _ provider: ProviderId) -> GraphicsContext.ResolvedImage? {
+        guard let image = ProviderIcon.templateImage(for: provider) else { return nil }
+        var resolved = ctx.resolve(Image(nsImage: image).renderingMode(.template).interpolation(.high))
+        resolved.shading = .color(AgentMapStyle.providerInk)
+        return resolved
     }
 
     /// Each state's ring form: orbiting arc, thick ring, thin ring, creeping dashes, opposed

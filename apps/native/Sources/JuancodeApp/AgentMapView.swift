@@ -1900,8 +1900,10 @@ struct AgentMapView: View {
         let wake = [motion.nextWake(after: now) ?? motionEnds, landing, flying?.end, tweenEnd,
                     selectionEasing ? selectionStamp.at + HighlightEase.selectDuration : nil,
                     focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.min()
-        func layer(_ layer: Layer, ticking: Bool) -> some View {
-            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !ticking)) { timeline in
+        // Slow ambient loops (2.4-3.2 s) read fine at 30 fps; anything travelling snaps back to 60 (juancode-m3mt.28).
+        let brisk = flying != nil || hasMoves || !changes.isEmpty || !shakes.isEmpty || landing != nil
+        func layer(_ layer: Layer, ticking: Bool, fps: Double = 60) -> some View {
+            TimelineView(.animation(minimumInterval: 1.0 / fps, paused: !ticking)) { timeline in
                 Canvas { ctx, size in
                     let perf = PerfMonitor.begin(.mapLayerDraw)
                     defer { PerfMonitor.end(.mapLayerDraw, perf) }
@@ -1922,7 +1924,7 @@ struct AgentMapView: View {
         }
         return ZStack {
             layer(.field, ticking: !covered && (flying != nil || focusEasing || hasMoves))
-            layer(.moving, ticking: !covered && (!moving.isEmpty || hasVisibleFlow || landing != nil))
+            layer(.moving, ticking: !covered && (!moving.isEmpty || hasVisibleFlow || landing != nil), fps: brisk ? 60 : 30)
             layer(.top, ticking: !covered && (flying != nil || selectionEasing || focusEasing || hasMoves))
         }
         // Re-render once the last one-shot motion ends, so the timeline pauses again.
@@ -2853,6 +2855,8 @@ struct AgentMapView: View {
         let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
         let back = layer == .all || layer == .field, front = layer == .all || layer == .top
+        // Provider marks resolve at most once per provider per frame, not per pebble (juancode-m3mt.28).
+        var marks: [ProviderId: GraphicsContext.ResolvedImage] = [:]
         let plan = flowPlan ?? LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
                                                   recentlyFinished: [], animate: !reduceMotion)
         if back {
@@ -2884,13 +2888,15 @@ struct AgentMapView: View {
             drawLinks(&ctx, scene: scene, camera: cam, selected: selected, hovered: hovered,
                       flowPlan: plan, animated: !reduceMotion, view: view)
             // Leavers shrink with the tween and are faded out by 0.6 of it (juancode-m3mt.10).
+            if !scene.leavers.isEmpty, marks.isEmpty { marks = PebbleArt.resolveMarks(ctx) }
             for p in scene.leavers {
                 let c = cam.toScreen(p.center), d = p.screenDiameter(cam)
                 guard d > 0.5, view.contains(c) else { continue }
                 var g = ctx
                 g.opacity *= max(0, 1 - (p.leaving ?? 0) / 0.6)
                 PebbleArt.draw(&g, status: p.session.status, provider: p.session.provider,
-                               lead: p.session.isDispatcher || p.session.role == "orchestrator", at: c, diameter: d)
+                               lead: p.session.isDispatcher || p.session.role == "orchestrator", at: c, diameter: d,
+                               marks: marks)
             }
         }
         if (layer == .moving || layer == .all), let time, !reduceMotion {
@@ -2916,6 +2922,7 @@ struct AgentMapView: View {
             }
         }
         if layer != .moving || !moving.isEmpty {
+            if marks.isEmpty, layer != .top { marks = PebbleArt.resolveMarks(ctx) }
             for p in scene.pebbles {
                 let isMoving = moving.contains(p.session.id)
                 if layer == .moving, !isMoving { continue }
@@ -2956,7 +2963,8 @@ struct AgentMapView: View {
                         var old = pctx
                         old.opacity *= 1 - k
                         if paint {
-                            PebbleArt.draw(&old, status: change.from, provider: p.session.provider, lead: lead, at: c, diameter: d)
+                            PebbleArt.draw(&old, status: change.from, provider: p.session.provider, lead: lead, at: c, diameter: d,
+                                           marks: marks)
                         }
                         art.opacity *= k
                     }
@@ -2965,7 +2973,7 @@ struct AgentMapView: View {
                     PebbleArt.draw(&art, status: status, provider: p.session.provider, lead: lead, at: c, diameter: d,
                                    time: PebbleMotion.loops(status.state) && !reduceMotion
                                        && (level(focus) == 1 || status.state == .needsYou) ? time : nil, phase: phase,
-                                   shake: reduceMotion ? nil : shake)
+                                   shake: reduceMotion ? nil : shake, marks: marks)
                 }
                 if paint, p.session.isDispatcher { PebbleArt.forkBadge(&pctx, on: c, diameter: d) }
                 // The context hairline under every live session; it turns warm at 85%.
@@ -3310,8 +3318,7 @@ struct AgentMapLinkKey: View {
         case .successor:
             PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true),
                            at: CGPoint(x: 7, y: y), diameter: 11)
-            ctx.draw(Text("»").font(.system(size: 12, weight: .semibold)).foregroundColor(AgentMapStyle.label),
-                     at: CGPoint(x: 19, y: y - 1), anchor: .center)
+            AgentMapView.chevrons(&ctx, at: CGPoint(x: 19, y: y - 1), size: 12)
         case .prWatch:
             ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.1, 4]))
         }

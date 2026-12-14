@@ -515,8 +515,20 @@ extension AgentMapView {
         guard shell >= 7 else { return }
         let sc = CGPoint(x: c.x - d / 2 - shell * 0.2, y: c.y + d * 0.24)
         PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true), at: sc, diameter: shell)
-        ctx.draw(Text("»").font(.system(size: 13 * s, weight: .semibold)).foregroundColor(AgentMapStyle.label),
-                 at: CGPoint(x: sc.x - shell * 0.15, y: c.y - d * 0.2), anchor: .center)
+        chevrons(&ctx, at: CGPoint(x: sc.x - shell * 0.15, y: c.y - d * 0.2), size: 13 * s)
+    }
+
+    /// A vector "»" matching a `size` pt semibold glyph centred on `c`: no Text to resolve per frame (juancode-m3mt.28).
+    static func chevrons(_ ctx: inout GraphicsContext, at c: CGPoint, size: Double) {
+        // Measured against the SF semibold glyph: two slanted bars meeting at a point, sat at x-height.
+        let w = size * 0.29, h = size * 0.205, t = size * 0.13, y = c.y + size * 0.11
+        var p = Path()
+        for x0 in [c.x - size * 0.12 - w / 2, c.x + size * 0.12 - w / 2] {
+            p.addLines([CGPoint(x: x0, y: y - h), CGPoint(x: x0 + t, y: y - h), CGPoint(x: x0 + w, y: y),
+                        CGPoint(x: x0 + t, y: y + h), CGPoint(x: x0, y: y + h), CGPoint(x: x0 + w - t, y: y)])
+            p.closeSubpath()
+        }
+        ctx.fill(p, with: .color(AgentMapStyle.label))
     }
 
     /// From the watcher's ring to a PR chip.
