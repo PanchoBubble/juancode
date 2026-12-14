@@ -2268,9 +2268,7 @@ struct AgentMapView: View {
                 // World-anchored overlays follow an active CameraFlight frame-for-frame so pills,
                 // cues, and cards glide with their pebbles instead of teleporting ahead.
                 TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
-                    let drawnCam = flying?.camera(at: timeline.date, to: f.cam, in: f.size) ?? f.cam
-                    let drawnScene = tweening ? cache.frame(drawnCam.zoom, at: timeline.date)
-                        : drawnCam.zoom == f.cam.zoom ? f.scene : cache.compacted(drawnCam.zoom)
+                    let (drawnCam, drawnScene) = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
                     let drawnById: [String: AgentMapScene.Pebble] = drawnCam.zoom == f.cam.zoom && !tweening
                         ? f.byId
                         : Dictionary(drawnScene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -2435,7 +2433,11 @@ struct AgentMapView: View {
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: 8) {
                     if !f.scene.pebbles.isEmpty {
-                        minimap(f.scene, cam: f.cam, size: f.size)
+                        // Follows the tween frame and the flying camera, ticking only while one runs (juancode-m3mt.15).
+                        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
+                            let drawn = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
+                            minimap(drawn.scene, cam: drawn.cam, target: f.cam, size: f.size)
+                        }
                     }
                     AgentMapZoomPill(
                         camera: f.cam, size: f.size,
@@ -2471,10 +2473,20 @@ struct AgentMapView: View {
             .accessibilityLabel("Agents at work map")
     }
 
+    /// The camera and scene the map draws at `now`: the flying camera and, mid-tween, the eased layout.
+    private func drawnView(_ f: Frame, flying: CameraFlight?, tweening: Bool, at now: Date)
+        -> (cam: AgentMapCamera, scene: AgentMapScene) {
+        let cam = flying?.camera(at: now, to: f.cam, in: f.size) ?? f.cam
+        let scene = tweening ? cache.frame(cam.zoom, at: now) : cam.zoom == f.cam.zoom ? f.scene : cache.compacted(cam.zoom)
+        return (cam, scene)
+    }
+
     /// The minimap draws the scene the map draws, so its viewport and clicks line up exactly.
-    private func minimap(_ scene: AgentMapScene, cam: AgentMapCamera, size: CGSize) -> AgentMapMinimap {
-        AgentMapMinimap(scene: scene, camera: cam, viewSize: size) { w in
-            fly(to: cam.centred(on: w, in: size), from: cam, in: size)
+    /// `cam` is what is drawn now; a click flies from, and centres at the zoom of, `target`.
+    private func minimap(_ scene: AgentMapScene, cam: AgentMapCamera, target: AgentMapCamera? = nil, size: CGSize) -> AgentMapMinimap {
+        let target = target ?? cam
+        return AgentMapMinimap(scene: scene, camera: cam, viewSize: size) { w in
+            fly(to: target.centred(on: w, in: size), from: target, in: size)
         }
     }
 
@@ -3259,11 +3271,14 @@ struct AgentMapMinimap: View {
     init(scene: AgentMapScene, camera: AgentMapCamera, viewSize: CGSize, moveTo: @escaping (CGPoint) -> Void) {
         self.init(bounds: scene.bounds, camera: camera, viewSize: viewSize, moveTo: moveTo) { ctx, t in
             for g in scene.grounds { ctx.fill(g.path.applying(t), with: .color(.white.opacity(0.05))) }
-            for p in scene.pebbles {
+            for p in scene.pebbles + scene.leavers {
                 let c = p.center.applying(t)
                 let r = max(p.session.status.state == .needsYou ? 2.6 : 1.3, p.diameter / 2 * t.a)
-                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                         with: .color(AgentMapStyle.color(p.session.status.state)))
+                var g = ctx
+                // Leavers fade out by 0.6 of the tween, as on the map (juancode-m3mt.10).
+                if let k = p.leaving { g.opacity *= max(0, 1 - k / 0.6) }
+                g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                       with: .color(AgentMapStyle.color(p.session.status.state)))
             }
         }
     }
