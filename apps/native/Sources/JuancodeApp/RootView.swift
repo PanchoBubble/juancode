@@ -1907,7 +1907,7 @@ struct SidebarView: View {
         let visibleChains = content.pinned.map(\.section.chain)
             + projects.lazy.filter { !isCollapsed($0.cwd) }.flatMap { $0.chainSections.map(\.chain) }
         let chainProgress = Self.chainProgresses(for: visibleChains) {
-            RightPanelLive(handoffs: model.chainHandoffs.handoffs,
+            RightPanelLive(handoffs: model.chainHandoffs.openQuestions,
                            sessions: groupsCache.sessionsById,
                            activity: model.activities)
         }

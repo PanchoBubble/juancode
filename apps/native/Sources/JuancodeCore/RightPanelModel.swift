@@ -276,8 +276,13 @@ public struct RightPanelCounts: Sendable, Equatable {
 }
 
 public func rightPanelCounts(_ book: ChainBook, live: RightPanelLive, prs: ViewerPrResult,
-                             decisions: Set<String> = [], panel: ChainsPanel? = nil) -> RightPanelCounts {
-    let panel = panel ?? chainsPanel(book, live: live)
+                             decisions: Set<String> = []) -> RightPanelCounts {
+    rightPanelCounts(chainsPanel(book, live: live), prs: prs, decisions: decisions)
+}
+
+/// The same counts from a `ChainsPanel` the caller already built.
+public func rightPanelCounts(_ panel: ChainsPanel, prs: ViewerPrResult,
+                             decisions: Set<String> = []) -> RightPanelCounts {
     let queueRed = prs.available && prs.rows.contains { $0.reason == .mine && $0.pr.checks == .failing }
     return RightPanelCounts(
         chains: panel.needsYou.count,

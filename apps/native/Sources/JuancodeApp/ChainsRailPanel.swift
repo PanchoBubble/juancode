@@ -31,7 +31,7 @@ struct ChainsRailPanel: View {
     }
 
     private var list: some View {
-        let panel = chainsPanel(model.chains, live: model.rightPanelLive)
+        let panel = model.chainsPanelNow
         return VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -530,12 +530,25 @@ enum ChainDrop {
 
 extension AppModel {
     /// What the right panel's attention model reads from live state (juancode-gxoe.4).
+    /// Only the open questions are handed over: the panel never reads another handoff, and
+    /// narrowing here avoids re-scanning the whole history per caller (juancode-m3mt.39).
     var rightPanelLive: RightPanelLive {
         RightPanelLive(
-            handoffs: chainHandoffs.handoffs,
+            handoffs: chainHandoffs.openQuestions,
             sessions: Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
             activity: activities,
             prChecks: tracked.mapValues(\.snapshot.checks))
+    }
+
+    /// The Chains panel for the current state, built once and reused by the rail, the tab
+    /// counts and the collapsed strip until one of its inputs changes (juancode-m3mt.39).
+    var chainsPanelNow: ChainsPanel {
+        let key = ChainsPanelMemo.Key(book: chains, questions: chainHandoffs.openQuestions, sessions: sessions,
+                                      activity: activities, prChecks: tracked.mapValues(\.snapshot.checks))
+        if let hit = chainsPanelMemo.hit, hit.key == key { return hit.panel }
+        let panel = chainsPanel(chains, live: rightPanelLive)
+        chainsPanelMemo.hit = (key, panel)
+        return panel
     }
 
     /// What in `chain`, or any chain nested under it, is waiting on you: sessions at a
@@ -545,4 +558,18 @@ extension AppModel {
                        waiting: { activity($0) == .waitingInput },
                        deciding: { tracked[$0].map { !$0.notifications.isEmpty } ?? false })
     }
+}
+
+/// One cached `ChainsPanel` with the inputs it came from. Comparing the key is cheap when
+/// nothing changed: arrays and dictionaries short-circuit on identical storage.
+@MainActor
+final class ChainsPanelMemo {
+    struct Key: Equatable {
+        var book: ChainBook
+        var questions: [ChainHandoff]
+        var sessions: [SessionMeta]
+        var activity: [String: SessionActivity]
+        var prChecks: [String: PrChecks]
+    }
+    var hit: (key: Key, panel: ChainsPanel)?
 }

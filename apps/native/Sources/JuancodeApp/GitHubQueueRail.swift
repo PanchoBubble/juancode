@@ -421,18 +421,9 @@ struct RightRailPanels: View {
         return "Worktree: \(ctx.checkout)" + (branch.map { " on \($0)" } ?? "")
     }
 
-    private var live: RightPanelLive {
-        RightPanelLive(
-            handoffs: model.chainHandoffs.handoffs,
-            sessions: Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
-            activity: model.activities,
-            prChecks: model.tracked.mapValues(\.snapshot.checks))
-    }
-
     /// The orange counts, from the right panel's attention model (juancode-gxoe.4).
     private var counts: RightPanelCounts {
-        rightPanelCounts(model.chains, live: live, prs: model.viewerPrs,
-                         decisions: model.viewerPrDecisionIDs)
+        rightPanelCounts(model.chainsPanelNow, prs: model.viewerPrs, decisions: model.viewerPrDecisionIDs)
     }
 
     /// What the strip's hover text reads, built once per render rather than per button.
@@ -443,10 +434,9 @@ struct RightRailPanels: View {
     }
 
     private var stripSource: StripSource {
-        let chains = chainsPanel(model.chains, live: live)
+        let chains = model.chainsPanelNow
         return StripSource(
-            counts: rightPanelCounts(model.chains, live: live, prs: model.viewerPrs,
-                                     decisions: model.viewerPrDecisionIDs, panel: chains),
+            counts: rightPanelCounts(chains, prs: model.viewerPrs, decisions: model.viewerPrDecisionIDs),
             chains: chains,
             prs: prPanelGroups(model.viewerPrs, slice: .all, decisions: model.viewerPrDecisionIDs))
     }

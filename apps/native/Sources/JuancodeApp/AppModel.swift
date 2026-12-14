@@ -6244,6 +6244,8 @@ final class AppModel {
     /// tagging at once cannot leave this window disagreeing with the daemon. Empty on
     /// a core with no `chains` capability.
     private(set) var chains = ChainBook()
+    /// Last `chainsPanel` and the inputs it was built from, shared by the rail and the strip (juancode-m3mt.39).
+    @ObservationIgnored let chainsPanelMemo = ChainsPanelMemo()
     @ObservationIgnored private var chainsCancel: (@Sendable () -> Void)?
 
     var supportsChains: Bool { core.supports(.chains) }
@@ -6279,7 +6281,7 @@ final class AppModel {
 
     /// `slug`'s unanswered chain_ask questions, oldest first (juancode-8oa5.2).
     func openQuestions(in slug: String) -> [ChainHandoff] {
-        chainHandoffs.handoffs(in: slug).filter { $0.isQuestion && $0.isOpen }
+        chainHandoffs.openQuestions.filter { $0.chainSlug == slug }
     }
 
     @ObservationIgnored let questionsWindow = ChainQuestionsWindow()
