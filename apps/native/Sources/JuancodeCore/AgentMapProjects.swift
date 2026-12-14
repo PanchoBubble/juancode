@@ -143,12 +143,31 @@ public enum MapProjects {
     /// True when `path` is the Oracle/Assistant control directory (`~/.juancode/oracle` or an
     /// explicit override), which holds Assistant chats rather than repo work.
     public static func isControlPath(_ path: String, controlDir: String? = nil) -> Bool {
-        let std = (path as NSString).standardizingPath
+        let std = standardizedPath(path)
         if let controlDir, !controlDir.isEmpty {
-            let stdControl = (controlDir as NSString).standardizingPath
+            let stdControl = standardizedPath(controlDir)
             if std == stdControl || std.hasPrefix(stdControl + "/") { return true }
         }
         return std.hasSuffix("/.juancode/oracle") || std.contains("/.juancode/oracle/")
+    }
+
+    private static let home = NSHomeDirectory()
+
+    /// `NSString.standardizingPath` for a path that never touches the disk: a leading `~` is the
+    /// home dir, `//` and `.` collapse, `..` pops. The NSString original returns bridged strings
+    /// whose comparisons fall off Swift's native UTF-8 fast path, and this runs per session per render.
+    static func standardizedPath(_ path: String) -> String {
+        var expanded = path
+        if path == "~" || path.hasPrefix("~/") { expanded = home + path.dropFirst() }
+        var out: [Substring] = []
+        for part in expanded.split(separator: "/") {
+            if part == "." { continue }
+            if part == "..", !out.isEmpty, out.last != ".." { out.removeLast(); continue }
+            if part == "..", expanded.hasPrefix("/") { continue }
+            out.append(part)
+        }
+        let joined = out.joined(separator: "/")
+        return expanded.hasPrefix("/") ? "/" + joined : joined
     }
 
     /// One entry per top-level group. Excludes Oracle control-dir paths; attributes each group

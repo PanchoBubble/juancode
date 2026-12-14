@@ -11,13 +11,13 @@ import Foundation
 /// authoritative worktree→repo map where available; the store, which has no git
 /// context, uses this directly.
 public func projectCwd(for cwd: String) -> String {
-    let url = URL(fileURLWithPath: cwd)
-    let parent = url.deletingLastPathComponent()
-    let parentName = parent.lastPathComponent
-    guard parentName.hasSuffix("-worktrees") else { return cwd }
-    let repoBase = String(parentName.dropLast("-worktrees".count))
+    // Pure string logic: URL(fileURLWithPath:) lstat()s the path, and this runs per session on the main thread.
+    guard cwd.hasPrefix("/") else { return cwd }
+    let parts = cwd.split(separator: "/")
+    guard parts.count >= 2, parts[parts.count - 2].hasSuffix("-worktrees") else { return cwd }
+    let repoBase = parts[parts.count - 2].dropLast("-worktrees".count)
     guard !repoBase.isEmpty else { return cwd }
-    return parent.deletingLastPathComponent().appendingPathComponent(repoBase).path
+    return "/" + (parts[..<(parts.count - 2)] + [repoBase]).joined(separator: "/")
 }
 
 /// A linked worktree's main checkout by path convention: `<repo>-worktrees/<slot>/…` and

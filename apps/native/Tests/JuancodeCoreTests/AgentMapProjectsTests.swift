@@ -98,6 +98,26 @@ import Testing
         #expect(standalone.allSatisfy { $0.project == nil && $0.origin == nil })
     }
 
+    @Test func projectCwdFoldsWorktreePathsWithoutTouchingTheDisk() {
+        #expect(projectCwd(for: "/w/juancode-worktrees/slot-22") == "/w/juancode")
+        #expect(projectCwd(for: "/w/juancode-worktrees/slot-22/") == "/w/juancode")
+        #expect(projectCwd(for: "/juancode-worktrees/a") == "/juancode")
+        #expect(projectCwd(for: "/w/-worktrees/a") == "/w/-worktrees/a")
+        #expect(projectCwd(for: "/w/juancode") == "/w/juancode")
+        #expect(projectCwd(for: "/") == "/")
+        #expect(projectCwd(for: "") == "")
+    }
+
+    @Test func controlPathsStandardizeWithoutNSString() {
+        let control = NSHomeDirectory() + "/.juancode/oracle"
+        #expect(MapProjects.isControlPath("~/.juancode/oracle", controlDir: control))
+        #expect(MapProjects.isControlPath(control + "/", controlDir: control))
+        #expect(MapProjects.isControlPath(control + "/chat//x/../y", controlDir: control))
+        #expect(MapProjects.isControlPath("/a/b/../.juancode/oracle"))
+        #expect(!MapProjects.isControlPath("/w/juancode-worktrees/slot-1", controlDir: control))
+        #expect(!MapProjects.isControlPath(control + "-other", controlDir: control))
+    }
+
     @Test func worktreesFoldIntoTheirRepository() {
         let rows = [
             meta("w1", cwd: "/w/juancode-worktrees/slot-22", at: 1),

@@ -13,7 +13,9 @@ extension AppModel {
     /// all, so a design needs no open session in its project.
     /// Worktrees fold into their main checkout: their `designs/` are copies of it, and each
     /// copy would count its docs unseen again (juancode-map-designs-close).
-    var designProjects: [String] { Array(Set(sessions.map { mainCheckoutFolder(repoRoot(forSession: $0)) })).sorted() }
+    func computeDesignProjects() -> [String] {
+        Array(Set(sessions.map { mainCheckoutFolder(repoRoot(forSession: $0)) })).sorted()
+    }
 }
 
 /// The frame drawn large in the main area.

@@ -133,7 +133,16 @@ final class AppModel {
             let standing = MapExit.standingAcknowledgements(acknowledgedFailures, sessions: sessions)
             if standing != acknowledgedFailures { acknowledgedFailures = standing }
             followHandoff()
+            refreshDesignProjects()
         }
+    }
+    /// The Designs tab's project folders (`computeDesignProjects`), kept here and refreshed when
+    /// `sessions` or `worktreeRepoRoots` change, so views read it instead of re-folding every
+    /// session per body (juancode-m3mt.30). Assigned only when it differs.
+    private(set) var designProjects: [String] = []
+    private func refreshDesignProjects() {
+        let next = computeDesignProjects()
+        if next != designProjects { designProjects = next }
     }
     /// Every SessionMeta seen this run, keyed by id and NOT purged by the retention
     /// cap. Lets `reactivate` revive a session whose db row the cap deleted out from
@@ -1103,7 +1112,7 @@ final class AppModel {
     /// whose dir doesn't follow the `<repo>-worktrees/` naming (a plain
     /// `git worktree add ../styx`). Built by shelling `git worktree list` per
     /// distinct session cwd; populated async, so grouping refines once it lands.
-    var worktreeRepoRoots: [String: String] = [:] { didSet { repoFolderCache.removeAll() } }
+    var worktreeRepoRoots: [String: String] = [:] { didSet { repoFolderCache.removeAll(); refreshDesignProjects() } }
     /// cwds already scanned (incl. non-git ones that returned nothing) so we don't
     /// re-shell git for them on every refresh.
     private var scannedWorktreeCwds: Set<String> = []
