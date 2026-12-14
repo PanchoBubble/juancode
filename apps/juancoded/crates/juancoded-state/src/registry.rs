@@ -2980,7 +2980,16 @@ fn leaves_draft(data: &[u8], mut draft: bool) -> bool {
             // A cursor or function key (arrows in a picker, history) types no text.
             0x1b => {
                 i += 1;
-                if matches!(data.get(i), Some(b'[' | b'O')) {
+                // OSC/DCS/APC/PM: a terminal's reply to a query (colors, DECRQSS), not
+                // typing. Skip to its BEL or ST.
+                if matches!(data.get(i), Some(b']' | b'P' | b'_' | b'^')) {
+                    while i < data.len() && data[i] != 0x07 && !data[i..].starts_with(b"\x1b\\") {
+                        i += 1;
+                    }
+                    if data.get(i) == Some(&0x1b) {
+                        i += 1;
+                    }
+                } else if matches!(data.get(i), Some(b'[' | b'O')) {
                     i += 1;
                     while data.get(i).is_some_and(|b| !(0x40..=0x7e).contains(b)) {
                         i += 1;
@@ -3017,6 +3026,10 @@ mod draft_tests {
             "arrows type nothing"
         );
         assert!(leaves_draft(b"\x7f\x1b[D", true), "editing keeps the draft");
+        assert!(
+            !leaves_draft(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b]10;rgb:ffff/ffff/ffff\x07", false),
+            "a terminal's color reply types nothing"
+        );
     }
 }
 

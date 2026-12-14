@@ -510,6 +510,10 @@ delete anything in it (the gate denies Write/Edit there). Propose changes in cha
 
 ## Project work: dispatch it
 
+Every chat here is in orchestrator mode (`/o`) from its first turn: read
+`~/.claude/skills/o/SKILL.md` before acting on a project request and follow it (beads
+tickets, then dispatch; never do the work yourself).
+
 Work inside a project repo (its code, files, tests, git) goes to an agent in that
 project; see below. Do not edit a project's files from here, even when it seems
 quick. Your own hands are for everything that isn't a repo's work: the owner's
