@@ -896,10 +896,8 @@ final class AgentMapLayoutCache {
                 }
                 projectRects[item.project] = (projectRects[item.project] ?? .null).union(r)
             }
-            let pad = PebbleLayout.chainGap / 2
-            for r in projectRects.values where !r.isNull {
-                box = box.union(CGRect(x: r.minX - pad, y: r.minY - pad - 30, width: r.width + 2 * pad, height: r.height + 2 * pad + 30))
-            }
+            let row = MapCompaction.badgeRow(zoom: z)
+            for r in projectRects.values where !r.isNull { box = box.union(AgentMapScene.territoryRect(r, badgeRow: row)) }
         }
         return box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
     }

@@ -47,6 +47,13 @@ extension AgentMapScene {
         var id: String { project }
     }
 
+    /// A project's frame around its groups' box: the chain-gap pad, plus the badge row on top.
+    /// Shared with `AgentMapLayoutCache.compactedBounds` so Fit and the scene agree.
+    static func territoryRect(_ r: CGRect, badgeRow: Double) -> CGRect {
+        let pad = PebbleLayout.chainGap / 2
+        return CGRect(x: r.minX - pad, y: r.minY - pad - badgeRow, width: r.width + 2 * pad, height: r.height + 2 * pad + badgeRow)
+    }
+
     /// Each project's top-level groups framed together, with room above for the badge; none
     /// when the map shows a single project.
     static func territories(layout: PebbleLayoutResult, chains: [String: MapChain], project: (String) -> String?,
@@ -60,12 +67,11 @@ extension AgentMapScene {
             rects[key] = (rects[key] ?? .null).union(r)
         }
         guard rects.count > 1 else { return [] }
-        let pad = PebbleLayout.chainGap / 2
         return rects.sorted { $0.key < $1.key }.map { key, r in
             let mine = groups.filter { $0.project == key }
             let ids = mine.flatMap(\.sessions)
             return Territory(project: key,
-                             rect: CGRect(x: r.minX - pad, y: r.minY - pad - badgeRow, width: r.width + 2 * pad, height: r.height + 2 * pad + badgeRow),
+                             rect: territoryRect(r, badgeRow: badgeRow),
                              sessions: ids.count, chains: mine.filter(\.isChain).count, solo: mine.filter { !$0.isChain }.count,
                              working: ids.filter { statuses[$0] == .working }.count,
                              needsYou: ids.filter { statuses[$0] == .needsYou }.count)
