@@ -14,42 +14,54 @@ enum AgentMapLiveStyle {
     static let askText = Color(red: 1.0, green: 0.8510, blue: 0.7608)  // #FFD9C2
 }
 
-/// The latest tool of each live session the map shows, read on a slow cadence and only while
-/// one is working or starting: an idle map reads nothing.
+/// The latest tool of each session the map shows. The daemon pushes a session's recent rows as
+/// they move (`toolRecords`, juancode-m3mt.21); a session nothing was pushed for yet is read once.
+/// Only a core that does not push is polled, on the old slow cadence.
 @MainActor @Observable final class AgentMapLiveActions {
-    private(set) var actions: [String: MapCurrentAction] = [:]
-    /// When the last round answered: the clock the cues' elapsed times read.
+    /// Each session's recent rows, as the last push or read gave them.
+    private(set) var records: [String: [MapCurrentAction.Record]] = [:]
+    /// When the rows last moved: the clock the cues' elapsed times read.
     private(set) var readAt = Date()
     static let cadenceMs = 2500
     /// Reads per round, one at a time, so neither the main actor nor the daemon queues up.
     static let maxReads = 12
 
-    /// Runs until cancelled (`.task(id:)`); returns at once when the plan has no ids.
-    func poll(_ plan: Plan, read: (String) async throws -> [MapCurrentAction.Record]) async {
-        let ids = plan.ids, working = plan.working
-        let keep = Set(ids)
-        actions = actions.filter { keep.contains($0.key) }
-        guard !ids.isEmpty else { return }
+    /// The session's latest tool; `live`: it is working right now.
+    func action(_ id: String, live: Bool) -> MapCurrentAction? {
+        records[id].flatMap { MapCurrentAction.from($0, live: live) }
+    }
+
+    /// A push or a read answered: keep it only when it moved, so an equal push redraws nothing.
+    func apply(_ id: String, _ rows: [MapCurrentAction.Record]) {
+        guard records[id] != rows else { return }
+        records[id] = rows
+        readAt = Date()
+    }
+
+    /// Forget every row: a map that stops following pushes must not trust what it kept.
+    func reset() { if !records.isEmpty { records = [:] } }
+
+    /// Runs until cancelled (`.task(id:)`). With `pushed`, reads each planned session once
+    /// and only if nothing was pushed for it; otherwise reads them all every `cadenceMs`.
+    func poll(_ plan: Plan, pushed: Bool, read: (String) async throws -> [MapCurrentAction.Record]) async {
+        guard !plan.ids.isEmpty else { return }
         // A pan changes the plan often: only a plan that holds still for a moment reads.
         await Nap.ms(300)
         while !Task.isCancelled {
-            var next = actions
-            for id in ids.prefix(Self.maxReads) {
-                guard let records = try? await read(id) else { continue }
+            for id in plan.ids.prefix(Self.maxReads) where !pushed || records[id] == nil {
+                guard let rows = try? await read(id) else { continue }
                 if Task.isCancelled { return }
-                next[id] = MapCurrentAction.from(records, live: working.contains(id))
+                apply(id, rows)
             }
-            // The clock is observed: advance it only when a cue shows a running timer or the actions changed.
-            let changed = next != actions
-            if changed { actions = next }
-            if changed || next.values.contains(where: { $0.atMs != nil }) { readAt = Date() }
+            if pushed { return }
+            // The clock is observed: a round that moved nothing advances it only for a running timer.
+            if records.values.contains(where: { $0.contains { $0.atMs != nil } }) { readAt = Date() }
             await Nap.ms(Self.cadenceMs)
         }
     }
 
     struct Plan: Equatable {
         var ids: [String]
-        var working: Set<String>
     }
 
     /// What to read: every live pebble on screen, then the strip's working chips. A new plan
@@ -58,7 +70,7 @@ enum AgentMapLiveStyle {
         let live = map.sessions.filter { $0.status.state == .working || $0.status.state == .starting }
         let seen = live.filter { onScreen($0.id) }.map(\.id)
         let strip = live.prefix(AgentMapLiveStrip.maxWorking).map(\.id).filter { !seen.contains($0) }
-        return Plan(ids: seen + strip, working: Set(live.filter { $0.status.state == .working }.map(\.id)))
+        return Plan(ids: seen + strip)
     }
 }
 
@@ -113,7 +125,7 @@ struct AgentMapLiveStrip: View {
                              ask: true)
                     }
                     ForEach(working.prefix(Self.maxWorking)) { s in
-                        let a = live.actions[s.id]
+                        let a = live.action(s.id, live: s.status.state == .working)
                         chip(s, cue: MapLiveCue.text(s, action: a.map { var a = $0; a.atMs = nil; return a }, updatedAtMs: nil, now: now) ?? "",
                              age: a?.atMs.map { MapLiveCue.elapsed(sinceMs: $0, now: now) }, tint: AgentMapLiveStyle.work,
                              ask: false)
@@ -228,7 +240,7 @@ struct AgentMapLiveCues: View {
                 if s.status.state == .needsYou {
                     if s.id != selected { questionPill(s).offset(x: c.x + r + 8, y: c.y - 11) }
                 } else if s.status.state != .idle || close,
-                          let cue = MapLiveCue.text(s, action: live.actions[s.id], updatedAtMs: metas[s.id]?.updatedAt, now: now),
+                          let cue = MapLiveCue.text(s, action: live.action(s.id, live: s.status.state == .working), updatedAtMs: metas[s.id]?.updatedAt, now: now),
                           Self.roomForCue(cue, id: s.id, center: c, radius: r, among: projected, labelled: labelled) {
                     VStack(spacing: 2) {
                         cuePill(cue, state: s.status.state)

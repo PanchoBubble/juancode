@@ -1,5 +1,5 @@
 {
-  "specRevision": "1.26.0",
+  "specRevision": "1.27.0",
   "protocolVersion": 1,
   "source": "apps/native/Sources/JuancodeWire/WireProtocol.swift + apps/juancoded/crates/juancoded-server/src/wire.rs",
   "transport": {
@@ -31,6 +31,7 @@
       "transcript",
       "reaper",
       "stuck",
+      "toolRecords",
       "sessionList",
       "sessionDelete",
       "sessionSleep",
@@ -83,6 +84,7 @@
       "transcript": ["subscribeTranscript", "unsubscribeTranscript", "transcript"],
       "reaper": ["setReaperPolicy", "setReaperProtectedIds"],
       "stuck": ["stuck"],
+      "toolRecords": ["toolRecords"],
       "sessionList": ["listSessions", "sessions"],
       "sessionSearch": ["searchSessions", "searchResults"],
       "sessionDelete": ["deleteSession", "sessionDeleted"],
@@ -683,6 +685,12 @@
       "optional": ["tool", "dispatchId"],
       "capability": "stuck",
       "notes": "A session looks like it is going nowhere: kind repeat is the same tool called run times in a row with identical canonicalised arguments, kind stall is a session claiming to work with no transcript record and no output for quietMs. Advisory and unsolicited - there is nothing to subscribe to and nothing acts on it, the core does not kill, sleep or type. advice is the whole human-readable sentence, arguments already head-truncated; a client that renders nothing but advice is a complete client. tool is present on a repeat only. Only a core with the transcript seam can produce it, which is why it is gated."
+    },
+    "toolRecords": {
+      "required": ["sessionId", "records"],
+      "optional": [],
+      "capability": "toolRecords",
+      "notes": "A session's recent transcript rows, pushed unsolicited whenever a transcript batch holds a prompt, prose or a tool row (juancode-m3mt.21). records is the same tail GET /api/sessions/{id}/messages?limit=12 answers, in its row shape ({seq, role, atMs?, tool?, ok?, text?}), except that only a toolCall carries text, and that text is the call's input cut to the keys a short target is read from (file_path, notebook_path, path, command, cmd, url, pattern, query, description; 200 characters each). Replace the session's rows wholesale. The desktop map's live cues follow it instead of polling that read."
     },
     "unresumable": {
       "required": ["sessionId", "reason"],

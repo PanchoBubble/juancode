@@ -262,6 +262,15 @@ impl Pump {
             // something this seam can do without re-parsing from the top.
             warn!(%error, session, "could not persist a transcript batch");
         }
+        // The map's live cues (juancode-m3mt.21): push the tail the `/messages` read
+        // would answer, but only when the batch held a row that read's cue looks at.
+        if records
+            .iter()
+            .any(|r| crate::reads::moves_tool_tail(&r.event))
+        {
+            let tail = plane.history_of(session, crate::reads::TOOL_TAIL_LIMIT);
+            sessions.publish_tool_records(session, crate::reads::tool_tail(&tail));
+        }
         appended
     }
 
@@ -364,6 +373,7 @@ fn mark(event: SessionEvent, dirty: &mut HashSet<String>) {
         | SessionEvent::ProgramStatusChanged { .. }
         | SessionEvent::GridChange { .. }
         | SessionEvent::Stuck { .. }
+        | SessionEvent::ToolRecords { .. }
         | SessionEvent::QueueChanged { .. } => {}
     }
 }
@@ -687,6 +697,45 @@ mod tests {
             "records appended while we watch are the preferred busy signal"
         );
         drop(loader);
+    }
+
+    #[tokio::test]
+    async fn a_batch_with_a_tool_row_pushes_the_tail_the_map_reads() {
+        // juancode-m3mt.21: the map's live cues follow this push instead of polling
+        // `/messages` every 2.5 s, so a tool call must reach the bus as it is read.
+        let scratch = Scratch::new("tool-tail");
+        let cwd = scratch.cwd();
+        let (loader, handles) = scratch.boot();
+        let plane = handles.transcripts.clone().expect("the plane mounted");
+        let session = create(&handles, &cwd);
+        let path = scratch.transcript_for(&session);
+        let mut events = handles.sessions.subscribe();
+
+        append(&path, &[PROMPT, CALL]);
+        assert!(pump_once(&handles, &plane, &session) > 0);
+        let mut pushed = None;
+        while let Ok(event) = events.try_recv() {
+            if let SessionEvent::ToolRecords {
+                session_id,
+                records,
+            } = event
+            {
+                assert_eq!(session_id, session);
+                pushed = Some(records);
+            }
+        }
+        let records = pushed.expect("a toolRecords push");
+        let last = records.last().expect("rows");
+        assert_eq!(last["role"], "toolCall");
+        assert_eq!(last["tool"], "Bash");
+        assert_eq!(last["text"], r#"{"command":"cargo test"}"#);
+        assert_eq!(records[0]["role"], "user");
+        assert!(records[0].get("text").is_none(), "no prose rides the push");
+        drop(loader);
+    }
+
+    fn pump_once(handles: &CoreHandles, plane: &TranscriptPlane, session: &str) -> usize {
+        Pump::new().poll_session(&handles.sessions, plane, session, Instant::now())
     }
 
     #[tokio::test]

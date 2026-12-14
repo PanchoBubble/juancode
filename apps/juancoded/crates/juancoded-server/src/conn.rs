@@ -553,6 +553,13 @@ fn push_event(event: SessionEvent, fanout: &mut Fanout, outbound: &mut Vec<Serve
             alert,
             dispatch_id,
         }),
+        SessionEvent::ToolRecords {
+            session_id,
+            records,
+        } => outbound.push(ServerMessage::ToolRecords {
+            session_id,
+            records,
+        }),
         SessionEvent::Meta { session_id, meta } => outbound.push(ServerMessage::SessionMeta {
             session_id,
             session: meta,
@@ -729,6 +736,7 @@ fn event_session(event: &SessionEvent) -> &str {
         | SessionEvent::Activity { session_id, .. }
         | SessionEvent::Exit { session_id, .. }
         | SessionEvent::Stuck { session_id, .. }
+        | SessionEvent::ToolRecords { session_id, .. }
         | SessionEvent::Meta { session_id, .. }
         | SessionEvent::Deleted { session_id, .. }
         | SessionEvent::QueueChanged { session_id }

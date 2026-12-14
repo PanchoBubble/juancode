@@ -120,6 +120,20 @@ public extension RustCoreClient {
                          as: ToolRecordsWire.self).messages
     }
 
+    func subscribeToolRecords(
+        _ onRecords: @escaping @Sendable (String, [MapCurrentAction.Record]) -> Void) -> @Sendable () -> Void {
+        let token = lock.withLock { () -> Int in
+            let t = nextListenerToken
+            nextListenerToken += 1
+            toolRecordListeners[t] = onRecords
+            return t
+        }
+        return { [weak self] in
+            guard let self else { return }
+            lock.withLock { _ = toolRecordListeners.removeValue(forKey: token) }
+        }
+    }
+
     // MARK: - Writes (wire)
 
     func commitAll(sessionId: String, cwd: String?, message: String) async throws -> CommitResult {

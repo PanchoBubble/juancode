@@ -1,0 +1,76 @@
+{
+  "id": "tool-records",
+  "title": "the pushed tool-records tail",
+  "asserts": "a session whose CLI writes tool calls while the core watches has its recent transcript rows pushed, unsolicited and without anyone subscribing, so a client can follow a session's latest tool without polling the messages read.",
+  "requires": ["pty"],
+  "capabilities": ["toolRecords"],
+  "ignore": ["activity", "output", "sessionMeta", "gridChange", "transcript", "stuck"],
+  "steps": [
+    {
+      "send": {
+        "type": "create",
+        "provider": "claude",
+        "cwd": "$cwd",
+        "cols": 80,
+        "rows": 24
+      }
+    },
+    {
+      "expect": {
+        "type": "created"
+      },
+      "bind": {
+        "session": "session.id"
+      },
+      "timeoutMs": 20000
+    },
+    {
+      "expect": {
+        "type": "attached",
+        "sessionId": "$session"
+      }
+    },
+    {
+      "send": {
+        "type": "input",
+        "sessionId": "$session",
+        "data": "TRANSCRIPT hello\r"
+      },
+      "note": "one ordinary turn first, so the file exists and the core can bind it"
+    },
+    {
+      "sleep": 6000,
+      "note": "a core's first bind attempt lands on the spawn banner, before the file exists, so it backs off for BIND_RETRY; this outlasts that back-off"
+    },
+    {
+      "send": {
+        "type": "input",
+        "sessionId": "$session",
+        "data": "ECHO nudge\r"
+      },
+      "note": "output is what makes a core read the transcript, so this is what gets the bind done and the opening turn read as backlog"
+    },
+    {
+      "sleep": 1500
+    },
+    {
+      "send": {
+        "type": "input",
+        "sessionId": "$session",
+        "data": "LOOP ls\r"
+      },
+      "note": "writes Bash tool calls the core reads as live, which is what moves the tail"
+    },
+    {
+      "expect": {
+        "type": "toolRecords",
+        "sessionId": "$session",
+        "records": {
+          "$type": "array"
+        }
+      },
+      "timeoutMs": 10000,
+      "note": "unsolicited: the map's live cues follow this push instead of polling /messages (juancode-m3mt.21)"
+    }
+  ]
+}

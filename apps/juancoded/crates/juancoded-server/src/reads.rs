@@ -374,6 +374,92 @@ fn message(record: TranscriptRecord) -> Option<ChatMessage> {
     })
 }
 
+/// How many records the pushed `toolRecords` tail covers: the `limit` the app's own
+/// `/messages` read for the map asks for, so a push and a read answer the same rows.
+pub const TOOL_TAIL_LIMIT: usize = 12;
+
+/// The keys the app reads a tool call's short target from
+/// (`MapCurrentAction.target(input:)` in Swift). Everything else in an input stays home.
+const TARGET_KEYS: &[&str] = &[
+    "file_path",
+    "notebook_path",
+    "path",
+    "command",
+    "cmd",
+    "url",
+    "pattern",
+    "query",
+    "description",
+];
+
+/// How much of one target value travels. The app cuts to 32 characters itself.
+const TARGET_CHARS: usize = 200;
+
+/// Whether a record is one the map's cue reads: a prompt, prose, or a tool row.
+pub fn moves_tool_tail(event: &TranscriptEvent) -> bool {
+    matches!(
+        event,
+        TranscriptEvent::TurnStart { .. }
+            | TranscriptEvent::Assistant { .. }
+            | TranscriptEvent::ToolCall { .. }
+            | TranscriptEvent::ToolResult { .. }
+    )
+}
+
+/// Stored records as the `toolRecords` frame carries them (juancode-m3mt.21): the
+/// `/messages` row shape, with no prose and a tool call's input cut to [`TARGET_KEYS`],
+/// so a push to every client never carries a file body or a tool's output.
+pub fn tool_tail(records: &[Value]) -> Vec<Value> {
+    chat(records)
+        .into_iter()
+        .map(|m| {
+            let mut v = serde_json::json!({ "seq": m.seq, "role": m.role });
+            if let Some(at) = m.at_ms {
+                v["atMs"] = at.into();
+            }
+            if let Some(tool) = m.tool {
+                v["tool"] = tool.into();
+            }
+            if let Some(ok) = m.ok {
+                v["ok"] = ok.into();
+            }
+            if m.role == "toolCall" {
+                if let Some(text) = target_input(&m.text) {
+                    v["text"] = text.into();
+                }
+            }
+            v
+        })
+        .collect()
+}
+
+/// A tool input (JSON) cut to the keys a target is read from, as JSON again; nil when
+/// it has none. A codex `["bash", "-lc", "bd ready"]` keeps its last word, which is the
+/// one the app reads; a path keeps its end, where the file name is.
+fn target_input(input: &str) -> Option<String> {
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(input) else {
+        return None;
+    };
+    let slim: serde_json::Map<String, Value> = TARGET_KEYS
+        .iter()
+        .filter_map(|k| {
+            let raw = match o.get(*k)? {
+                Value::String(s) => s.as_str(),
+                Value::Array(a) => a.last()?.as_str()?,
+                _ => return None,
+            };
+            let n = raw.chars().count();
+            let cut: String = if k.ends_with("path") && n > TARGET_CHARS {
+                raw.chars().skip(n - TARGET_CHARS).collect()
+            } else {
+                raw.chars().take(TARGET_CHARS).collect()
+            };
+            Some((k.to_string(), Value::String(cut)))
+        })
+        .collect();
+    (!slim.is_empty()).then(|| Value::Object(slim).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,5 +963,31 @@ mod tests {
         assert_eq!(chat[2].tool.as_deref(), Some("Bash"));
         assert_eq!(chat[3].ok, Some(false));
         assert_eq!(chat[3].text, "boom");
+    }
+
+    #[test]
+    fn the_tool_tail_keeps_a_target_and_never_a_file_body() {
+        let call = |input: Value| {
+            serde_json::json!({ "session": "s", "source": "claude-jsonl", "seq": 1, "kind": "toolCall", "call": "c",
+                                "name": "Write", "input": input.to_string() })
+        };
+        let long_path = format!("/{}/main.rs", "d".repeat(300));
+        let tail = tool_tail(&[
+            call(serde_json::json!({ "file_path": "/repo/a.swift", "content": "x".repeat(5000) })),
+            call(serde_json::json!({ "command": ["bash", "-lc", "bd ready"] })),
+            call(serde_json::json!({ "file_path": long_path })),
+            call(serde_json::json!({ "content": "only a body" })),
+        ]);
+        assert_eq!(tail.len(), 4, "{tail:?}");
+        assert_eq!(tail[0]["text"], r#"{"file_path":"/repo/a.swift"}"#);
+        assert_eq!(tail[1]["text"], r#"{"command":"bd ready"}"#);
+        let kept: Value = serde_json::from_str(tail[2]["text"].as_str().unwrap()).unwrap();
+        assert!(kept["file_path"].as_str().unwrap().ends_with("/main.rs"));
+        assert_eq!(
+            kept["file_path"].as_str().unwrap().chars().count(),
+            TARGET_CHARS
+        );
+        assert!(tail[3].get("text").is_none());
+        assert_eq!(tail[0]["tool"], "Write");
     }
 }

@@ -1060,7 +1060,6 @@ struct AgentMapView: View {
     /// Finished-work shelves the owner opened: their sessions are back in their seats.
     @State private var expandedShelves: Set<MapShelf.Host> = []
     /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
-    @State private var action: (id: String, value: MapCurrentAction?)?
     /// A state picked in the tally: the others fade to 32%, except Needs you.
     @State private var spotlight: MapState?
     /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
@@ -1404,8 +1403,17 @@ struct AgentMapView: View {
             questionStore.reconcile(openIds: ids)
         }
         .onDisappear { model.agentMapSelection = [] }
-        // One bounded read per hovered or selected session; a hover that moves on cancels it.
+        // A hovered or selected session's tool comes from the pushed rows; one bounded read
+        // only when nothing was pushed for it (or the core does not push).
         .task(id: actionKey) { await readAction(actionKey) }
+        // The daemon's tool-row pushes, for as long as the map is up (juancode-m3mt.21).
+        .task {
+            live.reset()
+            let (stream, feed) = AsyncStream.makeStream(of: (String, [MapCurrentAction.Record]).self)
+            let stop = model.core.subscribeToolRecords { feed.yield(($0, $1)) }
+            for await (id, rows) in stream { live.apply(id, rows) }
+            stop()
+        }
         // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
         .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
         // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
@@ -2116,7 +2124,7 @@ struct AgentMapView: View {
 
     private func overlays(_ f: Frame, selectedPrRow pr: MapPrRow?, covered: Bool, _ base: some View) -> some View {
         let livePlan = covered
-            ? AgentMapLiveActions.Plan(ids: [], working: [])
+            ? AgentMapLiveActions.Plan(ids: [])
             : AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)
         let flying = reduceMotion ? nil : flight.flatMap { $0.end > Date() ? $0 : nil }
         let tweening = !reduceMotion && cache.tweenEnd() != nil
@@ -2187,7 +2195,7 @@ struct AgentMapView: View {
                                   outsideFocus: focusScope != nil ? f.lens?.needsYouOutside ?? [] : [])
                     .padding(.top, 52)
                     .task(id: livePlan) {
-                        await live.poll(livePlan) {
+                        await live.poll(livePlan, pushed: pushesToolRecords) {
                             try await model.core.recentToolRecords(sessionId: $0)
                         }
                     }
@@ -2601,16 +2609,18 @@ struct AgentMapView: View {
     }
 
     private func readAction(_ key: String?) async {
-        action = nil
-        guard let key, case let parts = key.split(separator: "\n"), parts.count == 2 else { return }
-        let id = String(parts[0])
-        guard let records = try? await model.core.recentToolRecords(sessionId: id), !Task.isCancelled else { return }
-        action = (id, MapCurrentAction.from(records, live: parts[1] == "true"))
+        guard let id = key?.split(separator: "\n").first.map(String.init),
+              !pushesToolRecords || live.records[id] == nil,
+              let rows = try? await model.core.recentToolRecords(sessionId: id), !Task.isCancelled else { return }
+        live.apply(id, rows)
     }
 
-    /// The latest tool for `id`, only once its own read has answered.
+    /// Whether the daemon pushes tool rows; an older one, which outlives the app, is polled.
+    private var pushesToolRecords: Bool { model.core.info.has("toolRecords") }
+
+    /// The latest tool for `id`, once a push or a read has given its rows.
     private func actionLabel(_ id: String) -> String? {
-        action.flatMap { $0.id == id ? $0.value?.label() : nil }
+        live.action(id, live: model.activities[id] == .busy)?.label()
     }
 
     /// The picked PR beside its watcher: #N, title and an x that drops the pick.

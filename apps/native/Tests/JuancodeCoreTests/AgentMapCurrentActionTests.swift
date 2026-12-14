@@ -82,4 +82,17 @@ import Testing
         #expect(MapLiveCue.keeps(["f"], states: states))
         #expect(MapLiveCue.keeps(["d", "w"], states: states))
     }
+
+    /// Wire compatibility (juancode-m3mt.21): the daemon's `toolRecords` frame, the literal
+    /// `tool_records_is_flat_and_carries_the_rows_as_given` in wire.rs encodes.
+    @Test func theToolRecordsFrameDecodesToTheRowsARunningCueReads() throws {
+        let json = #"{"type":"toolRecords","sessionId":"s-1","records":[{"seq":6,"role":"user"},"#
+            + #"{"seq":7,"role":"toolCall","tool":"Edit","atMs":1000,"text":"{\"file_path\":\"/a/b.swift\"}"}]}"#
+        let body = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let frame = try #require(MapCurrentAction.records(frame: body))
+        #expect(frame.sessionId == "s-1")
+        #expect(frame.records == [R(role: "user"), R(role: "toolCall", tool: "Edit", atMs: 1000, target: "b.swift")])
+        #expect(MapCurrentAction.from(frame.records, live: true)?.cue(now: Date(timeIntervalSince1970: 3)) == "Edit b.swift · 2s")
+        #expect(MapCurrentAction.records(frame: ["sessionId": "s-1"]) == nil)
+    }
 }

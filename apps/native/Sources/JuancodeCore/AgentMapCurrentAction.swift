@@ -48,6 +48,15 @@ public struct MapCurrentAction: Equatable, Sendable {
 
     public static let targetLimit = 32
 
+    /// The daemon's `toolRecords` frame (juancode-m3mt.21): a session's recent rows, pushed
+    /// when a transcript batch moves them, in the `/messages` row shape. Nil when malformed.
+    public static func records(frame body: [String: Any]) -> (sessionId: String, records: [Record])? {
+        guard let id = body["sessionId"] as? String, !id.isEmpty, let rows = body["records"] as? [Any],
+              let data = try? JSONSerialization.data(withJSONObject: rows),
+              let records = try? JSONDecoder().decode([Record].self, from: data) else { return nil }
+        return (id, records)
+    }
+
     /// A tool call's input (JSON) cut to what it works on: a path's file name, a command's
     /// first line, a pattern, a URL's host. Nil for anything else.
     public static func target(input: String) -> String? {

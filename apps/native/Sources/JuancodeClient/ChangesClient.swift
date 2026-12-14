@@ -126,6 +126,12 @@ public extension CoreClient {
         throw changesUnsupported
     }
 
+    /// A core that never pushes `toolRecords` pushes nothing; the map polls it instead.
+    func subscribeToolRecords(
+        _ onRecords: @escaping @Sendable (String, [MapCurrentAction.Record]) -> Void) -> @Sendable () -> Void {
+        {}
+    }
+
     /// One spelling of "this core has no working tree to answer about", so a greyed
     /// button and the Settings capability list cannot disagree.
     private var changesUnsupported: any Error {

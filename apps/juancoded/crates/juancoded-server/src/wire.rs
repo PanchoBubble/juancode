@@ -196,6 +196,9 @@ pub const CAPABILITIES: &[&str] = &[
     "spawnModel",
     "spawnPreset",
     "stuck",
+    // Server-to-client only, like `stuck`: the map's live cues follow it instead of
+    // polling `/messages` (juancode-m3mt.21).
+    "toolRecords",
     "sessionList",
     "sessionDelete",
     "sessionSearch",
@@ -1848,6 +1851,14 @@ pub enum ServerMessage {
         alert: StuckAlert,
         dispatch_id: Option<String>,
     },
+    /// A session's recent transcript rows, pushed when a batch moves them
+    /// (juancode-m3mt.21): the same tail `GET /api/sessions/{id}/messages` answers, in
+    /// its row shape, except that a `toolCall`'s `text` is its input cut to the keys a
+    /// target is read from and other rows carry no text. Unsolicited, like `stuck`.
+    ToolRecords {
+        session_id: String,
+        records: Vec<Value>,
+    },
     /// The whole tracked-PR watch list, replaced wholesale. Sent once in answer to
     /// `subscribeTrackedPrs`, and after that only when the list this connection would
     /// send differs from the one it was last sent.
@@ -2180,6 +2191,14 @@ impl ServerMessage {
                 }
                 v
             }
+            Self::ToolRecords {
+                session_id,
+                records,
+            } => json!({
+                "type": "toolRecords",
+                "sessionId": session_id,
+                "records": records,
+            }),
             Self::Queue { snapshot } => json!({
                 "type": "queue",
                 // The item's own session id stays out of the items: the frame already
@@ -2870,6 +2889,7 @@ mod tests {
                     // could tell instead is advertising it and never broadcasting,
                     // which is what the conformance scenario catches.
                     "stuck",
+                    "toolRecords",
                     "sessionSearch",
                     "trackPrInSession",
                     "prWebhook",
@@ -3404,6 +3424,24 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn tool_records_is_flat_and_carries_the_rows_as_given() {
+        // The Swift decoder (`MapCurrentAction.records(frame:)`) reads exactly these
+        // keys; its test decodes this same literal.
+        let row = json!({ "seq": 7, "role": "toolCall", "tool": "Edit", "atMs": 1000,
+                          "text": "{\"file_path\":\"/a/b.swift\"}" });
+        let v = ServerMessage::ToolRecords {
+            session_id: "s-1".into(),
+            records: vec![row.clone()],
+        }
+        .to_value();
+        assert_eq!(
+            v,
+            json!({ "type": "toolRecords", "sessionId": "s-1", "records": [row] })
+        );
+        assert!(CAPABILITIES.contains(&"toolRecords"));
     }
 
     #[test]

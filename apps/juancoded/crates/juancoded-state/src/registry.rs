@@ -138,6 +138,13 @@ pub enum SessionEvent {
         alert: StuckAlert,
         dispatch_id: Option<String>,
     },
+    /// A transcript batch moved a session's recent rows (juancode-m3mt.21): the tail a
+    /// `/messages` read would answer, chat-shaped, so the map's live cues follow a push
+    /// instead of polling that read. Tool inputs arrive already cut to their target keys.
+    ToolRecords {
+        session_id: String,
+        records: Vec<serde_json::Value>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -2588,6 +2595,18 @@ impl SessionRegistry {
             session_id: id.to_string(),
             alert,
             dispatch_id,
+        });
+    }
+
+    /// Announce a session's recent transcript rows (see [`SessionEvent::ToolRecords`]).
+    /// A session that has gone away is dropped.
+    pub fn publish_tool_records(&self, id: &str, records: Vec<serde_json::Value>) {
+        if self.get(id).is_none() {
+            return;
+        }
+        let _ = self.inner.events.send(SessionEvent::ToolRecords {
+            session_id: id.to_string(),
+            records,
         });
     }
 

@@ -388,6 +388,10 @@ public protocol CoreClient: AnyObject, Sendable {
     func draftCommitMessage(sessionId: String, cwd: String?) async throws -> String
     func lastReply(sessionId: String) async throws -> String?
     func recentToolRecords(sessionId: String) async throws -> [MapCurrentAction.Record]
+    /// Follow the rows `recentToolRecords` would answer, pushed by the daemon as they move
+    /// (wire `toolRecords`, juancode-m3mt.21). Returns a cancel handle.
+    func subscribeToolRecords(
+        _ onRecords: @escaping @Sendable (String, [MapCurrentAction.Record]) -> Void) -> @Sendable () -> Void
 
     // MARK: - Presence, diagnostics, lifecycle
 

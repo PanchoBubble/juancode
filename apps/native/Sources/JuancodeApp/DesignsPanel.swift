@@ -62,7 +62,7 @@ final class DesignsStore {
     /// Each doc's last edit by a session, while it is fresh (~5 s): the "is editing" badge and
     /// the layer outline (juancode-r9e3.2).
     private(set) var editing: [String: DesignEvent] = [:]
-    /// Whether the sidecar's event stream is connected; the poll slows to a fallback while it is.
+    /// Whether the sidecar's event stream is connected; the poll stops listing while it is.
     private(set) var streaming = false
     /// Render stamps: a frame's PNG is refetched when its own stamp or its doc's moves, so an
     /// event naming one frame does not refetch the others.
@@ -111,8 +111,8 @@ final class DesignsStore {
 
     /// Polls every project's doc list until cancelled. A list is a readdir + stat on the
     /// sidecar; a doc's frames are refetched only when its `mtimeMs` moved (juancode-g6gr).
-    /// Edits arrive pushed (`listen`); the poll is the fallback, slow while the stream is up,
-    /// and still catches files added or changed by other editors.
+    /// Edits and new docs arrive pushed (`listen`); the poll lists only while that stream is
+    /// down, plus once per (re)connect or project change, which `lastRefresh` = distantPast asks for.
     func poll(projects: [String]) async {
         if projects != self.projects {
             self.projects = projects
@@ -120,7 +120,7 @@ final class DesignsStore {
         }
         if stream == nil { stream = Task { [weak self] in await self?.listen() } }
         while !Task.isCancelled {
-            if Date().timeIntervalSince(lastRefresh) >= (streaming ? 15 : 2.5) {
+            if lastRefresh == .distantPast || (!streaming && Date().timeIntervalSince(lastRefresh) >= 2.5) {
                 lastRefresh = Date()
                 await refresh(projects)
             }

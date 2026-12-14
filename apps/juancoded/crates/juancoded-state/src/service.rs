@@ -258,6 +258,10 @@ pub trait SessionsApi: Send + Sync {
     /// deliberate — it is the one thing the detector does, and everything it does is
     /// advisory: no implementation of this may kill, sleep, resize or type.
     fn publish_stuck(&self, id: &str, alert: StuckAlert);
+
+    /// Broadcast a session's recent transcript rows for the map's live cues
+    /// (juancode-m3mt.21). A no-op by default: only the registry has a bus.
+    fn publish_tool_records(&self, _id: &str, _records: Vec<serde_json::Value>) {}
 }
 
 /// `ctx.resolve::<SessionsService>()` yields `Arc<dyn SessionsApi>`.
@@ -502,6 +506,10 @@ impl SessionsApi for SessionRegistry {
 
     fn publish_stuck(&self, id: &str, alert: StuckAlert) {
         SessionRegistry::publish_stuck(self, id, alert)
+    }
+
+    fn publish_tool_records(&self, id: &str, records: Vec<serde_json::Value>) {
+        SessionRegistry::publish_tool_records(self, id, records)
     }
 }
 

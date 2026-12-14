@@ -172,6 +172,9 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// daemon sends no "recovered", so a stale flag is worse than a missed one.
     var stuckSessions: Set<String> = []
     var stuckListeners: [Int: @Sendable (Set<String>) -> Void] = [:]
+    /// Who follows the daemon's `toolRecords` pushes (juancode-m3mt.21). Nothing is kept:
+    /// a listener that missed a push reads `/messages` once.
+    var toolRecordListeners: [Int: @Sendable (String, [MapCurrentAction.Record]) -> Void] = [:]
 
     /// Each session's steering queue as the daemon last sent it, keyed by session id.
     /// A missing key and an empty array are different answers: the daemon answers
@@ -1493,6 +1496,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             guard let id = sessionId, let records = ProgramStatusRecord.decode(body["records"]) else { return }
             if ephemeral.programStatus(id, records: records) { return }
             programStatus(id)?.replace(records)
+
+        case "toolRecords":
+            guard let (id, records) = MapCurrentAction.records(frame: body) else { return }
+            for l in lock.withLock({ Array(toolRecordListeners.values) }) { l(id, records) }
 
         case "stuck":
             if let advisory = StuckAdvisory(frame: body), advisory.agentIsStuck {
