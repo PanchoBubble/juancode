@@ -1418,7 +1418,8 @@ struct AgentMapView: View {
                 guard new > old, new < total, let s = selected,
                       let p = cache.compacted(currentTarget.zoom).pebbles.first(where: { $0.session.id == s }) else { return }
                 if !Self.viewport(newSize).contains(currentTarget.toScreen(p.center)) {
-                    fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize)
+                    fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize,
+                        duration: AgentMapPanelMotion.duration, curve: .panelEaseOut)
                 }
             }
             // Esc steps back: from a travelled-to request to the old view, then off the
@@ -1812,9 +1813,9 @@ struct AgentMapView: View {
     /// Moves the camera with a smooth cubic ease-out flight starting from the current on-screen
     /// camera (even mid-flight), or at once under Reduce Motion. Pan and pinch stay direct.
     private func fly(to next: AgentMapCamera, from currentTarget: AgentMapCamera, in size: CGSize,
-                     duration: TimeInterval = CameraFlight.duration) {
+                     duration: TimeInterval = CameraFlight.duration, curve: CameraFlight.Curve = .cubicOut) {
         flight = CameraFlight.chain(from: flight, currentTarget: currentTarget, to: next,
-                                    in: size, at: Date(), animate: !reduceMotion, duration: duration)
+                                    in: size, at: Date(), animate: !reduceMotion, duration: duration, curve: curve)
         camera = next
     }
 

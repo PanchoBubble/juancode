@@ -126,6 +126,31 @@ struct CameraFlight: Equatable {
     var from: AgentMapCamera
     var start: Date
     var duration: TimeInterval = Self.duration
+    var curve: Curve = .cubicOut
+
+    enum Curve: Equatable {
+        case cubicOut
+        /// SwiftUI's `.easeOut`, the cubic Bézier (0, 0, 0.58, 1), so a flight that rides a panel
+        /// slide moves with the panel edge (juancode-m3mt.14).
+        case panelEaseOut
+
+        func ease(_ q: Double) -> Double {
+            switch self {
+            case .cubicOut: return 1 - (1 - q) * (1 - q) * (1 - q)
+            case .panelEaseOut:
+                guard q > 0, q < 1 else { return min(max(q, 0), 1) }
+                // Solve x(t) = q by bisection (x is monotonic), then read y(t).
+                var lo = 0.0, hi = 1.0
+                for _ in 0..<24 {
+                    let t = (lo + hi) / 2
+                    let x = 3 * (1 - t) * t * t * 0.58 + t * t * t
+                    if x < q { lo = t } else { hi = t }
+                }
+                let t = (lo + hi) / 2
+                return 3 * (1 - t) * t * t + t * t * t
+            }
+        }
+    }
 
     var end: Date { start.addingTimeInterval(duration) }
 
@@ -133,7 +158,7 @@ struct CameraFlight: Equatable {
     func camera(at t: Date, to: AgentMapCamera, in size: CGSize) -> AgentMapCamera {
         let p = t.timeIntervalSince(start) / duration
         guard p < 1, from != to else { return to }
-        let q = max(0, p), k = 1 - (1 - q) * (1 - q) * (1 - q)
+        let k = curve.ease(max(0, p))
         let mid = CGPoint(x: size.width / 2, y: size.height / 2)
         let a = from.toWorld(mid), b = to.toWorld(mid)
         let z = from.zoom * pow(to.zoom / from.zoom, k)
@@ -145,11 +170,11 @@ struct CameraFlight: Equatable {
     /// in-flight interpolation), so rapid clicks never snap back. Nil when idle or Reduce Motion.
     static func chain(from active: CameraFlight?, currentTarget: AgentMapCamera, to next: AgentMapCamera,
                       in size: CGSize, at now: Date, animate: Bool,
-                      duration: TimeInterval = Self.duration) -> CameraFlight? {
+                      duration: TimeInterval = Self.duration, curve: Curve = .cubicOut) -> CameraFlight? {
         guard animate else { return nil }
         let startCam = active?.camera(at: now, to: currentTarget, in: size) ?? currentTarget
         guard startCam != next else { return nil }
-        return CameraFlight(from: startCam, start: now, duration: duration)
+        return CameraFlight(from: startCam, start: now, duration: duration, curve: curve)
     }
 
     /// What the map drew while auto-fitting (`camera == nil`): the fit and the map size it was fitted to.

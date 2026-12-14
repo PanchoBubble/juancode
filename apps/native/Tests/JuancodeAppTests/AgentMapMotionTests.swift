@@ -106,6 +106,21 @@ import JuancodeWire
         #expect(mid.zoom > from.zoom && mid.zoom < to.zoom)
     }
 
+    /// The rescue flight that rides a panel slide follows SwiftUI's `.easeOut` Bézier (0, 0, 0.58, 1):
+    /// pinned ends, monotonic, and a different curve from the cubic the other flights use.
+    @Test func panelEaseOutCurveIsMonotonicAndPinned() {
+        let c = CameraFlight.Curve.panelEaseOut
+        #expect(c.ease(0) == 0 && c.ease(1) == 1)
+        var last = 0.0
+        for i in 1...100 {
+            let k = c.ease(Double(i) / 100)
+            #expect(k >= last && k <= 1)
+            last = k
+        }
+        #expect(c.ease(0.5) > 0.5)
+        #expect(abs(c.ease(0.5) - CameraFlight.Curve.cubicOut.ease(0.5)) > 0.01)
+    }
+
     /// Selection brackets and chain focus (juancode-l4im.59) ease to done and stay there, so the
     /// timeline can pause; Reduce Motion (no start) is done at once.
     @Test func highlightEaseEndsAndReduceMotionIsDone() {
