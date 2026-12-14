@@ -105,7 +105,7 @@ struct ChainNotesPanel: View {
         }
         .background(Color.appPanel)
         .environment(\.openURL, OpenURLAction { url in
-            url.scheme == "juancode-ticket" ? (model.openTerminalRef(url.host ?? "") ? .handled : .discarded) : .systemAction
+            url.scheme == "juancode-ticket" ? (model.openTerminalRef(url.host ?? "") ? .handled : .discarded) : (NSWorkspace.shared.open(url) ? .handled : .discarded)
         })
         // Agents write through the sidecar; a cheap re-read is enough to follow them.
         .task(id: chain.id) {

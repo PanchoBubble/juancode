@@ -3,6 +3,12 @@ import AppKit
 import JuancodeCore
 
 extension View {
+    /// Rendered links (Markdown, `Text` with `.link`) open in the default app. SwiftUI's own
+    /// `.systemAction` opens nothing from this process (juancode-n0k0), so each window root sets this.
+    func opensLinksExternally() -> some View {
+        environment(\.openURL, OpenURLAction { NSWorkspace.shared.open($0) ? .handled : .discarded })
+    }
+
     /// Web-like affordance for a clickable control: the pointing-hand cursor on
     /// hover **and** a subtle background highlight so the control visibly reacts
     /// (macOS gives plain buttons neither by default). The highlight is drawn as a

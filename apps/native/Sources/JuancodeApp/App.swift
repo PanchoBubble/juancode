@@ -364,6 +364,7 @@ struct JuancodeApp: App {
                 .environment(model)
                 .environment(oracle)
                 .environment(shortcuts)
+                .opensLinksExternally()
                 .overlay(alignment: .topTrailing) { PerfOverlay().environment(model) }
                 // The 900x560 minimum is held by constraints in RootView's WindowBackground.
         }

@@ -135,7 +135,7 @@ final class ChainQuestionsWindow: NSObject, NSWindowDelegate {
             window.hidesOnDeactivate = false
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentView = NSHostingView(rootView: ChainQuestionsView().environment(model))
+            window.contentView = NSHostingView(rootView: ChainQuestionsView().environment(model).opensLinksExternally())
             window.contentMinSize = NSSize(width: 420, height: 320)
             window.center()
             panel = window

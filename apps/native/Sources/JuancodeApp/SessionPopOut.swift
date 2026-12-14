@@ -56,7 +56,7 @@ final class SessionPopOuts: NSObject, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = title
-        window.contentView = NSHostingView(rootView: SessionPopOutView(sessionId: sessionId).environment(model))
+        window.contentView = NSHostingView(rootView: SessionPopOutView(sessionId: sessionId).environment(model).opensLinksExternally())
         window.contentMinSize = NSSize(width: 420, height: 260)
         window.center()
         return window
