@@ -1055,11 +1055,16 @@ struct AgentMapView: View {
     @State private var camera: AgentMapCamera?
     /// The camera easing toward `camera` after a travel (AgentMapMotion.swift).
     @State private var flight: CameraFlight?
-    private final class LiveSize { var value: CGSize = .zero }
+    /// What the last body built, read by gestures and by the parts' actions when they fire. Not
+    /// observed: writing it redraws nothing (juancode-m3mt.17).
+    private final class Latest {
+        var size: CGSize = .zero
+        var frame: Frame?
+    }
     @State private var dragStart: CGPoint?
     @State private var pinchStart: AgentMapCamera?
     @State private var panZoom = ChainGraphPanZoom()
-    @State private var liveMapSize = LiveSize()
+    @State private var latest = Latest()
     // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
     @State private var selected: String?
     @State private var hovered: String?
@@ -1217,19 +1222,20 @@ struct AgentMapView: View {
             let sw = pebble == nil ? 0 : tab == nil ? panelWidth.width(in: total, free: panelFreeWidth)
                 : panelWidth.width(in: total, free: panelFreeWidth, beside: tw)
             let pw = tw + sw
-            let prs = tab == .prs || selectedPr != nil ? prRows(scene: world, nav: nav) : []
-            let selectedPrRow = selectedPr.flatMap { id in prs.first { $0.id == id } }
+            // Only a picked PR is read here (its chip and watch link are on the map); the PRs
+            // panel lists the rest in its own part, so a PRs refresh leaves the canvas alone.
+            let selectedPrRow = selectedPr.flatMap { id in prRows(scene: world, nav: nav).first { $0.id == id } }
             let watch = selectedPrRow.flatMap { r in
                 r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
-            let _ = { liveMapSize.value = mapSize }()
             let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
             let scene = cache.compacted(cam.zoom)
             let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
             let f = Frame(map: map, shown: shown, scene: scene, world: world, nav: nav, byId: byId,
                           cam: cam, size: mapSize,
                           attribution: attribution, groups: groups, lens: lens)
+            let _ = { latest.size = mapSize; latest.frame = f }()
             // Under the top bar, which spans the map and the panel as in every frame.
             let top: CGFloat = pw < total ? 52 : 0
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
@@ -1261,8 +1267,17 @@ struct AgentMapView: View {
                     .zIndex(0)
                 }
                 if let pebble, sw > 0 {
-                    sessionPanel(pebble, nav: nav, scene: world, byId: byId, total: total, height: panelHeight,
-                                 deferResize: panelResizing)
+                    // Focus has no map; its minimap is the only part of the panel that follows the camera.
+                    let focusCamera: AgentMapCamera?? = panelWidth == .focus ? .some(camera) : nil
+                    MapPartHost(key: SessionPanelKey(session: pebble, map: map, width: panelWidth,
+                                                     tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
+                                                     total: total, height: panelHeight, deferResize: panelResizing,
+                                                     focusCamera: focusCamera)) {
+                        sessionPanel(pebble, total: total, height: panelHeight, deferResize: panelResizing)
+                    }
+                    .equatable()
+                    .id(pebble.id)
+                    .transition(.identity)
                         .frame(width: sw, height: panelHeight)
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
@@ -1281,7 +1296,13 @@ struct AgentMapView: View {
                         .zIndex(1)
                 }
                 if let tab {
-                    rightPanel(tab, prs: prs, f: f)
+                    MapPartHost(key: RightPanelKey(tab: tab, map: map, groups: groups, selected: selected,
+                                                   prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
+                                                   designsAll: designsAll, designPin: designPin,
+                                                   ticketScope: ticketScope, pickedTicket: pickedTicket)) {
+                        rightPanel(tab)
+                    }
+                    .equatable()
                         .frame(width: tw, height: panelHeight)
                         .clipped()
                         .overlay(alignment: .leading) {
@@ -1316,7 +1337,9 @@ struct AgentMapView: View {
                         .zIndex(2.5)
                 }
                 if pw < total {
-                    header(f)
+                    let hk = headerKey(f, tab: tab)
+                    MapPartHost(key: hk) { header(hk) }
+                        .equatable()
                         .frame(maxWidth: .infinity)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .zIndex(3)
@@ -1402,18 +1425,9 @@ struct AgentMapView: View {
         .onChange(of: focusLens?.chains, initial: true) { _, chains in
             model.agentMapFocusChains = chains ?? []
         }
-        .onChange(of: model.agentMapSidebarProject) { _, next in
-            if followSidebarProject, let next { model.agentMapProject = next }
-        }
-        .onChange(of: followSidebarProject) { _, on in
-            if on, let next = model.agentMapSidebarProject { model.agentMapProject = next }
-        }
         .onChange(of: selected, initial: true) { _, id in
             let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
             model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
-        }
-        .onChange(of: AgentMapQuestion.openIds(handoffs: model.assistantQuestions, proseQuestions: model.proseQuestions), initial: true) { _, ids in
-            questionStore.reconcile(openIds: ids)
         }
         .onDisappear { model.agentMapSelection = [] }
         // A hovered or selected session's tool comes from the pushed rows; one bounded read
@@ -1427,15 +1441,59 @@ struct AgentMapView: View {
             for await (id, rows) in stream { live.apply(id, rows) }
             stop()
         }
-        // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
-        .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
         // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
         .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } else { panZoom.pointer = nil } }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
-        // Keep design listings and SSE events active while the map is open so new/updated
-        // .fig docs light up the top-bar Designs badge without opening Designs first.
-        .task(id: model.designProjects) { await model.designs.poll(projects: model.designProjects) }
+        // Model reads that only panels and drafts need, in a part of their own: a new question,
+        // a sidebar pick or a design project change never re-runs the map (juancode-m3mt.17).
+        .background { MapPartHost(key: followSidebarProject) { watchers }.equatable() }
         .environment(\.colorScheme, .dark)
+    }
+
+    private var watchers: some View {
+        Color.clear
+            .onChange(of: model.agentMapSidebarProject) { _, next in
+                if followSidebarProject, let next { model.agentMapProject = next }
+            }
+            .onChange(of: followSidebarProject) { _, on in
+                if on, let next = model.agentMapSidebarProject { model.agentMapProject = next }
+            }
+            .onChange(of: AgentMapQuestion.openIds(handoffs: model.assistantQuestions, proseQuestions: model.proseQuestions),
+                      initial: true) { _, ids in
+                questionStore.reconcile(openIds: ids)
+            }
+            // A PR review opened from the PRs panel covers the map; closing it hands the keyboard back.
+            .onChange(of: model.showingDiffReview) { _, on in if !on { focused = true } }
+            // Keep design listings and SSE events active while the map is open so new/updated
+            // .fig docs light up the top-bar Designs badge without opening Designs first.
+            .task(id: model.designProjects) { await model.designs.poll(projects: model.designProjects) }
+    }
+
+    /// Everything the right panel takes from the map's state; what it lists it reads itself.
+    private struct RightPanelKey: Equatable, Sendable {
+        var tab: MapPanelTab
+        var map: AgentMap
+        var groups: [MapProjects.Group]
+        var selected: String?
+        var prScope: MapPrScope?
+        var selectedPr: String?
+        var assistantScope: MapAssistantScope?
+        var designsAll: Bool?
+        var designPin: String?
+        var ticketScope: MapTicketScope?
+        var pickedTicket: String?
+    }
+
+    /// Everything the session panel takes from the map's state; the camera only in Focus, for its minimap.
+    private struct SessionPanelKey: Equatable, Sendable {
+        var session: MapSession
+        var map: AgentMap
+        var width: AgentMapPanelWidth
+        var tab: AgentMapSessionPanel.Tab
+        var total: Double
+        var height: Double
+        var deferResize: Bool
+        var focusCamera: AgentMapCamera??
     }
 
     /// The queue the rail's PRs panel shows, each row placed on the map through its watch link.
@@ -1469,15 +1527,20 @@ struct AgentMapView: View {
     }
 
     /// The open tab of the right panel (juancode-l4im.41).
-    @ViewBuilder private func rightPanel(_ tab: MapPanelTab, prs: [MapPrRow], f: Frame) -> some View {
+    @ViewBuilder private func rightPanel(_ tab: MapPanelTab) -> some View {
         let _ = PerfMonitor.record(.mapRightPanel)
+        let f = current
         switch tab {
-        case .prs: prsPanel(prs, nav: f.nav, byId: f.byId, mapSize: f.size)
+        case .prs: prsPanel(prRows(scene: f.world, nav: f.nav), nav: f.nav)
         case .assistant: assistantPanel(f)
         case .designs: designsPanel(f)
         case .tickets: ticketsPanel(f)
         }
     }
+
+    /// The frame the last body built. The parts' actions read it when they fire: an equal key
+    /// keeps their old closures, and the camera has moved since (juancode-m3mt.17).
+    private var current: Frame { latest.frame! }
 
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
         AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, unseenDesigns: model.designs.unseenCount, pick: { t in
@@ -1504,6 +1567,7 @@ struct AgentMapView: View {
         return AgentMapDesignsPanel(
             tabs: tabs(.designs), onMap: onMap, allProjects: $designsAll, pin: $designPin,
             showOnMap: { id in
+                let f = current
                 let pebble = f.map.sessions.first { $0.id == id || $0.predecessors.contains(id) }?.id ?? id
                 closePanel()
                 travel(pebble, f)
@@ -1525,6 +1589,7 @@ struct AgentMapView: View {
             tabs: tabs(.tickets), map: f.map, epic: epic, projects: projects,
             scope: $ticketScope, picked: $pickedTicket,
             pick: { ids in
+                let f = current
                 let on = ids.filter { f.byId[$0] != nil }
                 ticketFocus = on.isEmpty ? nil : Set(on)
                 if let first = on.first { travel(first, f) }
@@ -1533,8 +1598,7 @@ struct AgentMapView: View {
 
     /// The PRs panel (juancode-l4im.9): Review opens the existing diff review over the map,
     /// which stays mounted underneath, so closing it lands here with the PR still selected.
-    private func prsPanel(_ rows: [MapPrRow], nav: MapNavigation,
-                          byId: [String: AgentMapScene.Pebble], mapSize: CGSize) -> some View {
+    private func prsPanel(_ rows: [MapPrRow], nav: MapNavigation) -> some View {
         let chain = selected.flatMap { nav.chains[$0]?.first }
         let fallback: MapPrScope = chain.map { .chain($0) } ?? .onMap
         return AgentMapPrsPanel(
@@ -1560,7 +1624,7 @@ struct AgentMapView: View {
             },
             openTerminal: { r in
                 selectedPr = r.id
-                if let w = r.watcher, byId[w] != nil {
+                if let w = r.watcher, current.byId[w] != nil {
                     openTerminal(w)
                 } else if let t = r.tracked {
                     model.openTrackingSession(t)
@@ -1568,9 +1632,9 @@ struct AgentMapView: View {
             },
             showOnMap: { r in
                 selectedPr = r.id
-                guard let w = r.watcher, let p = byId[w] else { return }
-                let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
-                fly(to: cam.centred(on: p.center, in: mapSize), from: cam, in: mapSize)
+                let f = current
+                guard let w = r.watcher, let p = f.byId[w] else { return }
+                fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
                 focused = true
             },
             track: { text in
@@ -1587,7 +1651,7 @@ struct AgentMapView: View {
     /// The Assistant panel (juancode-l4im.11): the scope follows the selection unless a chip
     /// the selection still offers was picked.
     private func assistantPanel(_ f: Frame) -> some View {
-        let nav = f.nav, byId = f.byId, mapSize = f.size
+        let nav = f.nav
         let chips = AgentMapAssistantPanel.chips(selected: selected, nav: nav)
         let scope = assistantScope.flatMap { s in chips.contains { $0.scope == s } ? s : nil } ?? chips[0].scope
         return AgentMapAssistantPanel(
@@ -1597,10 +1661,10 @@ struct AgentMapView: View {
                 scopeNote: AgentMapAssistantPanel.note(scope, nav: nav),
                 sessions: nav.titles.map { (id: $0.key, title: $0.value) },
                 select: { id in
-                    guard let p = byId[id] else { return }
+                    let f = current
+                    guard let p = f.byId[id] else { return }
                     selected = id
-                    let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
-                    if mapSize.width > 0 { fly(to: cam.centred(on: p.center, in: mapSize), from: cam, in: mapSize) }
+                    if f.size.width > 0 { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
                 }),
             tabs: tabs(.assistant),
             map: f.map, groups: f.groups, nav: nav,
@@ -1609,10 +1673,9 @@ struct AgentMapView: View {
     }
 
     /// The selected session in the side panel (juancode-l4im.7).
-    private func sessionPanel(_ s: MapSession, nav: MapNavigation, scene: AgentMapScene,
-                              byId: [String: AgentMapScene.Pebble], total: Double, height: Double,
-                              deferResize: Bool) -> some View {
+    private func sessionPanel(_ s: MapSession, total: Double, height: Double, deferResize: Bool) -> some View {
         PerfMonitor.record(.mapSessionPanel)
+        let f = current, nav = f.nav, scene = f.world, byId = f.byId
         let parent = nav.dispatcher(of: s.id)
         let siblings = (nav.children[parent ?? ""] ?? [s.id]).compactMap { byId[$0]?.session }
         // Focus has no map; its minimap stands for the map as Work shows it.
@@ -1635,8 +1698,6 @@ struct AgentMapView: View {
             tuck: tuckSelected,
             close: { selected = nil },
             deferResize: deferResize)
-            .id(s.id)
-            .transition(.identity)
     }
 
     /// Travel to a request: remember the view to come back to, centre it, select it.
@@ -1989,7 +2050,7 @@ struct AgentMapView: View {
         .onAppear {
             focused = true
             panZoom.install(pan: { dx, dy in
-                let size = liveMapSize.value
+                let size = latest.size
                 let target = camera ?? cache.fit(in: size, insets: Self.insets)
                 var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
@@ -1997,7 +2058,7 @@ struct AgentMapView: View {
                 next.offset.y += dy
                 camera = next
             }, zoomBy: { factor, at in
-                let size = liveMapSize.value
+                let size = latest.size
                 let target = camera ?? cache.fit(in: size, insets: Self.insets)
                 var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
@@ -2381,29 +2442,43 @@ struct AgentMapView: View {
 
     /// The top bar (frame 'Overview', juancode-l4im.26): title and counts, Find, then
     /// Needs you, PRs, Designs and Assistant.
-    private func header(_ f: Frame) -> some View {
-        PerfMonitor.record(.mapHeader)
+    /// What the header shows from the map, counted in the map's body; the rest it reads itself.
+    private struct HeaderKey: Equatable, Sendable {
+        var scope: String
+        var chains: Int
+        var unchained: Int
+        var asks: Int
+        var groups: [MapProjects.Group]
+        var tab: MapPanelTab?
+    }
+
+    private func headerKey(_ f: Frame, tab: MapPanelTab?) -> HeaderKey {
         let map = f.shown
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
         func sub(_ s: MapSession) -> Int { chainCount(s.subchains) + s.children.reduce(0) { $0 + sub($1) } }
-        let unchained = map.unchained.reduce(0) { $0 + AgentMapScene.count($1) }
         let filtering = model.agentMapProject != nil || model.agentMapOrigin != nil
         let n = filtering
             ? MapProjects.sessionCount(in: f.groups, project: model.agentMapProject, origin: model.agentMapOrigin)
             : map.sessions.count
-        // Needs you counts every request: the rail lists them all whatever the filter.
-        let asks = f.map.tally[.needsYou] ?? 0
         // A filter says so: "3 of 200 sessions" beside the project pill (juancode-l4im.52).
         let all = f.map.sessions.count
         let scope = filtering
             ? "\(n) of \(all) session\(all == 1 ? "" : "s")"
             : "\(n) session\(n == 1 ? "" : "s")"
-        let tab = panel ?? (model.designs.shown != nil ? .designs : nil)
+        // Needs you counts every request: the rail lists them all whatever the filter.
+        return HeaderKey(scope: scope, chains: chainCount(map.chains),
+                         unchained: map.unchained.reduce(0) { $0 + AgentMapScene.count($1) },
+                         asks: f.map.tally[.needsYou] ?? 0, groups: f.groups, tab: tab)
+    }
+
+    private func header(_ k: HeaderKey) -> some View {
+        PerfMonitor.record(.mapHeader)
+        let asks = k.asks, tab = k.tab
         return HStack(alignment: .center, spacing: 8) {
             Text("Agents at work").font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                 .fixedSize()
-            projectFilterMenu(f)
-            Text("\(scope) · \(chainCount(map.chains)) chains · \(unchained) unchained")
+            projectFilterMenu(k.groups)
+            Text("\(k.scope) · \(k.chains) chains · \(k.unchained) unchained")
                 .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
                 .padding(.leading, 2)
             Spacer(minLength: 12)
@@ -2412,7 +2487,7 @@ struct AgentMapView: View {
                 compose(addTask: false)
             }
             searchButton
-            Button { run(.needsYou, f) } label: {
+            Button { run(.needsYou, current) } label: {
                 HStack(spacing: 6) {
                     Canvas { ctx, size in
                         PebbleArt.draw(&ctx, status: MapStatus(state: .needsYou, processGone: false),
@@ -2430,14 +2505,14 @@ struct AgentMapView: View {
             .help(asks == 0 ? "Nothing needs you" : "Travel to the next request")
             .accessibilityLabel("Needs you, \(asks)")
             topButton("PRs \(model.viewerPrs.rows.count)", key: "⌘P", on: tab == .prs, help: "Pull requests and the sessions watching them") {
-                run(.prs, f)
+                run(.prs, current)
             }
-            designsTopButton(on: tab == .designs, unseen: model.designs.unseenCount) { run(.designs, f) }
+            designsTopButton(on: tab == .designs, unseen: model.designs.unseenCount) { run(.designs, current) }
             topButton("Tickets", key: "⌘⇧T", on: tab == .tickets, help: "Beads and Linear tickets, and the sessions on them") {
-                run(.tickets, f)
+                run(.tickets, current)
             }
             topButton("Assistant", key: "⌘J", on: tab == .assistant, help: "Ask the assistant about the selection") {
-                run(.assistant, f)
+                run(.assistant, current)
             }
         }
         .padding(.horizontal, 20).frame(height: 52)
@@ -2445,9 +2520,9 @@ struct AgentMapView: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1) }
     }
 
-    private func projectFilterMenu(_ f: Frame) -> some View {
+    private func projectFilterMenu(_ groups: [MapProjects.Group]) -> some View {
         AgentMapProjectPicker(
-            groups: f.groups,
+            groups: groups,
             project: Binding(get: { model.agentMapProject }, set: { model.agentMapProject = $0 }),
             origin: Binding(get: { model.agentMapOrigin }, set: { model.agentMapOrigin = $0 }),
             showOriginTethers: $showOriginTethers,
