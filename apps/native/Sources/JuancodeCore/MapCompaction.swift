@@ -34,6 +34,12 @@ public enum MapCompaction {
     /// Least room between two unrelated chains' grounds, past both pads. While packed it grows
     /// to twice the widest link inside a chain (`bridge`), so chains read apart.
     public static let groundGap = 52.0
+    /// World height a project territory reserves above its grounds for its badge pill, so the
+    /// screen-sized pill (22 pt, 16 pt down from the frame top) clears the chain headers docked on
+    /// the ground tops: 30 at full size, growing as the map shrinks (`layoutZoom`).
+    public static func badgeRow(zoom: Double) -> Double {
+        max(30, 40 / layoutZoom(zoom) - PebbleLayout.chainGap / 2)
+    }
     /// A ground's pad never draws thinner than at this zoom below `identityZoom` (`groundPad`):
     /// 13.4 pt for a chain's.
     public static let padZoom = 0.32
@@ -435,7 +441,7 @@ public enum MapCompaction {
         static func separateProjects(_ c: inout [CGPoint], hollows: [Hollow], radii: [Double],
                                      projects: [[Int]], zoom: Double) {
             guard projects.count > 1 else { return }
-            let pad = PebbleLayout.chainGap / 2 * zoom, air = groundGap / 2
+            let pad = PebbleLayout.chainGap / 2 * zoom, air = groundGap / 2, row = badgeRow(zoom: zoom) * zoom
             let boxes = projects.map { members -> CGRect in
                 var r = CGRect.null
                 for i in members {
@@ -445,8 +451,8 @@ public enum MapCompaction {
                         r = r.union(CGRect(x: p.x + h.lowerBound, y: p.y - g - 11, width: h.upperBound - h.lowerBound, height: 22))
                     }
                 }
-                return CGRect(x: r.minX - pad - air, y: r.minY - pad - 30 * zoom - air,
-                              width: r.width + 2 * (pad + air), height: r.height + 2 * (pad + air) + 30 * zoom)
+                return CGRect(x: r.minX - pad - air, y: r.minY - pad - row - air,
+                              width: r.width + 2 * (pad + air), height: r.height + 2 * (pad + air) + row)
             }
             let mass = projects.map { Double($0.count) }
             var shift = Array(repeating: CGPoint.zero, count: projects.count)

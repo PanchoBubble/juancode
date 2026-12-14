@@ -51,7 +51,7 @@ extension AgentMapScene {
     /// when the map shows a single project.
     static func territories(layout: PebbleLayoutResult, chains: [String: MapChain], project: (String) -> String?,
                             groundRects: [String: CGRect], groups: [MapProjects.Group],
-                            statuses: [String: MapState]) -> [Territory] {
+                            statuses: [String: MapState], badgeRow: Double = 30) -> [Territory] {
         var rects: [String: CGRect] = [:]
         for p in layout.pebbles where p.parent == PebbleLayout.origin {
             guard let key = project(p.id) else { continue }
@@ -65,7 +65,7 @@ extension AgentMapScene {
             let mine = groups.filter { $0.project == key }
             let ids = mine.flatMap(\.sessions)
             return Territory(project: key,
-                             rect: CGRect(x: r.minX - pad, y: r.minY - pad - 30, width: r.width + 2 * pad, height: r.height + 2 * pad + 30),
+                             rect: CGRect(x: r.minX - pad, y: r.minY - pad - badgeRow, width: r.width + 2 * pad, height: r.height + 2 * pad + badgeRow),
                              sessions: ids.count, chains: mine.filter(\.isChain).count, solo: mine.filter { !$0.isChain }.count,
                              working: ids.filter { statuses[$0] == .working }.count,
                              needsYou: ids.filter { statuses[$0] == .needsYou }.count)
@@ -211,12 +211,21 @@ enum AgentMapChrome {
             ctx.fill(frame, with: .color(.white.opacity(0.015)))
             ctx.stroke(frame, with: .color(tint.opacity(0.22)), lineWidth: 1)
             let font = Font.system(size: 11.5, weight: .medium)
-            var text = "\(MapProjects.name(t.project)) · \(t.sessions) session\(t.sessions == 1 ? "" : "s")"
-            if t.chains > 0 { text += " · \(t.chains) chain\(t.chains == 1 ? "" : "s")" }
-            if t.solo > 0 { text += " · \(t.solo) solo" }
-            let pieces: [Piece] = [.dot(tint), .gap(5), .text(text, font, tabTitle)]
-                + counts(working: t.working, needsYou: t.needsYou, font: font)
-            let badge = pill(&ctx, pieces, at: CGPoint(x: r.minX + 10, y: r.minY + 16), height: 22, edge: tint.opacity(0.35), leading: true)
+            let name = MapProjects.name(t.project)
+            var full = "\(name) · \(t.sessions) session\(t.sessions == 1 ? "" : "s")"
+            if t.chains > 0 { full += " · \(t.chains) chain\(t.chains == 1 ? "" : "s")" }
+            if t.solo > 0 { full += " · \(t.solo) solo" }
+            // The longest wording that fits inside the frame, so the badge never runs past a narrow one.
+            func resolved(_ text: String) -> [(Piece, GraphicsContext.ResolvedText?, Double)] {
+                resolve(ctx, [.dot(tint), .gap(5), .text(text, font, tabTitle)]
+                    + counts(working: t.working, needsYou: t.needsYou, font: font), height: 22)
+            }
+            var pieces = resolved(full)
+            for shorter in ["\(name) · \(t.sessions)", name] where pieces.reduce(16.0, { $0 + $1.2 }) > r.width - 20 {
+                pieces = resolved(shorter)
+            }
+            let badge = drawPill(&ctx, pieces, width: pieces.reduce(16.0) { $0 + $1.2 }, at: CGPoint(x: r.minX + 10, y: r.minY + 16),
+                                 height: 22, edge: tint.opacity(0.35), leading: true)
             rects?.territories.append((badge, .project(t.project)))
         }
     }

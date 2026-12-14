@@ -393,8 +393,8 @@ import Testing
                 let g = pc.radius + MapCompaction.groundPad(h.pad, zoom: lz) / lz
                 rects[p] = (rects[p] ?? .null).union(CGRect(x: pc.center.x - g, y: pc.center.y - g, width: 2 * g, height: 2 * g))
             }
-            let pad = PebbleLayout.chainGap / 2
-            return rects.mapValues { CGRect(x: $0.minX - pad, y: $0.minY - pad - 30, width: $0.width + 2 * pad, height: $0.height + 2 * pad + 30) }
+            let pad = PebbleLayout.chainGap / 2, row = MapCompaction.badgeRow(zoom: z)
+            return rects.mapValues { CGRect(x: $0.minX - pad, y: $0.minY - pad - row, width: $0.width + 2 * pad, height: $0.height + 2 * pad + row) }
         }
         let hollows = MapCompaction.hollows(from: layout, project: of)
         for z in stride(from: 0.12, through: 0.6, by: 0.02) {
@@ -404,6 +404,17 @@ import Testing
                     #expect(!a.value.intersects(b.value), "\(a.key) and \(b.key) territories overlap at \(z)")
                 }
             }
+        }
+    }
+
+    /// The project badge row clears the chain headers docked on the ground tops at every zoom
+    /// (juancode-mock): the 22 pt pill, 16 pt down from the frame top, ends 27 pt in; a header
+    /// reaches 11 pt above its ground, which sits `pad` below the row.
+    @Test func badgeRowClearsDockedHeadersAtEveryZoom() {
+        for z in stride(from: 0.05, through: 1.2, by: 0.01) {
+            let lz = MapCompaction.layoutZoom(z)
+            let clear = (MapCompaction.badgeRow(zoom: z) + PebbleLayout.chainGap / 2) * lz
+            #expect(clear >= 27 + 11, "badge row too short at \(z): \(clear) pt")
         }
     }
 }

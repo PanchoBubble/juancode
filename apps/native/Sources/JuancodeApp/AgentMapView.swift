@@ -253,7 +253,7 @@ struct AgentMapScene {
          numbers: [String: Int]? = nil, attribution: [String: String] = [:],
          groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:],
          compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil,
-         leaving: [String: MapSession] = [:]) {
+         leaving: [String: MapSession] = [:], badgeRow: Double = 30) {
         // A tween frame's leavers draw as bare shapes; the rest of the scene never sees them.
         var layout = layout
         var gone: (pebbles: [PebblePlacement], hollows: [PebbleCircle], grounds: [PebbleGround]) = ([], [], [])
@@ -441,7 +441,7 @@ struct AgentMapScene {
         }
         self.labels = labels
         territories = Self.territories(layout: layout, chains: chains, project: project, groundRects: groundRectById,
-                                       groups: groups, statuses: state)
+                                       groups: groups, statuses: state, badgeRow: badgeRow)
         for t in territories { box = box.union(t.rect) }
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
         self.stems = Self.stems(layout, sessions: sessions, attribution: attribution)
@@ -822,7 +822,8 @@ final class AgentMapLayoutCache {
         let c = MapCompaction.layout(i.layout, plan: i.plan, zoom: zoom)
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                             compacted: c.diameters, chainMembers: i.chainMembers)
+                             compacted: c.diameters, chainMembers: i.chainMembers,
+                             badgeRow: MapCompaction.badgeRow(zoom: zoom))
     }
 
     /// Exact compacted world bounds at `zoom` without building `Path` hulls or `AgentMapScene`,
