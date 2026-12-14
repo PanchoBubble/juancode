@@ -609,6 +609,8 @@ final class AgentMapLayoutCache {
     /// else `compacted(zoom)`. Tween frames are never cached.
     func frame(_ zoom: Double, at now: Date) -> AgentMapScene {
         guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted(zoom) }
+        let perf = PerfMonitor.begin(.mapFrameBuild)
+        defer { PerfMonitor.end(.mapFrameBuild, perf) }
         let e = tween.blend(Self.key(zoom), k)
         return AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
@@ -626,6 +628,8 @@ final class AgentMapLayoutCache {
         let kept = keep.map { (0..<(map.chains.count + map.unchained.count)).filter($0) }
         if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map,
            last.shelves == shelves { return last.scene }
+        let perf = PerfMonitor.begin(.mapSceneBuild)
+        defer { PerfMonitor.end(.mapSceneBuild, perf) }
         let (nodes, sessions, chains) = AgentMapScene.tree(map)
         let folded = Set(shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
         if nodes != tree || folded != self.folded || layout == nil {
@@ -720,6 +724,8 @@ final class AgentMapLayoutCache {
             }
             return s
         }
+        let perf = PerfMonitor.begin(.mapCompactedBuild)
+        defer { PerfMonitor.end(.mapCompactedBuild, perf) }
         let s = build(key)
         if compactedOrder.count >= Self.compactedLimit {
             let evict = compactedOrder.removeFirst()
@@ -1120,6 +1126,7 @@ struct AgentMapView: View {
     }
 
     var body: some View {
+        let _ = PerfMonitor.record(.mapBody)
         let map = model.agentMap
         let project = model.agentMapProject
         let origin = model.agentMapOrigin
@@ -1394,6 +1401,7 @@ struct AgentMapView: View {
 
     /// The open tab of the right panel (juancode-l4im.41).
     @ViewBuilder private func rightPanel(_ tab: MapPanelTab, prs: [MapPrRow], f: Frame) -> some View {
+        let _ = PerfMonitor.record(.mapRightPanel)
         switch tab {
         case .prs: prsPanel(prs, nav: f.nav, byId: f.byId, mapSize: f.size)
         case .assistant: assistantPanel(f)
@@ -1535,6 +1543,7 @@ struct AgentMapView: View {
     private func sessionPanel(_ s: MapSession, nav: MapNavigation, scene: AgentMapScene,
                               byId: [String: AgentMapScene.Pebble], total: Double, height: Double,
                               deferResize: Bool) -> some View {
+        PerfMonitor.record(.mapSessionPanel)
         let parent = nav.dispatcher(of: s.id)
         let siblings = (nav.children[parent ?? ""] ?? [s.id]).compactMap { byId[$0]?.session }
         // Focus has no map; its minimap stands for the map as Work shows it.
@@ -1760,6 +1769,8 @@ struct AgentMapView: View {
         func layer(_ layer: Layer, ticking: Bool) -> some View {
             TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !ticking)) { timeline in
                 Canvas { ctx, size in
+                    let perf = PerfMonitor.begin(.mapLayerDraw)
+                    defer { PerfMonitor.end(.mapLayerDraw, perf) }
                     let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
                     // Mid-flight the scene follows the drawn zoom, so a flight starts and lands without a jump.
                     let drawnScene = hasMoves ? cache.frame(drawn.zoom, at: timeline.date)
@@ -2302,6 +2313,7 @@ struct AgentMapView: View {
     /// The top bar (frame 'Overview', juancode-l4im.26): title and counts, Find, then
     /// Needs you, PRs, Designs and Assistant.
     private func header(_ f: Frame) -> some View {
+        PerfMonitor.record(.mapHeader)
         let map = f.shown
         func chainCount(_ c: [MapChain]) -> Int { c.count + c.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } } }
         func sub(_ s: MapSession) -> Int { chainCount(s.subchains) + s.children.reduce(0) { $0 + sub($1) } }

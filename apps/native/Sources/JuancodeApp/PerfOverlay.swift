@@ -17,6 +17,16 @@ struct PerfOverlay: View {
                 row("Dropped", "\(perf.droppedFrames)/s", warn: perf.droppedFrames > 0)
                 row("Feed", String(format: "%.0f KB/s · %d×", perf.feedKBPerSec, perf.feedCallsPerSec))
                 row("View bodies", "\(perf.bodyEvalsPerSec)/s", warn: perf.bodyEvalsPerSec > 120)
+                if perf.counterRates.contains(where: { $0 > 0 }) {
+                    row("Map body", "\(perf.counterRates[PerfCounter.mapBody.rawValue])/s")
+                    row("Layer draws", "\(perf.counterRates[PerfCounter.mapLayerDraw.rawValue])/s")
+                    row("Scene builds", "\(perf.counterRates[PerfCounter.mapSceneBuild.rawValue])/s · "
+                        + "frame \(perf.counterRates[PerfCounter.mapFrameBuild.rawValue]) · "
+                        + "compact \(perf.counterRates[PerfCounter.mapCompactedBuild.rawValue])")
+                    row("Panels", "hdr \(perf.counterRates[PerfCounter.mapHeader.rawValue]) · "
+                        + "right \(perf.counterRates[PerfCounter.mapRightPanel.rawValue]) · "
+                        + "sess \(perf.counterRates[PerfCounter.mapSessionPanel.rawValue])")
+                }
                 row("Live sessions", "\(liveCount)")
             }
             .font(.system(size: 10, weight: .medium).monospaced())

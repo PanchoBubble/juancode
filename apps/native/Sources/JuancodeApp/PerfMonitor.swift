@@ -1,6 +1,7 @@
 import SwiftUI
 import QuartzCore
 import Darwin
+import os
 
 /// Lightweight performance instrumentation for diagnosing UI lag (juancode perf).
 ///
@@ -15,6 +16,9 @@ import Darwin
 ///   timer fires late, so the largest gap in the last second is a direct jank proxy,
 ///   along with a count of frames over 32 ms (dropped at 60 Hz → ~2+ frames).
 /// - **Terminal throughput** — KB/s and feed-calls/s pushed into the focused view.
+/// - **Map counters/s** — `PerfCounter`: Agents at work map bodies, Canvas layer draws, scene /
+///   tween-frame / compacted builds and panel builders. Each build also opens an `os_signpost`
+///   interval (subsystem `com.juancode.perf`, category `map`) for Instruments, only while the HUD is on.
 /// - **View bodies/s** — how often instrumented SwiftUI views re-evaluate; a spike
 ///   here on an unrelated state change is the signature of an over-broad observable.
 @MainActor
@@ -36,6 +40,8 @@ final class PerfMonitor: ObservableObject {
     @Published private(set) var feedKBPerSec = 0.0
     @Published private(set) var feedCallsPerSec = 0
     @Published private(set) var bodyEvalsPerSec = 0
+    /// Per-second `PerfCounter` totals, indexed by `rawValue`.
+    @Published private(set) var counterRates = [Int](repeating: 0, count: PerfCounter.allCases.count)
 
     /// Fast gate read on hot paths (feed/body hooks) so recording is a single bool
     /// check when the HUD is off. Main-actor-isolated like the rest of the type —
@@ -48,6 +54,8 @@ final class PerfMonitor: ObservableObject {
     private var feedBytes = 0
     private var feedCalls = 0
     private var bodyEvals = 0
+    private var counters = [Int](repeating: 0, count: PerfCounter.allCases.count)
+    private static let signposter = OSSignposter(subsystem: "com.juancode.perf", category: "map")
 
     // Frame-drift tracking within the current sample window.
     private var lastFrame: CFTimeInterval = 0
@@ -71,6 +79,25 @@ final class PerfMonitor: ObservableObject {
     static func recordBody() {
         guard enabled else { return }
         shared.bodyEvals += 1
+    }
+
+    /// Count one occurrence of `counter` and open its signpost interval; pass the result to `end`.
+    /// Nil (and nothing counted) when the HUD is off.
+    static func begin(_ counter: PerfCounter) -> OSSignpostIntervalState? {
+        guard enabled else { return nil }
+        shared.counters[counter.rawValue] += 1
+        return signposter.beginInterval(counter.name, id: signposter.makeSignpostID())
+    }
+
+    static func end(_ counter: PerfCounter, _ state: OSSignpostIntervalState?) {
+        guard let state else { return }
+        signposter.endInterval(counter.name, state)
+    }
+
+    /// Count `counter` without an interval (builders whose cost is their parent's).
+    static func record(_ counter: PerfCounter) {
+        guard enabled else { return }
+        shared.counters[counter.rawValue] += 1
     }
 
     private func start() {
@@ -113,8 +140,10 @@ final class PerfMonitor: ObservableObject {
         feedKBPerSec = Double(feedBytes) / 1024
         feedCallsPerSec = feedCalls
         bodyEvalsPerSec = bodyEvals
+        counterRates = counters
         windowWorst = 0; windowDropped = 0
         feedBytes = 0; feedCalls = 0; bodyEvals = 0
+        counters = [Int](repeating: 0, count: counters.count)
     }
 
     // MARK: - mach sampling
@@ -155,6 +184,24 @@ final class PerfMonitor: ObservableObject {
             }
         }
         return total
+    }
+}
+
+/// What the HUD counts for the Agents at work map (juancode-m3mt.16: baseline before the view split).
+enum PerfCounter: Int, CaseIterable {
+    case mapBody, mapLayerDraw, mapSceneBuild, mapFrameBuild, mapCompactedBuild, mapHeader, mapRightPanel, mapSessionPanel
+
+    var name: StaticString {
+        switch self {
+        case .mapBody: "map.body"
+        case .mapLayerDraw: "map.layerDraw"
+        case .mapSceneBuild: "map.sceneBuild"
+        case .mapFrameBuild: "map.frameBuild"
+        case .mapCompactedBuild: "map.compactedBuild"
+        case .mapHeader: "map.header"
+        case .mapRightPanel: "map.rightPanel"
+        case .mapSessionPanel: "map.sessionPanel"
+        }
     }
 }
 
