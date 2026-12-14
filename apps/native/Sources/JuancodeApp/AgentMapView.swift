@@ -1286,6 +1286,14 @@ struct AgentMapView: View {
                 settledPanelMotion = panelMotion
                 panelResizeSettling = false
             }
+            // An auto-fitted view eases to its new fit when the layout changes (juancode-m3mt.9).
+            .onChange(of: camera == nil ? CameraFlight.AutoFit(camera: cam, size: mapSize) : nil) { old, new in
+                let now = Date()
+                if let next = CameraFlight.fitFlight(from: old, to: new, active: flight, at: now, animate: !reduceMotion,
+                                                     landing: cache.tweenEnd(after: now)) {
+                    flight = next
+                }
+            }
             // The map keeps its zoom and position as the panel opens, snaps or closes:
             // a fitted view is pinned at the width it had; if opening/widening a panel covers
             // the selected pebble, ease it back into the visible map area.

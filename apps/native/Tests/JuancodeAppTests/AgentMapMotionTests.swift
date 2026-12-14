@@ -147,6 +147,33 @@ import JuancodeWire
         #expect(CameraFlight.chain(from: nil, currentTarget: a, to: a, in: size, at: t0, animate: true) == nil)
     }
 
+    /// An auto-fitted camera eases to a new fit on a layout change (juancode-m3mt.9): from the
+    /// old fit, over the layout tween's remaining time; a resize, a manual camera, an unchanged
+    /// fit and Reduce Motion all leave the camera to follow at once.
+    @Test func autoFitEasesOnLayoutChangeButNotOnResize() {
+        let size = CGSize(width: 800, height: 600)
+        let a = CameraFlight.AutoFit(camera: AgentMapCamera(zoom: 0.9, offset: CGPoint(x: 10, y: 20)), size: size)
+        let b = CameraFlight.AutoFit(camera: AgentMapCamera(zoom: 0.6, offset: CGPoint(x: 80, y: 40)), size: size)
+        let t0 = Date(timeIntervalSince1970: 100)
+
+        let flight = CameraFlight.fitFlight(from: a, to: b, active: nil, at: t0, animate: true)
+        #expect(flight?.from == a.camera)
+        #expect(flight?.duration == CameraFlight.duration)
+
+        // Mid layout tween it lands with the tween.
+        let landing = t0.addingTimeInterval(0.3)
+        let tweened = CameraFlight.fitFlight(from: a, to: b, active: nil, at: t0, animate: true, landing: landing)
+        #expect(tweened?.end == landing)
+
+        var resized = b
+        resized.size = CGSize(width: 700, height: 600)
+        #expect(CameraFlight.fitFlight(from: a, to: resized, active: nil, at: t0, animate: true) == nil)
+        #expect(CameraFlight.fitFlight(from: nil, to: b, active: nil, at: t0, animate: true) == nil)
+        #expect(CameraFlight.fitFlight(from: a, to: nil, active: nil, at: t0, animate: true) == nil)
+        #expect(CameraFlight.fitFlight(from: a, to: a, active: nil, at: t0, animate: true) == nil)
+        #expect(CameraFlight.fitFlight(from: a, to: b, active: nil, at: t0, animate: false) == nil)
+    }
+
     /// Finishing a working pebble triggers a bounded recently-finished window that expires cleanly.
     @Test func recentlyFinishedWindowExpires() {
         let motion = PebbleMotion()

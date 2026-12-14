@@ -151,6 +151,24 @@ struct CameraFlight: Equatable {
         guard startCam != next else { return nil }
         return CameraFlight(from: startCam, start: now, duration: duration)
     }
+
+    /// What the map drew while auto-fitting (`camera == nil`): the fit and the map size it was fitted to.
+    struct AutoFit: Equatable {
+        var camera: AgentMapCamera
+        var size: CGSize
+    }
+
+    /// The flight that eases an auto-fitted camera from its last fit to a new one when the layout
+    /// changes (juancode-m3mt.9). Nil, so the camera follows at once, when either end is a manual
+    /// camera, the fit is unchanged, or the map was resized (window or panel drags stay 1:1).
+    /// While a layout tween runs the flight lands with it (`landing`), else it takes `duration`.
+    static func fitFlight(from old: AutoFit?, to new: AutoFit?, active: CameraFlight?, at now: Date,
+                          animate: Bool, landing: Date? = nil) -> CameraFlight? {
+        guard let old, let new, old.size == new.size, old.camera != new.camera else { return nil }
+        let length = landing.map { max(0.05, $0.timeIntervalSince(now)) } ?? Self.duration
+        return chain(from: active, currentTarget: old.camera, to: new.camera, in: new.size, at: now,
+                     animate: animate, duration: length)
+    }
 }
 
 /// Discrete panel state driving animated transitions on the Agents at work map
