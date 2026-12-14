@@ -75,14 +75,14 @@ import JuancodeWire
 
     @Test func zoomingAboutAHollowKeepsItUnderThePointer() {
         let cache = Self.cache()
-        // From below `compactZoom`, where the scene only scales, up through the blend to today's.
+        // One world geometry at every zoom, so a plain camera zoom keeps it put.
         var z = 0.05
         var cam = AgentMapCamera.fit(cache.compacted(z).bounds, in: Self.size, insets: Self.insets, zoom: z)
         let lead = { (c: AgentMapCamera) in c.toScreen(cache.compacted(c.zoom).pebbles.first { $0.session.id == "epic" }!.center) }
         let anchor = lead(cam)
         while z < 1 {
             z *= 1.07
-            cam.setZoom(z, around: anchor, carry: cache.carry)
+            cam.setZoom(z, around: anchor)
             let at = lead(cam)
             #expect(hypot(at.x - anchor.x, at.y - anchor.y) < 0.5, "drifted at \(z)")
         }
@@ -163,8 +163,8 @@ import JuancodeWire
         #expect(centres(cache.frame(z, at: end)) == centres(cache.compacted(z)))
     }
 
-    /// juancode-m3mt.11: a burst of layout changes 50 ms apart never snaps a pebble, including the
-    /// retargets past the old depth cap of 3, which freeze the running blend instead.
+    /// juancode-m3mt.11: a burst of layout changes 50 ms apart never snaps a pebble: each retarget
+    /// starts from the running blend.
     @Test func aBurstOfRetargetsNeverSnaps() {
         let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-burst-\(UUID())")!)
         let cache = AgentMapLayoutCache()
@@ -275,66 +275,6 @@ import JuancodeWire
                 }
             }
         }
-    }
-
-    @Test func compactedBoundsMatchSceneBoundsAcrossZoomsAndTerritories() {
-        let groups = MapProjects.groups(Self.map) { id in
-            id.hasPrefix("pr29495") ? "/w/luma-core" : id.hasPrefix("checkout") ? "/w/coolblue" : "/w/juancode"
-        }
-        let attribution = MapProjects.attribution(groups)
-        let cache = AgentMapLayoutCache()
-        _ = cache.scene(for: Self.map, store: MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-bounds-\(UUID())")!),
-                        attribution: attribution, groups: groups)
-        for z in [0.08, 0.18, 0.25, 0.45, 0.79, 1.0] {
-            let fast = cache.compactedBounds(at: z)
-            let full = cache.compacted(z).bounds
-            #expect(abs(fast.minX - full.minX) < 1e-3 && abs(fast.minY - full.minY) < 1e-3, "origin mismatch at \(z)")
-            #expect(abs(fast.width - full.width) < 1e-3 && abs(fast.height - full.height) < 1e-3, "size mismatch at \(z)")
-        }
-        // Below compactZoom, carry is an exact identity because the compacted world scene is invariant.
-        let p = CGPoint(x: 123.4, y: -56.7)
-        #expect(cache.carry(p, from: 0.05, to: 0.18) == p)
-        #expect(cache.carry(p, from: 0.18, to: 0.07) == p)
-    }
-
-    @Test func cameraCarryIsSmoothEverywhereAndExactAtLandmarks() {
-        let cache = Self.cache()
-        // Exact at both a hollow lead and a worker pebble across 0.06...0.90.
-        for id in ["epic", "fable.w1", "solo1"] {
-            var cam = AgentMapCamera.fit(cache.compacted(0.06).bounds, in: Self.size, insets: Self.insets, zoom: 0.06)
-            let anchor = cam.toScreen(cache.compacted(cam.zoom).pebbles.first { $0.session.id == id }!.center)
-            var z = 0.06
-            while z < 0.90 {
-                z += 0.005
-                cam.setZoom(z, around: anchor, carry: cache.carry)
-                let at = cam.toScreen(cache.compacted(cam.zoom).pebbles.first { $0.session.id == id }!.center)
-                #expect(hypot(at.x - anchor.x, at.y - anchor.y) < 0.5, "\(id) drifted at \(z)")
-            }
-        }
-        // Smooth over empty space (midpoint between chains + far off-center): bounded camera delta per step,
-        // no nearest-landmark Voronoi seam cliff or lever-arm explosion.
-        let base = AgentMapCamera.fit(cache.compacted(0.20).bounds, in: Self.size, insets: Self.insets, zoom: 0.20)
-        let s20 = cache.compacted(0.20)
-        let a = base.toScreen(s20.pebbles.first { $0.session.id == "fable" }!.center)
-        let b = base.toScreen(s20.pebbles.first { $0.session.id == "epic" }!.center)
-        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-        for anchor in [mid, CGPoint(x: 1500, y: 900)] {
-            var cam = base
-            var maxDelta = 0.0
-            for step in 1...168 {
-                let z = 0.06 + Double(step) * 0.005
-                let prev = cam
-                cam.setZoom(z, around: anchor, carry: cache.carry)
-                let d = hypot(cam.offset.x - prev.offset.x, cam.offset.y - prev.offset.y)
-                if step > 1 { maxDelta = max(maxDelta, d) }
-            }
-            #expect(maxDelta < 35, "camera jump \(maxDelta) at anchor \(anchor)")
-        }
-        // Spatial continuity across the midpoint between two chains: 1 pt cursor shift moves carry by ~1 pt.
-        let wMid = base.toWorld(mid)
-        let c1 = cache.carry(wMid, from: 0.20, to: 0.45)
-        let c2 = cache.carry(CGPoint(x: wMid.x + 1, y: wMid.y), from: 0.20, to: 0.45)
-        #expect(hypot(c2.x - c1.x, c2.y - c1.y) < 2.0, "Voronoi seam jump in carry")
     }
 
     @Test func liveStatusChangesNeverShiftCompactedLayoutOrFitCamera() {

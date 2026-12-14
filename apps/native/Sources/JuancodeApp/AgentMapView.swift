@@ -273,10 +273,10 @@ struct AgentMapScene {
          numbers: [String: Int]? = nil, attribution: [String: String] = [:],
          groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:],
          compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil,
-         leaving: [String: MapSession] = [:], badgeRow: Double = 30, zoom: Double = MapCompaction.freezeZoom) {
+         leaving: [String: MapSession] = [:], badgeRow: Double = 30) {
         // Walls come from the whole frame, leavers included (their weights retract them), and
         // from the shared contour cache: a cell that only moved is a lookup (juancode-m3mt.36).
-        let organic = OrganicShapes(layout, diameters: compacted, zoom: zoom)
+        let organic = OrganicShapes(layout, diameters: compacted)
         let cellWall = organic.cells.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
         let groundWall = organic.grounds.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
         cells = layout.hollows.compactMap { h in cellWall[h.id].map { Cell(id: h.id, path: Self.wallPath($0), wall: $0) } }
@@ -389,8 +389,8 @@ struct AgentMapScene {
         for g in layout.grounds {
             let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
             let wall = groundWall[g.id]
-            // Bounds and territories keep the reservation (hollows grown by the pad), as
-            // `AgentMapLayoutCache.compactedBounds` measures them; the drawn wall sits inside.
+            // Bounds and territories keep the reservation (hollows grown by the pad); the drawn
+            // wall sits inside.
             let r = (tree ?? g.hollows).reduce(CGRect.null) { box, c in
                 box.union(CGRect(x: c.center.x - c.radius - g.pad, y: c.center.y - c.radius - g.pad,
                                  width: 2 * (c.radius + g.pad), height: 2 * (c.radius + g.pad)))
@@ -509,18 +509,6 @@ struct AgentMapScene {
 /// Seats go to and from `MapSeatStore` so every session keeps its place across launches.
 @MainActor
 final class AgentMapLayoutCache {
-    private struct GroundSpec {
-        var id: String
-        var hollowIds: [String]
-        var fallback: [PebbleCircle]
-        var pad: Double
-    }
-    private struct TopProject: Equatable {
-        var id: String
-        var project: String
-        var worldCenter: CGPoint
-        var diameter: Double
-    }
     private struct Inputs {
         var map: AgentMap
         var layout: PebbleLayoutResult
@@ -533,10 +521,6 @@ final class AgentMapLayoutCache {
         var hollows: [MapCompaction.Hollow]
         var plan: MapCompaction.Plan
         var chainMembers: [String: Set<String>]
-        var worldHollowById: [String: PebbleCircle]
-        var groundSpecs: [GroundSpec]
-        var topLevelProjects: [TopProject]
-        var hasTerritories: Bool
     }
 
     private var tree: [PebbleNode]?
@@ -549,43 +533,35 @@ final class AgentMapLayoutCache {
     private var folded: Set<String> = []
     /// What the last scene was built from, to rebuild it compacted at another zoom (juancode-tsoj.10).
     private var inputs: Inputs?
-    private var compactedScenes: [Double: AgentMapScene] = [:]
-    private var compactedOrder: [Double] = []
-    private static let compactedLimit = 48
+    private var compactedScene: AgentMapScene?
     private var tween: Tween?
-    /// The zoom key the last tween frame was drawn at: what a retarget past the depth cap freezes.
-    private var drawnKey: Double?
     /// The last tween frame, so the layers and overlays drawing one display frame share one build.
-    private var lastFrame: (tween: ObjectIdentifier, key: Double, at: Date, scene: AgentMapScene)?
+    private var lastFrame: (tween: ObjectIdentifier, at: Date, scene: AgentMapScene)?
     /// Scenes built (compacted or tween frames), for tests to count cache misses.
     private(set) var builds = 0
 
     private typealias Ends = (layout: PebbleLayoutResult, diameters: [String: Double])
 
-    /// A layout change easing in (juancode-8f6n.3): what the canvas draws until it lands. Both
-    /// ends are taken at the drawn zoom, so a zoom alone never tweens and a tween survives one.
+    /// A layout change easing in (juancode-8f6n.3): what the canvas draws until it lands. Every
+    /// zoom draws the one `freezeZoom` geometry, so a zoom alone never tweens and a tween survives one.
     private final class Tween {
         static let duration: TimeInterval = 0.36
-        /// The old layout at a zoom key.
-        let from: (Double) -> Ends
+        /// The old layout, or where a retargeted tween had got to.
+        let from: Ends
         let to: Inputs
         let start: Date
-        /// How many tweens this one retargets mid-flight, to bound the chain of `from`s.
-        let depth: Int
         /// Sessions of the `from` side, so leavers can still draw (juancode-m3mt.10).
         let leaving: [String: MapSession]
         /// Seat keys now folded onto a shelf: their leavers travel into its chip.
         let folded: Set<String>
         /// Where each label sits on the target, placed once and translated while this runs (juancode-m3mt.13).
         let labels: MapLabelPlan
-        private var memo: [Double: (from: Ends, to: Ends)] = [:]
+        private lazy var target: Ends = AgentMapLayoutCache.ends(to)
 
-        init(from: @escaping (Double) -> Ends, to: Inputs, start: Date, depth: Int, leaving: [String: MapSession],
-             arrived: Set<String>) {
+        init(from: Ends, to: Inputs, start: Date, leaving: [String: MapSession], arrived: Set<String>) {
             self.from = from
             self.to = to
             self.start = start
-            self.depth = depth
             self.leaving = leaving
             folded = Set(to.shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
             labels = MapLabelPlan(start: start, duration: Self.duration, arriving: Set(to.sessions.keys).subtracting(arrived))
@@ -601,10 +577,9 @@ final class AgentMapLayoutCache {
             return 1 - (1 - q) * (1 - q) * (1 - q)
         }
 
-        /// The layout `k` of the way through, at zoom `key`.
-        func blend(_ key: Double, _ k: Double) -> Ends {
-            let e = memo[key] ?? (from(key), AgentMapLayoutCache.ends(to, key))
-            memo[key] = e
+        /// The layout `k` of the way through.
+        func blend(_ k: Double) -> Ends {
+            let e = (from: from, to: target)
             var d = e.to.diameters.isEmpty ? [:] : e.to.diameters.reduce(into: [String: Double]()) { out, kv in
                 out[kv.key] = e.from.diameters[kv.key].map { $0 * (1 - k) + kv.value * k } ?? kv.value
             }
@@ -614,15 +589,10 @@ final class AgentMapLayoutCache {
         }
     }
 
-    /// `i`'s layout as a camera at zoom `key` places it (`compacted`'s geometry).
-    nonisolated private static func ends(_ i: Inputs, _ key: Double) -> Ends {
-        MapCompaction.layout(i.layout, plan: i.plan, zoom: key)
+    /// `i`'s layout as every camera draws it (`compacted`'s geometry).
+    nonisolated private static func ends(_ i: Inputs) -> Ends {
+        MapCompaction.layout(i.layout, plan: i.plan)
     }
-
-    /// The one layout zoom every camera draws: the map's world geometry is `freezeZoom`'s at every
-    /// zoom, so zooming is a pure camera move and clusters never re-place (juancode-m3mt.43).
-    /// Below it pebbles shrink with the zoom instead of holding the old 18% floors.
-    static func key(_ zoom: Double) -> Double { MapCompaction.freezeZoom }
 
     /// When the running layout tween lands; nil when none runs.
     func tweenEnd(after now: Date = Date()) -> Date? {
@@ -636,23 +606,21 @@ final class AgentMapLayoutCache {
         return tween.labels
     }
 
-    /// What the canvas draws at `zoom` at `now`: mid-tween the layout eased from the old one,
+    /// What the canvas draws at `now`, at any `zoom`: mid-tween the layout eased from the old one,
     /// else `compacted(zoom)`. Only the last tween frame is kept: every layer and overlay drawing
     /// the same display frame (dates within 4 ms) shares it.
     func frame(_ zoom: Double, at now: Date) -> AgentMapScene {
         guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted(zoom) }
-        let key = Self.key(zoom), id = ObjectIdentifier(tween)
-        if let f = lastFrame, f.tween == id, f.key == key, abs(f.at.timeIntervalSince(now)) < 0.004 { return f.scene }
+        let id = ObjectIdentifier(tween)
+        if let f = lastFrame, f.tween == id, abs(f.at.timeIntervalSince(now)) < 0.004 { return f.scene }
         let perf = PerfMonitor.begin(.mapFrameBuild)
         defer { PerfMonitor.end(.mapFrameBuild, perf) }
         builds += 1
-        drawnKey = key
-        let e = tween.blend(key, k)
+        let e = tween.blend(k)
         let scene = AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains,
                                   numbers: i.numbers, attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                                  compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving,
-                                  zoom: key)
-        lastFrame = (id, key, now, scene)
+                                  compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
+        lastFrame = (id, now, scene)
         return scene
     }
 
@@ -697,33 +665,13 @@ final class AgentMapLayoutCache {
         let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers, project: project)
         let sameCompaction = inputs?.hollows == hollows
         let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows)
-        let worldHollowById = Dictionary(shown.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
-        var groupsUnder: [String: [String]] = [:]
-        for p in shown.pebbles where p.isGroup { groupsUnder[p.parent, default: []].append(p.id) }
-        func descendantGroups(_ id: String) -> [String] {
-            (groupsUnder[id] ?? []).flatMap { [$0] + descendantGroups($0) }
-        }
-        let groundSpecs = shown.grounds.map { g -> GroundSpec in
-            let ids = worldHollowById[g.id] != nil
-                ? [g.id] + descendantGroups(g.id).filter { worldHollowById[$0] != nil }
-                : []
-            return GroundSpec(id: g.id, hollowIds: ids, fallback: g.hollows, pad: g.pad)
-        }
-        let topLevelProjects: [TopProject] = shown.pebbles.compactMap { p in
-            guard p.parent == PebbleLayout.origin, let key = project(p.id) else { return nil }
-            return TopProject(id: p.id, project: key, worldCenter: p.center, diameter: p.diameter)
-        }
-        let hasTerritories = Set(topLevelProjects.map(\.project)).count > 1
         let old = inputs
         defer { if animate, let old, old.layout != shown || !sameCompaction { startTween(from: old, now: now) } }
         if !animate { tween = nil }
         inputs = Inputs(map: map, layout: shown, sessions: sessions, chains: chains, numbers: numbers,
                         attribution: attribution, groups: groups, shelves: shelves,
-                        hollows: hollows, plan: plan, chainMembers: chainMembers, worldHollowById: worldHollowById,
-                        groundSpecs: groundSpecs, topLevelProjects: topLevelProjects,
-                        hasTerritories: hasTerritories)
-        compactedScenes = [:]
-        compactedOrder = []
+                        hollows: hollows, plan: plan, chainMembers: chainMembers)
+        compactedScene = nil
         lastFrame = nil
         return scene
     }
@@ -731,180 +679,39 @@ final class AgentMapLayoutCache {
     /// Eases from `old` to the new `inputs`; a tween still running is retargeted from where it is.
     private func startTween(from old: Inputs, now: Date) {
         guard let to = inputs else { return }
-        let from: (Double) -> Ends
-        let depth: Int
         var leaving = old.sessions
+        var from: Ends?
         if let prev = tween, let k = prev.progress(at: now) {
             leaving.merge(prev.leaving) { a, _ in a }
-            if prev.depth < 3 {
-                from = { prev.blend($0, k) }
-                depth = prev.depth + 1
-            } else if let key = drawnKey {
-                // Past the cap: freeze the running blend at the zoom being drawn so the chain of `from`s
-                // ends here. Another zoom key within the same 0.36 s falls back to the old layout.
-                let frozen = prev.blend(key, k)
-                from = { $0 == key ? frozen : Self.ends(old, $0) }
-                depth = 0
-            } else {
-                from = { Self.ends(old, $0) }
-                depth = 0
-            }
-        } else {
-            from = { Self.ends(old, $0) }
-            depth = 0
+            from = prev.blend(k)
         }
-        tween = Tween(from: from, to: to, start: now, depth: depth, leaving: leaving, arrived: Set(old.sessions.keys))
+        tween = Tween(from: from ?? Self.ends(old), to: to, start: now, leaving: leaving, arrived: Set(old.sessions.keys))
     }
 
-    /// The last scene as a camera at `zoom` draws it: its hollows packed and spread
-    /// (`MapCompaction.layout`) in that zoom's world units, so draw, hit-test, docked chrome,
-    /// territories and links all follow the one transform. Every zoom hits the one cached
-    /// `freezeZoom` scene (`key`), so zooming only magnifies.
+    /// The last scene as every camera draws it, whatever its `zoom`: its hollows packed and
+    /// spread at `freezeZoom` (`MapCompaction.layout`), so draw, hit-test, docked chrome,
+    /// territories and links all follow the one transform and zooming only magnifies
+    /// (juancode-m3mt.43).
     func compacted(_ zoom: Double) -> AgentMapScene {
         guard last != nil else { return AgentMapScene() }
-        let key = Self.key(zoom)
-        if let s = compactedScenes[key] {
-            if compactedOrder.last != key, let idx = compactedOrder.firstIndex(of: key) {
-                compactedOrder.remove(at: idx)
-                compactedOrder.append(key)
-            }
-            return s
-        }
+        if let s = compactedScene { return s }
         let perf = PerfMonitor.begin(.mapCompactedBuild)
         defer { PerfMonitor.end(.mapCompactedBuild, perf) }
         builds += 1
-        let s = build(key)
-        if compactedOrder.count >= Self.compactedLimit {
-            let evict = compactedOrder.removeFirst()
-            compactedScenes.removeValue(forKey: evict)
-        }
-        compactedScenes[key] = s
-        compactedOrder.append(key)
+        let s = build()
+        compactedScene = s
         return s
     }
 
-    private func build(_ zoom: Double) -> AgentMapScene {
+    private func build() -> AgentMapScene {
         guard let i = inputs else { return last?.scene ?? AgentMapScene() }
-        let c = MapCompaction.layout(i.layout, plan: i.plan, zoom: zoom)
+        let c = MapCompaction.layout(i.layout, plan: i.plan)
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                             compacted: c.diameters, chainMembers: i.chainMembers,
-                             badgeRow: MapCompaction.badgeRow(zoom: zoom), zoom: zoom)
+                             compacted: c.diameters, chainMembers: i.chainMembers, badgeRow: MapCompaction.badgeRow)
     }
 
-    /// Exact compacted world bounds at `zoom` without building `Path` hulls or `AgentMapScene`,
-    /// used by `fit(in:insets:)` bisection so Fit never builds throwaway scenes.
-    func compactedBounds(at zoom: Double) -> CGRect {
-        guard let last else { return .zero }
-        let z = Self.key(zoom)
-        if let cached = compactedScenes[z] { return cached.bounds }
-        guard let i = inputs else { return last.scene.bounds }
-        let placed = i.plan.compact(zoom: z)
-        var hollowById: [String: PebbleCircle] = [:]
-        hollowById.reserveCapacity(i.hollows.count)
-        var circleFrom: [String: (from: PebbleCircle, to: PebbleCircle, lead: CGPoint)] = [:]
-        circleFrom.reserveCapacity(i.hollows.count)
-        var center: [String: CGPoint] = [:]
-        for (h, p) in zip(i.hollows, placed) {
-            let c = CGPoint(x: p.center.x / z, y: p.center.y / z)
-            let to = PebbleCircle(center: c, radius: p.radius / z)
-            hollowById[h.id] = to
-            circleFrom[h.id] = (h.circle, to, CGPoint(x: c.x + p.lead.x / z, y: c.y + p.lead.y / z))
-            for s in p.seats { center[s.id] = CGPoint(x: c.x + s.offset.x / z, y: c.y + s.offset.y / z) }
-        }
-        var box = CGRect.null
-        func grow(_ c: CGPoint, _ r: Double) { box = box.union(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
-        func carry(_ pt: CGPoint, in id: String) -> CGPoint {
-            guard let (from, to, lead) = circleFrom[id] else { return pt }
-            let u = from.radius > 0 ? to.radius / from.radius : 1
-            return CGPoint(x: lead.x + (pt.x - from.center.x) * u, y: lead.y + (pt.y - from.center.y) * u)
-        }
-        for p in i.layout.pebbles where i.sessions[p.id] != nil {
-            let c = center[p.id] ?? circleFrom[p.id]?.lead ?? carry(p.center, in: p.parent)
-            grow(c, p.diameter)
-        }
-        for h in i.layout.hollows where h.visible && h.size > 0 {
-            let c = hollowById[h.id] ?? h.circle
-            grow(c.center, c.radius)
-        }
-        var groundRectById: [String: CGRect] = [:]
-        let moved = circleFrom.values
-        for g in i.groundSpecs {
-            let pad = MapCompaction.groundPad(g.pad, zoom: z) / z
-            var r = CGRect.null
-            if !g.hollowIds.isEmpty {
-                for hid in g.hollowIds {
-                    guard let c = hollowById[hid] ?? i.worldHollowById[hid] else { continue }
-                    let rr = c.radius + pad
-                    r = r.union(CGRect(x: c.center.x - rr, y: c.center.y - rr, width: 2 * rr, height: 2 * rr))
-                }
-            } else {
-                for fc in g.fallback {
-                    let c = moved.first { $0.from == fc }?.to ?? fc
-                    let rr = c.radius + pad
-                    r = r.union(CGRect(x: c.center.x - rr, y: c.center.y - rr, width: 2 * rr, height: 2 * rr))
-                }
-            }
-            if !r.isNull {
-                groundRectById[g.id] = r
-                box = box.union(r)
-            }
-        }
-        if i.hasTerritories {
-            var projectRects: [String: CGRect] = [:]
-            for item in i.topLevelProjects {
-                let r: CGRect
-                if let gr = groundRectById[item.id] {
-                    r = gr
-                } else {
-                    let c = center[item.id] ?? circleFrom[item.id]?.lead ?? item.worldCenter
-                    r = CGRect(x: c.x - item.diameter / 2, y: c.y - item.diameter / 2, width: item.diameter, height: item.diameter)
-                }
-                projectRects[item.project] = (projectRects[item.project] ?? .null).union(r)
-            }
-            let row = MapCompaction.badgeRow(zoom: z)
-            for r in projectRects.values where !r.isNull { box = box.union(AgentMapScene.territoryRect(r, badgeRow: row)) }
-        }
-        return box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
-    }
-
-    /// A point of the map at zoom `from` (in that zoom's compacted world units) carried to zoom
-    /// `to` via inverse-distance-weighted (Shepard) interpolation over every hollow and seat
-    /// displacement. Exact at every hollow and pebble (zero drift under the cursor), C∞ smooth
-    /// across empty space (zero nearest-landmark Voronoi seam jumps or lever-arm amplification),
-    /// and computed directly from `MapCompaction.Plan` without building `AgentMapScene` hulls.
-    func carry(_ p: CGPoint, from: Double, to: Double) -> CGPoint {
-        guard let i = inputs else { return p }
-        let za = Self.key(from), zb = Self.key(to)
-        if za == zb { return p }
-        let pa = i.plan.compact(zoom: za), pb = i.plan.compact(zoom: zb)
-        guard pa.count == pb.count else { return p }
-        var wx = 0.0, wy = 0.0, wSum = 0.0
-        func add(_ a: CGPoint, _ b: CGPoint) -> CGPoint? {
-            let dx = p.x - a.x, dy = p.y - a.y
-            let d2 = dx * dx + dy * dy
-            if d2 < 1e-9 { return b }
-            let w = 1.0 / d2
-            wx += w * (b.x - a.x)
-            wy += w * (b.y - a.y)
-            wSum += w
-            return nil
-        }
-        for (ha, hb) in zip(pa, pb) {
-            let ca = CGPoint(x: ha.center.x / za, y: ha.center.y / za)
-            let cb = CGPoint(x: hb.center.x / zb, y: hb.center.y / zb)
-            if let exact = add(ca, cb) { return exact }
-            for (sa, sb) in zip(ha.seats, hb.seats) {
-                let saPt = CGPoint(x: ca.x + sa.offset.x / za, y: ca.y + sa.offset.y / za)
-                let sbPt = CGPoint(x: cb.x + sb.offset.x / zb, y: cb.y + sb.offset.y / zb)
-                if let exact = add(saPt, sbPt) { return exact }
-            }
-        }
-        guard wSum > 0 else { return p }
-        return CGPoint(x: p.x + wx / wSum, y: p.y + wy / wSum)
-    }
-
-    /// Fit for the compacted map: one world geometry at every zoom (`key`), so the plain Fit.
+    /// Fit for the compacted map: one world geometry at every zoom, so the plain Fit.
     func fit(in size: CGSize, insets: EdgeInsets) -> AgentMapCamera {
         guard inputs != nil else { return AgentMapCamera.fit(last?.scene.bounds ?? .zero, in: size, insets: insets) }
         return AgentMapCamera.fit(compacted(MapCompaction.freezeZoom).bounds, in: size, insets: insets)
@@ -947,9 +754,6 @@ final class AgentMapLayoutCache {
 
 // MARK: - Camera
 
-/// A map point carried from one zoom's coordinates to another's: (point, from, to).
-typealias MapCarry = (CGPoint, Double, Double) -> CGPoint
-
 /// World → screen: positions scale with zoom; pebbles stop growing past 100%.
 struct AgentMapCamera: Equatable {
     var zoom: Double = 1
@@ -974,12 +778,10 @@ struct AgentMapCamera: Equatable {
     func toWorld(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - offset.x) / zoom, y: (p.y - offset.y) / zoom) }
     var pebbleScale: Double { min(zoom, 1) }
 
-    /// `carry` moves a point from one zoom's compacted coordinates into another's
-    /// (`AgentMapLayoutCache.carry`), so the point under `anchor` stays under it. A camera Fit
-    /// put below `floor` may stay there.
-    mutating func setZoom(_ z: Double, around anchor: CGPoint, carry: MapCarry = { p, _, _ in p }) {
+    /// The point under `anchor` stays under it. A camera Fit put below `floor` may stay there.
+    mutating func setZoom(_ z: Double, around anchor: CGPoint) {
         let next = min(max(z, min(Self.floor, zoom)), Self.ceiling)
-        let w = carry(toWorld(anchor), zoom, next)
+        let w = toWorld(anchor)
         zoom = next
         offset = CGPoint(x: anchor.x - w.x * next, y: anchor.y - w.y * next)
     }
@@ -1002,12 +804,12 @@ struct AgentMapCamera: Equatable {
 extension AgentMapCamera {
     /// The same zoom with `world` at the centre of a view of `size`.
     /// One √φ zoom step in or out around the view's centre; nil past `floor` or `ceiling`.
-    func stepped(_ up: Bool, in size: CGSize, carry: MapCarry = { p, _, _ in p }) -> AgentMapCamera? {
+    func stepped(_ up: Bool, in size: CGSize) -> AgentMapCamera? {
         let z = up ? Self.steps.first { $0 > zoom * 1.001 } ?? zoom * PebbleLayout.phi.squareRoot()
             : Self.steps.last { $0 < zoom / 1.001 }
         guard let z, z <= Self.ceiling else { return nil }
         var next = self
-        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2), carry: carry)
+        next.setZoom(z, around: CGPoint(x: size.width / 2, y: size.height / 2))
         return next
     }
 
@@ -1786,7 +1588,7 @@ struct AgentMapView: View {
         // The zoom pill from the keyboard: = or + in, - out, 0 fits.
         switch key {
         case "=", "+", "-":
-            f.cam.stepped(key != "-", in: f.size, carry: cache.carry).map {
+            f.cam.stepped(key != "-", in: f.size).map {
                 fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration)
             }
             return .handled
@@ -1948,7 +1750,7 @@ struct AgentMapView: View {
                     start = current
                 }
                 var next = start
-                next.setZoom(start.zoom * v.magnification, around: v.startLocation, carry: cache.carry)
+                next.setZoom(start.zoom * v.magnification, around: v.startLocation)
                 camera = next
             }
             .onEnded { _ in pinchStart = nil })
@@ -2073,8 +1875,7 @@ struct AgentMapView: View {
                 let target = camera ?? cache.fit(in: size, insets: Self.insets)
                 var next = activeCamera(at: Date(), target: target, in: size)
                 flight = nil
-                next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: size.width / 2, y: size.height / 2),
-                             carry: cache.carry)
+                next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: size.width / 2, y: size.height / 2))
                 camera = next
             })
         }
@@ -2397,7 +2198,6 @@ struct AgentMapView: View {
                     AgentMapZoomPill(
                         camera: f.cam, size: f.size,
                         set: { fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration) },
-                        carry: cache.carry,
                         fit: { flyToFit(f) }
                     )
                 }
@@ -3224,8 +3024,6 @@ struct AgentMapZoomPill: View {
     let size: CGSize
     let set: (AgentMapCamera) -> Void
     var fitHelp = "Show every session"
-    /// Carries a point between zooms (`AgentMapLayoutCache.carry`); unchanged on an uncompacted canvas.
-    var carry: MapCarry = { p, _, _ in p }
     let fit: () -> Void
 
     var body: some View {
@@ -3244,7 +3042,7 @@ struct AgentMapZoomPill: View {
     }
 
     private func step(_ up: Bool) {
-        camera.stepped(up, in: size, carry: carry).map(set)
+        camera.stepped(up, in: size).map(set)
     }
 }
 

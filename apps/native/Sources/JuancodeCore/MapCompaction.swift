@@ -8,22 +8,23 @@ import Foundation
 /// and its pebbles are dots. Below `identityZoom` each hollow instead gets a floor radius that
 /// fits its live pebbles at the target sizes: every seat keeps its golden-angle bearing and only
 /// its distance from the lead is packed onto rings, and the hollow shrinks to what it draws.
-/// Hollows that would touch are pushed apart locally (`centres`), the whole thing eases into
-/// today's geometry by `identityZoom`, and below `compactZoom` it all scales down together. Pure: no SwiftUI, no state, and seats are never touched, so settled and
-/// folded seats keep every `PebbleLayout` guarantee.
+/// Hollows that would touch are pushed apart locally (`centres`) and the whole thing eases into
+/// today's geometry by `identityZoom`. The map draws only `freezeZoom`'s geometry at every zoom
+/// (juancode-m3mt.43), so the packing is solved from `identityZoom` down to it and no lower.
+/// Pure: no SwiftUI, no state, and seats are never touched, so settled and folded seats keep
+/// every `PebbleLayout` guarantee.
 ///
 /// Every output is in screen points relative to the world origin: the renderer adds its pan.
 public enum MapCompaction {
-    /// Fully compact at or below this zoom.
+    /// Where the packing blend starts (`weight` 0): floors and ring membership are measured here.
+    /// Nothing draws it; `freezeZoom` is a point on the blend.
     public static let compactZoom = 0.18
     /// Today's geometry exactly, at or above this zoom (in `compact`'s screen-space blend).
     public static let identityZoom = 0.8
-    /// The map's layout stops changing at this zoom: above it `layout` returns the same world
-    /// geometry, so zooming in only magnifies (juancode-m3mt.2).
+    /// The one zoom whose geometry the map draws at every camera zoom (`layout`), so zooming
+    /// only magnifies (juancode-m3mt.2, juancode-m3mt.43).
     public static let freezeZoom = 0.5
 
-    /// The zoom whose compaction a camera at `zoom` draws: `compactZoom` below it, `freezeZoom` above.
-    public static func layoutZoom(_ zoom: Double) -> Double { min(max(zoom, compactZoom), freezeZoom) }
     /// Target diameters at `compactZoom`, rising to `MapShelf.leadCap` / `workerCap`. A lead's
     /// grows with its `D_o(n_eff)` (`floor(_:)`): this is the smallest dispatcher's.
     public static let leadFloor = 46.0
@@ -41,11 +42,9 @@ public enum MapCompaction {
     /// to twice the widest link inside a chain (`bridge`), so chains read apart.
     public static let groundGap = 52.0
     /// World height a project territory reserves above its grounds for its badge pill, so the
-    /// screen-sized pill (22 pt, 16 pt down from the frame top) clears the chain headers docked on
-    /// the ground tops: 30 at full size, growing as the map shrinks (`layoutZoom`).
-    public static func badgeRow(zoom: Double) -> Double {
-        max(30, 40 / layoutZoom(zoom) - PebbleLayout.chainGap / 2)
-    }
+    /// pill (22 pt, 16 pt down from the frame top at `freezeZoom`) clears the chain headers docked
+    /// on the ground tops.
+    public static let badgeRow = max(30, 40 / freezeZoom - PebbleLayout.chainGap / 2)
     /// A ground's pad never draws thinner than at this zoom below `identityZoom` (`groundPad`):
     /// 13.4 pt for a chain's.
     public static let padZoom = 0.32
@@ -128,14 +127,13 @@ public enum MapCompaction {
         MapShelf.cellDiameter(base: m.diameter, fill: m.fill, zoom: zoom, lead: m.lead)
     }
 
-    /// A pebble's on-screen diameter: the floor at `compactZoom` (scaled down with zoom below it), rising toward today's size at
+    /// A pebble's on-screen diameter: the floor at `compactZoom`, rising toward today's size at
     /// `identityZoom`, and never below today's. Nondecreasing in zoom when today's size at
     /// `identityZoom` reaches the floor; when it does not (a hollow whose seat 1 is live has
     /// fill ≈ 1: a 42.7 pt lead, a 33.6 pt worker), it eases down by that shortfall over the
     /// blend so it can land exactly on today's.
     public static func diameter(_ m: Member, zoom: Double) -> Double {
         if zoom >= identityZoom { return today(m, zoom) }
-        if zoom < compactZoom { return diameter(m, zoom: compactZoom) * zoom / compactZoom }
         let lo = floor(m), cap = max(lo, m.lead ? MapShelf.leadCap : MapShelf.workerCap)
         let hi = today(m, identityZoom)
         let t = min(1, max(0, (zoom - compactZoom) / (identityZoom - compactZoom)))
@@ -265,11 +263,9 @@ public enum MapCompaction {
     }
 
     /// A ground's on-screen pad at `zoom` for its world `pad`: floored at `padZoom`'s below
-    /// `identityZoom`, eased to today's by it like `diameter`, and scaled down with the rest
-    /// below `compactZoom`.
+    /// `identityZoom`, eased to today's by it like `diameter`.
     public static func groundPad(_ pad: Double, zoom: Double) -> Double {
         if zoom >= identityZoom { return pad * zoom }
-        if zoom < compactZoom { return groundPad(pad, zoom: compactZoom) * zoom / compactZoom }
         let w = weight(zoom)
         return pad * max(zoom, (1 - w) * padZoom + w * zoom)
     }
@@ -315,7 +311,7 @@ public enum MapCompaction {
         var pull = false
     }
 
-    /// Precomputed continuation table from `identityZoom` down to `compactZoom` for a fixed set
+    /// Precomputed continuation table from `identityZoom` down to `freezeZoom` for a fixed set
     /// of hollows. Solving backward from the overlap-free 80% world geometry keeps every
     /// chain in a single continuous topological basin (zero bifurcation flips mid-zoom), while
     /// zoom ticks interpolate the table in O(N) instead of re-solving 400 passes per frame.
@@ -326,10 +322,9 @@ public enum MapCompaction {
         private let mass: [Double]
         /// Each project's hollows, when two or more projects are framed (`separateProjects`).
         private let projects: [[Int]]
-        /// Uniform zoom grid from `compactZoom` (index 0) to `identityZoom` (index `steps`).
-        private static let steps = 31  // 0.02 zoom per step across [0.18, 0.80]
+        /// Uniform zoom grid from `freezeZoom` (index 0) to `identityZoom` (index `steps`).
+        private static let steps = 15  // 0.02 zoom per step across [0.50, 0.80]
         private let keyframes: [[CGPoint]]
-        private let compactPlaced: [Placed]
 
         public init(hollows: [Hollow]) {
             self.hollows = hollows
@@ -364,18 +359,15 @@ public enum MapCompaction {
             frames[n] = hollows.map { CGPoint(x: $0.circle.center.x * identityZoom, y: $0.circle.center.y * identityZoom) }
             Self.separateProjects(&frames[n], hollows: hollows, radii: hollows.map { MapCompaction.pack($0, zoom: identityZoom).radius },
                                   projects: projects, zoom: identityZoom)
-            var compactPacks: [(radius: Double, seats: [Seat], lead: CGPoint)] = []
-            // Walk backward from `identityZoom` to `compactZoom`, warm-starting each step from the
+            // Walk backward from `identityZoom` to `freezeZoom`, warm-starting each step from the
             // scaled previous step so chains ease apart smoothly without ever crossing a neighbour
             // or flipping across a header line.
             for idx in stride(from: n - 1, through: 0, by: -1) {
-                let z = compactZoom + (identityZoom - compactZoom) * Double(idx) / Double(n)
-                let zPrev = compactZoom + (identityZoom - compactZoom) * Double(idx + 1) / Double(n)
+                let z = freezeZoom + (identityZoom - freezeZoom) * Double(idx) / Double(n)
+                let zPrev = freezeZoom + (identityZoom - freezeZoom) * Double(idx + 1) / Double(n)
                 let scale = z / zPrev
                 var c = frames[idx + 1].map { CGPoint(x: $0.x * scale, y: $0.y * scale) }
-                let packs = hollows.map { MapCompaction.pack($0, zoom: z) }
-                if idx == 0 { compactPacks = packs }
-                let radii = packs.map(\.radius)
+                let radii = hollows.map { MapCompaction.pack($0, zoom: z).radius }
                 Self.enforceWithin(&c, hollows: hollows, radii: radii,
                                    group: group, groupMembers: groupMembers, zoom: z, maxIterations: 200)
                 let hollowRules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
@@ -390,9 +382,6 @@ public enum MapCompaction {
                 frames[idx] = c
             }
             self.keyframes = frames
-            self.compactPlaced = zip(hollows, zip(frames[0], compactPacks)).map { h, cp in
-                Placed(id: h.id, center: cp.0, radius: cp.1.radius, seats: cp.1.seats, lead: cp.1.lead)
-            }
         }
 
         /// Within-chain room: each pair of a chain's hollows, and each hollow off a sibling's header,
@@ -460,7 +449,7 @@ public enum MapCompaction {
         static func separateProjects(_ c: inout [CGPoint], hollows: [Hollow], radii: [Double],
                                      projects: [[Int]], zoom: Double) {
             guard projects.count > 1 else { return }
-            let pad = PebbleLayout.chainGap / 2 * zoom, air = groundGap / 2, row = badgeRow(zoom: zoom) * zoom
+            let pad = PebbleLayout.chainGap / 2 * zoom, air = groundGap / 2, row = badgeRow * zoom
             let boxes = projects.map { members -> CGRect in
                 var r = CGRect.null
                 for i in members {
@@ -570,20 +559,11 @@ public enum MapCompaction {
             return rules
         }
 
-        /// Every hollow's on-screen centre, radius and live seats at `zoom`.
-        /// Between `compactZoom` and `identityZoom`, interpolates the continuation keyframes and
-        /// trims any tiny chord-sag deficit so every gap holds without a single bifurcation flip.
+        /// Every hollow's on-screen centre, radius and live seats at `zoom` (at least `freezeZoom`).
+        /// Below `identityZoom`, interpolates the continuation keyframes and trims any tiny
+        /// chord-sag deficit so every gap holds without a single bifurcation flip.
         public func compact(zoom: Double) -> [Placed] {
-            if zoom <= compactZoom {
-                if zoom == compactZoom { return compactPlaced }
-                let k = zoom / compactZoom
-                return compactPlaced.map { p in
-                    Placed(id: p.id, center: CGPoint(x: p.center.x * k, y: p.center.y * k), radius: p.radius * k,
-                           seats: p.seats.map { Seat(id: $0.id, offset: CGPoint(x: $0.offset.x * k, y: $0.offset.y * k),
-                                                     diameter: $0.diameter * k) },
-                           lead: CGPoint(x: p.lead.x * k, y: p.lead.y * k))
-                }
-            }
+            precondition(zoom >= freezeZoom, "the map solves no packing below freezeZoom")
             let packs = hollows.map { MapCompaction.pack($0, zoom: zoom) }
             if zoom >= identityZoom {
                 return zip(hollows, packs).map { h, pk in
@@ -591,7 +571,7 @@ public enum MapCompaction {
                            radius: pk.radius, seats: pk.seats)
                 }
             }
-            let pos = (zoom - compactZoom) / (identityZoom - compactZoom) * Double(Self.steps)
+            let pos = (zoom - freezeZoom) / (identityZoom - freezeZoom) * Double(Self.steps)
             let lo = min(max(Int(pos.rounded(.down)), 0), Self.steps - 1)
             let t = pos - Double(lo)
             let a = keyframes[lo], b = keyframes[lo + 1]
@@ -611,9 +591,7 @@ public enum MapCompaction {
         }
     }
 
-    /// Every hollow's on-screen centre, radius and live seats at `zoom`. Below `compactZoom` it
-    /// is the compaction at `compactZoom` scaled by `zoom / compactZoom`: pebbles, hollows and
-    /// spacing shrink together, so zooming out has no floor.
+    /// Every hollow's on-screen centre, radius and live seats at `zoom` (at least `freezeZoom`).
     public static func compact(_ hollows: [Hollow], zoom: Double) -> [Placed] {
         if zoom >= identityZoom {
             return hollows.map { h in
@@ -673,34 +651,24 @@ public enum MapCompaction {
 }
 
 extension MapCompaction {
-    /// `layout` as `compact` places it at `zoom`, in that zoom's world units (screen points over
-    /// `zoom`), so a camera at `zoom` draws, hit-tests and docks chrome on the compacted geometry
-    /// with no other change. `diameters` is each drawn pebble's on-screen diameter over `zoom`.
+    /// `layout` as `compact` places it at `freezeZoom`, in that zoom's world units (screen points
+    /// over `freezeZoom`): the one geometry the map draws, hit-tests and docks chrome on at every
+    /// camera zoom. `diameters` is each drawn pebble's on-screen diameter over `freezeZoom`.
     /// Seats nobody sits in and undrawn centres move with their hollow, and grounds take their
-    /// compacted pad (`groundPad`); at every zoom above `freezeZoom` the same as at it.
+    /// compacted pad (`groundPad`).
     public static func layout(_ layout: PebbleLayoutResult, drawn: Set<String>? = nil,
-                              headers: [String: ClosedRange<Double>] = [:],
-                              zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
-        guard zoom > 0 else { return (layout, [:]) }
-        return Self.layout(layout, hollows: hollows(from: layout, drawn: drawn, headers: headers), zoom: zoom)
+                              headers: [String: ClosedRange<Double>] = [:]) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
+        Self.layout(layout, hollows: hollows(from: layout, drawn: drawn, headers: headers))
     }
 
-    /// Same as `layout(_:drawn:headers:zoom:)` using precomputed `hollows` so zoom ticks
-    /// skip rebuilding `hollows(from:)` and `MapShelf.fillScale` on every frame.
-    public static func layout(_ layout: PebbleLayoutResult, hollows input: [Hollow],
-                              zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
-        guard zoom > 0 else { return (layout, [:]) }
-        return Self.layout(layout, plan: Plan(hollows: input), zoom: zoom)
+    /// Same as `layout(_:drawn:headers:)` using precomputed `hollows`.
+    public static func layout(_ layout: PebbleLayoutResult, hollows input: [Hollow]) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
+        Self.layout(layout, plan: Plan(hollows: input))
     }
 
-    /// Same as `layout(_:hollows:zoom:)` using a precomputed `Plan`, reusing the solved
-    /// `compactZoom` separation across every zoom tick.
-    public static func layout(_ layout: PebbleLayoutResult, plan: Plan,
-                              zoom: Double) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
-        guard zoom > 0 else { return (layout, [:]) }
-        // Below `compactZoom` `compact` only scales, and above `freezeZoom` the layout is frozen,
-        // so both ends share one zoom's world coordinates.
-        let z = layoutZoom(zoom)
+    /// Same as `layout(_:hollows:)` using a precomputed `Plan`.
+    public static func layout(_ layout: PebbleLayoutResult, plan: Plan) -> (layout: PebbleLayoutResult, diameters: [String: Double]) {
+        let z = freezeZoom
         let input = plan.hollows
         let placed = plan.compact(zoom: z)
         var circle: [String: (from: PebbleCircle, to: PebbleCircle, lead: CGPoint)] = [:]

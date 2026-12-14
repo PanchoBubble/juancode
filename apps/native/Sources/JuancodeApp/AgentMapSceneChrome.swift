@@ -48,7 +48,6 @@ extension AgentMapScene {
     }
 
     /// A project's frame around its groups' box: the chain-gap pad, plus the badge row on top.
-    /// Shared with `AgentMapLayoutCache.compactedBounds` so Fit and the scene agree.
     static func territoryRect(_ r: CGRect, badgeRow: Double) -> CGRect {
         let pad = PebbleLayout.chainGap / 2
         return CGRect(x: r.minX - pad, y: r.minY - pad - badgeRow, width: r.width + 2 * pad, height: r.height + 2 * pad + badgeRow)

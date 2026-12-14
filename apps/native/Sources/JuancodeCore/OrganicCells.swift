@@ -11,11 +11,6 @@ extension OrganicSDF.Params {
     public static let groundWorld = Self(pad: 28, lambda: 16, neck: 42, coarseStep: 36, epsilon: 0.6)
     /// Nested sub-group ground: `p_sub = 16`, `λ = 14`, `r_bridge = 30`.
     public static let subGroundWorld = Self(pad: 16, lambda: 14, neck: 30, coarseStep: 36, epsilon: 0.6)
-
-    /// Every length × `s`: world params in a compacted layout's units (`OrganicShapes.scale`).
-    public func scaled(_ s: Double) -> Self {
-        Self(pad: pad * s, lambda: lambda * s, neck: neck * s, coarseStep: coarseStep * s, epsilon: epsilon * s)
-    }
 }
 
 /// A wall's primitives relative to its origin, quantized: equal for a rigidly translated wall,
@@ -124,16 +119,11 @@ public struct OrganicShapes: Sendable {
     public var cells: [String: (origin: CGPoint, shape: OrganicShape)] = [:]
     public var grounds: [String: (origin: CGPoint, shape: OrganicShape)] = [:]
 
-    /// World params → a layout at `zoom` (`MapCompaction.layout`'s units): constant on screen
-    /// across the compact band, exactly world at and above `freezeZoom`, so no seam at 50%.
-    public static func scale(zoom: Double) -> Double { MapCompaction.freezeZoom / MapCompaction.layoutZoom(zoom) }
-
     /// `layout` may be a tween frame: arriving and leaving pebbles carry their `weight`, and
     /// leaving hollows and grounds are included. `diameters` are drawn diameters in layout
     /// units (`MapCompaction.layout`); a pebble without one uses its own.
-    public init(_ layout: PebbleLayoutResult, diameters: [String: Double] = [:], zoom: Double = MapCompaction.freezeZoom) {
-        let s = Self.scale(zoom: zoom)
-        let cell = OrganicSDF.Params.cellWorld.scaled(s)
+    public init(_ layout: PebbleLayoutResult, diameters: [String: Double] = [:]) {
+        let cell = OrganicSDF.Params.cellWorld
         let byId = Dictionary(layout.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var leaves: [String: [PebblePlacement]] = [:], groups: [String: [PebblePlacement]] = [:]
         for p in layout.pebbles where p.id != p.parent {
@@ -156,8 +146,8 @@ public struct OrganicShapes: Sendable {
                 q.append(.capsule(o.center, m.center, radius: cell.neck, weight: m.weight))
             }
             for k in kept[h.id] ?? [] {
-                q.append(.disc(k.center, radius: 8 * s + cell.pad / 2, weight: 0.65))
-                q.append(.capsule(o.center, k.center, radius: 6 * s, weight: 0.65))
+                q.append(.disc(k.center, radius: 8 + cell.pad / 2, weight: 0.65))
+                q.append(.capsule(o.center, k.center, radius: 6, weight: 0.65))
             }
             cellPrims[h.id] = q
             cells[h.id] = (o.center, OrganicShape(q, origin: o.center, params: cell))
@@ -166,14 +156,14 @@ public struct OrganicShapes: Sendable {
         // A dispatcher with no cell of its own (a pure coordinator) stands in as its nucleus.
         for g in layout.grounds {
             guard let o = lead(g.id) else { continue }
-            let gp = (g.isChain ? OrganicSDF.Params.groundWorld : .subGroundWorld).scaled(s)
+            let gp = g.isChain ? OrganicSDF.Params.groundWorld : .subGroundWorld
             var q: [OrganicSDF.Primitive] = []
             func add(_ id: String, depth: Int) {
                 guard depth < 64, let l = lead(id) else { return }
                 if let c = cellPrims[id] {
                     q += c.map { var p = $0; p.radius += gp.pad; return p }
                 } else {
-                    q.append(.disc(l.center, radius: l.radius + PebbleLayout.nucleusPad * s + gp.pad, weight: l.weight))
+                    q.append(.disc(l.center, radius: l.radius + PebbleLayout.nucleusPad + gp.pad, weight: l.weight))
                 }
                 for child in groups[id] ?? [] {
                     q.append(.capsule(l.center, child.center, radius: gp.neck, weight: min(l.weight, child.weight)))
