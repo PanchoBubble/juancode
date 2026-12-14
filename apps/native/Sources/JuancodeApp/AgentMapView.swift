@@ -552,7 +552,6 @@ final class AgentMapLayoutCache {
     private var compactedScenes: [Double: AgentMapScene] = [:]
     private var compactedOrder: [Double] = []
     private static let compactedLimit = 48
-    private var fits: [String: AgentMapCamera] = [:]
     private var tween: Tween?
     /// The zoom key the last tween frame was drawn at: what a retarget past the depth cap freezes.
     private var drawnKey: Double?
@@ -620,15 +619,10 @@ final class AgentMapLayoutCache {
         MapCompaction.layout(i.layout, plan: i.plan, zoom: key)
     }
 
-    /// Log-spaced zoom keys across `compactZoom`...`freezeZoom`, 1.6% apart: a flight or pinch
-    /// revisits a handful of compacted scenes instead of building one per exact zoom.
-    private static let keySteps = 64.0
-    static func key(_ zoom: Double) -> Double {
-        let lo = MapCompaction.compactZoom, hi = MapCompaction.freezeZoom
-        let z = MapCompaction.layoutZoom(zoom), span = log(hi / lo)
-        let t = (log(z / lo) / span * keySteps).rounded() / keySteps
-        return t <= 0 ? lo : t >= 1 ? hi : lo * exp(t * span)
-    }
+    /// The one layout zoom every camera draws: the map's world geometry is `freezeZoom`'s at every
+    /// zoom, so zooming is a pure camera move and clusters never re-place (juancode-m3mt.43).
+    /// Below it pebbles shrink with the zoom instead of holding the old 18% floors.
+    static func key(_ zoom: Double) -> Double { MapCompaction.freezeZoom }
 
     /// When the running layout tween lands; nil when none runs.
     func tweenEnd(after now: Date = Date()) -> Date? {
@@ -720,10 +714,6 @@ final class AgentMapLayoutCache {
             return TopProject(id: p.id, project: key, worldCenter: p.center, diameter: p.diameter)
         }
         let hasTerritories = Set(topLevelProjects.map(\.project)).count > 1
-        let sameGeometry = sameCompaction
-            && inputs?.layout == shown
-            && inputs?.hasTerritories == hasTerritories
-            && inputs?.topLevelProjects == topLevelProjects
         let old = inputs
         defer { if animate, let old, old.layout != shown || !sameCompaction { startTween(from: old, now: now) } }
         if !animate { tween = nil }
@@ -735,7 +725,6 @@ final class AgentMapLayoutCache {
         compactedScenes = [:]
         compactedOrder = []
         lastFrame = nil
-        if !sameGeometry { fits = [:] }
         return scene
     }
 
@@ -769,9 +758,8 @@ final class AgentMapLayoutCache {
 
     /// The last scene as a camera at `zoom` draws it: its hollows packed and spread
     /// (`MapCompaction.layout`) in that zoom's world units, so draw, hit-test, docked chrome,
-    /// territories and links all follow the one transform. Outside `compactZoom`...`freezeZoom`
-    /// the world coordinates are invariant, so every zoom ≤ 18% and every zoom ≥ 50% hits one
-    /// cached scene, and zooming in past 50% only magnifies.
+    /// territories and links all follow the one transform. Every zoom hits the one cached
+    /// `freezeZoom` scene (`key`), so zooming only magnifies.
     func compacted(_ zoom: Double) -> AgentMapScene {
         guard last != nil else { return AgentMapScene() }
         let key = Self.key(zoom)
@@ -916,34 +904,10 @@ final class AgentMapLayoutCache {
         return CGPoint(x: p.x + wx / wSum, y: p.y + wy / wSum)
     }
 
-    /// Fit for the compacted map: its on-screen size grows with zoom, so the largest zoom whose
-    /// compacted bounds fit, by bisection under the world scene's own Fit.
+    /// Fit for the compacted map: one world geometry at every zoom (`key`), so the plain Fit.
     func fit(in size: CGSize, insets: EdgeInsets) -> AgentMapCamera {
-        let world = AgentMapCamera.fit(last?.scene.bounds ?? .zero, in: size, insets: insets)
-        guard inputs != nil else { return world }
-        let key = "\(size.width)x\(size.height):\(insets.top),\(insets.leading),\(insets.bottom),\(insets.trailing)"
-        if let f = fits[key] { return f }
-        let w = max(1, size.width - insets.leading - insets.trailing), h = max(1, size.height - insets.top - insets.bottom)
-        func fitsBounds(_ b: CGRect, at z: Double) -> Bool { b.width * z <= w + 0.5 && b.height * z <= h + 0.5 }
-        var lo = MapCompaction.compactZoom, hi = max(world.zoom, lo)
-        if fitsBounds(compactedBounds(at: hi), at: hi) {
-            lo = hi
-        } else {
-            let loBounds = compactedBounds(at: lo)
-            if fitsBounds(loBounds, at: lo) {
-                for _ in 0..<12 {
-                    let mid = (lo + hi) / 2
-                    if fitsBounds(compactedBounds(at: mid), at: mid) { lo = mid } else { hi = mid }
-                }
-            } else {
-                // Below `compactZoom` the compacted map only scales, so its Fit is the plain one.
-                lo = max(AgentMapCamera.fitFloor, min(w / loBounds.width, h / loBounds.height))
-            }
-        }
-        let f = AgentMapCamera.fit(compacted(lo).bounds, in: size, insets: insets, zoom: lo)
-        if fits.count > 16 { fits = [:] }
-        fits[key] = f
-        return f
+        guard inputs != nil else { return AgentMapCamera.fit(last?.scene.bounds ?? .zero, in: size, insets: insets) }
+        return AgentMapCamera.fit(compacted(MapCompaction.freezeZoom).bounds, in: size, insets: insets)
     }
 
     /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
@@ -2485,10 +2449,14 @@ struct AgentMapView: View {
     static func hit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> AgentMapScene.Pebble? {
         let w = cam.toWorld(point)
         // Nearest rim, not nearest centre: a lead grows with its cluster (D_o), so it outsizes its workers.
-        func gap(_ p: AgentMapScene.Pebble) -> Double {
-            hypot(p.center.x - w.x, p.center.y - w.y) - max(p.screenDiameter(cam) / 2, 12) / cam.zoom
+        // A click inside a drawn pebble is that pebble; the 12 pt pad only helps tiny ones past their rim.
+        func gap(_ p: AgentMapScene.Pebble, pad: Double) -> Double {
+            hypot(p.center.x - w.x, p.center.y - w.y) - max(p.screenDiameter(cam) / 2, pad) / cam.zoom
         }
-        return scene.pebbles.min { gap($0) < gap($1) }.flatMap { gap($0) <= 0 ? $0 : nil }
+        for pad in [0.0, 12] {
+            if let p = scene.pebbles.min(by: { gap($0, pad: pad) < gap($1, pad: pad) }), gap(p, pad: pad) <= 0 { return p }
+        }
+        return nil
     }
 
     /// The innermost chain ground under a screen point.

@@ -57,12 +57,6 @@ import JuancodeWire
                     #expect(hit?.session.id == p.session.id, "\(p.session.id) at \(z)")
                 }
             }
-            if z == 0.18 {
-                for p in scene.pebbles {
-                    let lead = p.session.isDispatcher
-                    #expect(p.screenDiameter(cam) >= (lead ? 46 : 34) - 1e-6, "\(p.session.id)")
-                }
-            }
         }
     }
 
@@ -91,6 +85,28 @@ import JuancodeWire
             cam.setZoom(z, around: anchor, carry: cache.carry)
             let at = lead(cam)
             #expect(hypot(at.x - anchor.x, at.y - anchor.y) < 0.5, "drifted at \(z)")
+        }
+    }
+
+    /// juancode-m3mt.43: zooming is a camera move. Every cluster's world centre, relative to the
+    /// others, holds still from 8% to 100%, so adjacent zooms never re-place one.
+    @Test func clusterCentresHoldStillInWorldAcrossZoom() {
+        let cache = Self.cache()
+        func centres(_ z: Double) -> [String: CGPoint] {
+            let ps = cache.compacted(z).pebbles
+            let o = ps.first { $0.session.id == "epic" }!.center
+            return Dictionary(ps.map { ($0.session.id, CGPoint(x: $0.center.x - o.x, y: $0.center.y - o.y)) },
+                              uniquingKeysWith: { a, _ in a })
+        }
+        var z = 0.08, prev = centres(z)
+        while z < 1 {
+            z *= 1.01
+            let cur = centres(z)
+            for (id, a) in prev {
+                let b = cur[id]!
+                #expect(hypot(b.x - a.x, b.y - a.y) < 0.5, "\(id) moved at \(z)")
+            }
+            prev = cur
         }
     }
 
