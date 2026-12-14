@@ -1576,6 +1576,7 @@ struct AgentMapView: View {
             model.designs.shown = nil
             if panel == .designs { panel = nil }
         }
+        if panel == .assistant { panel = nil } // the session replaces the Assistant (juancode-m3mt.8)
         if panelWidth == .focus { panelWidth = .work }
         if travelledFrom == nil { travelledFrom = f.cam }
         if f.size.width > 0 {
@@ -1842,7 +1843,11 @@ struct AgentMapView: View {
             let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
             let id = Self.hit(v.location, scene: hitScene, camera: hitCam)?.session.id
             // Empty canvas tucks an open session rather than closing it.
-            if id == nil { tuckSelected() } else { selected = id }
+            if id == nil { tuckSelected() } else {
+                // A clicked session opens in the side panel, replacing the Assistant (juancode-m3mt.8).
+                if panel == .assistant { panel = nil }
+                selected = id
+            }
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {

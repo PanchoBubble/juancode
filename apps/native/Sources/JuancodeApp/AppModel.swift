@@ -4774,6 +4774,9 @@ final class AppModel {
     /// The row's × and ⌘W.
     func closeKeepingHistory(_ id: String) {
         killSession(id)
+        // Closing it yourself acknowledges its failure, which the kill itself may have caused
+        // (a killed chat exits -1); the archive refusal then only guards an open question.
+        acknowledgedFailures.insert(id)
         setArchived(id, true)
     }
 
