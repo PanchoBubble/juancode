@@ -370,6 +370,12 @@ final class Shortcuts {
         return b.isBound && owner(of: b) != action
     }
 
+    func keyboardShortcut(for action: ShortcutAction) -> KeyboardShortcut? {
+        let b = binding(for: action)
+        guard b.isBound, !isShadowed(action) else { return nil }
+        return KeyboardShortcut(b.keyEquivalent, modifiers: b.modifiers)
+    }
+
     /// The bound action whose key+modifiers match this key-down event, if any.
     /// Reads live bindings, so it tracks Settings edits without a rebuild.
     func action(matching event: NSEvent) -> ShortcutAction? {
@@ -413,10 +419,7 @@ extension View {
     /// A chord another action owns is left off this item, so the menu never holds
     /// two items with one key equivalent (AppKit would pick one arbitrarily).
     func appShortcut(_ action: ShortcutAction, _ shortcuts: Shortcuts) -> some View {
-        let b = shortcuts.binding(for: action)
-        let shortcut = shortcuts.isShadowed(action)
-            ? nil : KeyboardShortcut(b.keyEquivalent, modifiers: b.modifiers)
-        return keyboardShortcut(shortcut)
+        keyboardShortcut(shortcuts.keyboardShortcut(for: action))
     }
 }
 

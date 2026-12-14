@@ -1620,6 +1620,10 @@ struct AgentMapView: View {
     private func select(_ id: String?, _ f: Frame) {
         if let id, model.openClosedResult(sessionId: id) { return }
         model.savedOutputId = nil
+        if let id, selected == id {
+            focused = false
+            model.refocusMapSession(id)
+        }
         selected = id
         if let id, !f.onScreen(id), let p = f.byId[id] {
             fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
@@ -2078,7 +2082,7 @@ struct AgentMapView: View {
                                              f.nav.chains[id]?.last, actionLabel(id)].compactMap { $0 }.joined(separator: ", "))
                         .accessibilityAddTraits(id == selected ? [.isButton, .isSelected] : .isButton)
                         .accessibilitySortPriority(Double(order.count - i))
-                        .accessibilityAction { select(id, f); focused = true }
+                        .accessibilityAction { select(id, f) }
                         .accessibilityAction(named: "Open") { open(id) }
                 }
             }
@@ -2124,7 +2128,7 @@ struct AgentMapView: View {
                             )
                         }
                         AgentMapLiveCues(pebbles: drawnScene.pebbles, camera: drawnCam, viewport: Self.viewport(f.size), size: f.size,
-                                         selected: selected, live: live) { select($0, f); focused = true }
+                                         selected: selected, live: live) { select($0, f) }
                         if let pr, pr.tracked != nil, let w = pr.watcher, let at = screenOf(w) {
                             selectedPrChip(pr)
                                 .offset(x: at.center.x + at.radius + 8 + AgentMapView.prChipGap, y: at.center.y - 11)
@@ -2225,7 +2229,7 @@ struct AgentMapView: View {
                         title: h.isEmpty ? "Map" : f.nav.titles[h] ?? h,
                         history: MapHistory(hollow: h, map: f.map, nav: f.nav, sessions: model.sessions, chains: model.chains),
                         selected: selected,
-                        select: { id in select(id, f); focused = true },
+                        select: { id in select(id, f) },
                         close: { historyHollow = nil },
                         tidy: {
                             AgentMapLayoutCache.tidy(f.map, store: model.mapSeats, projects: f.attribution)

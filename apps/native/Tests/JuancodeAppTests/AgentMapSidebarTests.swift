@@ -5,6 +5,33 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite struct AgentMapSidebarTests {
+    @Test func reselectingTheMountedMapSessionRefocusesOnlyItsTerminal() {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        app.selection = "covered-session"
+        app.showingAgentMap = true
+        app.agentMapSelection = ["restored-alpha"]
+        app.agentMapLastSession = "restored-alpha"
+        app.agentMapTerminalHost = "restored-alpha"
+        var keys: [AgentMapPanelKey] = []
+        app.agentMapPanelKeys = ("restored-alpha", { keys.append($0) })
+        let token = app.terminalFocusToken
+        app.suppressTerminalAutoFocus = true
+        app.refocusMapSession("restored-alpha")
+        app.refocusMapSession("restored-alpha")
+        #expect(keys == [.focusTerminal, .focusTerminal])
+        #expect(!app.suppressTerminalAutoFocus)
+        #expect(app.selection == "covered-session")
+        #expect(app.agentMapSelection == ["restored-alpha"])
+        #expect(app.agentMapLastSession == "restored-alpha")
+        #expect(app.terminalFocusToken == token)
+        app.refocusMapSession("beta")
+        app.showingAgentMap = false
+        app.refocusMapSession("restored-alpha")
+        #expect(keys == [.focusTerminal, .focusTerminal])
+        #expect(app.terminalFocusToken == token)
+    }
+
     @Test func historyRowOpensInMapWithoutPinningOrActivating() {
         _ = NSApplication.shared
         let core = FakeOracleCore([])

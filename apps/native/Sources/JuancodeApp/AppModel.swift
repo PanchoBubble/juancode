@@ -1455,6 +1455,12 @@ final class AppModel {
         terminalFocusToken &+= 1
     }
 
+    /// An unchanged map selection does not remount its panel or trigger its autofocus.
+    func refocusMapSession(_ id: String) {
+        guard showingAgentMap, agentMapPanelKeys?.session == id else { return }
+        focusTerminal()
+    }
+
     /// Flash the visible pane's rim (juancode-vz1). Called from the teleport paths
     /// only — the ⌘K jump palette, a clicked notification's `revealSession`, and the
     /// sidebar keyboard-nav open — so the eye lands on the pane the jump chose. Each
