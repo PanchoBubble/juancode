@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Juancode • Three ways to read the map</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0f1012;color:#eeeef2;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--line:#ffffff17;--muted:#a2a5b0;--hint:#b3d8ff;color-scheme:dark}main{max-width:1580px;margin:auto;padding:clamp(12px,2.7vw,44px)}
+button,input{font:inherit;color:inherit;border:0;background:none}button{cursor:pointer;border-radius:7px}button:hover{background:#ffffff0d}button:focus-visible,input:focus-visible{outline:2px solid #98d3ff;outline-offset:2px}
+.flex,header,nav,footer,.bar,.info,.row,.head,.legend{display:flex;align-items:center;gap:12px}
+header,.bar,footer,.head{justify-content:space-between}header,footer,.bar,.legend{flex-wrap:wrap}
+header{margin:0 0 18px}h1{margin:6px 0;font-size:26px;letter-spacing:-.7px;font-weight:620}p{margin:0;color:var(--muted);line-height:1.55}small,.id,.num{font:12px ui-monospace,Menlo,monospace;color:var(--muted)}small{font-size:11px;letter-spacing:1.6px}
+nav{background:#25262b;border-radius:10px;padding:4px;gap:3px}nav button{padding:8px 18px;color:#bebfc8;font-weight:540}nav button[aria-pressed=true]{color:white;background:#43454d;box-shadow:0 1px 4px #0004}
+section{background:#191a1e;border:1px solid #ffffff21;border-radius:16px;overflow:hidden;box-shadow:0 14px 45px #0002}
+.bar{padding:14px 20px;border-bottom:1px solid var(--line);background:#202125}
+.bar b{font-size:15px}.bar label{display:flex;gap:6px;align-items:center;color:#c6c7cf;font-size:13px;cursor:pointer}input{accent-color:#9aceff}
+.filters{gap:2px;flex-wrap:wrap}.filters button{font-size:13px;padding:7px 10px;color:#b6b8c1}.filters button[aria-pressed=true]{background:#344253;color:#d4eaff}.filters span{display:inline-block;min-width:2ch;font-variant-numeric:tabular-nums;font-size:11px;opacity:.75;margin-left:6px}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 316px}
+#map{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:26px;align-content:center;background:radial-gradient(#ffffff0b 1px,transparent 1px) 0 0/18px 18px,#16171a}
+.island{display:flex;flex-direction:column;min-width:0;align-items:center;justify-content:center;gap:4px;position:relative;border:1px solid transparent;border-radius:20px;padding:10px 4px;min-height:228px}
+.island.chosen{background:#9ecfff06;border-color:#b2d5ff30}
+.head{max-width:100%;padding:6px;gap:7px;font-weight:590;letter-spacing:-.2px;line-height:18px}
+.cut{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.id{color:#c2c6d2;font-size:11px;background:#ffffff0c;border:1px solid #ffffff0f;border-radius:5px;padding:2px 5px}
+.orbit{position:relative;width:min(100%,240px);aspect-ratio:240/148;isolation:isolate}
+.orbit svg{position:absolute;width:100%;height:100%;z-index:-1;overflow:visible}
+.node{position:absolute;transform:translate(-50%,-50%);padding:0;display:grid;place-items:center;border-radius:50%;width:17%;aspect-ratio:1;background:radial-gradient(circle at 35% 20%,#41424a,#25262c 72%);box-shadow:0 0 0 3px #141519,0 3px 8px #0008;border:2px solid var(--ink);color:var(--ink);font-size:18px;font-weight:600}
+.node.lead{width:22%;box-shadow:0 0 0 3px #141519,0 0 0 4px #ffffff3b}.node:hover,.node.lit{outline:2px solid white;outline-offset:4px;background:#363b45}
+.extra.dim,.node.dim,.row.dim{opacity:.2}.node.dim:hover,.node.dim:focus,.row.dim:hover,.row.dim:focus{opacity:1}
+.icon{color:var(--ink);display:inline-grid;place-items:center;font-weight:650;font-size:15px;min-width:16px}.node .icon{font-size:19px}
+.extra{position:absolute;right:0;bottom:0;padding:4px 7px;font-size:12px;background:#32343c;border:1px solid #ffffff20}
+aside{border-left:1px solid var(--line);padding:16px 12px;background:#1d1e22;min-width:0}
+aside input{background:#141519;border:1px solid var(--line);width:100%;padding:9px 12px;border-radius:8px;margin-bottom:12px;font-size:13px}
+#list{height:456px;overflow:auto;scrollbar-width:thin}#list .head{width:100%;justify-content:flex-start;color:#c2c4ce;font-size:12px;padding-top:13px}
+.row{width:100%;padding:7px 9px;font-size:13px;gap:8px;text-align:left;min-width:0}.row .cut{flex:1}.row.lit{background:#394453}.row .time{font-size:11px;color:var(--ink);white-space:nowrap}
+.info{min-height:76px;padding:14px 20px;border-top:1px solid var(--line);background:#202125;gap:18px}
+.info .details{flex:1;min-width:0;overflow-wrap:anywhere}.info p{font-size:13px;margin-top:4px}.info .state{color:var(--ink);font-size:13px}.info .icon{font-size:20px}
+footer{padding:18px 0;color:#b6b8c1;font-size:12px}.legend{gap:16px}.legend span{display:flex;align-items:center;gap:5px}
+.focus .workspace,.rows .workspace{display:block}.focus aside,.rows aside{display:none}
+.focus #map{padding:24px 5%;gap:14px 4%}.focus .island{min-height:232px}.focus .orbit{width:min(100%,288px)}
+.focus .head{font-size:13px;font-weight:500}.focus .head .cut{display:none}.focus .island:is(:focus-within,:hover,.chosen) .head .cut{display:block}
+.rows #map{gap:14px;align-items:start;padding:20px;background:#151619}
+.rows .island{background:#202126;border:1px solid var(--line);align-items:stretch;padding:12px;justify-content:flex-start;min-height:238px;border-radius:12px}
+.rows .island.chosen{border-color:#93bcf0aa}.rows .head{justify-content:flex-start;margin-bottom:2px}.rows .row{padding:8px 6px}.repo{color:#b1b4c1;font-size:12px;padding:8px 6px 4px;border-top:1px solid var(--line);margin-top:4px}
+#note{font-size:13px;max-width:740px}.empty{padding:20px 8px}
+@media(max-width:1100px){.workspace{grid-template-columns:minmax(0,1fr) 265px}#map{padding:12px;gap:6px}.node .icon{font-size:15px}.island{min-height:200px}.rows #map{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:900px){#map{grid-template-columns:repeat(2,minmax(0,1fr))}.island{min-height:182px}.focus #map{gap:6px;padding:10px}#list{height:530px}}
+@media(max-width:680px){.workspace{display:block}aside{border:0;border-top:1px solid var(--line)}#list{height:240px}.rows #map{grid-template-columns:1fr}.island,.focus .island{min-height:150px}.node .icon{font-size:13px}.head{font-size:12px}.bar,.info{padding:12px;gap:8px}.info{flex-wrap:wrap}.info .details{flex-basis:75%}.info .state{margin-left:25px}.filters button{padding:7px}.legend{gap:9px}.rows .island{min-height:0}.extra{padding:2px 4px;font-size:10px}.info{position:sticky;bottom:0}section{overflow:clip}}
+</style>
+<main>
+<header><div><small>JUANCODE &nbsp; / &nbsp; MAP STUDIES</small><h1 id="title"></h1><p id="note"></p></div>
+<nav aria-label="Design proposal"><button>Index</button><button>Focus</button><button>Rows</button></nav></header>
+<section>
+<div class="bar"><b>Agents at work</b><div class="flex filters" aria-label="Filter sessions"></div><label><input type="checkbox" id="busy"> Add 12 sessions</label></div>
+<div class="workspace"><div id="map"></div><aside><input id="find" type="search" placeholder="Find a chain, project or session" aria-label="Search sessions"><div id="list"></div></aside></div>
+<div class="info" aria-live="polite"></div>
+</section>
+<footer><div class="legend"></div><span>Hover or focus to preview &nbsp; · &nbsp; Click to select &nbsp; · &nbsp; Esc to clear</span></footer>
+<p>Illustrative data based on your screenshot. Active includes running work and sessions waiting for input. Attention includes questions, stalls and failures.</p>
+</main>
+<script>
+const $=q=>document.querySelector(q), all=q=>[...document.querySelectorAll(q)]
+const studies={
+ Index:['Map with a live index','Find work in the list, then follow its position on the map. Filtering dims other cells so you keep your bearings.'],
+ Focus:['Details on demand','Keep only chain numbers and status marks at rest. Point to a cell or tab to it for details in the bottom bar.'],
+ Rows:['One card per chain','Scan exact names and elapsed times without hovering. Each project has its own section inside the chain.']
+}
+const states={
+ Running:['▶','#71d9b4'],Question:['?','#ffca75'],Stalled:['Ⅱ','#c2a1ff'],Failed:['×','#ff858e'],Idle:['−','#92c8f9'],Done:['✓','#9ca2af']
+}
+const chains=[
+ ['ADBC work status','juancode',[['Work status','Running','4m'],['Provider sync','Failed','2m'],['Event bridge','Idle','8m'],['Status copy','Done','12m']]],
+ ['Map fixes','juancode',[['Map layout','Stalled','34m'],['Drag handling','Running','6m'],['Panel state','Question','3m'],['Fit camera','Done','19m']]],
+ ['ADCB demo','luma-core',[['Run-loop demo','Running','7m'],['Test fixtures','Idle','9m'],['Demo notes','Done','21m','docs']]],
+ ['PR triage & notifications','juancode',[['Triage','Question','1m'],['PR watcher','Running','5m'],['Telegram alerts','Stalled','35m','oracle-mcp'],['Review rules','Failed','4m'],['Alert copy','Done','18m','oracle-mcp']]],
+ ['Secret & key sharing','luma-core',[['Key sharing','Failed','5m'],['Access checks','Idle','14m'],['Settings UI','Running','3m','luma-web'],['Provisioning','Done','24m']]],
+ ['Solo sessions','juancode',[['Session defaults','Running','2m'],['Token plugin','Idle','6m','luma-admin'],['Review notes','Done','11m','docs'],['Local setup','Idle','7m']]]
+]
+const points=[[46,49],[23,29],[25,73],[69,26],[71,71],[90,47]]
+const shape='M22 28 Q42 3 78 13 C113 25 136 2 176 9 Q216 14 226 51 C248 98 208 137 172 136 C129 131 108 125 78 137 Q22 149 11 104 Q-3 62 22 28Z'
+let mode='Index',filter='All',chosen='1-2',items=[]
+const pad=n=>String(n+1).padStart(2,'0'), matches=(a,f=filter)=>({All:true,Active:['Running','Question'].includes(a.state),Attention:['Question','Stalled','Failed'].includes(a.state),Idle:a.state==='Idle',Done:a.state==='Done'})[f]
+const visible=a=>matches(a)&&(mode!=='Index'||[a.name,a.repo,chains[a.c][0],a.state].join(' ').toLowerCase().includes($('#find').value.trim().toLowerCase()))
+const ink=a=>'style="--ink:'+states[a.state][1]+'"'
+const icon=a=>'<span class="icon" aria-hidden="true">'+states[a.state][0]+'</span>'
+const label=a=>chains[a.c][0]+', '+a.name+', '+a.repo+', '+a.state+', '+a.time
+const target=a=>' data-key="'+a.id+'" aria-label="'+label(a)+'" '+ink(a)
+const row=a=>'<button class="row'+(visible(a)?'':' dim')+'"'+target(a)+'>'+icon(a)+'<span class="cut">'+a.name+'</span><span class="time">'+a.state+' · '+a.time+'</span></button>'
+function head(c){
+ return '<button class="head" data-chain="'+c+'" aria-label="Inspect '+chains[c][0]+'"><span class="id">'+(c===5?'S':pad(c))+'</span><span class="cut">'+chains[c][0]+'</span></button>'
+}
+function draw(){
+ $('section').className=mode.toLowerCase()
+ $('#title').textContent=studies[mode][0];$('#note').textContent=studies[mode][1]
+ all('nav button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===mode))
+ items=chains.flatMap(([title,repo,base],c)=>{
+ const list=$('#busy').checked?[...base,['Build checks','Running','1m'],['Follow-up','Question','1m']]:base
+ return list.map(([name,state,time,r],i)=>({name,state,time,repo:r||repo,c,id:c+'-'+i}))
+ })
+ if(chosen&&!items.some(a=>a.id===chosen&&visible(a)))chosen=null
+ $('.filters').innerHTML=['All','Active','Attention','Idle','Done'].map(f=>{
+ const count=items.filter(a=>matches(a,f)).length
+ return '<button data-filter="'+f+'" aria-pressed="'+(f===filter)+'">'+f+'<span>'+count+'</span></button>'
+ }).join('')
+ $('#map').innerHTML=chains.map(([name,repo],c)=>{
+ const group=items.filter(a=>a.c===c)
+ let content=''
+ if(mode==='Rows'){
+ for(const r of new Set(group.map(a=>a.repo))) content+='<div class="repo">'+r+'</div>'+group.filter(a=>a.repo===r).map(row).join('')
+ }else{
+ const tone=['#6e91bd','#a894cd','#a89772','#669d92','#a77c8c','#818898'][c]
+ content='<div class="orbit"><svg aria-hidden="true" viewBox="0 0 240 148"><path d="'+shape+'" fill="'+tone+'" fill-opacity=".11" stroke="'+tone+'" stroke-opacity=".48" '+(c===5?'stroke-dasharray="5 5"':'')+'/>'
+ if(c!==5) for(const [x,y] of points.slice(1,group.length))content+='<path d="M110 73 L'+(x*2.4)+' '+(y*1.48)+'" stroke="'+tone+'" stroke-opacity=".55"/>'
+ content+='</svg>'
+ group.slice(0,6).forEach((a,i)=>{
+ const [x,y]=points[i]
+ content+='<button class="node'+(!i&&c!==5?' lead':'')+(visible(a)?'':' dim')+'" data-key="'+a.id+'" aria-label="'+label(a)+'" style="left:'+x+'%;top:'+y+'%;--ink:'+states[a.state][1]+'">'+icon(a)+'</button>'
+ })
+ if(group.length>6)content+='<button class="extra'+(visible(group[6])?'':' dim')+'"'+target(group[6])+' aria-description="Additional worker">+1</button>'
+ content+='</div>'
+ }
+ return '<div class="island" data-group="'+c+'">'+head(c)+content+'</div>'
+ }).join('')
+ $('#list').innerHTML=chains.map((_,c)=>{
+ const group=items.filter(a=>a.c===c&&visible(a))
+ return group.length?head(c)+group.map(row).join(''):''
+ }).join('')||'<p class="empty">No matches. Try another filter or search.</p>'
+ preview(chosen)
+}
+function preview(id){
+ const a=items.find(x=>x.id===id)
+ all('[data-key]').forEach(b=>{b.classList.toggle('lit',b.dataset.key===id);b.setAttribute('aria-pressed',b.dataset.key===chosen)})
+ all('.island').forEach(el=>el.classList.toggle('chosen',+el.dataset.group===a?.c))
+ const info=$('.info')
+ info.innerHTML=a?'<div '+ink(a)+'>'+icon(a)+'</div><div class="details"><b>'+a.name+'</b><p>'+chains[a.c][0]+' &nbsp; / &nbsp; '+a.repo+'</p></div><span class="state" '+ink(a)+'>'+a.state+' · '+a.time+'</span><span class="id">'+(id===chosen?'Selected':'Preview')+'</span>':'<div class="details"><b>'+items.filter(visible).length+' matching sessions</b><p>Point to a session to see its name, chain, project and status here.</p></div>'
+}
+function key(b){
+ if(b.dataset.key)return b.dataset.key
+ const g=items.filter(a=>a.c===+b.dataset.chain)
+ return (g.find(visible)||g[0]).id
+}
+for(const event of ['pointerover','focusin','pointerout','focusout'])document.addEventListener(event,e=>{
+ const b=e.target.closest('[data-key],[data-chain]')
+ if(!b||b.contains(e.relatedTarget))return
+ preview(event.endsWith('out')?chosen:key(b))
+})
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return
+ if(b.closest('nav')){mode=b.textContent;draw()}
+ else if(b.dataset.filter){filter=b.dataset.filter;draw();$('[data-filter="'+filter+'"]').focus()}
+ else{chosen=key(b);preview(chosen);if(mode==='Index'&&b.closest('#map'))$('#list [data-key="'+chosen+'"]')?.scrollIntoView({block:'nearest'})}
+})
+$('#find').oninput=draw;$('#busy').onchange=draw
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){chosen=null;preview(null)}})
+$('.legend').innerHTML=Object.keys(states).map(state=>'<span '+ink({state})+'>'+icon({state})+state+'</span>').join('')
+draw()
+</script>
+</html>
