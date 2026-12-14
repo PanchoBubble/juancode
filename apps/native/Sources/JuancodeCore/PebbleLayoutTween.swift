@@ -42,6 +42,8 @@ extension PebbleLayoutResult {
             let p = out.pebbles[i]
             out.pebbles[i].center = mix(start(p.id), p.center)
             if let o = oldPebble[p.id] { out.pebbles[i].diameter = mix(o.diameter, p.diameter) }
+            // An arrival buds out of the wall (0 → 1); a pebble in both keeps easing from its old weight.
+            out.pebbles[i].weight = mix(oldPebble[p.id]?.weight ?? 0, p.weight)
         }
         var moved: [(from: PebbleCircle, to: PebbleCircle)] = []
         for i in out.hollows.indices {
@@ -68,6 +70,7 @@ extension PebbleLayoutResult {
                 p.center = mix(o.center, CGPoint(x: h.center.x, y: h.center.y + h.radius))
             }
             p.diameter = mix(o.diameter, 0)
+            p.weight = mix(o.weight, 0)
             p.leaving = max(o.leaving ?? 0, t)
             out.pebbles.append(p)
         }

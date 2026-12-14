@@ -208,6 +208,9 @@ public struct PebblePlacement: Equatable, Sendable {
     public var isGroup: Bool
     /// Set only on a tween frame's leaver (`interpolated`): how far it is through leaving, 0…1.
     public var leaving: Double? = nil
+    /// Its cell wall weight `w` (spec §3.3): 1 when settled, eased 0 → 1 as it arrives and
+    /// 1 → 0 as it leaves, so the wall buds out round it and retracts instead of popping.
+    public var weight: Double = 1
 }
 
 public struct PebbleHollow: Equatable, Sendable {
