@@ -79,8 +79,7 @@ struct NewSessionDraft: Equatable {
 
     var orchestrator = true
 
-    /// Codex and other providers cannot invoke Claude's slash command directly.
-    static let orchestratorInstruction = "Use orchestrator mode (/o) for this session. Read ~/.claude/skills/o/SKILL.md and follow it for project work. If there is no task yet, wait for my next message."
+    static let orchestratorInstruction = "Use orchestrator mode"
 
     /// The opening prompt: the text, then the attachment paths (Claude Code and Codex
     /// read an image from a path in the prompt). Nil when both are empty.
@@ -90,7 +89,7 @@ struct NewSessionDraft: Equatable {
             let paths = attachments.map { shellQuote($0.path) }.joined(separator: " ")
             text = text.isEmpty ? paths : text + "\n\n" + paths
         }
-        if orchestrator { return text.isEmpty ? orchestratorInstruction : orchestratorInstruction + "\n\n" + text }
+        if orchestrator, !text.isEmpty { return orchestratorInstruction + "\n\n" + text }
         return text.isEmpty ? nil : text
     }
 }
@@ -538,8 +537,10 @@ struct NewSessionPopover: View {
         started = true
         let choice = choice, worktree = effectiveWorktree, project = project, newChainName = newChainName
         let inChain = inChain, cwd = cwd, skipPermissions = skipPermissions
-        var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments, orchestrator: orchestrator) ?? ""
-        if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
+        var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments) ?? ""
+        if let block = chainBlock, !orchestrator || !text.isEmpty {
+            text = text.isEmpty ? block : block + "\n\n" + text
+        }
         var remembered = choice
         if inChain != nil { remembered.chain = rememberedChain }
         NewSessionChoice.save(remembered, project: project)
@@ -557,7 +558,7 @@ struct NewSessionPopover: View {
             guard let session = await model.create(
                 provider: choice.provider, cwd: cwd, skipPermissions: skipPermissions,
                 isolateWorktree: worktree, initialInput: text.isEmpty ? nil : text, select: true,
-                model: choice.models[choice.provider.rawValue],
+                model: choice.models[choice.provider.rawValue], orchestrator: orchestrator,
                 // The daemon records the parent and puts the session in the parent's chain.
                 fromSessionId: inChain?.parent) else { return }
             if let chain { await model.setChain(chain, for: .session, ref: session.id) }

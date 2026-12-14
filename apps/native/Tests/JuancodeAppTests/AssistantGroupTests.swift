@@ -200,6 +200,9 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
         self.onKill = onKill
     }
 
+    let inputPrefixes = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func prefixFirstInput(_ prefix: String) { inputPrefixes.withLock { $0.append(prefix) } }
+
     func write(_ bytes: [UInt8]) {}
     func write(_ text: String) {}
     func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
@@ -234,6 +237,7 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     let liveKillIds = OSAllocatedUnfairLock<[String]>(initialState: [])
     let deletedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
     let created = OSAllocatedUnfairLock<[SessionMeta]>(initialState: [])
+    let initialInputs = OSAllocatedUnfairLock<[String?]>(initialState: [])
 
     init(_ initial: [SessionMeta], liveIds: Set<String> = []) {
         self.metas = OSAllocatedUnfairLock(initialState: initial)
@@ -257,6 +261,7 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
                 worktree: SessionWorktree?, dispatchId: String?, initialInput: String?,
                 fromSessionId: String?, role: String?,
                 onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        initialInputs.withLock { $0.append(initialInput) }
         let next = created.withLock { $0.count } + 1
         let meta = SessionMeta(id: "spawned-\(next)", provider: provider, cwd: cwd, title: "spawned-\(next)",
                                status: .running, exitCode: nil, createdAt: 1000 + next, updatedAt: 1000 + next,

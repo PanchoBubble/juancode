@@ -31,6 +31,52 @@ final class RemoteLiveSessionTests: XCTestCase {
         XCTAssertEqual(transport.inputs, ["ls\r", "x"])
     }
 
+    func testFirstInputPrefixWaitsForTextAndAppliesOnceToTerminalTyping() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        session.prefixFirstInput("Use orchestrator mode\n\n")
+        XCTAssertTrue(transport.inputs.isEmpty)
+        session.write("\u{1b}[?1;2c") // Device report during startup.
+        session.write("\u{1b}[200~\u{1b}[201~") // Empty paste.
+        session.write("\r") // An empty submit is not a message.
+        session.write("h")
+        session.write("ello\r")
+        session.write("next\r")
+        XCTAssertEqual(transport.inputs, ["\u{1b}[?1;2c", "\u{1b}[200~\u{1b}[201~", "\r",
+            "\u{1b}[200~Use orchestrator mode\n\n\u{1b}[201~", "h", "ello\r", "next\r"])
+    }
+
+    func testFirstInputPrefixPreservesTerminalPasteAndAttachments() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        session.prefixFirstInput("Use orchestrator mode\n\n")
+        session.write("\u{1b}[200~fix it\n'/tmp/a b.png'\u{1b}[201~")
+        session.write("\r")
+        session.write("\u{1b}[200~next\u{1b}[201~")
+        XCTAssertEqual(transport.inputs, [
+            "\u{1b}[200~Use orchestrator mode\n\nfix it\n'/tmp/a b.png'\u{1b}[201~",
+            "\r", "\u{1b}[200~next\u{1b}[201~"])
+    }
+
+    func testFirstInputPrefixOnComposerAttachmentIsNotRepeatedOnSubmit() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        session.prefixFirstInput("Use orchestrator mode\n\n")
+        session.insert("'/tmp/a b.png' ", onResult: nil)
+        session.submit("fix it", onResult: nil)
+        XCTAssertEqual(Array(transport.inputs.prefix(2)), [
+            "\u{1b}[200~Use orchestrator mode\n\n'/tmp/a b.png' \u{1b}[201~",
+            "\u{1b}[200~fix it\u{1b}[201~"])
+    }
+
+    func testFirstInputPrefixOnComposerText() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        session.prefixFirstInput("Use orchestrator mode\n\n")
+        session.submit("one\ntwo", onResult: nil)
+        XCTAssertEqual(transport.inputs.first, "\u{1b}[200~Use orchestrator mode\n\none\ntwo\u{1b}[201~")
+    }
+
     /// The byte stream and its replay: a subscriber that asked for replay gets
     /// everything known so far, one that did not gets only what arrives next, and a
     /// cancelled subscriber stops.

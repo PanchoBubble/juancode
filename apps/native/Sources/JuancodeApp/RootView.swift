@@ -5352,19 +5352,19 @@ struct NewSessionView: View {
     private func start() {
         guard !creating else { return }
         creating = true
-        let initialInput = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments, orchestrator: orchestrator)
+        let initialInput = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments)
         Task {
             let started: Bool
             let isolate = isolateWorktree && folderIsGit
             if isolate, agentCount > 1 {
                 let sessions = await model.createFanOut(
                     provider: provider, cwd: cwd, skipPermissions: skipPermissions,
-                    count: agentCount, initialInput: initialInput, model: agentModel, titlePrompt: prompt)
+                    count: agentCount, initialInput: initialInput, model: agentModel, titlePrompt: prompt, orchestrator: orchestrator)
                 started = !sessions.isEmpty
             } else {
                 let session = await model.create(
                     provider: provider, cwd: cwd, skipPermissions: skipPermissions,
-                    isolateWorktree: isolate, initialInput: initialInput, select: true, model: agentModel)
+                    isolateWorktree: isolate, initialInput: initialInput, select: true, model: agentModel, orchestrator: orchestrator)
                 started = session != nil
             }
             creating = false

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import JuancodeCore
 import Testing
@@ -31,12 +32,39 @@ import Testing
         #expect(!chainPromptBlock(name: "n", parent: nil, brief: " ").contains("brief:"))
     }
 
-    @Test func orchestratorStartsEvenWithoutATask() {
+    @Test func orchestratorWaitsForATask() {
         let instruction = NewSessionDraft.orchestratorInstruction
-        #expect(NewSessionDraft.initialInput(prompt: "", attachments: [], orchestrator: true) == instruction)
+        #expect(NewSessionDraft.initialInput(prompt: "", attachments: [], orchestrator: true) == nil)
         #expect(NewSessionDraft.initialInput(prompt: "one\ntwo", attachments: [], orchestrator: true)
             == instruction + "\n\none\ntwo")
+        #expect(instruction == "Use orchestrator mode")
         #expect(NewSessionDraft.initialInput(prompt: "", attachments: [], orchestrator: false) == nil)
+        let shot = URL(fileURLWithPath: "/tmp/a b.png")
+        #expect(NewSessionDraft.initialInput(prompt: "", attachments: [shot], orchestrator: true)
+            == instruction + "\n\n" + shellQuote(shot.path))
+    }
+
+    @MainActor @Test func launchesEmptyWithoutATurnAndPrefixesOnlyTheOpeningInput() async throws {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
+        for provider in [ProviderId.claude, .codex, .opencode] {
+            let empty = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
+                isolateWorktree: false, orchestrator: true) as? FakeLiveSession)
+            #expect(core.initialInputs.withLock { $0.last! } == nil)
+            #expect(empty.inputPrefixes.withLock { $0 } == ["Use orchestrator mode\n\n"])
+
+            let input = "  fix it\n\n'/tmp/a b.png'  "
+            let seeded = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
+                isolateWorktree: false, initialInput: input, orchestrator: true) as? FakeLiveSession)
+            #expect(core.initialInputs.withLock { $0.last! } == "Use orchestrator mode\n\n" + input)
+            #expect(seeded.inputPrefixes.withLock { $0 }.isEmpty)
+
+            let normal = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
+                isolateWorktree: false, initialInput: input) as? FakeLiveSession)
+            #expect(core.initialInputs.withLock { $0.last! } == input)
+            #expect(normal.inputPrefixes.withLock { $0 }.isEmpty)
+        }
     }
 
     /// The full form ("More options…") sends the quick form's attachments with the prompt.

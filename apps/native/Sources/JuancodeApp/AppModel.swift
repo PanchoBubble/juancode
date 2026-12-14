@@ -2256,7 +2256,7 @@ final class AppModel {
     @discardableResult
     func create(provider: ProviderId, cwd: String, skipPermissions: Bool,
                 isolateWorktree: Bool, initialInput: String? = nil, select: Bool = false,
-                cols: Int? = nil, rows: Int? = nil, model: String? = nil,
+                cols: Int? = nil, rows: Int? = nil, model: String? = nil, orchestrator: Bool = false,
                 worktreeName: String? = nil, dispatchId: String? = nil,
                 fromSessionId: String? = nil, role: String? = nil, ticket: String? = nil,
                 reclaimSlot: Bool = false) async -> (any LiveSession)? {
@@ -2296,7 +2296,12 @@ final class AppModel {
             // returned session from here instead would reach a blind paste plus a CR
             // 120ms later, so a dispatched agent sat with its prompt typed into a
             // still-booting TUI and never ran it.
-            let seed = (initialInput?.isEmpty ?? true) ? nil : initialInput
+            let seed: String?
+            if let text = initialInput, !text.isEmpty {
+                seed = orchestrator ? NewSessionDraft.orchestratorInstruction + "\n\n" + text : text
+            } else {
+                seed = nil
+            }
             let s = try await Task.detached(priority: .userInitiated) { [weak self] in
                 try core.create(
                     provider: provider, cwd: cwdToUse, cols: grid.cols, rows: grid.rows,
@@ -2314,6 +2319,9 @@ final class AppModel {
                         }
                     })
             }.value
+            if orchestrator, seed == nil {
+                s.prefixFirstInput(NewSessionDraft.orchestratorInstruction + "\n\n")
+            }
             insertLiveRow(s.meta)
             scheduleRefresh()
             // The map's session panel focuses its terminal itself, as a pebble click does.
@@ -2323,7 +2331,7 @@ final class AppModel {
             pendingReclaim = PendingReclaim(confirm: confirm) { [weak self] in
                 await self?.create(provider: provider, cwd: cwd, skipPermissions: skipPermissions,
                                    isolateWorktree: isolateWorktree, initialInput: initialInput,
-                                   select: select, cols: cols, rows: rows, model: model,
+                                   select: select, cols: cols, rows: rows, model: model, orchestrator: orchestrator,
                                    worktreeName: worktreeName, dispatchId: dispatchId,
                                    fromSessionId: fromSessionId, role: role, ticket: ticket,
                                    reclaimSlot: true)
@@ -2346,7 +2354,8 @@ final class AppModel {
     /// first success. Returns the sessions that started (possibly fewer than `count`).
     @discardableResult
     func createFanOut(provider: ProviderId, cwd: String, skipPermissions: Bool,
-                      count: Int, initialInput: String?, model: String?, titlePrompt: String) async -> [any LiveSession] {
+                      count: Int, initialInput: String?, model: String?, titlePrompt: String,
+                      orchestrator: Bool = false) async -> [any LiveSession] {
         let letters = FanOut.letters(count: count)
         let branchStem = String(UUID().uuidString.prefix(6)).lowercased()
         let titleStem = FanOut.titleStem(for: titlePrompt)
@@ -2354,7 +2363,7 @@ final class AppModel {
         for (i, letter) in letters.enumerated() {
             let s = await create(
                 provider: provider, cwd: cwd, skipPermissions: skipPermissions,
-                isolateWorktree: true, initialInput: initialInput, select: i == 0, model: model,
+                isolateWorktree: true, initialInput: initialInput, select: i == 0, model: model, orchestrator: orchestrator,
                 worktreeName: FanOut.worktreeName(stem: branchStem, letter: letter))
             if let s {
                 s.setTitle(FanOut.groupTitle(stem: titleStem, letter: letter))
@@ -2381,7 +2390,7 @@ final class AppModel {
         let worktree = isolateWorktree ?? worktreeDefault(forProject: cwd)
         Task {
             await create(provider: provider, cwd: cwd, skipPermissions: true, isolateWorktree: worktree,
-                         initialInput: NewSessionDraft.orchestratorInstruction, select: true)
+                         select: true, orchestrator: true)
         }
     }
 
