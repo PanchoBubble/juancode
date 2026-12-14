@@ -17,10 +17,15 @@ struct DesignDraft: Equatable {
 
 extension AppModel {
     /// Where Send goes, from the chat or a pin: the session the owner picked, else the last
-    /// turn's, else the design's own, while it runs. Never the sidebar selection (juancode-khpn.1).
+    /// turn's, else the design's own while it runs, else its chain's orchestrator (juancode-rqks).
+    /// Never the sidebar selection (juancode-khpn.1) nor an unrelated running session.
     func designChatTarget(_ path: String) -> (any LiveSession)? {
         let lastTo = (designs.chats[path] ?? []).last { $0.kind == "owner" && $0.to != nil }?.to
-        return [designs.recipients[path], lastTo, designs.doc(path)?.sessionId].compactMap { $0 }
+        let author = designs.doc(path)?.sessionId
+        let fallback = DesignChatRecipient.fallback(
+            author: author, chain: author.flatMap { chain(forSession: $0) },
+            isRunning: { self.liveSession($0)?.isRunning == true })
+        return [designs.recipients[path], lastTo, fallback].compactMap { $0 }
             .lazy.compactMap { self.liveSession($0) }.first { $0.isRunning }
     }
 }
@@ -314,7 +319,7 @@ struct DesignChatPanel: View {
                 .buttonStyle(.plain).clickCursor()
                 .accessibilityAddTraits(linking == s.id ? .isSelected : [])
             }
-            if let id = linking ?? candidates.first?.id, let s = candidates.first(where: { $0.id == id }) {
+            if let id = linking, let s = candidates.first(where: { $0.id == id }) {
                 Button { store.recipients[path] = s.id } label: {
                     Text("Link \(s.title)").lineLimit(1).frame(maxWidth: .infinity)
                 }
