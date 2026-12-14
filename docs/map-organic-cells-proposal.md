@@ -428,7 +428,7 @@ All colors reuse existing `AgentMapStyle` tokens (`AgentMapView.swift:62–99`);
 | Orchestrator diameter `D_o` | **`56 + 56 · clamp(ln(max(1, n_eff)) / ln(40), 0, 1)`** world (**`[56, 112] pt`**; `[28, 56] pt` across `18%…50%`) | Dispatchers / leads |
 | Orchestrator lead ring | `#ECE9E3 @ 60%`, offset `+max(2, D_o · 0.1)`, width `max(0.8, D_o · 0.025)` (as `PebbleArt`) | Drawn outside `D_o` |
 | Seat spiral `r_seat(k, D_o)` | **`√((D_o/2 + 32)² + 37.4² · (k − 1))`** at `k · 137.5°` (stem = `0°`); `32 = r_w + g_0`, `37.4 = 0.85 · d` | Direct leaf seats |
-| Compact seat spiral (18%) | `√((D_o/4 + 15)² + 16.3² · (k − 1))`: 22 pt pebbles, ≥ 27 pt centre to centre (22 + `pebbleGap` 4, measured 27.0) | `MapCompaction` |
+| Compact seats (18%…50%) | Each worker takes the **free spot nearest the lead**, **3 pt** from every pebble and clear of the lead ring and fork badge; ties go to the smaller angle from the stem, so seat `k` never moves when `k + 1` arrives (replaces the compact Vogel spiral; Epic cell `192 → 169 pt` wide at 25%). The world spiral keeps its 18 pt air for labels up close. | `MapCompaction` |
 | Reservation `R_reserve(T)` | `r_seat(T, D_o(T)) + 22 + 16 + 4`: wall stays ≥ 2.8 pt inside for `T = 1…21` (checked) | `Builder.forbidden` |
 | Cell wall SDF pad & blend | `p_cell = 16 pt`, `λ_cell = 12 pt`, `r_neck = 10 pt` (world); `8 / 6 / 5 pt` (@ `18%…50%`) | `OrganicContour` |
 | Chain ground SDF pad & blend | **`p_ground = 28 pt`, `λ_ground = 16 pt`, `r_bridge = 42 pt`** (world); **`14 / 8 / 21 pt`** (@ `18%…50%`) | Root chain ground |
