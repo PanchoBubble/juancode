@@ -219,3 +219,90 @@ HUD baseline) remains open for a post-relaunch capture.
 - **juancode-m3mt.30** (P1): pure-Swift `projectCwd` (no main-thread `lstat()`) and `MapProjects.isControlPath` (no `NSPathStore2` bridging), plus memoized `AppModel.designProjects`.
 - **juancode-m3mt.31** (P2): fast ASCII ISO-8601 parser in `PrTriage.parseIso8601` (no ICU `DateFormatSymbols` clone per call) and memoized `AppModel.folder(forRepo:)`.
 
+
+## Round 2 profile (2026-12-14)
+
+Measured on the owner's running `juancode.app` (PID `62234`, `JUANCODE_BUILD_ID ae86155f-dirty`,
+started 10:41), which includes juancode-m3mt.27 (settings write storm), .19 (event-fed MapStore),
+.28 (Canvas hot path, 30 fps ambient layer), .29 (question scan), .30 (path caching), .31 (PR
+dates) and .20 (one tween scene per frame). Attached with `xcrun xctrace record --attach 62234
+--time-limit 30s`; nothing was launched or restarted. Traces stayed in `$TMPDIR` (they embed the
+app's environment, secrets included, so never commit one). Dataset: 3,179 sessions in the DB,
+451 chains, 1,135 handoffs, about the same as round 1.
+
+Windows (the owner was using the app during capture, so these are live use, not pure idle):
+- **Capture 1, Time Profiler, 30 s**: typing for 5 s, then pointer moves. Main thread `9,856 ms`
+  (329 ms/s, 33% of wall).
+- **Capture 2, Time Profiler, 30 s**: pointer over the map, some scrolls, then 7 s untouched.
+  Main thread `8,104 ms`; **quiet tail (23-30 s) 95 ms/s**, pointer-over-map stretch (17-23 s)
+  **602 ms/s**.
+- **Animation Hitches, 20 s**: 11 hitches (16-250 ms) and 6 main-thread hangs of 314-640 ms,
+  with the main thread *running* (thread-state), not blocked. That template samples too sparsely
+  to name the code, and neither 30 s Time Profiler window (which records hangs over 250 ms)
+  caught one, so they may be instrument overhead. Not filed; see "Needs the owner".
+- **SwiftUI template**: crashed xctrace on attach (`SwiftUI+Tracepoints.swift:324: Observable
+  event missing transaction`). No view-body table.
+
+### Top hot paths now (capture 1 unless noted)
+
+| Rank | Symbol (`apps/native/Sources/`) | Main thread | Cost per event | Ticket |
+|---:|---|---:|---|---|
+| 1 | Pointer over the map: field layer + minimap redraw. `AgentMapView.draw` 79 ms/s, RenderBox path work 113 ms/s, **ClipperLib boolean ops on `scene.grounds`** up to 153 ms/s, `AgentMapMinimap` 7.7 ms/s (capture 2, 17-23 s) | 600 ms/s vs 95 quiet | ~1.3 ms Canvas draw per frame, plus RenderBox | **juancode-m3mt.40** (layer invalidation); the ground drawing itself is the cells work's (see below) |
+| 2 | `MapStore.rebuild` → `AppModel.agentMapProjectGroups` → `MapProjects.isControlPath`/`standardizedPath` (`AgentMapProjects.swift:145-171`), half of it on Swift's foreign-string path (`controlDir`/`NSHomeDirectory()` bridged) | 655 ms, 6.6%, 22 ms/s | 13 ms per rebuild, ~1.6 rebuilds/s | **juancode-m3mt.38** |
+| 3 | `ChainHandoff.isQuestion`/`sessionUpdate` (`JuancodeWire/ChainHandoff.swift:191-212`) from three full-handoff filters, plus `chainsPanel` run twice per flush (`ChainsRailPanel.list` and `RightRailPanels.collapsedStrip`) | 431 + 421 ms, ~28 ms/s | ~2.3 ms per filter, 6 filters/s | **juancode-m3mt.39** |
+| 4 | SwiftUI `SizeFittingLayoutComputer` re-making and measuring `Text` (with `.textSelection`) under a stack, source view unnamed | 745 ms, 7.5%, 25 ms/s | per layout pass | **juancode-m3mt.42** |
+| 5 | `SidebarView.body` (`chainProgresses`, `makeGroups`, chain fold) | 399 ms, 4.0%, 13 ms/s | 5 ms median, ~2/s | **juancode-m3mt.41** |
+| 6 | Ambient Canvas (`AgentMapView.draw` at 30 fps) + RenderBox raster (`RBLayer display`) + `CA::Context::commit_transaction` | 279 + 316 + 847 ms | ~0.3 ms draw per frame | none: at the floor for a 30 fps animated Canvas |
+| 7 | `NSHostingView._regionForOpaqueDescendants` (AppKit opaque-region walk after layout) | 147 ms idle / 357 ms pointer | per layout | none: falls with rows 1, 4, 5 |
+
+Most of the remaining main-thread time is SwiftUI's own attribute graph and layout (`AG::Graph`
+47%, `NSHostingView.layout` 25%) driven by the bodies above; there is no single app symbol left
+above 7%.
+
+### What changed vs round 1
+
+| Round 1 hotspot | Round 1 | Round 2 | Verdict |
+|---|---|---|---|
+| `AgentNotifier.reconcileRouter` `UserDefaults` storm (juancode-m3mt.27) | 220-523 ms hang every 10 s | no hang over 250 ms in 60 s of Time Profiler; `UserDefaults` writes absent | fixed |
+| `dockedShell` `Text("»")`, per-pebble image resolve, 60 fps ambient (juancode-m3mt.28) | Canvas draw 23 ms/s active (`dockedShell` 320 ms) | Canvas draw 9.3 ms/s in use (`drawDocked` 50 ms / 30 s), 0.3 ms/frame | fixed |
+| `isQuestion` scan (juancode-m3mt.29) | 31 ms/s idle | 14 ms/s | halved; rest is juancode-m3mt.39 |
+| `designProjects`, `projectCwd` `lstat()` (juancode-m3mt.30) | 14 ms/s + 2.4 ms/s | 1.4 ms/s + 0.5 ms/s | fixed |
+| `isControlPath` `NSPathStore2` (juancode-m3mt.30) | 7.5 ms/s | 16-18 ms/s inside `MapStore.rebuild` | moved, not gone: juancode-m3mt.38 |
+| `PrTriage.parseIso8601` (juancode-m3mt.31) | 5 ms/s | not in profile | fixed |
+| `agentMap` compare-on-read getter (juancode-m3mt.19) | 15 ms/s | gone; replaced by `MapStore.rebuild` 22 ms/s at ~1.6 builds/s | getter gone, the build itself is now the cost |
+| Scene rebuilds per motion frame (juancode-m3mt.20) | small | `AgentMapScene.init` 1.8 ms/s, `AgentMapLayoutCache` < 1 ms/s | fixed (no layout tween ran during capture) |
+
+### Ranked fixes
+
+1. **juancode-m3mt.40 (P1), pointer movement redraws the field layer and minimap.** The biggest
+   live-use cost: 6x the quiet baseline while the pointer moves over the map. Keep hover-driven
+   state out of the field Canvas and the minimap.
+2. **juancode-m3mt.38 (P1), MapStore rebuild path classification.** Standardize `controlDir`
+   once, memoize the oracle/repo-root decision per cwd: about 22 ms/s down to a few.
+3. **juancode-m3mt.39 (P1), one open-question list and one `chainsPanel` per flush.** About 28 ms/s.
+4. **juancode-m3mt.42 (P2), the size-fitting stack re-measuring Text.** About 25 ms/s; needs the
+   view named first.
+5. **juancode-m3mt.41 (P2), sidebar regrouping on every meta patch.** About 13 ms/s.
+
+### For the cells work (juancode-m3mt.33 / .34), not filed
+
+The ground fill and stroke in `AgentMapView.draw` (`scene.grounds`, each a union of hollow
+circles) send RenderBox through ClipperLib boolean normalization on every field-layer draw:
+317 ms in capture 1 (10.6 ms/s) and up to 153 ms/s while the pointer moves. The minimap fills the
+same paths. The organic cells rendering replaces these paths, so it should hand RenderBox simple,
+non-self-intersecting paths (or cache the ground layer as an image per layout) rather than a
+union of overlapping circles. The `scene.hollows` ellipse fills are cheap (not visible in the
+profile).
+
+### Needs the owner
+
+- **Pan/zoom and pointer cases**: the numbers above come from the owner's own use during
+  capture. A clean before/after for juancode-m3mt.40 needs the owner to move the pointer over
+  pebbles with the HUD (⌥⌘P) open.
+- **The six 300-640 ms hangs** seen only under the Animation Hitches template: rerun Time
+  Profiler with the Hangs instrument from the Instruments GUI during normal use; if they recur
+  there, they get a ticket.
+- **SwiftUI instrument** (to name the view behind juancode-m3mt.42): record from the Instruments
+  GUI, since the xctrace CLI crashes attaching it.
+- **juancode-f9st (map perf HUD baseline)** can now be recorded: this binary has the
+  juancode-m3mt.16 counters.
