@@ -1072,6 +1072,8 @@ private extension View {
 }
 
 struct SidebarView: View {
+    @AppStorage("sidebar.history") private var showingHistory = false
+    @AppStorage("agentMap.liveOnly") private var liveOnly = false
     @State private var wipReviewsExpanded = true
     @Environment(AppModel.self) private var model
     @Environment(SidebarToolbarBridge.self) private var toolbarBridge
@@ -1285,12 +1287,13 @@ struct SidebarView: View {
     /// While filtering, every folder shows all its matches: a hit hidden in a
     /// collapsed folder or past the preview cap reads as no hit at all.
     private func isCollapsed(_ cwd: String) -> Bool {
-        !filterActive && collapsedFolders.contains(cwd)
+        !showingHistory && !filterActive && collapsedFolders.contains(cwd)
     }
 
     /// ⌘⇧N asked for a project's popover: make sure its header can mount, then scroll to it.
     private func revealNewSessionPopoverHeader(_ proxy: ScrollViewProxy, _ groups: [FolderGroup]) {
         guard let project = model.newSessionPopover.pending?.project else { return }
+        showingHistory = false
         if filterActive && !groups.contains(where: { $0.cwd == project }) { clearFilters() }
         // Deferred a tick so a cleared filter has re-laid the list out first.
         Task { @MainActor in proxy.scrollTo("folder:" + project, anchor: .center) }
@@ -1317,7 +1320,9 @@ struct SidebarView: View {
     private func makeGroups(tallyFacets: Bool) -> SidebarContent {
         syncSessionInputs()
         // Facets read PR, tracking and at-risk state the key does not cover.
-        guard !tallyFacets, facets.isEmpty else { return buildGroups(tallyFacets: tallyFacets) }
+        guard !tallyFacets, facets.isEmpty, !showingHistory, !liveOnly,
+              model.agentMapProject == nil, model.agentMapOrigin == nil
+        else { return buildGroups(tallyFacets: tallyFacets) }
         let key = groupsKey()
         if groupsCache.key != key {
             groupsCache.content = buildGroups(tallyFacets: false)
@@ -1420,8 +1425,27 @@ struct SidebarView: View {
         // Only show folders that live under the workspace root (~/workdir); sessions
         // discovered elsewhere on disk are noise. Worktrees of in-workspace repos sit
         // in sibling `<repo>-worktrees/…` dirs, still under the root, so they survive.
-        let visible = model.sidebarUniverse.filter {
-            (showArchived || !$0.archived) && $0.cwd != OraclePaths.controlDir && isInWorkspace($0.cwd)
+        let map = model.agentMap
+        let states = liveOnly ? Dictionary(map.sessions.map { ($0.id, $0.status.state) },
+                                           uniquingKeysWith: { a, _ in a }) : [:]
+        let originSessions = model.agentMapOrigin == nil ? [] : model.sidebarUniverse
+        let origins = AssistantLineage(sessions: originSessions, chats: Set(originSessions.filter {
+            MapProjects.isControlPath($0.cwd, controlDir: OraclePaths.controlDir)
+        }.map(\.id)))
+        let originGroups = model.agentMapOrigin == nil ? [] : model.mapStore.groups
+        let visible = model.sidebarUniverse.filter { meta in
+            guard model.agentMapProject == nil || cachedProjectKey(meta.cwd) == model.agentMapProject else { return false }
+            if liveOnly && !SidebarHistory.isActive(states[meta.id]) { return false }
+            if let origin = model.agentMapOrigin {
+                let chat = originGroups.first { $0.sessions.contains(meta.id) }?.origin?.id
+                    ?? origins.origin[meta.id]
+                switch origin {
+                case .assistant(let id): if chat != id { return false }
+                case .byHand: if chat != nil { return false }
+                }
+            }
+            return (showArchived || !meta.archived) && meta.cwd != OraclePaths.controlDir
+                && isInWorkspace(meta.cwd) && !model.isProjectHidden(cachedProjectKey(meta.cwd))
         }
         let matchingQuery = q.isEmpty
             ? visible
@@ -1454,17 +1478,21 @@ struct SidebarView: View {
         // instead of floating as their own folder. Prefer git's authoritative
         // worktree→repo map (`worktreeRepoRoots`); fall back to the path heuristic
         // (`<repo>-worktrees/…`) until that async scan lands.
-        var byCwd = Dictionary(grouping: filtered, by: { cachedProjectKey($0.cwd) })
+        let historyDays = showingHistory ? SidebarHistory.days(visible, chain: { model.chain(forSession: $0.id)?.slug }) : [:]
+        var byCwd = Dictionary(grouping: filtered, by: {
+            showingHistory ? String(historyDays[$0.id]!) : cachedProjectKey($0.cwd)
+        })
         // A first session in a folder the sidebar has no section for yet still needs
         // somewhere for its placeholder row to sit.
-        for p in model.pendingCreates {
+        for p in model.pendingCreates where !showingHistory && model.agentMapOrigin == nil
+            && (model.agentMapProject == nil || cachedProjectKey(p.cwd) == model.agentMapProject) {
             let key = cachedProjectKey(p.cwd)
             if byCwd[key] == nil { byCwd[key] = [] }
         }
         // A session started in a subfolder of a project the sidebar already lists
         // (`juancode/apps/native`) joins that project instead of listing as its own
         // "native" (juancode-42ku).
-        for key in byCwd.keys {
+        for key in byCwd.keys where !showingHistory {
             guard let owner = byCwd.keys.filter({ key.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count })
             else { continue }
             byCwd[owner, default: []] += byCwd.removeValue(forKey: key) ?? []
@@ -1474,7 +1502,10 @@ struct SidebarView: View {
         // Built once per pass, on the first chain that asks.
         var exited: Set<String>?
         var groups = byCwd.filter { !model.isProjectHidden($0.key) }.map { cwd, sessions -> FolderGroup in
-            let sorted = sessions.sorted { sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions) }
+            let sorted = sessions.sorted {
+                showingHistory ? ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id)
+                    : sessionPinnedPrecedes($0, $1, pinned: model.pinnedSessions)
+            }
             let parentOf = { (m: SessionMeta) in m.kind == .agent ? m.parentSessionId : nil }
             let isDone = { (m: SessionMeta) in !model.isLive(m.id) && model.prMerged(forSession: m) }
             // Chains first, then loose sessions; "N more" pages loose ones only
@@ -1483,6 +1514,7 @@ struct SidebarView: View {
                 sorted, id: \.id, parent: parentOf,
                 chain: { model.chain(forSession: $0.id)?.slug },
                 chainEnded: { slug in
+                    if showingHistory { return false }
                     guard let chain = model.chains[slug] else { return true }
                     if exited == nil {
                         exited = Set(model.sessions.lazy.filter { $0.status == .exited }.map(\.id))
@@ -1491,13 +1523,13 @@ struct SidebarView: View {
                 },
                 live: { model.isLive($0.id) },
                 // A filter hit never folds away.
-                keep: { filterActive || keepsRow($0) },
+                keep: { showingHistory || filterActive || keepsRow($0) },
                 done: isDone,
                 floor: filterActive ? 0 : rowFloor, recency: \.updatedAt)
             let chainSections = body.chains.compactMap { c -> ChainSection? in
                 guard let chain = model.chains[c.slug] else { return nil }
                 // Closed rows (not live, nothing live below) tuck behind "N closed".
-                let split = DispatchTree.splitClosed(c.members, keep: { filterActive || keepsChainRow($0) })
+                let split = DispatchTree.splitClosed(c.members, keep: { showingHistory || filterActive || keepsChainRow($0) })
                 let listed = openFolds.contains("closed:" + c.slug) ? c.members : split.shown
                 return ChainSection(chain: chain, listed: listed, closed: split.closed.count)
             }
@@ -1508,7 +1540,8 @@ struct SidebarView: View {
             let nested = shownRows + idleRows + doneRows
             return FolderGroup(
                 cwd: cwd,
-                name: (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
+                name: showingHistory ? SidebarHistory.label(Int(cwd)!)
+                    : (cwd as NSString).lastPathComponent.isEmpty ? cwd : (cwd as NSString).lastPathComponent,
                 sessions: shownRows.map(\.item),
                 idle: idleRows.map(\.item),
                 done: doneRows.map(\.item),
@@ -1521,12 +1554,13 @@ struct SidebarView: View {
                                         uniquingKeysWith: { a, _ in a }),
                 chainSections: chainSections,
                 sessionsCount: body.sessionsCount,
-                olderCount: Set(sessions.map { projectCwd(for: $0.cwd) })
+                olderCount: showingHistory ? 0 : Set(sessions.map { projectCwd(for: $0.cwd) })
                     .reduce(0) { $0 + (model.olderSessionCounts[$1] ?? 0) },
-                isOpen: filterActive || sessions.contains { model.isLive($0.id) }
+                isOpen: showingHistory || filterActive || sessions.contains { model.isLive($0.id) }
                     || model.pendingCreates.contains { cachedProjectKey($0.cwd) == cwd })
         }
         .sorted { a, b in
+            if showingHistory { return Int(a.cwd)! > Int(b.cwd)! }
             // Custom drag order first (folders the user has positioned); anything
             // not yet placed falls back to alphabetical, after the ordered ones.
             let ia = model.projectOrder.firstIndex(of: a.cwd)
@@ -1542,7 +1576,7 @@ struct SidebarView: View {
         // span projects gathers them under the first project's label.
         var pinned: [PinnedChain] = []
         for i in groups.indices {
-            for section in groups[i].chainSections where section.chain.pinnedAt != nil {
+            for section in groups[i].chainSections where !showingHistory && section.chain.pinnedAt != nil {
                 if let at = pinned.firstIndex(where: { $0.id == section.id }) {
                     pinned[at].section = ChainSection(chain: section.chain,
                                                       listed: pinned[at].section.listed + section.listed,
@@ -1554,7 +1588,7 @@ struct SidebarView: View {
                     pinned.append(PinnedChain(section: section, group: groups[i]))
                 }
             }
-            groups[i].chainSections.removeAll { $0.chain.pinnedAt != nil }
+            if !showingHistory { groups[i].chainSections.removeAll { $0.chain.pinnedAt != nil } }
         }
         pinned.sort { ($0.section.chain.pinnedAt!, $0.id) < ($1.section.chain.pinnedAt!, $1.id) }
         return SidebarContent(groups: groups, facetCounts: counts, pinned: pinned,
@@ -1676,8 +1710,7 @@ struct SidebarView: View {
         return acc
     }
 
-    /// Collapse any folder we haven't seen before, so projects are minimized by
-    /// default. Already-seen folders keep whatever expand/collapse state the user set.
+    /// Start live projects open and idle projects folded; keep subsequent manual choices.
     ///
     /// The mutation is deferred one main-actor turn: both callers fire while the
     /// sidebar List's backing NSTableView is mid-update (`onAppear` runs during the
@@ -1685,12 +1718,13 @@ struct SidebarView: View {
     /// and collapsing restructures the list — mutating synchronously there makes the
     /// table apply row removals reentrantly ("reentrant operation in its NSTableView
     /// delegate").
-    private func collapseNewFolders(_ cwds: [String]) {
-        let new = cwds.filter { !seenFolders.contains($0) }
+    private func collapseNewFolders(_ groups: [FolderGroup]) {
+        guard !showingHistory else { return }
+        let new = groups.filter { !seenFolders.contains($0.cwd) }
         guard !new.isEmpty else { return }
         Task { @MainActor in
-            seenFolders.formUnion(new)
-            collapsedFolders.formUnion(new)
+            seenFolders.formUnion(new.map(\.cwd))
+            collapsedFolders.formUnion(new.filter { !$0.isOpen }.map(\.cwd))
             revealSelection()
         }
     }
@@ -1819,18 +1853,20 @@ struct SidebarView: View {
         }
         for group in shownProjects(groups) {
             let folderID = "folder:" + group.cwd
-            rows.append(PanelNavigationRow(id: folderID, actions: [
-                PanelRowAction(id: "new", label: "New Session (n)", perform: {
-                    model.createInFolder(provider: group.allSessions.first?.provider ?? .codex, cwd: group.cwd)
-                }),
-                PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)", perform: {
-                    if let meta = group.allSessions.first(where: { !model.isExternal($0.id) }) {
-                        model.openEditorSession(meta.id, file: ".", root: group.cwd)
-                    }
-                })
-            ],
-                isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
-                open: { toggleFolder(group.cwd) }))
+            if !showingHistory {
+                rows.append(PanelNavigationRow(id: folderID, actions: [
+                    PanelRowAction(id: "new", label: "New Session (n)", perform: {
+                        model.createInFolder(provider: group.allSessions.first?.provider ?? .codex, cwd: group.cwd)
+                    }),
+                    PanelRowAction(id: "editor", label: "Open Editor (⌘⇧E)", perform: {
+                        if let meta = group.allSessions.first(where: { !model.isExternal($0.id) }) {
+                            model.openEditorSession(meta.id, file: ".", root: group.cwd)
+                        }
+                    })
+                ],
+                    isInitial: isCollapsed(group.cwd) && group.allSessions.contains { $0.id == model.selection },
+                    open: { toggleFolder(group.cwd) }))
+            }
             guard !isCollapsed(group.cwd) else { continue }
             // On-screen order: each chain and its members, loose rows, "N more", opened rows.
             for line in chainLines(group.chainSections) {
@@ -1919,6 +1955,25 @@ struct SidebarView: View {
                            activity: model.activities)
         }
         return VStack(spacing: 0) {
+            AssistantGroup()
+                .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
+            Picker("Sidebar", selection: $showingHistory) {
+                Text("Projects").tag(false)
+                Text("History").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .padding(.horizontal, SidebarStyle.margin).padding(.bottom, 8)
+            HStack {
+                Text("\(filteredVisibleCount(groups)) \(liveOnly ? "active" : "open")")
+                    .font(.system(size: 11)).foregroundStyle(SidebarStyle.textFaint)
+                Spacer(minLength: 4)
+                Picker("Sessions", selection: $liveOnly) {
+                    Text("All").tag(false)
+                    Text("Active").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            .padding(.horizontal, SidebarStyle.margin).padding(.bottom, 6)
             let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
             if showingSearch {
                 HStack(spacing: 6) {
@@ -2029,30 +2084,8 @@ struct SidebarView: View {
                     model.selectSidebarSession(newValue)
                 }
             )) {
-                // Needs you tops the sidebar (juancode-i2hv.8).
-                NeedsYouPanel()
-                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 4)
-                    .modifier(SidebarListRow())
-                    .selectionDisabled()
-                    .background(NativeListSelectionSuppressor())
-                MyTasksPanel()
-                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 2)
-                    .modifier(SidebarListRow())
-                    .selectionDisabled()
-                    .background(NativeListSelectionSuppressor())
-                // The Assistant group sits above the projects (juancode-i2hv.10).
-                AssistantGroup()
-                    .padding(.horizontal, SidebarStyle.margin).padding(.top, 4).padding(.bottom, 6)
-                    .modifier(SidebarListRow())
-                    .selectionDisabled()
-                    .background(NativeListSelectionSuppressor())
-                AgentMapSidebarRow()
-                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 2)
-                    .modifier(SidebarListRow())
-                    .selectionDisabled()
-                    .background(NativeListSelectionSuppressor())
                 pinnedSection(content.pinned, chainProgress: chainProgress)
-                if !groups.isEmpty {
+                if !showingHistory && !groups.isEmpty {
                     Text("PROJECTS")
                         .font(.system(size: 10, weight: .semibold))
                         .tracking(1)
@@ -2068,15 +2101,28 @@ struct SidebarView: View {
                 // above every section header.
                 // A hairline divides open projects; idle ones list as plain dim rows.
                 ForEach(projects) { group in
-                    projectRows(group, divided: group.isOpen && group.cwd != projects.first?.cwd,
-                                chainProgress: chainProgress)
+                    if showingHistory {
+                        Text(group.name.uppercased())
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(SidebarStyle.textFaint)
+                            .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
+                            .modifier(SidebarListRow()).selectionDisabled()
+                        sessionList(group, railTop: false, chainProgress: chainProgress)
+                    } else {
+                        projectRows(group, divided: group.isOpen && group.cwd != projects.first?.cwd,
+                                    chainProgress: chainProgress)
+                    }
                 }
                 if groups.isEmpty {
                     Text(query.isEmpty ? "No sessions yet." : "No matching sessions.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
-                trackedIssuesSection
+                if showingHistory && !model.olderSessionCounts.isEmpty {
+                    Button("Load older history…") { model.showOlderSessions(cwds: model.olderSessionCounts.keys) }
+                        .modifier(SidebarListRow()).selectionDisabled()
+                }
+                if !showingHistory { trackedIssuesSection }
             }
             .panelNavigationRows(navigationRows(groups, pinned: content.pinned))
             .panelNavigationScroll(.sessions, proxy: proxy)
@@ -2104,10 +2150,9 @@ struct SidebarView: View {
                 model.selectSidebarSession(id)
                 return .handled
             }
-            // Minimize projects by default: collapse each folder the first time it
-            // appears, then leave the user's manual toggles alone (juancode).
-            .onChange(of: groups.map(\.cwd)) { _, cwds in collapseNewFolders(cwds) }
-            .onAppear { collapseNewFolders(groups.map(\.cwd)); revealNewSessionPopoverHeader(proxy, groups) }
+            // Start active folders open, then preserve the user's manual toggles.
+            .onChange(of: groups.map(\.cwd)) { _, _ in collapseNewFolders(groups) }
+            .onAppear { collapseNewFolders(groups); revealNewSessionPopoverHeader(proxy, groups) }
             // ⌘⇧N: bring the project's header into the lazy list (clearing a filter that
             // hides it) so it mounts and claims the ask.
             .onChange(of: model.newSessionPopover.pending) { _, _ in revealNewSessionPopoverHeader(proxy, groups) }
@@ -2115,6 +2160,10 @@ struct SidebarView: View {
             .onChange(of: model.selection) { _, _ in revealAndScroll(proxy) }
             .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
             }
+            // Unread-results footer insertion point: place its popover row above My tasks.
+            Divider()
+            MyTasksPanel()
+                .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
             // Claude plan usage — weekly + 5-hour, as `/usage` shows them.
             ClaudePlanUsageFooter()
             // Removed projects live here, not lost: one menu to bring any of them
@@ -2402,7 +2451,7 @@ struct SidebarView: View {
             }
         }
         if group.sessionsCount > 0 {
-            SessionsLabel(count: group.sessionsCount)
+            SessionsLabel(count: group.sessionsCount, history: showingHistory)
                 .padding(.horizontal, SidebarStyle.margin + SidebarStyle.rowPadX)
                 .padding(.top, 4).padding(.bottom, 2)
                 .bodyRail(top: railTop && group.chainSections.isEmpty)
@@ -2446,7 +2495,9 @@ struct SidebarView: View {
             .selectionDisabled()
             // What splits the fold into IDLE and DONE: the project's merged branches
             // and each folded session's branch.
-            .onAppear { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
+            .onAppear {
+                if !showingHistory { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
+            }
         }
     }
 
