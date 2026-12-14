@@ -77,6 +77,24 @@ public struct OrganicPiece: Sendable {
         return sdf.bounds.contains(l) && sdf.evaluate(l) <= 0
     }
 
+    /// Whether `rect` reaches inside the wall, to within `tolerance` (chrome sliding off walls).
+    /// `|∇F| ≤ 1`, so a box whose centre has `F` above its half-diagonal is clear; otherwise it
+    /// splits in four until it is `tolerance` small, where it counts as touching.
+    public func overlaps(_ rect: CGRect, tolerance: Double = 1) -> Bool {
+        let r = rect.offsetBy(dx: -origin.x, dy: -origin.y)
+        guard r.intersects(sdf.bounds) else { return false }
+        func hit(_ b: CGRect) -> Bool {
+            let half = hypot(b.width, b.height) / 2
+            let f = sdf.evaluate(CGPoint(x: b.midX, y: b.midY))
+            if f > half { return false }
+            if f <= 0 || half <= tolerance { return true }
+            let w = b.width / 2, h = b.height / 2
+            return hit(CGRect(x: b.minX, y: b.minY, width: w, height: h)) || hit(CGRect(x: b.midX, y: b.minY, width: w, height: h))
+                || hit(CGRect(x: b.minX, y: b.midY, width: w, height: h)) || hit(CGRect(x: b.midX, y: b.midY, width: w, height: h))
+        }
+        return hit(r)
+    }
+
     /// Where a ray from `p` along `direction` meets the wall (stems, §3.5).
     public func trace(from p: CGPoint, direction: CGVector) -> CGPoint? {
         sdf.trace(from: local(p), direction: direction).map(placed)

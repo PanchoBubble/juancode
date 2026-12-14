@@ -284,19 +284,17 @@ enum AgentMapChrome {
                       scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
-        let others = scene.grounds.filter { $0.wall?.contains(rim.center) != true }.map { ($0.path, $0.bounds) }
-            + scene.cells.filter { !$0.wall.contains(rim.center) }.map { ($0.path, $0.wall.bounds) }
+        let others = scene.grounds.compactMap(\.wall).filter { !$0.contains(rim.center) }
+            + scene.cells.map(\.wall).filter { !$0.contains(rim.center) }
+        // Within half a screen point of the drawn wall.
+        let tolerance = 0.5 / cam.zoom
         func blockerMidX(at p: CGPoint) -> Double? {
             let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
             if let hit = taken.first(where: { $0.intersects(box) }) { return hit.midX }
             let a = cam.toWorld(box.origin)
             let worldRect = CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)
-            var worldPath: CGPath?
-            for (path, bounds) in others where bounds.intersects(worldRect) {
-                let wp = worldPath ?? { let p = CGPath(rect: worldRect, transform: nil); worldPath = p; return p }()
-                if path.cgPath.intersects(wp) {
-                    return cam.toScreen(CGPoint(x: bounds.midX, y: bounds.midY)).x
-                }
+            for wall in others where wall.overlaps(worldRect, tolerance: tolerance) {
+                return cam.toScreen(CGPoint(x: wall.bounds.midX, y: wall.bounds.midY)).x
             }
             return nil
         }

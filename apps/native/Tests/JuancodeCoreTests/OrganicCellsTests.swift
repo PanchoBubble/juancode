@@ -64,6 +64,19 @@ import Testing
         #expect(top.y < lead.y && abs(cell.sdf.evaluate(CGPoint(x: top.x - lead.x, y: top.y - lead.y))) < 0.05)
     }
 
+    /// juancode-l3dx: chrome slides against the wall's field, not its bounding box.
+    @Test func rectOverlapIsTheField() {
+        let o = CGPoint(x: 500, y: -200)
+        let disc = OrganicPiece(origin: o, sdf: OrganicSDF(primitives: [.disc(.zero, radius: 100)], lambda: 12), contour: .empty)
+        func at(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: o.x + x, y: o.y + y, width: w, height: h) }
+        #expect(!disc.overlaps(at(75, 75, 20, 20)), "inside the bounds, past the wall")
+        #expect(disc.overlaps(at(60, 60, 20, 20)))
+        #expect(disc.overlaps(at(-50, 99, 100, 11)), "a sliver across the rim")
+        #expect(!disc.overlaps(at(-50, 101.5, 100, 11), tolerance: 0.5))
+        #expect(disc.overlaps(at(-300, -300, 600, 600)), "a box around it")
+        #expect(!disc.overlaps(at(400, 0, 20, 20)))
+    }
+
     /// juancode-j72v: a pure coordinator (size-0 hollow) gets a nucleus cell, its lead disc plus
     /// `nucleusPad`; its daughters keep their own cells; unchained sessions get none.
     @Test func pureCoordinatorsGetANucleusCell() throws {
