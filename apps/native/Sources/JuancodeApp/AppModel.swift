@@ -2383,9 +2383,10 @@ final class AppModel {
     }
 
     /// ⌘N: start the selected session's agent again in its project, no picker.
-    /// Nothing selected → the New Session sheet.
-    func cloneSelectedSession() {
-        guard let t = newSessionTarget() else { showingNewSession = true; return }
+    /// Nothing selected → the New Session sheet. `from` clones that session instead
+    /// (the map's open terminal or assistant, `mapNewSessionSource`).
+    func cloneSelectedSession(from id: String? = nil) {
+        guard let t = newSessionTarget(sessionId: id) else { showingNewSession = true; return }
         createInFolder(provider: t.provider, cwd: t.cwd, isolateWorktree: t.isolateWorktree)
     }
 
@@ -2449,8 +2450,8 @@ final class AppModel {
     /// `group.cwd`), while `meta.cwd` is where the pty runs — the worktree dir for an
     /// isolated session — so the root is resolved before the flag is looked up, else
     /// a clone off a worktree session misses it and lands in that checkout.
-    func newSessionTarget(provider: ProviderId? = nil) -> NewSessionTarget? {
-        guard let sel = selection,
+    func newSessionTarget(provider: ProviderId? = nil, sessionId: String? = nil) -> NewSessionTarget? {
+        guard let sel = sessionId ?? selection,
               let meta = (sessions + externalSessions).first(where: { $0.id == sel }) else {
             return nil
         }
@@ -6604,6 +6605,13 @@ final class AppModel {
     /// pooled pane stays hidden meanwhile, so one session never has two live surfaces
     /// on its grid.
     var agentMapTerminalHost: String?
+
+    /// The session the open Assistant panel is scoped to (view state mirrored by AgentMapView).
+    var agentMapAssistantSession: String?
+
+    /// The session map ⌘N clones: the open side terminal's, else the open Assistant's
+    /// scoped session. Nil → the work composer (juancode-m3mt.44).
+    var mapNewSessionSource: String? { agentMapTerminalHost ?? agentMapAssistantSession }
 
     /// The open session panel's ⌘[ ⌘] ⌘↑ ⌘\ (juancode-l4im.20), tagged with its session.
     /// The window key monitor asks it first: a focused terminal swallows ⌘-keys before any

@@ -428,9 +428,12 @@ extension View {
 @MainActor
 func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleModel) {
     switch action {
-    // On the map, ⌘N and ⌘⇧N open its work composer (juancode-tsoj.6).
+    // On the map, ⌘N clones its open terminal or assistant session, else opens the work
+    // composer (juancode-m3mt.44); ⌘⇧N always opens the composer (juancode-tsoj.6).
     case .newSessionSameProject:
-        if model.showingAgentMap { model.agentMap(.compose(addTask: false)) } else { model.cloneSelectedSession() }
+        if !model.showingAgentMap { model.cloneSelectedSession() }
+        else if let id = model.mapNewSessionSource { model.cloneSelectedSession(from: id) }
+        else { model.agentMap(.compose(addTask: false)) }
     case .newSessionSplit: model.quickNewSplitSession()
     case .newSessionSheet:
         if model.showingAgentMap { model.agentMap(.compose(addTask: true)) } else { model.quickNewSession() }

@@ -1208,7 +1208,9 @@ struct AgentMapView: View {
             let pebble = id.flatMap { id in model.agentMap.sessions.first { $0.id == id } }
             model.agentMapSelection = pebble.map { Set([$0.id] + $0.predecessors) } ?? []
         }
-        .onDisappear { model.agentMapSelection = [] }
+        .onDisappear { model.agentMapSelection = []; model.agentMapAssistantSession = nil }
+        // ⌘N clones the Assistant's scoped session (juancode-m3mt.44).
+        .onChange(of: panel == .assistant ? selected : nil, initial: true) { _, id in model.agentMapAssistantSession = id }
         // A hovered or selected session's tool comes from the pushed rows; one bounded read
         // only when nothing was pushed for it (or the core does not push).
         .task(id: actionKey) { await readAction(actionKey) }
