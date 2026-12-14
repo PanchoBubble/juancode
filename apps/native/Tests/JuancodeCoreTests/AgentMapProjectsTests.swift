@@ -118,6 +118,15 @@ import Testing
         #expect(!MapProjects.isControlPath(control + "-other", controlDir: control))
     }
 
+    /// The per-path memo (juancode-m3mt.38) must not outlive the control dir it was computed for.
+    @Test func controlPathMemoFollowsTheControlDir() {
+        let path = "/memo/test/control-x"
+        #expect(!MapProjects.isControlPath(path, controlDir: "/memo/test/other"))
+        #expect(MapProjects.isControlPath(path, controlDir: "/memo/test/control-x"))
+        #expect(!MapProjects.isControlPath(path, controlDir: "/memo/test/other"))
+        #expect(!MapProjects.isControlPath(path))
+    }
+
     @Test func worktreesFoldIntoTheirRepository() {
         let rows = [
             meta("w1", cwd: "/w/juancode-worktrees/slot-22", at: 1),

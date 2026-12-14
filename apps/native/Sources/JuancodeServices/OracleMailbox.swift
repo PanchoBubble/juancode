@@ -36,8 +36,11 @@ public enum OraclePaths {
         if let raw = getenv("JUANCODE_ORACLE_DIR"), raw.pointee != 0 { return String(cString: raw) }
         return defaultControlDir
     }
-    private static let defaultControlDir =
-        (NSHomeDirectory() as NSString).appendingPathComponent(".juancode/oracle")
+    /// Copied into a native String: the NSString result is bridged, and every `isControlPath`
+    /// split of it takes Swift's slow foreign-string path (juancode-m3mt.38).
+    private static let defaultControlDir = String(
+        decoding: Array((NSHomeDirectory() as NSString).appendingPathComponent(".juancode/oracle").utf8),
+        as: UTF8.self)
     /// Sibling of the control dir where the Assistant's background checks run: a session
     /// rooted in the control dir itself would be taken for the owner's Assistant chat.
     public static var assistantWorkDir: String {

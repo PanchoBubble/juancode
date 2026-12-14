@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The project and origin filters on the Agents at work map:
 /// which repo(s) each top-level group works in, and where it started (an Assistant chat vs
@@ -143,15 +144,37 @@ public enum MapProjects {
     /// True when `path` is the Oracle/Assistant control directory (`~/.juancode/oracle` or an
     /// explicit override), which holds Assistant chats rather than repo work.
     public static func isControlPath(_ path: String, controlDir: String? = nil) -> Bool {
+        let dir = (controlDir?.isEmpty ?? true) ? nil : controlDir
+        return controlMemo.withLock { memo in
+            if memo.dir != dir { memo = ControlMemo(dir: dir) }
+            if let hit = memo.hits[path] { return hit }
+            let result = classifyControl(path, controlDir: dir)
+            if memo.hits.count >= 8192 { memo.hits.removeAll(keepingCapacity: true) }
+            memo.hits[path] = result
+            return result
+        }
+    }
+
+    /// `isControlPath` runs for every loaded session on every `MapStore` rebuild (~1.6/s) and the
+    /// answer only changes with the path or the control dir, so it is memoized per path
+    /// (juancode-m3mt.38). Cleared when the control dir changes; bounded so a path churn cannot grow it.
+    private struct ControlMemo {
+        var dir: String?
+        var hits: [String: Bool] = [:]
+    }
+    private static let controlMemo = OSAllocatedUnfairLock(initialState: ControlMemo(dir: nil))
+
+    private static func classifyControl(_ path: String, controlDir: String?) -> Bool {
         let std = standardizedPath(path)
-        if let controlDir, !controlDir.isEmpty {
+        if let controlDir {
             let stdControl = standardizedPath(controlDir)
             if std == stdControl || std.hasPrefix(stdControl + "/") { return true }
         }
         return std.hasSuffix("/.juancode/oracle") || std.contains("/.juancode/oracle/")
     }
 
-    private static let home = NSHomeDirectory()
+    // A native copy: NSHomeDirectory() is a bridged NSString, and splitting one takes Swift's slow foreign path.
+    private static let home = String(decoding: Array(NSHomeDirectory().utf8), as: UTF8.self)
 
     /// `NSString.standardizingPath` for a path that never touches the disk: a leading `~` is the
     /// home dir, `//` and `.` collapse, `..` pops. The NSString original returns bridged strings
