@@ -42,15 +42,17 @@ public enum MapCompaction {
     /// to twice the widest link inside a chain (`bridge`), so chains read apart.
     public static let groundGap = 52.0
     /// World height a project territory reserves above its grounds for its badge pill, so the
-    /// pill (22 pt, 16 pt down from the frame top at `freezeZoom`) clears the chain headers docked
-    /// on the ground tops.
-    public static let badgeRow = max(30, 40 / freezeZoom - PebbleLayout.chainGap / 2)
+    /// pill (22 pt, 16 pt down from the frame top at `freezeZoom`, so 27 pt in) clears the header cards docked
+    /// above the ground tops (`headerLift + headerHalf`), with 2 pt of air.
+    public static let badgeRow = max(30, (27 + 2 + headerLift + headerHalf) / freezeZoom - PebbleLayout.chainGap / 2)
     /// A ground's pad never draws thinner than at this zoom below `identityZoom` (`groundPad`):
     /// 13.4 pt for a chain's.
     public static let padZoom = 0.32
-    /// A docked header is kept as a row of circles this wide across its centre line, close enough
-    /// that they cover its 22 pt pill and 2 pt of air to the corners.
-    public static let headerHalf = 16.0
+    /// A docked header card (spec §9: 38 pt tall, 4 pt above its ground's top rim) is kept as a
+    /// row of circles this wide across its centre line, covering the card and 2 pt of air...
+    public static let headerHalf = 21.0
+    /// ...with that line this far above the rim, in screen points.
+    public static let headerLift = 23.0
 
     public struct Member: Equatable, Sendable {
         public var id: String
@@ -411,7 +413,7 @@ public enum MapCompaction {
                 for i in members {
                     let hi = hollows[i]
                     let span = hold > 0
-                        ? hi.header.map { (lo: $0.lowerBound + 8, hi: max($0.lowerBound + 8, $0.upperBound - 8), y: -ground[i]) }
+                        ? hi.header.map { (lo: $0.lowerBound + 8, hi: max($0.lowerBound + 8, $0.upperBound - 8), y: -ground[i] - headerLift) }
                         : nil
                     for j in members where j != i {
                         let kaw = mass[j] / (mass[i] + mass[j]), kbw = mass[i] / (mass[i] + mass[j])
@@ -421,7 +423,7 @@ public enum MapCompaction {
                                                         need: need, needSq: need * need, kaWeight: kaw, kbWeight: kbw))
                         }
                         if let span {
-                            // A linked pair only keeps its hollow off the 22 pt pill, by a point:
+                            // A linked pair only keeps its hollow off the header card, by a point:
                             // the ground under it is the chain's own.
                             let linked = hollows[j].parent == hi.id || hi.parent == hollows[j].id
                             let need = hold * (linked ? min(headerHalf + ground[j], radii[j] + 12) : headerHalf + ground[j])
@@ -456,7 +458,8 @@ public enum MapCompaction {
                     let g = radii[i] + groundPad(hollows[i].pad, zoom: zoom), p = c[i]
                     r = r.union(CGRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g))
                     if let h = hollows[i].header {
-                        r = r.union(CGRect(x: p.x + h.lowerBound, y: p.y - g - 11, width: h.upperBound - h.lowerBound, height: 22))
+                        r = r.union(CGRect(x: p.x + h.lowerBound, y: p.y - g - headerLift - headerHalf,
+                                          width: h.upperBound - h.lowerBound, height: 2 * headerHalf))
                     }
                 }
                 return CGRect(x: r.minX - pad - air, y: r.minY - pad - row - air,
@@ -537,7 +540,7 @@ public enum MapCompaction {
             for i in hollows.indices {
                 let ga = group[i], hi = hollows[i]
                 let headerSpan: (lo: Double, hi: Double, y: Double)? = hold > 0
-                    ? hi.header.map { (lo: $0.lowerBound + 8, hi: max($0.lowerBound + 8, $0.upperBound - 8), y: -ground[i]) }
+                    ? hi.header.map { (lo: $0.lowerBound + 8, hi: max($0.lowerBound + 8, $0.upperBound - 8), y: -ground[i] - headerLift) }
                     : nil
                 for j in hollows.indices {
                     let gb = group[j]

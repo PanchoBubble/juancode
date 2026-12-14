@@ -23,6 +23,12 @@ extension AgentMapScene {
         /// A chain tab's rim (its hollow grown by the ground's pad), in world units: the tab
         /// slides along it when its spot at the top sits over a neighbouring ground.
         var rim: PebbleCircle? = nil
+        /// A header card's second line (spec §9): its lead's `cellName` and provider mark.
+        var lead: String? = nil
+        var provider: ProviderId? = nil
+
+        /// Chains and nested chains wear a two-line header card above their ground; hollows a pill.
+        var isCard: Bool { kind != .hollow && lead != nil }
     }
 
     /// A hollow's finished-work shelf: "✓ N finished · Show".
@@ -141,9 +147,43 @@ enum AgentMapChrome {
         }
         let name = tab.text.count > 34 ? String(tab.text.prefix(33)) + "…" : tab.text
         let counts = 48.0
-        let w = 16 + width((tab.kind == .subchain ? "↳ " : "") + name, tab.kind == .chain ? 12 : 11) + counts
+        var w = 16 + width((tab.kind == .subchain ? "↳ " : "") + name, tab.kind == .chain ? 12 : 11) + counts
+        if let lead = tab.lead { w = max(w, 16 + 14 + width(cardLine(lead), 11)) }
         let plus = tab.kind == .chain && tab.chain != nil ? 6 + 16 + width("+ Task", 11) : 0
         return -w / 2...(w / 2 + plus)
+    }
+
+    /// Header card (spec §9): 38 pt tall, radius 9, its bottom this far above the ground's top rim.
+    static let cardHeight = 38.0, cardLift = 4.0
+
+    static func cardLine(_ lead: String) -> String { lead.count > 40 ? String(lead.prefix(39)) + "…" : lead }
+
+    /// Draws a header card: `top` (name and counts) over `bottom` (provider mark and cell name).
+    @discardableResult
+    static func drawCard(_ ctx: inout GraphicsContext, top: [(Piece, GraphicsContext.ResolvedText?, Double)],
+                         bottom: GraphicsContext.ResolvedText, mark: GraphicsContext.ResolvedImage?,
+                         width w: Double, center: CGPoint, edge: Color) -> CGRect {
+        let rect = CGRect(x: center.x - w / 2, y: center.y - cardHeight / 2, width: w, height: cardHeight)
+        let shape = Path(roundedRect: rect, cornerRadius: 9)
+        ctx.fill(shape, with: .color(tabSurface))
+        ctx.stroke(shape, with: .color(edge), lineWidth: 1)
+        var x = rect.minX + 8
+        let y1 = rect.minY + 12.5, y2 = rect.maxY - 11
+        for (piece, text, width) in top {
+            let mid = CGPoint(x: x + width / 2, y: y1)
+            switch piece {
+            case .text: ctx.draw(text!, at: CGPoint(x: x, y: y1), anchor: .leading)
+            case let .dot(c):
+                ctx.fill(Path(ellipseIn: CGRect(x: mid.x - 3, y: mid.y - 3, width: 6, height: 6)), with: .color(c))
+            case let .ring(c):
+                ctx.stroke(Path(ellipseIn: CGRect(x: mid.x - 2.75, y: mid.y - 2.75, width: 5.5, height: 5.5)), with: .color(c), lineWidth: 2)
+            case .pebble, .gap: break
+            }
+            x += width
+        }
+        if let mark { ctx.draw(mark, in: CGRect(x: rect.minX + 8, y: y2 - 5, width: 10, height: 10)) }
+        ctx.draw(bottom, at: CGPoint(x: rect.minX + 8 + 14, y: y2), anchor: .leading)
+        return rect
     }
 
     /// Draws pre-resolved `pieces` in a capsule centred on `at` (or starting there, `leading`)
@@ -236,25 +276,26 @@ enum AgentMapChrome {
     }
 
     /// Where a chain tab docks: the top of its rim, or, when the tab (`width` wide, centred)
-    /// and the `trailing` points after it (its "+ Task") would cover another chain's ground or a
-    /// pill already drawn, the nearest clear spot sideways along its top, so it never sits over
+    /// and the `trailing` points after it (its "+ Task") would cover another chain's ground,
+    /// another chain's cell, or a card or pill already drawn, the nearest clear spot sideways along its top, so it never sits over
     /// a neighbouring hollow. Slides smoothly away from the blocker in 2 pt steps so tabs don't
     /// flip left↔right during zoom. Stays put when no shift up to its own width is clear.
     static func slide(_ tab: AgentMapScene.RimTab, at: CGPoint, width w: Double, trailing: Double, height h: Double,
                       scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
-        let others = scene.grounds.filter { $0.wall?.contains(rim.center) != true }
+        let others = scene.grounds.filter { $0.wall?.contains(rim.center) != true }.map { ($0.path, $0.bounds) }
+            + scene.cells.filter { !$0.wall.contains(rim.center) }.map { ($0.path, $0.wall.bounds) }
         func blockerMidX(at p: CGPoint) -> Double? {
             let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
             if let hit = taken.first(where: { $0.intersects(box) }) { return hit.midX }
             let a = cam.toWorld(box.origin)
             let worldRect = CGRect(x: a.x, y: a.y, width: box.width / cam.zoom, height: box.height / cam.zoom)
             var worldPath: CGPath?
-            for g in others where g.bounds.intersects(worldRect) {
+            for (path, bounds) in others where bounds.intersects(worldRect) {
                 let wp = worldPath ?? { let p = CGPath(rect: worldRect, transform: nil); worldPath = p; return p }()
-                if g.path.cgPath.intersects(wp) {
-                    return cam.toScreen(CGPoint(x: g.bounds.midX, y: g.bounds.midY)).x
+                if path.cgPath.intersects(wp) {
+                    return cam.toScreen(CGPoint(x: bounds.midX, y: bounds.midY)).x
                 }
             }
             return nil
@@ -287,6 +328,7 @@ enum AgentMapChrome {
         // Include slightly off-edge tabs in `taken` so panning a neighbour past the viewport edge
         // does not abruptly snap an on-screen tab back to its default spot.
         let dockView = view.insetBy(dx: -240, dy: -40)
+        var marks: [ProviderId: GraphicsContext.ResolvedImage]?
         for tab in scene.rimTabs {
             let at = cam.toScreen(tab.at)
             guard dockView.contains(at), tab.kind != .hollow || cam.zoom >= hollowNameZoom else { continue }
@@ -298,24 +340,38 @@ enum AgentMapChrome {
                 pieces += [.gap(6), .text(d, .system(size: 10), tab.project.map { AgentMapStyle.project($0).opacity(0.85) } ?? AgentMapStyle.labelDim)]
             }
             pieces += counts(working: tab.working, needsYou: tab.needsYou, font: .system(size: 11, weight: .semibold).monospacedDigit())
-            let h: Double = tab.kind == .chain ? 22 : 19
-            let resolved = resolve(c, pieces, height: h)
-            let w = resolved.reduce(16) { $0 + $1.2 }
+            let resolved = resolve(c, pieces, height: 22)
+            // A card sits above its rim; a pill straddles it. Below `freezeZoom` the camera shrinks the
+            // layout that left room for cards, so a header falls back to its one-line pill.
+            let card = tab.isCard && cam.zoom >= MapCompaction.freezeZoom - 1e-9
+            let bottom = !card ? nil : tab.lead.map { c.resolve(Text(cardLine($0)).font(.system(size: 11)).foregroundColor(tabTitle.opacity(0.78))) }
+            let h: Double = card ? cardHeight : tab.kind == .chain ? 22 : 19
+            let w = max(resolved.reduce(16) { $0 + $1.2 },
+                        card ? 16 + 14 + (bottom?.measure(in: CGSize(width: 1000, height: 100)).width ?? 0) : 0)
+            let center = card ? CGPoint(x: at.x, y: at.y - cardLift - h / 2) : at
             let plusW = tab.kind == .chain && tab.chain != nil ? 6 + plusWidth : 0
-            let dock = slide(tab, at: at, width: w, trailing: plusW, height: h,
+            let dock = slide(tab, at: center, width: w, trailing: plusW, height: h,
                              scene: scene, camera: cam, taken: taken)
             let rect = CGRect(x: dock.x - w / 2, y: dock.y - h / 2, width: w, height: h)
-            let visible = view.intersects(rect) || (plusW > 0 && view.intersects(CGRect(x: rect.maxX + 6, y: dock.y - 10, width: plusWidth, height: 20)))
+            // "+ Task" lines up with a card's first line.
+            let plusY = card ? rect.minY + 12.5 : dock.y
+            let visible = view.intersects(rect) || (plusW > 0 && view.intersects(CGRect(x: rect.maxX + 6, y: plusY - 10, width: plusWidth, height: 20)))
             if visible {
-                _ = drawPill(&c, resolved, width: w, at: dock, height: h,
-                             edge: tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(0.08))
+                let edge = tab.project.map { AgentMapStyle.project($0).opacity(0.35) } ?? .white.opacity(card ? 0.1 : 0.08)
+                if card, let bottom {
+                    if marks == nil { marks = PebbleArt.resolveMarks(c) }
+                    drawCard(&c, top: resolved, bottom: bottom, mark: tab.provider.flatMap { marks?[$0] },
+                             width: w, center: dock, edge: edge)
+                } else {
+                    _ = drawPill(&c, resolved, width: w, at: dock, height: h, edge: edge)
+                }
             }
             taken.append(rect)
             if visible, let slug = tab.chain { shelfRects?.tabs.append((rect, .chains([slug]))) }
             if tab.kind == .chain, let slug = tab.chain {
-                let plusRect = CGRect(x: rect.maxX + 6, y: dock.y - 10, width: plusWidth, height: 20)
+                let plusRect = CGRect(x: rect.maxX + 6, y: plusY - 10, width: plusWidth, height: 20)
                 if visible {
-                    _ = drawPill(&c, plusResolved, width: plusWidth, at: CGPoint(x: rect.maxX + 6, y: dock.y),
+                    _ = drawPill(&c, plusResolved, width: plusWidth, at: CGPoint(x: rect.maxX + 6, y: plusY),
                                  height: 20, leading: true)
                     shelfRects?.addTasks.append((plusRect, slug))
                 }

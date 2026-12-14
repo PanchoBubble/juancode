@@ -277,6 +277,39 @@ import JuancodeWire
         }
     }
 
+    /// juancode-gm2h: chain headers are two-line cards above their ground's top rim (spec §9),
+    /// clear of each other, of every "+ Task" and of every cell but their own lead's. Below
+    /// `freezeZoom` they fall back to one-line pills, which must still clear each other (down to
+    /// 25%; at 18% the camera leaves too little room even for pills).
+    @Test func headerCardsSitAboveTheirRimClearOfCellsAndEachOther() {
+        let cache = Self.cache()
+        for z in [0.25, 0.5, 0.79] {
+            let scene = cache.compacted(z)
+            let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
+            let rects = MapShelfRects()
+            _ = ImageRenderer(content: Canvas { ctx, size in
+                _ = AgentMapChrome.drawDocked(&ctx, scene: scene, camera: cam, view: CGRect(origin: .zero, size: size), shelfRects: rects)
+            }.frame(width: Self.size.width, height: Self.size.height)).cgImage
+            #expect(rects.tabs.count == 6, "at \(z)")
+            let all = rects.tabs.map(\.rect) + rects.addTasks.map(\.rect)
+            for (i, a) in all.enumerated() {
+                for b in all[(i + 1)...] { #expect(!a.intersects(b), "\(a) over \(b) at \(z)") }
+            }
+            for t in rects.tabs {
+                guard case let .chains(slugs) = t.scope, let slug = slugs.first,
+                      let tab = scene.rimTabs.first(where: { $0.chain == slug }) else { continue }
+                guard z >= MapCompaction.freezeZoom else { continue }
+                #expect(tab.isCard && t.rect.height == AgentMapChrome.cardHeight)
+                #expect(t.rect.maxY <= cam.toScreen(tab.at).y - AgentMapChrome.cardLift + 0.5, "\(slug) off its rim at \(z)")
+                let a = cam.toWorld(t.rect.origin)
+                let world = Path(CGRect(x: a.x, y: a.y, width: t.rect.width / z, height: t.rect.height / z)).cgPath
+                for cell in scene.cells where !cell.wall.contains(tab.rim!.center) {
+                    #expect(!cell.path.cgPath.intersects(world), "\(slug) over cell \(cell.id) at \(z)")
+                }
+            }
+        }
+    }
+
     @Test func liveStatusChangesNeverShiftCompactedLayoutOrFitCamera() {
         let store = MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-status-\(UUID())")!)
         let cache = AgentMapLayoutCache()

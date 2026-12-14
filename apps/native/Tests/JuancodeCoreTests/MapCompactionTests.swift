@@ -374,10 +374,12 @@ import Testing
     }
 
     /// The project badge row clears the chain headers docked on the ground tops (juancode-mock):
-    /// the 22 pt pill, 16 pt down from the frame top, ends 27 pt in; a header reaches 11 pt above
-    /// its ground, which sits `pad` below the row.
+    /// the 22 pt pill, 16 pt down from the frame top, ends 27 pt in; a header card (juancode-gm2h)
+    /// reaches 4 + 38 pt above its ground, which sits `pad` below the row.
     @Test func badgeRowClearsDockedHeaders() {
         let clear = (MapCompaction.badgeRow + PebbleLayout.chainGap / 2) * MapCompaction.freezeZoom
-        #expect(clear >= 27 + 11, "badge row too short: \(clear) pt")
+        #expect(clear >= 27 + 4 + 38, "badge row too short: \(clear) pt")
+        #expect(MapCompaction.headerLift + MapCompaction.headerHalf >= 4 + 38)
+        #expect(MapCompaction.headerLift - MapCompaction.headerHalf <= 4)
     }
 }

@@ -424,7 +424,9 @@ struct AgentMapScene {
                                       kind: g.isChain ? .chain : .subchain, project: owner, chain: c.slug,
                                       working: working, needsYou: needsYou,
                                       detail: group?.multiRepoSummary,
-                                      rim: hollowById[g.id].map { PebbleCircle(center: $0.center, radius: $0.radius + g.pad) }))
+                                      rim: hollowById[g.id].map { PebbleCircle(center: $0.center, radius: $0.radius + g.pad) },
+                                      lead: (sessions[g.id] ?? c.roots.first).map(Self.cellName),
+                                      provider: (sessions[g.id] ?? c.roots.first)?.provider))
                 // Only onto a drawn hollow's rim: a chain with none has no tether.
                 if let origin = c.origin, withHollow.contains(g.id) {
                     let members = group.map { Set($0.sessions) } ?? memberIds
