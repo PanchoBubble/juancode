@@ -235,6 +235,19 @@ import Testing
 
     /// Archived sessions keep their seats, marked as kept, and nobody moves until the owner
     /// Tidies; Tidy releases them and keeps chains compact and apart (juancode-l4im.18).
+    @Test func departedUnchainedSessionsLeaveNoKeptRingsAtTheOrigin() {
+        let many = leaves("solo", 150)
+        let before = PebbleLayout.layout(many)
+        let few = Array(many.prefix(5))
+        let after = PebbleLayout.layout(few, seats: before.seats)
+        #expect(after.kept.filter { $0.parent == PebbleLayout.origin }.isEmpty)
+        let old = positions(before)
+        for p in after.pebbles { #expect(dist(p.center, old[p.id]!) < 1e-6, "\(p.id) moved") }
+        // The seats are still reserved: the next solo does not take a departed one's.
+        let next = PebbleLayout.layout(few + [PebbleNode(id: "solo151")], seats: after.seats)
+        #expect(next.seats.seats[PebbleLayout.origin]!["solo151"] == 151)
+    }
+
     @Test func seatsStayUntilTidyAndTidyKeepsChainsCompact() {
         var tree = bigTree()
         let before = PebbleLayout.layout(tree)

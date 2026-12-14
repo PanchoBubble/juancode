@@ -193,8 +193,7 @@ public struct PebbleLayoutResult: Equatable, Sendable {
         out.pebbles.removeAll { !ids.contains($0.id) }
         out.hollows.removeAll { !ids.contains($0.id) }
         out.grounds.removeAll { !ids.contains($0.id) }
-        // A departed unchained session's kept seat has no project to keep it by.
-        out.kept.removeAll { !ids.contains($0.parent) || $0.parent == PebbleLayout.origin }
+        out.kept.removeAll { !ids.contains($0.parent) }
         return out
     }
 }
@@ -312,8 +311,10 @@ private struct Builder {
                                                parent: id, seat: k, isGroup: false))
         }
         // A leaf that went on to dispatch keeps its leaf seat too, but it is on the map as a group.
+        // The origin keeps its seats but draws no rings: finished solos pile up there for good, and
+        // it is no compaction hollow, so the rings would never move with the packed map (juancode-8f6n.1).
         let present = Set(children.map(\.id))
-        for (m, k) in leafSeats.sorted(by: { $0.value < $1.value }) where !present.contains(m) && !folded.contains(m) {
+        for (m, k) in leafSeats.sorted(by: { $0.value < $1.value }) where !present.contains(m) && !folded.contains(m) && id != PebbleLayout.origin {
             out.kept.append(PebblePlacement(id: m, center: at(k), diameter: PebbleLayout.rim, parent: id, seat: k, isGroup: false))
         }
         for c in groups {
