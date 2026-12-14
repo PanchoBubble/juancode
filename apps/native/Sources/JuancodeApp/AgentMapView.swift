@@ -921,6 +921,7 @@ struct AgentMapView: View {
     /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
     /// A state picked in the tally: the others fade to 32%, except Needs you.
     @State private var spotlight: MapState?
+    @State private var showingMapControls = false
     /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
     @State private var travelledFrom: AgentMapCamera?
     /// The focus lens (juancode-tsoj.5): a chain, origin or project; everything outside it dims,
@@ -2191,88 +2192,32 @@ struct AgentMapView: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(MapAttention.offscreen(f.map, onScreen: f.onScreen)) { s in
-                        if let at = f.screen(s.id) {
-                            edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
-                        }
-                    }
-                    // A project panned out of view keeps a chip to travel back to it.
-                    ForEach(f.scene.territories.filter { t in
-                        let a = f.cam.toScreen(t.rect.origin)
-                        return !Self.viewport(f.size).intersects(CGRect(x: a.x, y: a.y, width: t.rect.width * f.cam.zoom,
-                                                                         height: t.rect.height * f.cam.zoom))
-                    }) { t in
-                        let mid = CGPoint(x: t.rect.midX, y: t.rect.midY)
-                        AgentMapProjectEdgeChip(territory: t, toward: f.cam.toScreen(mid), size: f.size) {
-                            if travelledFrom == nil { travelledFrom = f.cam }
-                            fly(to: f.cam.centred(on: mid, in: f.size), from: f.cam, in: f.size)
-                        }
-                    }
-                    if focusScope != nil, let lens = f.lens {
-                        let asks = lens.needsYouOutside.count
-                        HStack(spacing: 8) {
-                            Text("In focus").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                            Text("\(lens.dimmed) other session\(lens.dimmed == 1 ? "" : "s") dimmed"
-                                 + (asks > 0 ? " · \(asks) of them need\(asks == 1 ? "s" : "") you" : ""))
-                                .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-                    }
-                    if !f.map.hidden.isEmpty {
-                        // Finished work kept off the field (juancode-l4im.28), one click away.
-                        Button { historyHollow = "" } label: {
-                            Text("\(f.map.hidden.count) finished off the map · History")
-                                .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
-                        }
-                        .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-                        .clickCursor().help("Exited and failed sessions with nothing live; Show on map brings one back")
-                    }
-                    // Same narrowing as the tally below: names drop before anything squeezes.
-                    if linkKey {
-                        ViewThatFits(in: .horizontal) {
-                            AgentMapLinkKey()
-                            AgentMapLinkKey(names: false)
-                        }
-                    }
-                    // Names drop before the row squeezes (the owner saw letters stacked one per line).
-                    let tally = focusScope != nil ? f.lens?.tally ?? f.shown.tally : f.shown.tally
-                    ViewThatFits(in: .horizontal) {
-                        AgentMapTally(tally: tally, spotlight: $spotlight)
-                        AgentMapTally(tally: tally, spotlight: $spotlight, names: false)
-                        AgentMapTally(tally: tally, spotlight: $spotlight, names: false, hideZero: true)
-                    }
+                if f.size.width >= 240 {
+                    statusChrome(f)
+                        .padding(16)
+                        .frame(maxWidth: Self.legendSpace(f.size.width).width, alignment: .leading)
+                        .padding(.bottom, Self.legendSpace(f.size.width).lift)
                 }
-                .padding(16)
-                .frame(maxWidth: Self.legendSpace(f.size.width).width, alignment: .leading)
-                // The key chips pick a variant by width, and the panel/zoom animations ran that switch:
-                // glyphs, names and "Key" flew across the map (juancode-m3mt.7). They never animate.
-                .transaction { $0.animation = nil }
-                .padding(.bottom, Self.legendSpace(f.size.width).lift)
             }
             .overlay(alignment: .bottomTrailing) {
-                VStack(alignment: .trailing, spacing: 8) {
-                    if !f.scene.pebbles.isEmpty {
-                        // Follows the tween frame and the flying camera, ticking only while one runs (juancode-m3mt.15).
-                        // Scene and camera only: a hover re-running this body leaves it alone (juancode-m3mt.40).
-                        MapPartHost(key: GroundKey(cache: ObjectIdentifier(cache), builds: cache.builds, cam: f.cam, size: f.size,
-                                                 flying: flying, ticking: (flying != nil || tweening) && !covered)) {
-                            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
-                                let drawn = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
-                                minimap(drawn.scene, cam: drawn.cam, target: f.cam, size: f.size)
-                            }
-                        }
-                        .equatable()
+                if f.size.width < 240 {
+                    Button { showingMapControls.toggle() } label: {
+                        Image(systemName: "slider.horizontal.3").padding(8)
                     }
-                    AgentMapZoomPill(
-                        camera: f.cam, size: f.size,
-                        set: { fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration) },
-                        fit: { flyToFit(f) }
-                    )
+                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.label)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
+                    .help("Map controls").accessibilityLabel("Map controls")
+                    .popover(isPresented: $showingMapControls, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            statusChrome(f)
+                            navigationChrome(f, covered: covered)
+                        }
+                        .padding(16).frame(width: 440)
+                    }
+                    .padding(8)
+                } else {
+                    navigationChrome(f, covered: covered).padding(16)
                 }
-                .padding(16)
             }
             .overlay(alignment: .topTrailing) {
                 if let h = historyHollow {
@@ -2297,6 +2242,89 @@ struct AgentMapView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Agents at work map")
+    }
+
+    /// Fixed-size map chrome moves into overflow when the canvas is only a terminal-side strip.
+    private func statusChrome(_ f: Frame) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(MapAttention.offscreen(f.map, onScreen: f.onScreen)) { s in
+                if let at = f.screen(s.id) {
+                    edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
+                }
+            }
+            // A project panned out of view keeps a chip to travel back to it.
+            ForEach(f.scene.territories.filter { t in
+                let a = f.cam.toScreen(t.rect.origin)
+                return !Self.viewport(f.size).intersects(CGRect(x: a.x, y: a.y, width: t.rect.width * f.cam.zoom,
+                                                                 height: t.rect.height * f.cam.zoom))
+            }) { t in
+                let mid = CGPoint(x: t.rect.midX, y: t.rect.midY)
+                AgentMapProjectEdgeChip(territory: t, toward: f.cam.toScreen(mid), size: f.size) {
+                    if travelledFrom == nil { travelledFrom = f.cam }
+                    fly(to: f.cam.centred(on: mid, in: f.size), from: f.cam, in: f.size)
+                }
+            }
+            if focusScope != nil, let lens = f.lens {
+                let asks = lens.needsYouOutside.count
+                HStack(spacing: 8) {
+                    Text("In focus").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                    Text("\(lens.dimmed) other session\(lens.dimmed == 1 ? "" : "s") dimmed"
+                         + (asks > 0 ? " · \(asks) of them need\(asks == 1 ? "s" : "") you" : ""))
+                        .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+            }
+            if !f.map.hidden.isEmpty {
+                // Finished work kept off the field (juancode-l4im.28), one click away.
+                Button { historyHollow = "" } label: {
+                    Text("\(f.map.hidden.count) finished off the map · History")
+                        .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
+                }
+                .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
+                .clickCursor().help("Exited and failed sessions with nothing live; Show on map brings one back")
+            }
+            // Same narrowing as the tally below: names drop before anything squeezes.
+            if linkKey {
+                ViewThatFits(in: .horizontal) {
+                    AgentMapLinkKey()
+                    AgentMapLinkKey(names: false)
+                }
+            }
+            // Names drop before the row squeezes (the owner saw letters stacked one per line).
+            let tally = focusScope != nil ? f.lens?.tally ?? f.shown.tally : f.shown.tally
+            ViewThatFits(in: .horizontal) {
+                AgentMapTally(tally: tally, spotlight: $spotlight)
+                AgentMapTally(tally: tally, spotlight: $spotlight, names: false)
+                AgentMapTally(tally: tally, spotlight: $spotlight, names: false, hideZero: true)
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+
+    private func navigationChrome(_ f: Frame, covered: Bool) -> some View {
+        let flying = reduceMotion ? nil : flight.flatMap { $0.end > Date() ? $0 : nil }
+        let tweening = !reduceMotion && cache.tweenEnd() != nil
+        return VStack(alignment: .trailing, spacing: 8) {
+            if !f.scene.pebbles.isEmpty {
+                // Follows the tween frame and the flying camera, ticking only while one runs (juancode-m3mt.15).
+                // Scene and camera only: a hover re-running this body leaves it alone (juancode-m3mt.40).
+                MapPartHost(key: GroundKey(cache: ObjectIdentifier(cache), builds: cache.builds, cam: f.cam, size: f.size,
+                                         flying: flying, ticking: (flying != nil || tweening) && !covered)) {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
+                        let drawn = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
+                        minimap(drawn.scene, cam: drawn.cam, target: f.cam, size: f.size)
+                    }
+                }
+                .equatable()
+            }
+            AgentMapZoomPill(
+                camera: f.cam, size: f.size,
+                set: { fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration) },
+                fit: { flyToFit(f) }
+            )
+        }
     }
 
     /// The camera and scene the map draws at `now`: the flying camera and, mid-tween, the eased layout.
