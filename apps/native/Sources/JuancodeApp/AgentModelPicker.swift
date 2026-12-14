@@ -13,7 +13,7 @@ struct AgentModelPicker: View {
     static func models(for provider: ProviderId) -> [String] {
         switch provider {
         case .claude: return ["opus", "sonnet", "haiku"]
-        case .codex: return ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"]
+        case .codex: return ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"]
         default: return []
         }
     }

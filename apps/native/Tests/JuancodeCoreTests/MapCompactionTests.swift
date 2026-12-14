@@ -177,6 +177,11 @@ import Testing
                                         pad: 0, members: [m])
         }
         let hollows = [solo("a", x: 0), solo("b", x: 1)] + far
+        let previous = MapCompaction.Plan(hollows: [hollows[0]] + far)
+        let updated = MapCompaction.Plan(hollows: hollows, previous: previous, frameProjects: false)
+            .compact(zoom: MapCompaction.freezeZoom)
+        #expect(abs(updated[0].center.x) < abs(updated[1].center.x) / 5)
+        #expect(updated[1].center.x - updated[0].center.x >= updated[0].radius + updated[1].radius)
         for z in [MapCompaction.freezeZoom] {
             let placed = MapCompaction.compact(hollows, zoom: z)
             let a = placed[0], b = placed[1]

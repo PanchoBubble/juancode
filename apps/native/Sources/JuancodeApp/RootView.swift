@@ -5179,6 +5179,7 @@ struct NewSessionView: View {
     // Fan-out: how many parallel agents (each its own worktree) to spawn with the
     // same prompt. Only meaningful when `isolateWorktree` is on; >1 requires it.
     @State private var agentCount = 1
+    @State private var orchestrator = true
     @State private var creating = false
     @State private var showingDirPicker = false
     @State private var agentModel: String?
@@ -5188,6 +5189,7 @@ struct NewSessionView: View {
 
     /// Open the full form pre-filled with the quick form's choices ("More options…").
     init(draft: NewSessionDraft) {
+        _orchestrator = State(initialValue: draft.orchestrator)
         _provider = State(initialValue: draft.provider)
         _cwd = State(initialValue: draft.cwd)
         _agentModel = State(initialValue: draft.model)
@@ -5226,6 +5228,7 @@ struct NewSessionView: View {
                     Button("Choose…") { showingDirPicker = true }
                         .clickCursor()
                 }
+                Toggle("Orchestrator (/o)", isOn: $orchestrator)
                 Toggle("Accept all (skip permission prompts)", isOn: $skipPermissions)
                 // Disabled for a folder git has answered "not a repo" for: there is
                 // nothing to cut a worktree from, and a seeded-on default would fail
@@ -5349,14 +5352,14 @@ struct NewSessionView: View {
     private func start() {
         guard !creating else { return }
         creating = true
-        let initialInput = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments)
+        let initialInput = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments, orchestrator: orchestrator)
         Task {
             let started: Bool
             let isolate = isolateWorktree && folderIsGit
             if isolate, agentCount > 1 {
                 let sessions = await model.createFanOut(
                     provider: provider, cwd: cwd, skipPermissions: skipPermissions,
-                    count: agentCount, initialInput: initialInput)
+                    count: agentCount, initialInput: initialInput, model: agentModel, titlePrompt: prompt)
                 started = !sessions.isEmpty
             } else {
                 let session = await model.create(

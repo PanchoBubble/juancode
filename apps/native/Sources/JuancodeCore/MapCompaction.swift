@@ -328,7 +328,7 @@ public enum MapCompaction {
         private static let steps = 15  // 0.02 zoom per step across [0.50, 0.80]
         private let keyframes: [[CGPoint]]
 
-        public init(hollows: [Hollow], previous: Plan? = nil) {
+        public init(hollows: [Hollow], previous: Plan? = nil, frameProjects: Bool = true) {
             self.hollows = hollows
             var chainGroup: [String: Int] = [:]
             var groupChain: [String] = []
@@ -349,10 +349,14 @@ public enum MapCompaction {
             }
             self.group = group
             self.groupMembers = groupMembers
-            self.mass = groupMembers.map { Double($0.count) }
+            // A new chain should yield to its settled neighbours.
+            let settledIDs = Set(previous?.hollows.map(\.id) ?? [])
+            self.mass = groupMembers.map { members in
+                Double(members.count) * (members.contains { settledIDs.contains(hollows[$0].id) } ? 12 : 1)
+            }
             var byProject: [String: [Int]] = [:]
             for (i, h) in hollows.enumerated() { if let p = h.project { byProject[p, default: []].append(i) } }
-            let projects = byProject.count > 1 ? byProject.sorted { $0.key < $1.key }.map(\.value) : []
+            let projects = frameProjects && byProject.count > 1 ? byProject.sorted { $0.key < $1.key }.map(\.value) : []
             self.projects = projects
 
             let solos = groupMembers.filter { $0.count > 1 && hollows[$0[0]].pad == 0 }

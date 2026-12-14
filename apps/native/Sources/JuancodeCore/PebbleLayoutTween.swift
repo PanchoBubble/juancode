@@ -3,13 +3,12 @@ import Foundation
 
 extension PebbleLayoutResult {
     /// The layout `t` of the way from `old` to this one (0 is `old` for what both hold, 1 is
-    /// exactly this), so a layout change eases instead of jumping. Entering pebbles and hollows
-    /// leave their dispatcher's old centre (a hollow from radius 0); a new top-level chain grows
-    /// in place. Ground circles follow the hollow they are.
+    /// exactly this), so a layout change eases instead of jumping. Arrivals grow at their destination so they never fly
+    /// through their dispatcher or siblings. Ground circles follow the hollow they are.
     ///
     /// Leavers (in `old`, not here) stay until t = 1 marked `leaving` (juancode-m3mt.10): a
     /// pebble shrinks at its old seat, or into its hollow's shelf chip (bottom rim) when it is in
-    /// `folded`; a hollow shrinks to radius 0 toward its dispatcher, and its ground closes with it.
+    /// `folded`; a hollow shrinks to radius 0 in place, and its ground closes with it.
     public func interpolated(from old: PebbleLayoutResult, t: Double, folded: Set<String> = []) -> PebbleLayoutResult {
         if t >= 1 { return self }
         let t = max(0, t)
@@ -21,44 +20,25 @@ extension PebbleLayoutResult {
         let oldPebble = Dictionary(old.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let oldHollow = Dictionary(old.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
         let newPebble = Dictionary(pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        // Where `id` starts: its old centre, else its dispatcher's start; a new chain stays put.
-        var starts: [String: CGPoint] = [:]
-        func start(_ id: String, depth: Int = 0) -> CGPoint {
-            if let s = starts[id] { return s }
-            let s: CGPoint
-            if let p = oldPebble[id] {
-                s = p.center
-            } else if let p = newPebble[id], p.parent != PebbleLayout.origin, depth < 64 {
-                s = start(p.parent, depth: depth + 1)
-            } else {
-                s = oldHollow[id]?.center ?? newPebble[id]?.center
-                    ?? hollows.first { $0.id == id }?.circle.center ?? .zero
-            }
-            starts[id] = s
-            return s
-        }
         var out = self
         for i in out.pebbles.indices {
             let p = out.pebbles[i]
-            out.pebbles[i].center = mix(start(p.id), p.center)
-            if let o = oldPebble[p.id] { out.pebbles[i].diameter = mix(o.diameter, p.diameter) }
+            if let o = oldPebble[p.id] { out.pebbles[i].center = mix(o.center, p.center) }
+            out.pebbles[i].diameter = mix(oldPebble[p.id]?.diameter ?? 0, p.diameter)
             // An arrival buds out of the wall (0 → 1); a pebble in both keeps easing from its old weight.
             out.pebbles[i].weight = mix(oldPebble[p.id]?.weight ?? 0, p.weight)
         }
         var moved: [(from: PebbleCircle, to: PebbleCircle)] = []
         for i in out.hollows.indices {
             let h = out.hollows[i]
-            let from = oldHollow[h.id] ?? PebbleCircle(center: start(h.id), radius: 0)
+            let from = oldHollow[h.id] ?? PebbleCircle(center: oldPebble[h.id]?.center ?? h.circle.center, radius: 0)
             out.hollows[i].circle = mix(from, h.circle)
             moved.append((h.circle, out.hollows[i].circle))
         }
         let newHollow = Set(hollows.map(\.id))
-        let nowCenter = Dictionary(out.pebbles.map { ($0.id, $0.center) }, uniquingKeysWith: { a, _ in a })
         for h in old.hollows where !newHollow.contains(h.id) {
-            // Toward its dispatcher (the group it hung off), else in place.
-            let to = oldPebble[h.id].flatMap { nowCenter[$0.parent] } ?? h.circle.center
             var g = h
-            g.circle = mix(h.circle, PebbleCircle(center: to, radius: 0))
+            g.circle = mix(h.circle, PebbleCircle(center: h.circle.center, radius: 0))
             g.leaving = max(h.leaving ?? 0, t)
             out.hollows.append(g)
         }

@@ -2346,15 +2346,15 @@ final class AppModel {
     /// first success. Returns the sessions that started (possibly fewer than `count`).
     @discardableResult
     func createFanOut(provider: ProviderId, cwd: String, skipPermissions: Bool,
-                      count: Int, initialInput: String?) async -> [any LiveSession] {
+                      count: Int, initialInput: String?, model: String?, titlePrompt: String) async -> [any LiveSession] {
         let letters = FanOut.letters(count: count)
         let branchStem = String(UUID().uuidString.prefix(6)).lowercased()
-        let titleStem = FanOut.titleStem(for: initialInput ?? "")
+        let titleStem = FanOut.titleStem(for: titlePrompt)
         var created: [any LiveSession] = []
         for (i, letter) in letters.enumerated() {
             let s = await create(
                 provider: provider, cwd: cwd, skipPermissions: skipPermissions,
-                isolateWorktree: true, initialInput: initialInput, select: i == 0,
+                isolateWorktree: true, initialInput: initialInput, select: i == 0, model: model,
                 worktreeName: FanOut.worktreeName(stem: branchStem, letter: letter))
             if let s {
                 s.setTitle(FanOut.groupTitle(stem: titleStem, letter: letter))
@@ -2379,7 +2379,10 @@ final class AppModel {
     /// Honors the project's worktree default unless a caller overrides it.
     func createInFolder(provider: ProviderId, cwd: String, isolateWorktree: Bool? = nil) {
         let worktree = isolateWorktree ?? worktreeDefault(forProject: cwd)
-        Task { await create(provider: provider, cwd: cwd, skipPermissions: true, isolateWorktree: worktree, select: true) }
+        Task {
+            await create(provider: provider, cwd: cwd, skipPermissions: true, isolateWorktree: worktree,
+                         initialInput: NewSessionDraft.orchestratorInstruction, select: true)
+        }
     }
 
     /// ⌘N: start the selected session's agent again in its project, no picker.

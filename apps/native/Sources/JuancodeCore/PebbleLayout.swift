@@ -164,6 +164,7 @@ public enum PebbleLayout {
 public struct PebbleNode: Equatable, Sendable {
     public var id: String
     public var children: [PebbleNode]
+    public var project: String?
     public init(id: String, children: [PebbleNode] = []) {
         self.id = id
         self.children = children
@@ -324,13 +325,18 @@ private struct Builder {
         return best
     }
 
-    private static func seat(_ ids: [String], in table: inout [String: [String: Int]], of id: String) -> [String: Int] {
+    private static func seat(_ children: [PebbleNode], in table: inout [String: [String: Int]], of id: String) -> [String: Int] {
         var mine = table[id] ?? [:]
-        var next = (mine.values.max() ?? 0) + 1
-        for c in ids where mine[c] == nil {
-            mine[c] = next
-            next += 1
+        let next = (mine.values.max() ?? 0) + 1
+        var arrivals = children.filter { mine[$0.id] == nil }
+        var slots = Array(next..<(next + arrivals.count))
+        // Give each repo adjacent bearings inside a dispatcher, without reassigning any saved seat.
+        if id != PebbleLayout.origin, Set(arrivals.compactMap(\.project)).count > 1 {
+            arrivals.sort { ($0.project ?? "") < ($1.project ?? "") }
+            slots.sort { bearing(stem: nil, seat: $0).truncatingRemainder(dividingBy: 2 * .pi)
+                       < bearing(stem: nil, seat: $1).truncatingRemainder(dividingBy: 2 * .pi) }
         }
+        for (child, slot) in zip(arrivals, slots) { mine[child.id] = slot }
         table[id] = mine
         return mine
     }
@@ -361,8 +367,8 @@ private struct Builder {
                         fixedOnly: Bool) {
         let leaves = children.filter { $0.children.isEmpty }
         let groups = children.filter { !$0.children.isEmpty }
-        let leafSeats = Self.seat(leaves.map(\.id), in: &seats.seats, of: id)
-        let groupSeats = Self.seat(groups.map(\.id), in: &seats.groupSeats, of: id)
+        let leafSeats = Self.seat(leaves, in: &seats.seats, of: id)
+        let groupSeats = Self.seat(groups, in: &seats.groupSeats, of: id)
 
         func bearing(_ k: Int) -> Double { Self.bearing(stem: stem, seat: k) }
 

@@ -9,6 +9,22 @@ import Testing
         (1...n).map { PebbleNode(id: "\(prefix)\($0)") }
     }
 
+    @Test func mixedProjectWorkersKeepTheirSeatsAcrossReordering() throws {
+        var workers = leaves("worker", 6)
+        for i in workers.indices { workers[i].project = i.isMultiple(of: 2) ? "a" : "b" }
+        let first = PebbleLayout.layout([PebbleNode(id: "lead", children: workers)])
+        let seats = try #require(first.seats.seats["lead"])
+        let byAngle = workers.sorted {
+            func angle(_ node: PebbleNode) -> Double {
+                (Double(seats[node.id]! - 1) * PebbleLayout.goldenAngle).truncatingRemainder(dividingBy: 360)
+            }
+            return angle($0) < angle($1)
+        }
+        #expect(byAngle.map(\.project) == ["a", "a", "a", "b", "b", "b"])
+        let next = PebbleLayout.layout([PebbleNode(id: "lead", children: workers.reversed())], seats: first.seats)
+        #expect(next.seats.seats["lead"] == seats)
+    }
+
     /// Roughly the Overview: three chains (one with a nested chain), groups inside them,
     /// unchained sessions at the origin. 96 sessions in all.
     private func overview() -> [PebbleNode] {

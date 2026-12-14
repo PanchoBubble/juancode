@@ -31,6 +31,14 @@ import Testing
         #expect(!chainPromptBlock(name: "n", parent: nil, brief: " ").contains("brief:"))
     }
 
+    @Test func orchestratorStartsEvenWithoutATask() {
+        let instruction = NewSessionDraft.orchestratorInstruction
+        #expect(NewSessionDraft.initialInput(prompt: "", attachments: [], orchestrator: true) == instruction)
+        #expect(NewSessionDraft.initialInput(prompt: "one\ntwo", attachments: [], orchestrator: true)
+            == instruction + "\n\none\ntwo")
+        #expect(NewSessionDraft.initialInput(prompt: "", attachments: [], orchestrator: false) == nil)
+    }
+
     /// The full form ("More options…") sends the quick form's attachments with the prompt.
     @Test func openingPromptCarriesAttachmentPaths() {
         let shot = URL(fileURLWithPath: "/tmp/a b.png")

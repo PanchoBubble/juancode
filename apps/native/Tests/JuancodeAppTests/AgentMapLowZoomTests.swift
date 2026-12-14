@@ -162,7 +162,14 @@ import JuancodeWire
         let dt = 0.01, duration = end.timeIntervalSince(t0)
         var prev = first
         for i in 1...Int(duration / dt) + 2 {
-            let frame = centres(cache.frame(at: t0.addingTimeInterval(Double(i) * dt)))
+            let scene = cache.frame(at: t0.addingTimeInterval(Double(i) * dt))
+            let frame = centres(scene)
+            for (j, a) in scene.pebbles.enumerated() {
+                for b in scene.pebbles.dropFirst(j + 1) {
+                    let distance = hypot(a.center.x - b.center.x, a.center.y - b.center.y)
+                    #expect(distance + 1e-6 >= ((a.compacted ?? a.diameter) + (b.compacted ?? b.diameter)) / 2)
+                }
+            }
             for (id, c) in frame {
                 guard let p = prev[id], let a = before[id] ?? first[id], let b = after[id] else { continue }
                 let step = hypot(c.x - p.x, c.y - p.y), whole = hypot(b.x - a.x, b.y - a.y)

@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Juancode · Chain map studies</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:4vw;max-width:1240px;background:#101215;color:#eff3fa;font:15px -apple-system,BlinkMacSystemFont,sans-serif}
+header,footer,nav{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}small{font:12px ui-monospace,monospace;letter-spacing:2px;color:#9aabbd}h1{font-size:30px;letter-spacing:-1px;margin:10px 0 18px}
+button{background:#242832;border:1px solid #393f4a;border-radius:8px;padding:9px 15px;color:inherit;cursor:pointer;font:inherit}button[aria-pressed=true]{background:#d2eaff;color:#0b202f}button:hover{border-color:#accffe}
+svg{display:block;margin:12px 0 18px;border:1px solid #31343b;border-radius:18px;background:radial-gradient(#2c3139 .8px,transparent 1px) 0 0/19px 19px;width:100%}
+text{fill:#f1f4f8;font-size:16px;font-weight:600}.repo{font-size:13px;font-weight:500;fill:#b7c6d6}.num{font:600 14px ui-monospace,monospace;text-anchor:middle}.note{color:#b5c1d1;line-height:1.5}strong{color:#ffc37d}
+</style>
+<header><div><small>JUANCODE  /  MAP STUDIES</small><h1>Agents at work</h1></div>
+<nav><button id="cells" aria-pressed="true">Chain islands</button><button id="rows" aria-pressed="false">Project lanes</button></nav></header>
+<svg viewBox="0 0 1040 478" role="img" aria-label="Three chains with sessions grouped inside by repository"></svg>
+<footer><nav><button id="add" aria-pressed="false">+ Add worker</button><button id="remove" aria-pressed="false">Finish worker 04</button></nav>
+<span>◎ Lead &nbsp; · &nbsp; Working &nbsp; <strong>! Needs you</strong></span></footer>
+<p class="note" aria-live="polite"></p>
+<script>
+const get=id=>document.getElementById(id), on=id=>get(id).ariaPressed==='true'
+const groups=[
+ [22,22,484,434,'01','Remote control',[['juancode',[1,2,3,4,5,12]],['phone-web',[6,7]]]],
+ [534,22,484,206,'08','Session recovery',[['juancode',[8,9]]]],
+ [534,250,484,206,'10','Release notes',[['docs',[10,11]]]]
+]
+function draw(){
+ const lanes=on('rows')
+ let html=''
+ for(const [x,y,w,h,lead,title,repos] of groups){
+ html+=`<g transform="translate(${x} ${y})"><rect width="${w}" height="${h}" rx="${lanes?14:48}" fill="#191e26" stroke="#435162"/>
+ <text x="32" y="36">${title}</text><text class="repo" x="390" y="36">◎ ${lead}</text>`
+ repos.forEach(([name,ids],i)=>{
+ const color={juancode:'#85c8ff','phone-web':'#bca5ff',docs:'#7bdbbc'}[name]
+ const big=repos.length>1, top=54+i*(lanes?184:222), height=big&&!i?(lanes?168:206):134
+ html+=`<g transform="translate(20 ${top})"><rect width="444" height="${height}" rx="${lanes?10:height/2}" stroke="${color}" stroke-opacity=".27" fill="${color}" fill-opacity=".05"/><text class="repo" x="40" y="${height/2+4}">${name}</text>`
+ ids.forEach((n,j)=>{
+ if(n===12&&!on('add')||n===4&&on('remove'))return
+ const [cx,cy]=lanes?[155+j%4*75,ids.length>4?48+72*Math.floor(j/4):height/2]:
+ ids.length>4?[[252,103],[190,62],[190,144],[300,41],[300,165],[362,103]][j]:[218+j*82,height/2]
+ const boss=n===Number(lead), ink=n===7?'#ffc37d':color
+ html+=`<g transform="translate(${cx} ${cy})"><circle r="${boss?31:24}" fill="#18212d" stroke="${ink}" stroke-width="2"/>${boss?'<circle r="25" fill="none" stroke="'+ink+'" opacity=".5"/>':''}<text class="num" y="5">${String(n).padStart(2,'0')}</text><circle cx="18" cy="-18" r="${n===7?10:5}" fill="${ink}"/>${n===7?'<text class="num" x="18" y="-13" style="fill:#362513">!</text>':''}</g>`
+ })
+ html+='</g>'
+ })
+ html+='</g>'
+ }
+ document.querySelector('svg').innerHTML=html
+ document.querySelector('.note').textContent=(lanes?'Project lanes keep a fixed reading order and leave gaps for returning sessions.':'Chain islands keep workers close to their lead. Each project has a pocket inside the chain.')+' Try adding or finishing a worker. The remaining sessions stay in their seats.'
+}
+for(const id of ['cells','rows','add','remove']) get(id).onclick=()=>{
+ if(id==='cells'||id==='rows'){get('cells').ariaPressed=String(id==='cells');get('rows').ariaPressed=String(id==='rows')}
+ else get(id).ariaPressed=String(!on(id))
+ draw()
+}
+draw()
+</script>

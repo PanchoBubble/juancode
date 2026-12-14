@@ -77,14 +77,20 @@ struct NewSessionDraft: Equatable {
     var worktree: Bool
     var skipPermissions = true
 
+    var orchestrator = true
+
+    /// Codex and other providers cannot invoke Claude's slash command directly.
+    static let orchestratorInstruction = "Use orchestrator mode (/o) for this session. Read ~/.claude/skills/o/SKILL.md and follow it for project work. If there is no task yet, wait for my next message."
+
     /// The opening prompt: the text, then the attachment paths (Claude Code and Codex
     /// read an image from a path in the prompt). Nil when both are empty.
-    static func initialInput(prompt: String, attachments: [URL]) -> String? {
+    static func initialInput(prompt: String, attachments: [URL], orchestrator: Bool = false) -> String? {
         var text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !attachments.isEmpty {
             let paths = attachments.map { shellQuote($0.path) }.joined(separator: " ")
             text = text.isEmpty ? paths : text + "\n\n" + paths
         }
+        if orchestrator { return text.isEmpty ? orchestratorInstruction : orchestratorInstruction + "\n\n" + text }
         return text.isEmpty ? nil : text
     }
 }
@@ -142,13 +148,14 @@ struct NewSessionPopover: View {
     let dismiss: () -> Void
 
     @State private var choice: NewSessionChoice
+    @State private var orchestrator = true
     @State private var worktree = false
     @State private var skipPermissions = true
     @State private var prompt = ""
     @State private var attachments: [URL] = []
     @State private var pickingFiles = false
     @State private var dropTargeted = false
-    @State private var pasteMonitor: Any?
+    @State private var promptMonitor: Any?
     @State private var started = false
     @State private var showPreview = false
     /// "Create chain “…”" was picked: the chain is made on Start, not before.
@@ -175,6 +182,7 @@ struct NewSessionPopover: View {
         self.dismiss = dismiss
         var initial = NewSessionChoice.load(project: project)
         rememberedChain = initial.chain
+        _orchestrator = State(initialValue: inChain == nil)
         if let inChain { initial.chain = inChain.chainSlug }
         _choice = State(initialValue: initial)
     }
@@ -193,7 +201,7 @@ struct NewSessionPopover: View {
 
     private var draft: NewSessionDraft {
         NewSessionDraft(provider: choice.provider, cwd: cwd, model: selectedModel, prompt: prompt,
-                        attachments: attachments, worktree: effectiveWorktree, skipPermissions: skipPermissions)
+                        attachments: attachments, worktree: effectiveWorktree, skipPermissions: skipPermissions, orchestrator: orchestrator)
     }
 
     /// The effective checkout, said before Start: "Codex in a new luma-core worktree".
@@ -222,6 +230,10 @@ struct NewSessionPopover: View {
                             }
                         }
                     }
+                }
+                row("Orchestrator") {
+                    Toggle("Orchestrator", isOn: $orchestrator).toggleStyle(.switch).controlSize(.small).labelsHidden()
+                        .help("Use /o to plan and delegate project work to other agents.")
                 }
                 if isGit {
                     row("Worktree") {
@@ -287,11 +299,11 @@ struct NewSessionPopover: View {
             if inChain == nil { choice.chain = choice.chain(among: model.chains.active) }
             if let draft = model.newSessionDrafts.removeValue(forKey: project) { prompt = draft }
             DispatchQueue.main.async { focus = .prompt }
-            installPasteMonitor()
+            installPromptMonitor()
         }
         .onDisappear {
-            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
-            pasteMonitor = nil
+            if let promptMonitor { NSEvent.removeMonitor(promptMonitor) }
+            promptMonitor = nil
         }
         .fixesPopoverFirstClick()
     }
@@ -337,16 +349,6 @@ struct NewSessionPopover: View {
                 .font(.system(size: 12))
                 .lineLimit(2...8)
                 .focused($focus, equals: .prompt)
-                // A vertical TextField submits on ⇧⏎ too; make it a newline at the caret.
-                .onKeyPress(.return, phases: .down) { press in
-                    guard press.modifiers.contains(.shift) else { return .ignored }
-                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-                        editor.insertNewlineIgnoringFieldEditor(nil)
-                    } else {
-                        prompt += "\n"
-                    }
-                    return .handled
-                }
                 .onSubmit(start)
             HStack {
                 Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
@@ -378,11 +380,18 @@ struct NewSessionPopover: View {
 
     /// ⌘V in the prompt: image data (saved to a temp PNG) or copied image files become
     /// chips; text falls through to the field.
-    private func installPasteMonitor() {
-        guard pasteMonitor == nil else { return }
-        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard focus == .prompt,
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+    private func installPromptMonitor() {
+        guard promptMonitor == nil else { return }
+        promptMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard focus == .prompt, let window = event.window, window.isKeyWindow else { return event }
+            // Intercept before the default Start button consumes Shift-Return.
+            if (event.keyCode == 36 || event.keyCode == 76),
+               event.modifierFlags.intersection([.shift, .command, .option, .control]) == .shift,
+               let editor = window.firstResponder as? NSTextView, !editor.hasMarkedText() {
+                editor.insertText("\n", replacementRange: editor.selectedRange())
+                return nil
+            }
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "v" else { return event }
             return attach(AssistantChatView.pastedFiles(from: .general)) ? nil : event
         }
@@ -529,7 +538,7 @@ struct NewSessionPopover: View {
         started = true
         let choice = choice, worktree = effectiveWorktree, project = project, newChainName = newChainName
         let inChain = inChain, cwd = cwd, skipPermissions = skipPermissions
-        var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments) ?? ""
+        var text = NewSessionDraft.initialInput(prompt: prompt, attachments: attachments, orchestrator: orchestrator) ?? ""
         if let block = chainBlock { text = text.isEmpty ? block : block + "\n\n" + text }
         var remembered = choice
         if inChain != nil { remembered.chain = rememberedChain }

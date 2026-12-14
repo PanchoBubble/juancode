@@ -3,7 +3,7 @@ import Testing
 @testable import JuancodeCore
 
 /// juancode-8f6n.3: a layout change eases. `interpolated` starts where the old layout was,
-/// lands exactly on the new one, and brings new work out of its dispatcher.
+/// lands exactly on the new one, and grows new work in place.
 @Suite struct PebbleLayoutTweenTests {
     private func leaves(_ ids: [String]) -> [PebbleNode] { ids.map { PebbleNode(id: $0) } }
 
@@ -37,20 +37,15 @@ import Testing
         #expect(ground.hollows.contains(try! #require(hollow(start, "lead"))))
     }
 
-    @Test func newWorkLeavesItsDispatcher() {
+    @Test func arrivalsGrowInPlace() throws {
         let start = new.interpolated(from: old, t: 0)
-        let lead = try! #require(pebble(old, "lead")).center
-        #expect(pebble(start, "w6")?.center == lead)
-        #expect(pebble(start, "w7")?.center == lead)
-        // w1 now dispatches: its hollow opens from nothing where w1 was, and w1a leaves it.
-        let w1 = try! #require(pebble(old, "w1")).center
-        #expect(hollow(start, "w1") == PebbleCircle(center: w1, radius: 0))
-        #expect(pebble(start, "w1a")?.center == w1)
-        // A new top-level chain grows in place.
-        let c2 = try! #require(pebble(new, "c2")).center
-        #expect(pebble(start, "c2")?.center == c2)
-        #expect(hollow(start, "c2") == PebbleCircle(center: c2, radius: 0))
-        #expect(pebble(start, "c2a")?.center == c2)
+        for id in ["w6", "w7", "w1a", "c2", "c2a"] {
+            let arrival = try #require(pebble(start, id))
+            #expect(arrival.center == pebble(new, id)?.center)
+            #expect(arrival.diameter == 0)
+        }
+        #expect(hollow(start, "w1")?.center == pebble(old, "w1")?.center)
+        #expect(hollow(start, "c2")?.radius == 0)
     }
 
     @Test func aGrownHollowGrowsMonotonically() {

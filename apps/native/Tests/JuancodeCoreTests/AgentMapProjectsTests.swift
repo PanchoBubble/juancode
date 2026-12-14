@@ -40,8 +40,8 @@ import Testing
         #expect(MapProjects.showing(map, groups: groups, project: "/w/relay-kit").sessions.map(\.id) == ["lead", "kid"])
         #expect(MapProjects.sessionCount(in: groups, project: "/w/relay-kit") == 1)
         #expect(MapProjects.showing(map, groups: groups, project: nil) == map)
-        // Attribution (juancode-l4im.60): every pebble carries its group's primary project.
-        #expect(MapProjects.attribution(groups) == ["lead": "/w/relay-kit", "kid": "/w/relay-kit", "solo": "/w/juancode"])
+        // Attribution (juancode-l4im.60): workers retain their own project inside a chain.
+        #expect(MapProjects.attribution(groups) == ["lead": "/w/relay-kit", "kid": "/w/juancode", "solo": "/w/juancode"])
         #expect(MapProjects.attribution([groups[1], groups[2]]).isEmpty)
         // One project, one hue, whatever the checkout path; launches agree because the hash is fixed.
         #expect(MapProjects.hue("/w/juancode") == MapProjects.hue("/other/juancode"))

@@ -225,12 +225,14 @@ struct AgentMapScene {
     /// predecessor's place. A chain is centred on its lead when the lead dispatched
     /// anything; otherwise on the chain itself, so a chain of loose members still gets its
     /// hollow and ground and only a truly unchained session is a bare pebble.
-    static func tree(_ map: AgentMap) -> (nodes: [PebbleNode], sessions: [String: MapSession], chains: [String: MapChain]) {
+    static func tree(_ map: AgentMap, projects: [String: String] = [:]) -> (nodes: [PebbleNode], sessions: [String: MapSession], chains: [String: MapChain]) {
         var sessions: [String: MapSession] = [:]
         var chains: [String: MapChain] = [:]
         func node(_ s: MapSession) -> PebbleNode {
             sessions[s.seatKey] = s
-            return PebbleNode(id: s.seatKey, children: s.children.map(node) + s.subchains.map(chainNode))
+            var n = PebbleNode(id: s.seatKey, children: s.children.map(node) + s.subchains.map(chainNode))
+            n.project = projects[s.id]
+            return n
         }
         func chainNode(_ c: MapChain) -> PebbleNode {
             if let lead = c.roots.first, lead.isDispatcher {
@@ -496,8 +498,8 @@ struct AgentMapScene {
                                 at: CGPoint(x: g.rect.midX, y: g.rect.minY - 14)))
         }
         self.labels = labels
-        territories = Self.territories(layout: layout, chains: chains, project: project, groundRects: groundRectById,
-                                       groups: groups, statuses: state)
+        territories = map.chains.isEmpty ? Self.territories(layout: layout, chains: chains, project: project, groundRects: groundRectById,
+                                       groups: groups, statuses: state) : []
         for t in territories { box = box.union(t.rect) }
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
         self.stems = Self.stems(layout, sessions: sessions, attribution: attribution, walls: cellWall)
@@ -601,11 +603,28 @@ final class AgentMapLayoutCache {
         func blend(_ k: Double) -> Ends {
             let e = (from: from, to: target)
             var d = e.to.diameters.isEmpty ? [:] : e.to.diameters.reduce(into: [String: Double]()) { out, kv in
-                out[kv.key] = e.from.diameters[kv.key].map { $0 * (1 - k) + kv.value * k } ?? kv.value
+                out[kv.key] = e.from.diameters[kv.key].map { $0 * (1 - k) + kv.value * k } ?? kv.value * k
             }
             // Leavers shrink from their compacted size, as `interpolated` shrinks their diameter.
-            if !d.isEmpty { for (id, v) in e.from.diameters where d[id] == nil { d[id] = v * (1 - k) } }
-            return (e.to.layout.interpolated(from: e.from.layout, t: k, folded: folded), d)
+            for (id, v) in e.from.diameters where d[id] == nil { d[id] = v * (1 - k) }
+            let layout = e.to.layout.interpolated(from: e.from.layout, t: k, folded: folded)
+            // Even clear endpoints can cross during a handoff. Trim only the intersecting
+            // discs for this frame instead of pushing their neighbours out of place.
+            let seats = layout.pebbles.filter { d[$0.id] != nil }.sorted { $0.center.x < $1.center.x }
+            let widest = d.values.max() ?? 0
+            for (i, a) in seats.enumerated() {
+                for b in seats[(i + 1)...] {
+                    let dx = b.center.x - a.center.x
+                    if dx >= widest { break }
+                    let distance = hypot(dx, b.center.y - a.center.y)
+                    let span = (d[a.id]! + d[b.id]!) / 2
+                    if distance < span {
+                        d[a.id]! *= distance / span
+                        d[b.id]! *= distance / span
+                    }
+                }
+            }
+            return (layout, d)
         }
     }
 
@@ -657,7 +676,7 @@ final class AgentMapLayoutCache {
            last.shelves == shelves { return last.scene }
         let perf = PerfMonitor.begin(.mapSceneBuild)
         defer { PerfMonitor.end(.mapSceneBuild, perf) }
-        let (nodes, sessions, chains) = AgentMapScene.tree(map)
+        let (nodes, sessions, chains) = AgentMapScene.tree(map, projects: attribution)
         let folded = Set(shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
         if nodes != tree || folded != self.folded || layout == nil {
             let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks,
@@ -683,8 +702,10 @@ final class AgentMapLayoutCache {
         }, uniquingKeysWith: { a, _ in a })
         func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
         let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers, project: project)
-        let sameCompaction = inputs?.hollows == hollows
-        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows, previous: inputs?.plan)
+        // Chain grounds already enclose the work. Moving project rectangles afterwards
+        // would displace unrelated chains whenever one repo grows.
+        let sameCompaction = inputs?.hollows == hollows && inputs?.map.chains.isEmpty == map.chains.isEmpty
+        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows, previous: inputs?.plan, frameProjects: map.chains.isEmpty)
         let old = inputs
         defer { if animate, let old, old.layout != shown || !sameCompaction { startTween(from: old, now: now) } }
         if !animate { tween = nil }

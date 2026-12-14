@@ -23,6 +23,7 @@ public enum MapProjects {
         public var projects: [String]
         /// Non-oracle session count per repo root within this group.
         public var projectCounts: [String: Int]
+        public var sessionProjects: [String: String] = [:]
         /// Every pebble in the group, nested chains included.
         public var sessions: [String]
         /// Non-oracle sessions in the group (sessions that represent repo work).
@@ -212,6 +213,7 @@ public enum MapProjects {
             recordedOrigin: MapAssistantOrigin?
         ) -> Group {
             var counts: [String: Int] = [:]
+            var sessionProjects: [String: String] = [:]
             var leadProject: String?
             var work: [String] = []
             var oracleCount = 0
@@ -224,6 +226,7 @@ public enum MapProjects {
                 }
                 work.append(id)
                 if let p = raw, !p.isEmpty {
+                    sessionProjects[id] = p
                     counts[p, default: 0] += 1
                     if leadProject == nil { leadProject = p }
                 }
@@ -240,7 +243,7 @@ public enum MapProjects {
             let origin: MapAssistantOrigin? = assistantOnly
                 ? nil
                 : (recordedOrigin ?? originOf.flatMap { lookup in members.lazy.compactMap(lookup).first })
-            return Group(
+            var group = Group(
                 project: primary,
                 projects: ordered,
                 projectCounts: counts,
@@ -251,6 +254,8 @@ public enum MapProjects {
                 chainSlug: chainSlug,
                 isAssistantOnly: assistantOnly
             )
+            group.sessionProjects = sessionProjects
+            return group
         }
 
         let chainGroups = map.chains.map { c in
@@ -387,12 +392,12 @@ public enum MapProjects {
     }
 
     /// Which project each pebble belongs to, for attribution on the canvas (juancode-l4im.60):
-    /// its top-level group's primary repo, so a whole chain reads as one project. Empty when
+    /// its own repo where known, otherwise the primary repo of its chain. Empty when
     /// the map holds at most one repo, where saying it on every group would only be clutter.
     public static func attribution(_ groups: [Group]) -> [String: String] {
         guard Set(groups.flatMap(\.projects)).count > 1 else { return [:] }
         var out: [String: String] = [:]
-        for g in groups { if let p = g.project { for s in g.sessions { out[s] = p } } }
+        for g in groups { if let p = g.project { for s in g.sessions { out[s] = g.sessionProjects[s] ?? p } } }
         return out
     }
 
