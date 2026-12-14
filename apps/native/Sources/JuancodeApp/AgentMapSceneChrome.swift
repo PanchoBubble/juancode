@@ -54,8 +54,8 @@ extension AgentMapScene {
     }
 
     /// A project's frame around its groups' box: the chain-gap pad, plus the badge row on top.
-    static func territoryRect(_ r: CGRect, badgeRow: Double) -> CGRect {
-        let pad = PebbleLayout.chainGap / 2
+    static func territoryRect(_ r: CGRect) -> CGRect {
+        let pad = PebbleLayout.chainGap / 2, badgeRow = MapCompaction.badgeRow
         return CGRect(x: r.minX - pad, y: r.minY - pad - badgeRow, width: r.width + 2 * pad, height: r.height + 2 * pad + badgeRow)
     }
 
@@ -63,7 +63,7 @@ extension AgentMapScene {
     /// when the map shows a single project.
     static func territories(layout: PebbleLayoutResult, chains: [String: MapChain], project: (String) -> String?,
                             groundRects: [String: CGRect], groups: [MapProjects.Group],
-                            statuses: [String: MapState], badgeRow: Double = 30) -> [Territory] {
+                            statuses: [String: MapState]) -> [Territory] {
         var rects: [String: CGRect] = [:]
         for p in layout.pebbles where p.parent == PebbleLayout.origin {
             guard let key = project(p.id) else { continue }
@@ -76,7 +76,7 @@ extension AgentMapScene {
             let mine = groups.filter { $0.project == key }
             let ids = mine.flatMap(\.sessions)
             return Territory(project: key,
-                             rect: territoryRect(r, badgeRow: badgeRow),
+                             rect: territoryRect(r),
                              sessions: ids.count, chains: mine.filter(\.isChain).count, solo: mine.filter { !$0.isChain }.count,
                              working: ids.filter { statuses[$0] == .working }.count,
                              needsYou: ids.filter { statuses[$0] == .needsYou }.count)

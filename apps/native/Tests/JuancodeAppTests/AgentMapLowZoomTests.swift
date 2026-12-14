@@ -47,7 +47,7 @@ import JuancodeWire
     @Test func eachDrawnPebbleIsTheOneItsClickHits() {
         let cache = Self.cache()
         for z in [0.18, 0.25, 0.5, 0.79, 1.0] {
-            let scene = cache.compacted(z)
+            let scene = cache.compacted()
             let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
             #expect(scene.pebbles.count == 24)
             for p in scene.pebbles {
@@ -63,13 +63,13 @@ import JuancodeWire
     @Test func fitFramesTheCompactedMap() {
         let cache = Self.cache()
         let cam = cache.fit(in: Self.size, insets: Self.insets)
-        let b = cache.compacted(cam.zoom).bounds
+        let b = cache.compacted().bounds
         let a = cam.toScreen(CGPoint(x: b.minX, y: b.minY)), c = cam.toScreen(CGPoint(x: b.maxX, y: b.maxY))
         let room = CGRect(x: Self.insets.leading, y: Self.insets.top, width: Self.size.width - 48, height: Self.size.height - 154)
         #expect(cam.zoom < MapCompaction.identityZoom, "\(cam.zoom)")
         #expect(room.insetBy(dx: -1, dy: -1).contains(a) && room.insetBy(dx: -1, dy: -1).contains(c))
         // Not needlessly small: a step in no longer fits.
-        let bigger = cam.zoom * 1.05, nb = cache.compacted(bigger).bounds
+        let bigger = cam.zoom * 1.05, nb = cache.compacted().bounds
         #expect(nb.width * bigger > room.width || nb.height * bigger > room.height)
     }
 
@@ -77,8 +77,8 @@ import JuancodeWire
         let cache = Self.cache()
         // One world geometry at every zoom, so a plain camera zoom keeps it put.
         var z = 0.05
-        var cam = AgentMapCamera.fit(cache.compacted(z).bounds, in: Self.size, insets: Self.insets, zoom: z)
-        let lead = { (c: AgentMapCamera) in c.toScreen(cache.compacted(c.zoom).pebbles.first { $0.session.id == "epic" }!.center) }
+        var cam = AgentMapCamera.fit(cache.compacted().bounds, in: Self.size, insets: Self.insets, zoom: z)
+        let lead = { (c: AgentMapCamera) in c.toScreen(cache.compacted().pebbles.first { $0.session.id == "epic" }!.center) }
         let anchor = lead(cam)
         while z < 1 {
             z *= 1.07
@@ -93,7 +93,7 @@ import JuancodeWire
     @Test func clusterCentresHoldStillInWorldAcrossZoom() {
         let cache = Self.cache()
         func centres(_ z: Double) -> [String: CGPoint] {
-            let ps = cache.compacted(z).pebbles
+            let ps = cache.compacted().pebbles
             let o = ps.first { $0.session.id == "epic" }!.center
             return Dictionary(ps.map { ($0.session.id, CGPoint(x: $0.center.x - o.x, y: $0.center.y - o.y)) },
                               uniquingKeysWith: { a, _ in a })
@@ -128,25 +128,25 @@ import JuancodeWire
         let centres = { (s: AgentMapScene) in
             Dictionary(s.pebbles.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
         }
-        let before = centres(cache.compacted(z))
+        let before = centres(cache.compacted())
         // Zooming with nothing changed: no tween, the cached compacted scene.
         #expect(cache.tweenEnd(after: t0) == nil)
-        #expect(centres(cache.frame(0.5, at: t0)) == centres(cache.compacted(0.5)))
+        #expect(centres(cache.frame(at: t0)) == centres(cache.compacted()))
 
         // A sixth worker outgrows the Fibonacci 5 hollow.
         _ = cache.scene(for: epic(6), store: store, animate: true, now: t0)
         let end = try #require(cache.tweenEnd(after: t0))
-        let after = centres(cache.compacted(z))
+        let after = centres(cache.compacted())
         let moved = before.keys.filter { id in after[id].map { hypot($0.x - before[id]!.x, $0.y - before[id]!.y) > 1 } ?? false }
         #expect(moved.count > 3, "the re-pack should move other hollows too: \(moved)")
 
-        let first = centres(cache.frame(z, at: t0))
+        let first = centres(cache.frame(at: t0))
         for (id, c) in before { #expect(first[id] == c, "\(id) jumped at the start") }
         // Cubic ease-out is steepest at the start: 3 × the whole way per duration.
         let dt = 0.01, duration = end.timeIntervalSince(t0)
         var prev = first
         for i in 1...Int(duration / dt) + 2 {
-            let frame = centres(cache.frame(z, at: t0.addingTimeInterval(Double(i) * dt)))
+            let frame = centres(cache.frame(at: t0.addingTimeInterval(Double(i) * dt)))
             for (id, c) in frame {
                 guard let p = prev[id], let a = before[id] ?? first[id], let b = after[id] else { continue }
                 let step = hypot(c.x - p.x, c.y - p.y), whole = hypot(b.x - a.x, b.y - a.y)
@@ -160,7 +160,7 @@ import JuancodeWire
         // Reduce Motion: the change lands at once.
         _ = cache.scene(for: epic(5), store: store, animate: false, now: end)
         #expect(cache.tweenEnd(after: end) == nil)
-        #expect(centres(cache.frame(z, at: end)) == centres(cache.compacted(z)))
+        #expect(centres(cache.frame(at: end)) == centres(cache.compacted()))
     }
 
     /// juancode-m3mt.11: a burst of layout changes 50 ms apart never snaps a pebble: each retarget
@@ -181,9 +181,9 @@ import JuancodeWire
         _ = cache.scene(for: epic(5), store: store, animate: true, now: t0)
         for (i, n) in [6, 7, 8, 9, 10, 11, 12].enumerated() {
             let now = t0.addingTimeInterval(Double(i) * 0.05)
-            let before = centres(cache.frame(z, at: now))
+            let before = centres(cache.frame(at: now))
             _ = cache.scene(for: epic(n), store: store, animate: true, now: now)
-            let after = centres(cache.frame(z, at: now))
+            let after = centres(cache.frame(at: now))
             for (id, c) in before {
                 guard let a = after[id] else { continue }
                 #expect(hypot(a.x - c.x, a.y - c.y) < 1e-6, "\(id) snapped at retarget \(i)")
@@ -200,13 +200,13 @@ import JuancodeWire
         _ = cache.scene(for: big, store: MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-big-\(UUID())")!))
         let size = CGSize(width: 900, height: 600)
         let cam = cache.fit(in: size, insets: Self.insets)
-        let b = cache.compacted(cam.zoom).bounds
+        let b = cache.compacted().bounds
         let a = cam.toScreen(CGPoint(x: b.minX, y: b.minY)), c = cam.toScreen(CGPoint(x: b.maxX, y: b.maxY))
         let room = CGRect(x: Self.insets.leading, y: Self.insets.top, width: size.width - 48, height: size.height - 154)
             .insetBy(dx: -1, dy: -1)
         #expect(room.contains(a) && room.contains(c), "\(cam.zoom): \(a) \(c)")
         // Zooming out from there still shrinks the map: no floor.
-        let out = cache.compacted(cam.zoom * 0.8).bounds
+        let out = cache.compacted().bounds
         #expect(out.width * cam.zoom * 0.8 < b.width * cam.zoom)
     }
 
@@ -222,7 +222,7 @@ import JuancodeWire
         let cache = AgentMapLayoutCache()
         _ = cache.scene(for: map, store: MapSeatStore(defaults: UserDefaults(suiteName: "lowzoom-origin-\(UUID())")!))
         for z in [0.1, 0.18, 0.4, 1.0] {
-            let scene = cache.compacted(z)
+            let scene = cache.compacted()
             let anchor = try! #require(scene.originAnchors.first)
             #expect(anchor.targets.count == 3, "at \(z)")
             for t in anchor.targets {
@@ -249,7 +249,7 @@ import JuancodeWire
         }
         func linked(_ a: String, _ b: String?) -> Bool { b.map { subchains(a).contains($0) || subchains($0).contains(a) } ?? false }
         for z in [0.18, 0.25, 0.5, 0.79] {
-            let scene = cache.compacted(z)
+            let scene = cache.compacted()
             let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
             let rects = MapShelfRects()
             let r = ImageRenderer(content: Canvas { ctx, size in
@@ -284,7 +284,7 @@ import JuancodeWire
     @Test func headerCardsSitAboveTheirRimClearOfCellsAndEachOther() {
         let cache = Self.cache()
         for z in [0.18, 0.22, 0.25, 0.3, 0.35, 0.42, 0.5, 0.79, 1.0] {
-            let scene = cache.compacted(z)
+            let scene = cache.compacted()
             let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
             let rects = MapShelfRects()
             _ = ImageRenderer(content: Canvas { ctx, size in
@@ -314,7 +314,7 @@ import JuancodeWire
     /// juancode-2ij3: a click inside a cell hits that cell's chain, even where a nested chain's
     /// ground covers it; outside every cell the innermost ground still answers.
     @Test func aClickInsideACellHitsItsChainBeforeAnyGround() {
-        let scene = Self.cache().compacted(0.5)
+        let scene = Self.cache().compacted()
         let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: 0.5)
         #expect(scene.cells.first { $0.id == "mapfix" }?.chain == "mapfix")
         #expect(scene.cells.first { $0.id == "fable" }?.chain == "fable")
@@ -371,12 +371,12 @@ import JuancodeWire
         }
         _ = cache.scene(for: makeMap(.idle), store: store)
         let fitIdle = cache.fit(in: Self.size, insets: Self.insets)
-        let centersIdle = Dictionary(cache.compacted(0.25).pebbles.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
+        let centersIdle = Dictionary(cache.compacted().pebbles.map { ($0.session.id, $0.center) }, uniquingKeysWith: { a, _ in a })
         for nextState in [MapState.working, MapState.needsYou, MapState.idle] {
             _ = cache.scene(for: makeMap(nextState), store: store)
             let fitNext = cache.fit(in: Self.size, insets: Self.insets)
             #expect(fitNext == fitIdle, "Fit camera jumped on status \(nextState)")
-            for p in cache.compacted(0.25).pebbles {
+            for p in cache.compacted().pebbles {
                 let c0 = centersIdle[p.session.id]!
                 #expect(hypot(p.center.x - c0.x, p.center.y - c0.y) < 1e-6, "\(p.session.id) shifted on status \(nextState)")
             }
@@ -387,7 +387,7 @@ import JuancodeWire
         guard let dir = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] else { return }
         let cache = Self.cache()
         for z in [0.18, 0.25] {
-            let scene = cache.compacted(z)
+            let scene = cache.compacted()
             let cam = AgentMapCamera.fit(scene.bounds, in: Self.size, insets: Self.insets, zoom: z)
             let view = Canvas { ctx, size in
                 AgentMapView.draw(&ctx, size: size, scene: scene, camera: cam, context: [:], time: nil)
@@ -418,7 +418,7 @@ import JuancodeWire
         let frames = 22, start = cache.builds
         for f in 0..<frames {
             let at = t0.addingTimeInterval(Double(f) / 60)
-            for _ in 0..<4 { _ = cache.frame(0.3, at: at.addingTimeInterval(0.001)) }
+            for _ in 0..<4 { _ = cache.frame(at: at.addingTimeInterval(0.001)) }
         }
         #expect(cache.builds - start <= frames, "tween: \(cache.builds - start) builds in \(frames) frames")
 
@@ -430,13 +430,13 @@ import JuancodeWire
             var lookups = 0
             for f in 0...Int(CameraFlight.duration * 60) + 1 {
                 let z = flight.camera(at: t0.addingTimeInterval(Double(f) / 60), to: to, in: size).zoom
-                for _ in 0..<4 { _ = cache.compacted(z); lookups += 1 }
+                for _ in 0..<4 { _ = cache.compacted(); lookups += 1 }
             }
             // One build per frame at most; the ease-out's fast first frames each need a new key.
             let built = cache.builds - before, hit = 1 - Double(built) / Double(lookups)
             #expect(built <= lookups / 4 && hit > 0.8, "flight \(a)→\(b): hit rate \(hit)")
             let landed = flight.camera(at: flight.end, to: to, in: size).zoom
-            #expect(cache.compacted(landed).bounds == cache.compacted(b).bounds)
+            #expect(cache.compacted().bounds == cache.compacted().bounds)
         }
     }
 }

@@ -180,12 +180,6 @@ import Testing
         #expect(OrganicContour.build(sdf, params: world) == OrganicContour.build(sdf, params: world))
     }
 
-    @Test func paramsBlendCompactToWorld() {
-        let mid = OrganicSDF.Params.blend(.cellCompact, .cellWorld, 0.5)
-        #expect(mid.pad == 12 && mid.lambda == 9 && mid.neck == 7.5)
-        #expect(OrganicSDF.Params.blend(.cellCompact, .cellWorld, 2) == .cellWorld)
-    }
-
     /// Vertices and curve midpoints on `F = 0`, positive area, and `G¹` joins between curves.
     private func assertOnWallAndSmooth(_ c: OrganicContour, _ sdf: OrganicSDF, curveTolerance: Double,
                                        sourceLocation: SourceLocation = #_sourceLocation) {

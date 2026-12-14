@@ -50,19 +50,8 @@ public struct OrganicSDF: Sendable {
             self.coarseStep = coarseStep; self.epsilon = epsilon
         }
 
-        /// World space (`zoom ≥ 50%`).
+        /// World space: the one layout every zoom magnifies.
         public static let cellWorld = Params(pad: 16, lambda: 12, neck: 10, coarseStep: 24, epsilon: 0.6)
-        /// Compact band (`18%…50%`), screen points: world × 0.5, finer simplification.
-        public static let cellCompact = Params(pad: 8, lambda: 6, neck: 5, coarseStep: 12, epsilon: 0.35)
-
-        /// `compact` at `t = 0`, `world` at `t = 1` (feed `MapCompaction`'s weight).
-        public static func blend(_ compact: Params, _ world: Params, _ t: Double) -> Params {
-            let t = min(max(t, 0), 1)
-            func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }
-            return Params(pad: mix(compact.pad, world.pad), lambda: mix(compact.lambda, world.lambda),
-                          neck: mix(compact.neck, world.neck), coarseStep: mix(compact.coarseStep, world.coarseStep),
-                          epsilon: mix(compact.epsilon, world.epsilon))
-        }
     }
 
     /// One cell member: a worker pebble (or daughter nucleus) and its tween weight.

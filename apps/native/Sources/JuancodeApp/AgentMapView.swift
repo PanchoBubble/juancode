@@ -275,7 +275,7 @@ struct AgentMapScene {
          numbers: [String: Int]? = nil, attribution: [String: String] = [:],
          groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:],
          compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil,
-         leaving: [String: MapSession] = [:], badgeRow: Double = 30) {
+         leaving: [String: MapSession] = [:]) {
         // Walls come from the whole frame, leavers included (their weights retract them), and
         // from the shared contour cache: a cell that only moved is a lookup (juancode-m3mt.36).
         let organic = OrganicShapes(layout, diameters: compacted)
@@ -494,7 +494,7 @@ struct AgentMapScene {
         }
         self.labels = labels
         territories = Self.territories(layout: layout, chains: chains, project: project, groundRects: groundRectById,
-                                       groups: groups, statuses: state, badgeRow: badgeRow)
+                                       groups: groups, statuses: state)
         for t in territories { box = box.union(t.rect) }
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
         self.stems = Self.stems(layout, sessions: sessions, attribution: attribution, walls: cellWall)
@@ -623,11 +623,11 @@ final class AgentMapLayoutCache {
         return tween.labels
     }
 
-    /// What the canvas draws at `now`, at any `zoom`: mid-tween the layout eased from the old one,
-    /// else `compacted(zoom)`. Only the last tween frame is kept: every layer and overlay drawing
+    /// What the canvas draws at `now`, at any zoom: mid-tween the layout eased from the old one,
+    /// else `compacted()`. Only the last tween frame is kept: every layer and overlay drawing
     /// the same display frame (dates within 4 ms) shares it.
-    func frame(_ zoom: Double, at now: Date) -> AgentMapScene {
-        guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted(zoom) }
+    func frame(at now: Date) -> AgentMapScene {
+        guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted() }
         let id = ObjectIdentifier(tween)
         if let f = lastFrame, f.tween == id, abs(f.at.timeIntervalSince(now)) < 0.004 { return f.scene }
         let perf = PerfMonitor.begin(.mapFrameBuild)
@@ -709,7 +709,7 @@ final class AgentMapLayoutCache {
     /// spread at `freezeZoom` (`MapCompaction.layout`), so draw, hit-test, docked chrome,
     /// territories and links all follow the one transform and zooming only magnifies
     /// (juancode-m3mt.43).
-    func compacted(_ zoom: Double) -> AgentMapScene {
+    func compacted() -> AgentMapScene {
         guard last != nil else { return AgentMapScene() }
         if let s = compactedScene { return s }
         let perf = PerfMonitor.begin(.mapCompactedBuild)
@@ -725,13 +725,13 @@ final class AgentMapLayoutCache {
         let c = MapCompaction.layout(i.layout, plan: i.plan)
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                             compacted: c.diameters, chainMembers: i.chainMembers, badgeRow: MapCompaction.badgeRow)
+                             compacted: c.diameters, chainMembers: i.chainMembers)
     }
 
     /// Fit for the compacted map: one world geometry at every zoom, so the plain Fit.
     func fit(in size: CGSize, insets: EdgeInsets) -> AgentMapCamera {
         guard inputs != nil else { return AgentMapCamera.fit(last?.scene.bounds ?? .zero, in: size, insets: insets) }
-        return AgentMapCamera.fit(compacted(MapCompaction.freezeZoom).bounds, in: size, insets: insets)
+        return AgentMapCamera.fit(compacted().bounds, in: size, insets: insets)
     }
 
     /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
@@ -1025,7 +1025,7 @@ struct AgentMapView: View {
             }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
-            let scene = cache.compacted(cam.zoom)
+            let scene = cache.compacted()
             let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
             let f = Frame(map: map, shown: shown, scene: scene, world: world, nav: nav, byId: byId,
                           cam: cam, size: mapSize,
@@ -1176,7 +1176,7 @@ struct AgentMapView: View {
                 let newSize = CGSize(width: max(0, total - new), height: outer.size.height)
                 let currentTarget = baseCam ?? cache.fit(in: newSize, insets: Self.insets)
                 guard new > old, new < total, let s = selected,
-                      let p = cache.compacted(currentTarget.zoom).pebbles.first(where: { $0.session.id == s }) else { return }
+                      let p = cache.compacted().pebbles.first(where: { $0.session.id == s }) else { return }
                 if !Self.viewport(newSize).contains(currentTarget.toScreen(p.center)) {
                     fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize,
                         duration: AgentMapPanelMotion.duration, curve: .panelEaseOut)
@@ -1487,7 +1487,7 @@ struct AgentMapView: View {
             tab: Binding(get: { sessionTabOf == s.id ? sessionTab : .terminal },
                          set: { sessionTab = $0; sessionTabOf = s.id }),
             minimap: panelWidth == .focus && !scene.pebbles.isEmpty
-                ? AnyView(minimap(cache.compacted(cam.zoom), cam: cam, size: mapSize))
+                ? AnyView(minimap(scene, cam: cam, size: mapSize))
                 : nil,
             select: { selected = $0 },
             backToMap: {
@@ -1703,9 +1703,7 @@ struct AgentMapView: View {
                     defer { PerfMonitor.end(.mapLayerDraw, perf) }
                     if layer == .ground { PerfMonitor.record(.mapGroundDraw) }
                     let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
-                    // Mid-flight the scene follows the drawn zoom, so a flight starts and lands without a jump.
-                    let target = drawn.zoom == cam.zoom ? scene : cache.compacted(drawn.zoom)
-                    let drawnScene = hasMoves ? cache.frame(drawn.zoom, at: timeline.date) : target
+                    let drawnScene = hasMoves ? cache.frame(at: timeline.date) : scene
                     Self.draw(&ctx, size: size, scene: drawnScene,
                               camera: drawn, context: context,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
@@ -1714,7 +1712,7 @@ struct AgentMapView: View {
                               layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
                               showOriginTethers: showOriginTethers, originFocus: f.lens?.origins,
                               shelfRects: layer == .moving ? nil : shelfRects,
-                              labelPlan: hasMoves ? cache.labelPlan(after: timeline.date) : nil, labelTarget: target)
+                              labelPlan: hasMoves ? cache.labelPlan(after: timeline.date) : nil, labelTarget: scene)
                 }
             }
         }
@@ -1792,8 +1790,7 @@ struct AgentMapView: View {
                 return
             }
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-            let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
-            let id = Self.hit(v.location, scene: hitScene, camera: hitCam)?.session.id
+            let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
             // Empty canvas tucks an open session rather than closing it.
             if id == nil { tuckSelected() } else {
                 // A clicked session opens in the side panel, replacing the Assistant (juancode-m3mt.8).
@@ -1804,7 +1801,7 @@ struct AgentMapView: View {
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {
                 if focusScope != nil, f.lens?.sessions.contains(id) != true { focusScope = nil }
-            } else if let c = Self.chainHit(v.location, scene: hitScene, camera: hitCam) {
+            } else if let c = Self.chainHit(v.location, scene: scene, camera: hitCam) {
                 focusScope = shift ? MapFocusScope.next(focusScope, click: .chains([c]), shift: true) : .chains([c])
             } else {
                 focusScope = nil
@@ -1812,14 +1809,13 @@ struct AgentMapView: View {
         })
         .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { v in
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-            let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
-            if Self.hit(v.location, scene: hitScene, camera: hitCam) != nil {
+            if Self.hit(v.location, scene: scene, camera: hitCam) != nil {
                 if let selected { open(selected) }
-            } else if Self.chainHit(v.location, scene: hitScene, camera: hitCam) == nil {
+            } else if Self.chainHit(v.location, scene: scene, camera: hitCam) == nil {
                 // Empty canvas: a new chain or session, in the territory clicked (juancode-tsoj.6).
                 let world = hitCam.toWorld(v.location)
                 compose(addTask: false, territory: AgentMapComposerModel.territory(
-                    at: world, in: hitScene.territories.map { ($0.project, $0.rect) }) ?? model.agentMapProject)
+                    at: world, in: scene.territories.map { ($0.project, $0.rect) }) ?? model.agentMapProject)
             }
         })
         .contextMenu {
@@ -1862,12 +1858,11 @@ struct AgentMapView: View {
             case let .active(p):
                 panZoom.pointer = p
                 let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-                let hitScene = hitCam.zoom == cam.zoom ? scene : cache.compacted(hitCam.zoom)
-                let h = Self.hit(p, scene: hitScene, camera: hitCam)?.session.id
+                let h = Self.hit(p, scene: scene, camera: hitCam)?.session.id
                 if h != hovered { hovered = h }
                 let l = h == nil ? truncatedLabels.labels.last { $0.rect.contains(p) } : nil
                 if l != hoveredLabel { hoveredLabel = l }
-                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: hitScene, camera: hitCam)
+                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: hitCam)
                 if c != hoveredChain { hoveredChain = c }
                 let pill = shelfRects.scope(p)
                 if pill != hoverScope { hoverScope = pill }
@@ -2251,7 +2246,7 @@ struct AgentMapView: View {
     private func drawnView(_ f: Frame, flying: CameraFlight?, tweening: Bool, at now: Date)
         -> (cam: AgentMapCamera, scene: AgentMapScene) {
         let cam = flying?.camera(at: now, to: f.cam, in: f.size) ?? f.cam
-        let scene = tweening ? cache.frame(cam.zoom, at: now) : cam.zoom == f.cam.zoom ? f.scene : cache.compacted(cam.zoom)
+        let scene = tweening ? cache.frame(at: now) : f.scene
         return (cam, scene)
     }
 

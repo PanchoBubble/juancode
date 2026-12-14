@@ -238,12 +238,12 @@ import JuancodeWire
         let gone = Set(before.sessions.map(\.id)).subtracting(after.sessions.map(\.id))
         _ = cache.scene(for: after, store: store, animate: true, now: t0)
         for zoom in [1.0, 0.1] {
-            let mid = cache.frame(zoom, at: t0.addingTimeInterval(0.1))
+            let mid = cache.frame(at: t0.addingTimeInterval(0.1))
             #expect(Set(mid.leavers.map(\.session.id)) == gone)
             #expect(mid.leavers.allSatisfy { ($0.leaving ?? 0) > 0 })
             #expect(Set(mid.pebbles.map(\.session.id)).isDisjoint(with: gone))
             #expect(!mid.rimTabs.contains { $0.chain == "drive" })
-            #expect(cache.frame(zoom, at: t0.addingTimeInterval(1)).leavers.isEmpty)
+            #expect(cache.frame(at: t0.addingTimeInterval(1)).leavers.isEmpty)
         }
     }
 
