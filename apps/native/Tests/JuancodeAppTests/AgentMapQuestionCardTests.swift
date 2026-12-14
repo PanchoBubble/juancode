@@ -250,6 +250,6 @@ import JuancodeWire
             in: CGSize(width: 520, height: 800)
         )
         #expect(clamped.x == 148)
-        #expect(clamped.y == 444)
+        #expect(clamped.y == 298) // 800 - 340 card - 146 bottom chrome - 16
     }
 }

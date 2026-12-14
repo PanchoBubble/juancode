@@ -206,7 +206,9 @@ struct AgentMapQuestionCard: View {
     static func offset(pebbleCenter: CGPoint, pebbleRadius: CGFloat, cardSize: CGSize, in mapSize: CGSize) -> CGPoint {
         let x = max(12, min(pebbleCenter.x + pebbleRadius + 14, max(12, mapSize.width - cardSize.width - 12)))
         let top = 60 + AgentMapLiveStrip.height
-        let y = max(top, min(pebbleCenter.y - 40, max(top, mapSize.height - cardSize.height - 16)))
+        // Stays above the bottom chrome (minimap, zoom pill, legend), which draws over the card.
+        let bottom = mapSize.height - AgentMapView.bottomChromeHeight - 16
+        let y = max(top, min(pebbleCenter.y - 40, max(top, bottom - cardSize.height)))
         return CGPoint(x: x, y: y)
     }
 

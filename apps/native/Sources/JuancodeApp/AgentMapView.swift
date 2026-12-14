@@ -2312,7 +2312,7 @@ struct AgentMapView: View {
                                 session: p.session,
                                 chain: f.nav.chains[s]?.last,
                                 maxWidth: max(260, f.size.width - 24),
-                                maxHeight: max(220, f.size.height - 96),
+                                maxHeight: max(220, f.size.height - 110 - Self.bottomChromeHeight),
                                 store: $questionStore,
                                 openTerminal: { openTerminal(p.session.id) }
                             )
@@ -2841,10 +2841,13 @@ struct AgentMapView: View {
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
     }
 
+    /// Height of the bottom-trailing minimap + zoom pill stack, padding included.
+    nonisolated static let bottomChromeHeight: CGFloat = 146
+
     /// The bottom-left stack's room: beside the minimap and zoom pill (200 pt wide), or on a
     /// map too narrow for that, the full width lifted over them (juancode-l4im.38).
     static func legendSpace(_ mapWidth: Double) -> (width: Double, lift: Double) {
-        mapWidth - 200 >= 300 ? (mapWidth - 200, 0) : (mapWidth, 146)
+        mapWidth - 200 >= 300 ? (mapWidth - 200, 0) : (mapWidth, bottomChromeHeight)
     }
 
     /// A request outside the viewport: one click travels there, Esc comes back.
