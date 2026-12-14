@@ -56,10 +56,10 @@ public struct MapStatus: Equatable, Sendable {
         }
         if running, activity == .busy { return MapStatus(state: .working, processGone: false) }
         if running, stuck || stalledHandoff { return MapStatus(state: .stalled, processGone: false) }
+        if memberDone, delivery != "pending" { return MapStatus(state: .done, processGone: gone) }
         if running, activity == nil || delivery == "pending" {
             return MapStatus(state: .starting, processGone: false)
         }
-        if memberDone { return MapStatus(state: .done, processGone: gone) }
         return MapStatus(state: running ? .idle : .exited, processGone: !running)
     }
 }
@@ -207,7 +207,10 @@ public struct AgentMap: Equatable, Sendable {
                              chains book: ChainBook, handoffs: [ChainHandoff],
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
                              stuck: Set<String> = [], acknowledgedFailures: Set<String> = [],
-                             pinned: Set<String> = [], oracleControlDir: String? = nil) -> AgentMap {
+                             pinned: Set<String> = [], results: [AttentionItem] = [], oracleControlDir: String? = nil) -> AgentMap {
+        let completed = Set(results.map(\.sessionId))
+        let roles = Dictionary(results.compactMap { item in item.result?.role.map { (item.sessionId, $0) } },
+                               uniquingKeysWith: { a, _ in a })
         let rows = sessions.filter { $0.kind == .agent && !$0.archived }
         let meta = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let allMeta = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -281,7 +284,7 @@ public struct AgentMap: Equatable, Sendable {
                                       openQuestion: line.contains(where: questionAskers.contains),
                                       stalledHandoff: stalledOwners.contains(headId),
                                       stuck: stuck.contains(headId),
-                                      memberDone: member[headId]?.done == true)
+                                      memberDone: member[headId]?.done == true || line.contains(where: completed.contains))
             if status.state == .failed, acknowledgedFailures.contains(headId) {
                 status = MapStatus(state: status.processGone ? .exited : .idle, processGone: status.processGone)
             }
@@ -293,7 +296,7 @@ public struct AgentMap: Equatable, Sendable {
                 id: headId, seatKey: line[0],
                 title: MapSession.shownTitle([row?.title, member[headId]?.title], role: line.reversed().lazy.compactMap { member[$0]?.role }.first, cwd: row?.cwd),
                 // A lead's successor may not be a chain member itself; it inherits the lineage's role.
-                role: line.reversed().lazy.compactMap { member[$0]?.role }.first, status: status,
+                role: line.reversed().lazy.compactMap { member[$0]?.role ?? roles[$0] }.first, status: status,
                 predecessors: Array(line.dropLast()), children: kids,
                 subchains: (chainsUnder[headId] ?? []).map(mapChain),
                 provider: row?.provider ?? .claude, exitCode: row?.exitCode)
@@ -385,7 +388,7 @@ public struct AgentMap: Equatable, Sendable {
         let roots = chains.filter { c in c.parent.flatMap { book[$0] }?.isActive != true }
         var mapped = roots.map(mapChain)
         func live(_ s: MapSession) -> Bool {
-            s.status.state == .needsYou || !s.status.processGone || pinned.contains(s.id)
+            s.status.state == .needsYou || !s.status.processGone || (pinned.contains(s.id) || s.predecessors.contains(where: pinned.contains))
         }
         var hidden: [MapSession] = []
         // Split at retired dispatchers so a live descendant cannot resurrect its entire tree.

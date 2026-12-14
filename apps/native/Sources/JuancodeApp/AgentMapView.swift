@@ -659,10 +659,11 @@ final class AgentMapLayoutCache {
     /// shelf is in `expanded` or they are in `onMap` (the selection).
     func scene(for full: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
                attribution: [String: String] = [:], groups: [MapProjects.Group] = [],
-               expanded: Set<MapShelf.Host> = [], onMap: Set<String> = [], activeOnly: Bool = false, animate: Bool = false,
+               expanded: Set<MapShelf.Host> = [], onMap: Set<String> = [], unread: Set<String> = [], activeOnly: Bool = false, animate: Bool = false,
                now: Date = Date()) -> AgentMapScene {
-        let (all, allShelves) = MapShelf.fold(full, expanded: expanded, keep: onMap)
-        let map = activeOnly ? AgentMapGeometry.active(all, keeping: onMap) : all
+        let visibleSessions = onMap.union(unread)
+        let (all, allShelves) = MapShelf.fold(full, expanded: expanded, keep: visibleSessions)
+        let map = activeOnly ? AgentMapGeometry.active(all, keeping: visibleSessions) : all
         let shelves = activeOnly ? [:] : allShelves
         let kept = keep.map { (0..<(full.chains.count + full.unchained.count)).filter($0) }
         if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map,
@@ -1028,14 +1029,14 @@ struct AgentMapView: View {
         let origin = model.agentMapOrigin
         let groups = store.groups
         let filtered = MapProjects.showing(map, groups: groups, project: project, origin: origin)
-        let shown = liveOnly ? AgentMapGeometry.active(filtered, keeping: selected.map { [$0] } ?? []) : filtered
+        let shown = liveOnly ? AgentMapGeometry.active(filtered, keeping: model.unreadResultSessionIds.union(selected.map { [$0] } ?? [])) : filtered
         // Cell identity must survive project filtering; a cross-project chain still shows both repos.
         let attribution = MapProjects.attribution(groups)
         let filtering = project != nil || origin != nil
         let world = cache.scene(for: map, store: model.mapSeats,
                                 keep: filtering ? { groups[$0].matches(project: project, origin: origin) } : nil,
                                 attribution: attribution, groups: groups,
-                                expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], activeOnly: liveOnly, animate: !reduceMotion)
+                                expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], unread: model.unreadResultSessionIds, activeOnly: liveOnly, animate: !reduceMotion)
         let nav = store.nav
         let selectedSession = selected.flatMap { model.sessionOnAgentMap($0) }
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
@@ -1057,7 +1058,7 @@ struct AgentMapView: View {
             }
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - tw
-            let sw = pebble == nil ? 0 : tab == nil ? panelWidth.width(in: total, free: panelFreeWidth)
+            let sw = pebble == nil && model.savedOutput == nil ? 0 : tab == nil ? panelWidth.width(in: total, free: panelFreeWidth)
                 : panelWidth.width(in: total, free: panelFreeWidth, beside: tw)
             let pw = tw + sw
             // Only a picked PR is read here (its chip and watch link are on the map); the PRs
@@ -1172,6 +1173,12 @@ struct AgentMapView: View {
             .frame(width: outer.size.width, height: outer.size.height, alignment: .topTrailing)
             .background(AgentMapStyle.canvas)
             .clipped()
+            .overlay(alignment: .trailing) {
+                if let item = model.savedOutput {
+                    SavedResultViewer(item: item).id(item.id)
+                        .frame(width: panelWidth.width(in: total, free: panelFreeWidth))
+                }
+            }
             .animation(panelAnimation, value: panelMotion)
             .task(id: panelMotion) {
                 let shouldDefer = panelResizeSettling
@@ -1546,6 +1553,8 @@ struct AgentMapView: View {
 
     /// Travel to a request: remember the view to come back to, centre it, select it.
     private func travel(_ id: String, _ f: Frame) {
+        if model.openClosedResult(sessionId: id) { return }
+        model.savedOutputId = nil
         guard let p = f.byId[id] else {
             // On a folded shelf: open it, and travel once the next frame has it in its seat.
             if let chip = f.scene.shelfChips.first(where: { !$0.expanded && $0.sessions.contains { $0.id == id } }) {
@@ -1577,6 +1586,8 @@ struct AgentMapView: View {
     /// Keyboard walks keep the selection in view; a click is already in view.
     /// The session panel at work width on `id`'s terminal, in place of the PRs panel.
     private func openTerminal(_ id: String) {
+        if model.openClosedResult(sessionId: id) { return }
+        model.savedOutputId = nil
         panel = nil
         model.designs.shown = nil
         selected = id
@@ -1606,6 +1617,8 @@ struct AgentMapView: View {
     }
 
     private func select(_ id: String?, _ f: Frame) {
+        if let id, model.openClosedResult(sessionId: id) { return }
+        model.savedOutputId = nil
         selected = id
         if let id, !f.onScreen(id), let p = f.byId[id] {
             fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
@@ -1751,7 +1764,7 @@ struct AgentMapView: View {
                     let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
                     let drawnScene = hasMoves ? cache.frame(at: timeline.date) : scene
                     Self.draw(&ctx, size: size, scene: drawnScene,
-                              camera: drawn, context: context,
+                              camera: drawn, context: context, unread: model.unreadResultSessionIds,
                               time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
                               hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
                               splits: motion.splits, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
@@ -1841,7 +1854,7 @@ struct AgentMapView: View {
             if id == nil { tuckSelected() } else {
                 // A clicked session opens in the side panel, replacing the Assistant (juancode-m3mt.8).
                 if panel == .assistant { panel = nil }
-                selected = id
+                select(id, f)
             }
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
@@ -2562,7 +2575,7 @@ struct AgentMapView: View {
 
     /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
-                     context: [String: Double], time: Double?, selected: String? = nil, hovered: String? = nil,
+                     context: [String: Double], unread: Set<String> = [], time: Double?, selected: String? = nil, hovered: String? = nil,
                      spotlight: MapState? = nil, watch: (session: String, prKey: String)? = nil,
                      focus: Set<String>? = nil, motion: [String: PebbleMotion.Change] = [:],
                      shakes: [String: Date] = [:], splits: [String: PebbleMotion.Split] = [:],
@@ -2739,6 +2752,12 @@ struct AgentMapView: View {
                     splitBud(&pctx, on: c, diameter: d, scale: s, from: split.0, provider: p.session.provider,
                              progress: split.1, marks: marks)
                 } else if paint, !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
+                if front, unread.contains(p.session.id) || p.session.predecessors.contains(where: unread.contains) {
+                    let dot = max(5, 10 * s)
+                    let rect = CGRect(x: c.x - d * 0.42 - dot / 2, y: c.y - d * 0.42 - dot / 2, width: dot, height: dot)
+                    pctx.fill(Path(ellipseIn: rect), with: .color(UnreadResultDot.color))
+                    pctx.stroke(Path(ellipseIn: rect), with: .color(AgentMapStyle.canvas), lineWidth: 1)
+                }
                 if front {
                     let isSelected = p.session.id == selected
                     // The whole pebble, its fork badge and a docked shell with its chevrons keep labels off.

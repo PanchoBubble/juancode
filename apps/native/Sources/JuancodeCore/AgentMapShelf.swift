@@ -42,7 +42,7 @@ public struct MapShelf: Equatable, Sendable {
         func shelve(_ list: [MapSession], on host: Host, from start: Int) -> [MapSession] {
             var out: [MapSession] = []
             for (i, s) in list.enumerated() {
-                guard i >= start, foldable(s), !keep.contains(s.id) else { out.append(s); continue }
+                guard i >= start, foldable(s), !keep.contains(s.id), !s.predecessors.contains(where: keep.contains) else { out.append(s); continue }
                 shelves[host, default: MapShelf(host: host, sessions: [], expanded: expanded.contains(host))].sessions.append(s)
                 if expanded.contains(host) { out.append(s) } else { gone.insert(s.id) }
             }

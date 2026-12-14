@@ -64,7 +64,7 @@ public enum AgentMapGeometry {
             var out = s
             out.children = s.children.compactMap(session)
             out.subchains = s.subchains.compactMap(chain)
-            return activeStates.contains(s.status.state) || keeping.contains(s.id) || out.isDispatcher ? out : nil
+            return activeStates.contains(s.status.state) || keeping.contains(s.id) || s.predecessors.contains(where: keeping.contains) || out.isDispatcher ? out : nil
         }
         func chain(_ c: MapChain) -> MapChain? {
             var out = c

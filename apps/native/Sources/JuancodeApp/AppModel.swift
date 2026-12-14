@@ -2796,7 +2796,7 @@ final class AppModel {
     /// empty as sessions are adopted; this is the last word on it, because a list
     /// that draws one id twice draws one session twice (see `dedupedSessionIds`).
     var sidebarUniverse: [SessionMeta] {
-        dedupedSessionIds(sessions + externalSessions, id: \.id)
+        dedupedSessionIds(resultSessions + externalSessions, id: \.id)
     }
 
     // MARK: - "Continue existing" picker (new-session flow, juancode-g4c)
@@ -6262,6 +6262,41 @@ final class AppModel {
     var unreadResults: [AttentionItem] { savedResults.filter(\.isUnreadResult) }
     var unreadResultCount: Int { unreadResults.count }
     func result(id: String) -> AttentionItem? { savedResults.first { $0.id == id } }
+    /// Snapshot-only rows are projections, never adopted into the daemon session store.
+    var resultSessions: [SessionMeta] {
+        guard !savedResults.isEmpty else { return sessions }
+        let snapshots = savedResults.compactMap { item -> SessionMeta? in
+            guard var meta = item.result?.session else { return nil }
+            // A retained snapshot is output, even when captured before its PTY closed.
+            meta.status = .exited
+            meta.archived = false
+            return meta
+        }
+        return dedupedSessionIds(sessions + snapshots, id: \.id).map { meta in
+            guard meta.archived, unreadResultSessionIds.contains(meta.id) else { return meta }
+            var visible = meta
+            visible.archived = false
+            return visible
+        }
+    }
+    var unreadResultSessionIds: Set<String> { Set(unreadResults.map(\.sessionId)) }
+    var savedOutputId: String?
+    var savedOutput: AttentionItem? { savedOutputId.flatMap { result(id: $0) } }
+    func openSavedOutput(id: String) {
+        guard result(id: id) != nil else { return }
+        savedOutputId = id
+    }
+    func closeSavedOutput() {
+        savedOutputId = nil
+        focusTerminal()
+    }
+    /// Closed result rows must never take the resume/activation path.
+    @discardableResult func openClosedResult(sessionId: String) -> Bool {
+        guard sessions.first(where: { $0.id == sessionId })?.status != .running,
+              let item = savedResults.first(where: { $0.sessionId == sessionId }) else { return false }
+        openSavedOutput(id: item.id)
+        return true
+    }
     func markResultRead(id: String) async throws { try await core.acknowledgeAttention(id) }
 
     private func markResultsRead(sessionIds: Set<String>) {
@@ -6519,10 +6554,11 @@ final class AppModel {
     /// `tracked`, the askers, `stuckSessions`, `acknowledgedFailures` and `mapPinned`.
     @ObservationIgnored lazy var mapStore = MapStore { [weak self] in
         guard let self else { return nil }
-        let map = AgentMap.build(sessions: sessions, activities: activities, chains: chains,
+        let map = AgentMap.build(sessions: resultSessions, activities: activities, chains: chains,
                                  handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
                                  questionAskers: openQuestionAskers, stuck: stuckSessions,
-                                 acknowledgedFailures: acknowledgedFailures, pinned: mapPinned,
+                                 acknowledgedFailures: acknowledgedFailures, pinned: mapPinned.union(unreadResultSessionIds),
+                                 results: savedResults,
                                  oracleControlDir: OraclePaths.controlDir)
         return (map, agentMapProjectGroups(map))
     }
@@ -6558,7 +6594,7 @@ final class AppModel {
         let controlDir = OraclePaths.controlDir
         var roots: [String: String] = [:]
         var oracleIds: Set<String> = []
-        for s in sessions {
+        for s in resultSessions {
             if MapProjects.isControlPath(s.cwd, controlDir: controlDir) {
                 oracleIds.insert(s.id)
                 continue
@@ -6623,6 +6659,8 @@ final class AppModel {
         let map = agentMap
         switch pick {
         case let .session(id):
+            if openClosedResult(sessionId: id) { return true }
+            savedOutputId = nil
             // History rows also open in the map panel, without pinning them back onto the canvas.
             guard let pebble = sessionOnAgentMap(id) else { return false }
             agentMapSidebarSession = id
@@ -6904,6 +6942,8 @@ final class AppModel {
 
     /// A sidebar click leaves the chain on the clicked session, even its current tab.
     func selectSidebarSession(_ id: String) {
+        if openClosedResult(sessionId: id) { return }
+        savedOutputId = nil
         beginNavigationChange()
         defer { endNavigationChange() }
         let wasReviewing = showingDiffReview

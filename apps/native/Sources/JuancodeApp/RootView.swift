@@ -1372,7 +1372,7 @@ struct SidebarView: View {
             pinned: model.pinnedSessions, hidden: model.hiddenProjects,
             projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
             repoRoots: model.worktreeRepoRoots, chains: model.chains, pairs: model.sessionPairs,
-            ghostty: TerminalBackend.shared.useGhostty, unread: model.unreadSessions,
+            ghostty: TerminalBackend.shared.useGhostty, unread: model.unreadSessions.union(model.unreadResultSessionIds),
             unseen: model.unseenCompletions, gitState: model.gitStateByCwd,
             mergedVersion: model.mergedBranchesVersion, query: query, bodyHits: bodyHits,
             showArchived: showArchived, openFolds: openFolds, foldedChains: foldedChains,
@@ -1384,17 +1384,17 @@ struct SidebarView: View {
     private func syncSessionInputs() {
         let c = groupsCache
         let titled = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let sessionsChanged = c.rawSessions != model.sessions
+        let sessionsChanged = c.rawSessions != model.resultSessions
         let externalsChanged = c.rawExternals != model.externalSessions
         guard sessionsChanged || externalsChanged || c.rawTitled != titled else { return }
         if !externalsChanged, c.rawTitled == titled, patchChangedRows(titled: titled) { return }
         if sessionsChanged {
-            c.sessionsById = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            c.sessionsById = Dictionary(model.resultSessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         }
-        c.rawSessions = model.sessions
+        c.rawSessions = model.resultSessions
         c.rawExternals = model.externalSessions
         c.rawTitled = titled
-        c.groupingSessions = model.sessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
+        c.groupingSessions = model.resultSessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
         c.groupingExternals = model.externalSessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
         c.rowMetas = Dictionary(model.sidebarUniverse.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
@@ -1404,7 +1404,7 @@ struct SidebarView: View {
     /// `rowMetas` and `sessionsById` (juancode-m3mt.41). False when the shape changed.
     private func patchChangedRows(titled: Bool) -> Bool {
         let c = groupsCache
-        let sessions = model.sessions
+        let sessions = model.resultSessions
         guard sessions.count == c.rawSessions.count else { return false }
         var changed: [Int] = []
         for i in sessions.indices where sessions[i] != c.rawSessions[i] {
@@ -1467,7 +1467,8 @@ struct SidebarView: View {
         let originGroups = model.agentMapOrigin == nil ? [] : model.mapStore.groups
         let visible = model.sidebarUniverse.filter { meta in
             guard model.agentMapProject == nil || cachedProjectKey(meta.cwd) == model.agentMapProject else { return false }
-            if liveOnly && !SidebarHistory.isActive(states[meta.id]) { return false }
+            if liveOnly && !SidebarHistory.isActive(states[meta.id])
+                && !model.unreadResultSessionIds.contains(meta.id) { return false }
             if let origin = model.agentMapOrigin {
                 let chat = originGroups.first { $0.sessions.contains(meta.id) }?.origin?.id
                     ?? origins.origin[meta.id]
@@ -1476,7 +1477,8 @@ struct SidebarView: View {
                 case .byHand: if chat != nil { return false }
                 }
             }
-            return (showArchived || !meta.archived) && meta.cwd != OraclePaths.controlDir
+            return (showArchived || !meta.archived || (showingHistory && model.savedResults.contains { $0.sessionId == meta.id }))
+                && meta.cwd != OraclePaths.controlDir
                 && isInWorkspace(meta.cwd) && !model.isProjectHidden(cachedProjectKey(meta.cwd))
         }
         let matchingQuery = q.isEmpty
@@ -1631,7 +1633,7 @@ struct SidebarView: View {
     /// pinned, selected, or half of a split.
     private func keepsRow(_ meta: SessionMeta) -> Bool {
         model.isLive(meta.id) || model.isPinned(meta.id) || meta.id == model.selection
-            || model.sessionPair(for: meta.id) != nil
+            || model.sessionPair(for: meta.id) != nil || model.unreadResultSessionIds.contains(meta.id)
     }
 
     /// A chain member that stays listed: kept, or done with output not yet read.
@@ -2192,7 +2194,7 @@ struct SidebarView: View {
             .onChange(of: model.selection) { _, _ in revealAndScroll(proxy) }
             .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
             }
-            // Unread-results footer insertion point: place its popover row above My tasks.
+            UnreadResultsFooter()
             Divider()
             MyTasksPanel()
                 .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
@@ -3277,7 +3279,7 @@ struct SessionRowHost: View, Equatable {
                    trackedIssue: external ? nil : model.trackedIssue(forSession: meta.id),
                    chain: external ? nil : model.chain(forSession: meta.id),
                    fold: fold, displayTitle: title, member: member, onToggleFold: onToggleFold,
-                   unread: model.unreadSessions.contains(meta.id),
+                   unread: model.unreadSessions.contains(meta.id) || model.unreadResultSessionIds.contains(meta.id),
                    unseenDone: model.unseenCompletions.contains(meta.id),
                    atRisk: external ? nil : model.workAtRisk(forSession: meta),
                    worktreeBranch: meta.worktreePath != nil ? model.folderGitState(meta.cwd)?.branch : nil,
@@ -3732,6 +3734,7 @@ struct SessionRow: View {
             if member?.depth ?? 0 > 0 { NestedElbow() }
             // Keep the entire disclosure target inside the row, separate from the session glyph.
             foldChevron
+            if model.unreadResultSessionIds.contains(meta.id) { UnreadResultDot() }
             Group {
                 if meta.kind == .agent {
                     SessionGlyph(provider: meta.provider, live: live, activity: activity, activating: activating,
@@ -3753,6 +3756,9 @@ struct SessionRow: View {
                 .truncationMode(.tail)
                 .help(titleHelp)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if model.savedResults.contains(where: { $0.sessionId == meta.id }) && !live {
+                Label(model.unreadResultSessionIds.contains(meta.id) ? "Done" : "Read", systemImage: "checkmark").font(.system(size: 10)).foregroundStyle(.green)
+            }
             // Sized before the title, so the git counts keep their width.
             middle.layoutPriority(1)
             if stopped {
@@ -4076,6 +4082,11 @@ struct DetailView: View {
                 ChainOverviewView(chain: chain.chain)
             } else {
                 content(chainCard: chainCard(chain?.member))
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if !model.showingAgentMap, let item = model.savedOutput {
+                SavedResultViewer(item: item).id(item.id)
             }
         }
     }

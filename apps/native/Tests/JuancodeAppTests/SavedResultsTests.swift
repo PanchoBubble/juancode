@@ -7,14 +7,14 @@ import JuancodeCore
 @MainActor @Suite struct SavedResultsTests {
     private func completion(_ id: String, read: Bool = false) throws -> AttentionItem {
         let meta = SessionMeta(id: id, provider: .codex, cwd: "/project", title: id,
-                               status: .exited, exitCode: 0, createdAt: 1, updatedAt: 2,
+                               status: .running, exitCode: 0, createdAt: 1, updatedAt: 2,
                                cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
         let body: [String: Any] = [
             "id": "result-\(id)", "sessionId": id, "kind": "completion", "createdAt": 1,
             "updatedAt": 2, "acknowledged": read, "resolved": true,
             "result": ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)),
                        "messages": [["seq": 1, "role": "assistant", "text": "Saved \(id)"]],
-                       "output": "Saved \(id)", "closedAt": 2],
+                       "output": "Saved \(id)", "closedAt": 2, "role": id == "orchestrator" ? "orchestrator" : "solo"],
         ]
         return try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
     }
@@ -52,4 +52,48 @@ import JuancodeCore
         #expect(app.unreadResults.map(\.id) == [second.id])
         #expect(app.result(id: first.id)?.result?.output == "Saved solo")
     }
+    @Test func closedSnapshotsStayInActiveAndHistoryWithoutChangingTerminalOrRespawning() async throws {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
+        let solo = try completion("solo"), lead = try completion("orchestrator")
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([solo, lead])
+        await Nap.ms(20)
+        app.mapStore.rebuild()
+        app.selection = "selected-terminal"
+        app.showingAgentMap = true
+        app.agentMapSelection = ["selected-map-terminal"]
+        #expect(Set(app.sidebarUniverse.map(\.id)) == ["solo", "orchestrator"])
+        #expect(Set(app.agentMap.sessions.map(\.id)) == ["solo", "orchestrator"])
+        #expect(app.agentMap.sessions.first { $0.id == "orchestrator" }?.role == "orchestrator")
+        #expect(app.agentMap.sessions.allSatisfy { $0.status.state == .done && $0.status.processGone })
+        let active = AgentMapGeometry.active(app.agentMap, keeping: app.unreadResultSessionIds)
+        #expect(Set(active.sessions.map(\.id)) == ["solo", "orchestrator"])
+        let groups = app.mapStore.groups
+        #expect(MapProjects.showing(app.agentMap, groups: groups, project: "/other", origin: nil).sessions.isEmpty)
+        #expect(MapProjects.showing(app.agentMap, groups: groups, project: nil, origin: .assistant("other")).sessions.isEmpty)
+        #expect(MapProjects.showing(app.agentMap, groups: groups, project: nil, origin: .byHand).sessions.count == 2)
+        app.openSavedOutput(id: solo.id)
+        #expect(app.savedOutput?.result?.output == "Saved solo")
+        app.closeSavedOutput()
+        app.selectSidebarSession("solo")
+        #expect(app.savedOutputId == solo.id)
+        #expect(app.selection == "selected-terminal")
+        #expect(app.agentMapSelection == ["selected-map-terminal"])
+        #expect(core.created.withLock { $0 }.isEmpty)
+        #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
+        try await app.markResultRead(id: solo.id)
+        publish([try completion("solo", read: true), lead])
+        await Nap.ms(20)
+        app.closeSavedOutput()
+        #expect(app.unreadResults.map(\.id) == [lead.id])
+        #expect(app.sidebarUniverse.contains { $0.id == "solo" })
+        #expect(app.openClosedResult(sessionId: "solo"))
+        #expect(app.savedOutput?.result?.output == "Saved solo")
+        #expect(core.acknowledgedAttention.withLock { $0 } == [solo.id])
+        #expect(app.sessions.isEmpty)
+        #expect(app.selection == "selected-terminal")
+    }
+
 }

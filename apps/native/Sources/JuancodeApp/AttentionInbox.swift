@@ -41,7 +41,7 @@ struct AttentionInbox: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Open session") { open(item) }
+                    Button(item.result == nil ? "Open session" : "Read output") { open(item) }
                     if item.kind != "waiting" {
                         Button("Mark read") { acknowledge(item) }.disabled(pending.contains(item.id))
                     }
@@ -60,6 +60,11 @@ struct AttentionInbox: View {
         }
     }
     private func open(_ item: AttentionItem) {
+        if item.result != nil {
+            model.openSavedOutput(id: item.id)
+            dismiss()
+            return
+        }
         guard let meta = model.sessions.first(where: { $0.id == item.sessionId }) else {
             error = "This session is no longer available."
             return

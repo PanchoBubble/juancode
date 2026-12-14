@@ -75,6 +75,8 @@ import Testing
     @Test func liveStatesFollowActivity() {
         #expect(MapStatus.of(meta("a"), activity: .busy, openQuestion: false, memberDone: true).state == .working)
         #expect(MapStatus.of(meta("a"), activity: nil, openQuestion: false).state == .starting)
+        #expect(MapStatus.of(meta("a"), activity: nil, openQuestion: false, memberDone: true).state == .done)
+        #expect(MapStatus.of(meta("a", delivery: "pending"), activity: nil, openQuestion: false, memberDone: true).state == .starting)
         #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: false, stalledHandoff: true).state == .stalled)
         #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: false).state == .idle)
     }

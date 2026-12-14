@@ -141,13 +141,13 @@ import JuancodeWire
 
     @Test func cameraHoldsOnArrivalsUntilExplicitFit() {
         let cache = AgentMapLayoutCache(), seats = store()
-        _ = cache.scene(for: map, store: seats, attribution: projects, onMap: ["lead"])
+        _ = cache.scene(for: map, store: seats, attribution: projects, onMap: ["lead"], unread: ["solo"])
         let size = CGSize(width: 440, height: 820)
         let insets = EdgeInsets(top: 70, leading: 24, bottom: 60, trailing: 24)
         let before = cache.automaticFit(in: size, insets: insets)
         var input = map
         input.chains[0].roots[0].children += (1...20).map { session("arrival\($0)") }
-        _ = cache.scene(for: input, store: seats, attribution: projects, onMap: ["lead"])
+        _ = cache.scene(for: input, store: seats, attribution: projects, onMap: ["lead"], unread: ["solo"])
         #expect(cache.automaticFit(in: size, insets: insets) == before)
         #expect(cache.automaticFit(in: size, insets: insets, reset: true) != before)
     }
