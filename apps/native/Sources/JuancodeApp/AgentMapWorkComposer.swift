@@ -14,7 +14,7 @@ extension AppModel {
     /// A chain's lead, as the composer resolves it (orchestrator, else first reachable root).
     func chainLead(_ slug: String) -> SessionMeta? {
         guard let chain = chains.active.first(where: { $0.slug == slug }) else { return nil }
-        let nav = MapNavigation(agentMap)
+        let nav = mapStore.nav
         return AgentMapComposerModel.lead(of: chain, sessions: sessions, dispatcher: nav.dispatcher(of:))
     }
 
@@ -196,7 +196,7 @@ private struct StartInChainFlow: View {
     var body: some View {
         let chain = model.chain(of: .session, ref: session)?.slug ?? ""
         let parent = AgentMapComposerModel.parent(of: session, sibling: sibling,
-                                                  dispatcher: MapNavigation(model.agentMap).dispatcher(of:))
+                                                  dispatcher: model.mapStore.nav.dispatcher(of:))
         let project = model.composerProject(preferring: [
             model.sessions.first { $0.id == session }.map(model.repoRoot(forSession:)), model.chainProject(chain),
         ])

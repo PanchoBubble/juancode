@@ -1187,10 +1187,11 @@ struct AgentMapView: View {
 
     var body: some View {
         let _ = PerfMonitor.record(.mapBody)
-        let map = model.agentMap
+        let store = model.mapStore
+        let map = store.map
         let project = model.agentMapProject
         let origin = model.agentMapOrigin
-        let groups = model.agentMapProjectGroups(map)
+        let groups = store.groups
         let shown = MapProjects.showing(map, groups: groups, project: project, origin: origin)
         // Whose project each pebble is (juancode-l4im.60), only on All projects: a filter already says it.
         let attribution = project == nil ? MapProjects.attribution(groups) : [:]
@@ -1201,7 +1202,7 @@ struct AgentMapView: View {
                                     && (!liveOnly || MapLiveCue.keeps(groups[$0].sessions, states: states)) } : nil,
                                 attribution: attribution, groups: groups,
                                 expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], animate: !reduceMotion)
-        let nav = MapNavigation(map)
+        let nav = store.nav
         let sessionById = Dictionary(world.pebbles.map { ($0.session.id, $0.session) }, uniquingKeysWith: { a, _ in a })
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
         let lens = focusLens ?? (hoverPill ?? hoverScope).map { $0.resolve(in: shown, groups: groups) }

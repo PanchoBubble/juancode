@@ -834,6 +834,7 @@ final class AppModel {
         // Refresh the agents' copy of the run commands from what is saved, in case it
         // was deleted or predates a command (the didSet only fires on a change).
         RunCommand.writeMirror(runCommandsByProject)
+        _ = mapStore // first build here, not inside some view's body
     }
 
     // MARK: - Turn-end notifications (Dock bounce + unread badge)
@@ -6448,35 +6449,22 @@ final class AppModel {
         if next != autoHandoffPercent { autoHandoffPercent = next }
     }
 
-    /// The Agents at work map's tree (juancode-l4im.3), rebuilt from live state on each read;
-    /// seats live apart in `mapSeats`, so activity never moves a pebble.
-    var agentMap: AgentMap {
-        // Read every input here, so observers still depend on each of them; build only when one changed
-        // (juancode-3rvh.4: rebuilding from thousands of sessions on every body read cost the map its CPU).
-        let key = AgentMapInputs(sessions: sessions, activities: activities, chains: chains, handoffs: chainHandoffs,
-                                 tracked: tracked, askers: openQuestionAskers, stuck: stuckSessions,
-                                 acknowledged: acknowledgedFailures, pinned: mapPinned)
-        if let memo = agentMapMemo, memo.key == key { return memo.map }
-        let map = AgentMap.build(sessions: key.sessions, activities: key.activities, chains: key.chains,
-                                 handoffs: key.handoffs.handoffs, trackedPrs: Array(key.tracked.values),
-                                 questionAskers: key.askers, stuck: key.stuck,
-                                 acknowledgedFailures: key.acknowledged, pinned: key.pinned,
+    /// The Agents at work map's tree (juancode-l4im.3); seats live apart in `mapSeats`, so
+    /// activity never moves a pebble. Read off `mapStore`, which rebuilds it once per main-queue
+    /// turn after any input changes (juancode-m3mt.19), so a read compares nothing.
+    var agentMap: AgentMap { mapStore.map }
+
+    /// The map and its groups, rebuilt from `sessions`, `activities`, `chains`, `chainHandoffs`,
+    /// `tracked`, the askers, `stuckSessions`, `acknowledgedFailures` and `mapPinned`.
+    @ObservationIgnored lazy var mapStore = MapStore { [weak self] in
+        guard let self else { return nil }
+        let map = AgentMap.build(sessions: sessions, activities: activities, chains: chains,
+                                 handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
+                                 questionAskers: openQuestionAskers, stuck: stuckSessions,
+                                 acknowledgedFailures: acknowledgedFailures, pinned: mapPinned,
                                  oracleControlDir: OraclePaths.controlDir)
-        agentMapMemo = (key, map)
-        return map
+        return (map, agentMapProjectGroups(map))
     }
-
-    private struct AgentMapInputs: Equatable {
-        var sessions: [SessionMeta]
-        var activities: [String: SessionActivity]
-        var chains: ChainBook
-        var handoffs: ChainHandoffBook
-        var tracked: [String: TrackedPr]
-        var askers, stuck, acknowledged, pinned: Set<String>
-    }
-
-    /// The last map and what it was built from; not observed, so filling it never invalidates a view.
-    @ObservationIgnored private var agentMapMemo: (key: AgentMapInputs, map: AgentMap)?
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
     let mapSeats = MapSeatStore()
@@ -6527,7 +6515,7 @@ final class AppModel {
     /// The project a filtered-out pebble belongs to, nil when the active filters show it.
     func agentMapHiddenProject(_ sessionId: String) -> String? {
         guard agentMapProject != nil || agentMapOrigin != nil else { return nil }
-        let groups = agentMapProjectGroups(agentMap)
+        let groups = mapStore.groups
         guard MapProjects.hidden(groups, showing: agentMapProject, origin: agentMapOrigin).contains(sessionId) else { return nil }
         return groups.first { $0.sessions.contains(sessionId) }?.project ?? ""
     }
@@ -6569,7 +6557,7 @@ final class AppModel {
             guard !MapNavigation.members(ofChain: slug, in: map).isEmpty else { return false }
             agentMapSidebarRequest = pick
         case let .project(root):
-            guard agentMapProjectGroups(map).contains(where: { $0.project == root }) else { return false }
+            guard mapStore.groups.contains(where: { $0.project == root }) else { return false }
             agentMapSidebarRequest = pick
         }
         return true

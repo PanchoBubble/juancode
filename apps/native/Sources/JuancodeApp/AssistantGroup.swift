@@ -113,8 +113,7 @@ struct AssistantGroup: View {
         let lineage = AssistantLineage(sessions: model.sessions, chats: Set(chats.map(\.id)))
         // What each chat started, with live counts (juancode-tsoj.8); skipped while no chat dispatched anything.
         let work: [String: AssistantWorkRollup] = lineage.origin.isEmpty ? [:] : {
-            let map = model.agentMap
-            return AssistantWorkRollup.byChat(map: map, groups: model.agentMapProjectGroups(map))
+            return AssistantWorkRollup.byChat(map: model.mapStore.map, groups: model.mapStore.groups)
         }()
         // Open questions from dispatched sessions, counted against the chat they came from.
         var asks: [String: Int] = [:]
