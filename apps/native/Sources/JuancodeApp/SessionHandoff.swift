@@ -1,5 +1,6 @@
 import Foundation
 import JuancodeCore
+import JuancodeWire
 
 /// Handing a long session off to a fresh one (juancode-u5q): the row action's half.
 ///
@@ -29,12 +30,58 @@ enum SessionHandoff {
     /// refusal naming the timeout) arrives before this side gives up on the request.
     static let requestTimeout: TimeInterval = 16 * 60
 
+    /// shortcut: a rollover is told from work handed to another session by the
+    /// successor sharing the provider and checkout; upgrade once the sidecar marks rollovers.
+    static func isRollover(from source: SessionMeta, to next: SessionMeta) -> Bool {
+        next.cwd == source.cwd && next.provider == source.provider
+    }
+
     /// The tooltip line for a session past the handoff line, or nil when it isn't.
     static func hint(_ usage: SessionUsage?, handoffTokens: Int) -> String? {
         guard let usage, usage.contextPressure(handoffTokens: handoffTokens) == .handoff
         else { return nil }
         return "re-reading \(SessionUsageFormat.tokens(handoffTokens))+ every turn — "
             + "consider handing off (row menu › Hand Off to Fresh Session)"
+    }
+}
+
+/// Whether the open session follows a handoff to its successor (juancode-m3mt.25).
+/// Driven by the handoffs this run *observes appearing* — the chain handoff book and
+/// this app's own outcome — so any route (Hand Off…, the sidecar API, an agent's
+/// chain_handoff, the phone) lands the same way, and one that was already recorded
+/// when the app connected never moves a selection.
+struct HandoffFollow {
+    private var seen: Set<String>?
+    private var waiting: [(source: String, target: String)] = []
+    private var done: Set<String> = []
+
+    /// A new book. The first one is history: remembered, never followed.
+    mutating func observe(_ handoffs: [ChainHandoff]) {
+        let fresh = seen == nil ? [] : handoffs.filter { !seen!.contains($0.id) }
+        seen = (seen ?? []).union(handoffs.map(\.id))
+        for h in fresh {
+            if let s = h.source.sessionId, let t = h.target.sessionId { watch(source: s, target: t) }
+        }
+    }
+
+    mutating func watch(source: String, target: String) {
+        if !done.contains(source + ">" + target) { waiting.append((source, target)) }
+    }
+
+    /// The session to select now, if the selection is a handoff's source and its
+    /// successor exists. A handoff whose source is not the selection is dropped:
+    /// selection never moves off a session that isn't the source, now or later.
+    mutating func successorToSelect(selection: String?, sessions: [SessionMeta]) -> String? {
+        var pick: String?
+        waiting = waiting.filter { w in
+            guard pick == nil, w.source == selection else { return false }
+            guard let src = sessions.first(where: { $0.id == w.source }) else { return true }
+            guard let next = sessions.first(where: { $0.id == w.target }) else { return true }
+            if SessionHandoff.isRollover(from: src, to: next) { pick = w.target }
+            done.insert(w.source + ">" + w.target)
+            return false
+        }
+        return pick
     }
 }
 
@@ -51,7 +98,8 @@ enum SessionHandoffOutcome: Equatable {
 extension AppModel {
     /// Hand `id` off to a fresh session. Never automatic: only the row action and the
     /// titlebar's Hand off… call it. The outcome lands in `handoffOutcomes[id]`; the
-    /// selection is left where it is, so switching away mid-handoff loses nothing.
+    /// selection follows to the successor only if `id` is still open then
+    /// (`HandoffFollow`), so switching away mid-handoff loses nothing.
     /// After an unknown outcome a successor already recorded is taken instead of
     /// starting a second handoff.
     func handOffSession(_ id: String) {
@@ -104,8 +152,6 @@ extension AppModel {
         return recordedHandoffSuccessor(of: id)
     }
 
-    /// shortcut: a rollover is told from work handed to another session by the
-    /// successor sharing the provider and checkout; upgrade once the sidecar marks rollovers.
     private func recordedHandoffSuccessor(of id: String) -> String? {
         guard let source = sessions.first(where: { $0.id == id }) else { return nil }
         return chainHandoffs.handoffs
@@ -113,8 +159,16 @@ extension AppModel {
             .sorted { $0.createdAt < $1.createdAt }
             .last { h in
                 guard let t = h.target.sessionId, let next = sessions.first(where: { $0.id == t }) else { return false }
-                return next.cwd == source.cwd && next.provider == source.provider
+                return SessionHandoff.isRollover(from: source, to: next)
             }?.target.sessionId
+    }
+
+    /// Move the selection to the successor of a handoff just observed, when the source
+    /// is what is open. Called as handoffs, outcomes and sessions change.
+    func followHandoff() {
+        if let next = handoffFollow.successorToSelect(selection: selection, sessions: sessions) {
+            selection = next
+        }
     }
 
     /// "Check again" after an unknown outcome: a recorded successor, else ready to retry.

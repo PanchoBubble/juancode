@@ -132,6 +132,7 @@ final class AppModel {
         didSet {
             let standing = MapExit.standingAcknowledgements(acknowledgedFailures, sessions: sessions)
             if standing != acknowledgedFailures { acknowledgedFailures = standing }
+            followHandoff()
         }
     }
     /// Every SessionMeta seen this run, keyed by id and NOT purged by the retention
@@ -506,7 +507,15 @@ final class AppModel {
     var handoffsInFlight: Set<String> = []
     /// The last handoff outcome per source session this launch (juancode-npx3.5), shown
     /// on the source as a card. A relaunch falls back to the recorded chain handoff.
-    var handoffOutcomes: [String: SessionHandoffOutcome] = [:]
+    var handoffOutcomes: [String: SessionHandoffOutcome] = [:] {
+        didSet {
+            for (id, outcome) in handoffOutcomes where oldValue[id] != outcome {
+                if case let .succeeded(successor, _) = outcome { handoffFollow.watch(source: id, target: successor) }
+            }
+            followHandoff()
+        }
+    }
+    @ObservationIgnored var handoffFollow = HandoffFollow()
     /// A create waiting on "delete this session to free its worktree slot?".
     var pendingReclaim: PendingReclaim?
     struct PendingReclaim: Identifiable {
@@ -6407,7 +6416,12 @@ final class AppModel {
         }
         guard handoffsCancel == nil else { return }
         handoffsCancel = core.subscribeHandoffs { [weak self] book in
-            Task { @MainActor in if self?.chainHandoffs != book { self?.chainHandoffs = book } }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.chainHandoffs != book { self.chainHandoffs = book }
+                self.handoffFollow.observe(book.handoffs)
+                self.followHandoff()
+            }
         }
     }
 
