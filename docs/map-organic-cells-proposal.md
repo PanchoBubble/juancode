@@ -402,9 +402,19 @@ Target benchmark: **250 sessions** (~10 chains, ~25 hollows averaging 10 live me
 
 ---
 
-## 9. Concrete Parameter Sheet for Design (`juancode-m3mt.4`)
+## 9. Concrete Parameter Sheet for Design (`juancode-m3mt.4`, revised by `juancode-m3mt.23`)
 
-All colors reuse existing `AgentMapStyle` tokens (`AgentMapView.swift:62–99`):
+**Rev 2 (`juancode-m3mt.23`, drawn in `designs/agents-at-work-organic-cells.fig`).** This sheet supersedes the sizes in sections 2, 4.2 and 5 where they differ. What changed and why:
+
+- **A little larger (owner):** worker `d` 42 → **44 pt**, `D_o` range `[52, 96]` → **`[56, 112]` pt** (`D_max` +16). Same log curve and `N_sat = 40`.
+- **Ground cushion halved:** `p_ground` 42 → **28 pt**, `λ_ground` 20 → **16**, `r_bridge` 56 → **42** (`14 + p_ground`). Drawn grounds were larger than section 8's table (Relay `633 × 402` vs `540 × 360`); 28 pt keeps a chain one shape at a pebble-radius of cushion and saves the room the owner asked for.
+- **No seam at 50%:** every compact (`18%…50%`) value is now **exactly world × 0.5**, grounds included (was `13.4 / 10 / 19` vs `21 / 10 / 28` at 50%).
+- **One compact worker size:** **22 pt** at `18%…50%` (world × 0.5); below 18% the whole compacted scene scales by `z / 0.18`, so there is no separate 24 pt figure.
+- **Label room at 150%:** seats are 62 pt apart (18 pt air) in world, 27 pt at 150%: one text line. Up close a worker shows its seat number above-left, the context hairline with its % beside it, and **one** title line placed by `MapLabelPlacer` (below, above, right, left; shortened, else dropped). The second (role) line stays for dispatchers.
+- **Orchestrator name at every zoom:** each chain header is a two-line card docked just above its ground's top rim over the lead: chain name + live counts, then the lead's provider mark + `cellName` ("lead · Relay recovery plan"). A daughter cell gets the same card ("↳ PR watch" / "watcher · PR #412 checks"). Cards slide sideways only to clear each other. (Today a chain's own hollow is named only by its header, and hollow names wait for `hollowNameZoom = 0.45`.)
+- **Packing, tight but never touching:** see the last rows of the table.
+
+All colors reuse existing `AgentMapStyle` tokens (`AgentMapView.swift:62–99`); pebbles are `PebbleArt.draw` unchanged (provider mark, state ring, state badge, lead ring, fork badge, context hairline).
 
 | Token / Parameter | Value | Scope |
 |---|---|---|
@@ -414,25 +424,34 @@ All colors reuse existing `AgentMapStyle` tokens (`AgentMapView.swift:62–99`):
 | Chain ground fill / stroke | `white @ 4.5%` / `projectTint @ 30%` (else `white @ 7%`), `1.0 pt` screen | Root chain ground |
 | Sub-chain ground fill / stroke | `white @ 3.5%` / `white @ 7%` dashed `[4, 4]`, `1.0 pt` screen | Nested sub-chain ground |
 | Focused chain ping stroke | `#ECE9E3 @ 55%`, `1.5 pt` screen | Focused chain ground |
-| Worker diameter `d` | `42.0 pt` world (`21.0 pt` across `18%…50%`) | Leaf sessions |
-| Orchestrator diameter `D_o` | `52 + 44 · clamp(ln(max(1, n_eff)) / ln(40), 0, 1)` world (`[52, 96] pt`; `[26, 48] pt` across `18%…50%`) | Dispatchers / leads |
-| Orchestrator lead ring | `#ECE9E3 @ 60%`, offset `+max(2, D_o · 0.08)`, width `max(0.8, D_o · 0.025)` | Drawn outside `D_o` |
-| Seat spiral `r_seat(k, D_o)` | `√((D_o/2 + 31)² + 1274.49 · (k − 1))` at `k · 137.5°` (stem = `0°`) | Direct leaf seats |
-| Cell wall SDF pad & blend | `p_cell = 16 pt`, `λ_cell = 12 pt`, `r_neck = 10 pt` (world); `8 / 6 / 5 pt` (@ 18%) | `OrganicContour` |
-| Chain ground SDF pad & blend | `p_ground = 42 pt`, `λ_ground = 20 pt`, `r_bridge = 56 pt` (world); `13.4 / 10 / 19 pt` (@ 18%) | Root chain ground |
-| Sub-group ground pad & blend | `p_sub = 16 pt`, `λ_sub = 14 pt`, `r_bridge = 30 pt` (world) | Nested sub-group ground |
+| Worker diameter `d` | **`44.0 pt`** world (**`22.0 pt`** across `18%…50%`; × `z / 0.18` below 18%) | Leaf sessions |
+| Orchestrator diameter `D_o` | **`56 + 56 · clamp(ln(max(1, n_eff)) / ln(40), 0, 1)`** world (**`[56, 112] pt`**; `[28, 56] pt` across `18%…50%`) | Dispatchers / leads |
+| Orchestrator lead ring | `#ECE9E3 @ 60%`, offset `+max(2, D_o · 0.1)`, width `max(0.8, D_o · 0.025)` (as `PebbleArt`) | Drawn outside `D_o` |
+| Seat spiral `r_seat(k, D_o)` | **`√((D_o/2 + 32)² + 37.4² · (k − 1))`** at `k · 137.5°` (stem = `0°`); `32 = r_w + g_0`, `37.4 = 0.85 · d` | Direct leaf seats |
+| Compact seat spiral (18%) | `√((D_o/4 + 15)² + 16.3² · (k − 1))`: 22 pt pebbles, ≥ 27 pt centre to centre (22 + `pebbleGap` 4, measured 27.0) | `MapCompaction` |
+| Reservation `R_reserve(T)` | `r_seat(T, D_o(T)) + 22 + 16 + 4`: wall stays ≥ 2.8 pt inside for `T = 1…21` (checked) | `Builder.forbidden` |
+| Cell wall SDF pad & blend | `p_cell = 16 pt`, `λ_cell = 12 pt`, `r_neck = 10 pt` (world); `8 / 6 / 5 pt` (@ `18%…50%`) | `OrganicContour` |
+| Chain ground SDF pad & blend | **`p_ground = 28 pt`, `λ_ground = 16 pt`, `r_bridge = 42 pt`** (world); **`14 / 8 / 21 pt`** (@ `18%…50%`) | Root chain ground |
+| Sub-group ground pad & blend | `p_sub = 16 pt`, `λ_sub = 14 pt`, `r_bridge = 30 pt` (world); `8 / 7 / 15 pt` (@ `18%…50%`) | Nested sub-group ground |
+| Daughter cell gap | **`24 pt`** world wall-to-wall (`12 pt` compact): the daughter is pushed out along its group bearing until its cell wall is exactly this far from the parent's | Inside one chain |
+| Chain gap | **`32 pt`** world wall-to-wall on the actual ground contours (`16 pt` screen at 50% and in the compact band; was `chainGap = 68` / `52`) | Between chains |
+| Packing rule | Largest ground first at the centre; each next chain (header card included) slides in from every bearing in 4° steps until it would come within the chain gap of a placed ground or card; the spot nearest the centre wins, distance weighted to the viewport's aspect (16:10). Solos pack last as one row. Growing chains push their neighbours out by the overlap (tweened); nothing is pulled back in until Tidy. | `PebbleLayout` / `MapCompaction` |
+| Header card | `#29292B`, `white @ 10%` edge, radius 9, 38 pt tall: 12 pt semibold name + counts, then 10 pt provider mark + 11 pt `cellName` @ 78%; `+ Task` pill beside it | Chains and daughter cells |
 | Compaction range | `compactZoom = 0.18`, `identityZoom = 0.50`, pure zoom above `50%` | Aligns with `juancode-m3mt.2` |
 | Tween duration & curve | `0.36 s` cubic ease-out (`1 − (1−t)³`), member weight `w: 0 ↔ 1` | Matches `PebbleLayoutTween` |
 
 ### Worked Reference Clusters (for `.fig` Artboards)
 
-| Cluster | Live members | `n_eff` | `D_o` @ 100% | `D_o` @ 18%–50% | Approx cell bbox @ 100% | Shape read |
-|---|---|---:|---:|---:|---|---|
-| **Solo** | 1 unchained | — | 42 pt (worker) | 21 pt | `42 × 42 pt` | Bare pebble, no wall |
-| **Fix** (tiny) | `o` + 1 worker | 1.0 | 52 pt | 26 pt | `136 × 84 pt` | Tapered capsule / egg |
-| **Search** (small) | `o` + 4 workers | 4.0 | 69 pt | 34 pt | `215 × 195 pt` | Organic clover / wedge |
-| **PR watch** (sub-chain) | `o` + 3 workers | 3.0 | 65 pt | 33 pt | `185 × 175 pt` | Attached daughter lobe |
-| **Relay** (large + nested) | `o` + 11 workers + `PR watch` (`o` + 3) | 13.05 | 83 pt | 41 pt | `310 × 295 pt` (+ `PR watch` lobe in `540 × 360 pt` chain ground) | Dominant hub + budded chamber |
+Measured from the drawn contours (rev 2 parameters); "cell" and "ground" are bounding boxes in world pt.
+
+| Cluster | Live members | `n_eff` | `D_o` @ 100% | `D_o` @ 18%–50% | Cell bbox @ 100% | Ground bbox @ 100% | Shape read |
+|---|---|---:|---:|---:|---|---|---|
+| **Solo** | 1 unchained | — | 44 pt (worker) | 22 pt | `44 × 44 pt` | — | Bare pebble, no wall |
+| **Fix** (tiny) | `o` + 1 worker | 1.00 | 56.0 pt | 28.0 pt | `125 × 128 pt` | `185 × 189 pt` | Tapered capsule / egg |
+| **Search** (small) | `o` + 4 workers | 4.00 | 77.0 pt | 38.5 pt | `228 × 226 pt` | `289 × 287 pt` | Organic clover / wedge |
+| **PR watch** (sub-chain) | `o` + 3 workers | 3.00 | 72.7 pt | 36.3 pt | `224 × 181 pt` | `285 × 243 pt` | Attached daughter lobe |
+| **Relay** (large + nested) | `o` + 11 workers + `PR watch` (`o` + 3) | 13.05 | 95.0 pt | 47.5 pt | `339 × 320 pt` | `603 × 382 pt` (with `PR watch`) | Dominant hub + budded chamber |
+| **Epic** (largest) | `o` + 21 workers | 21.00 | 102.2 pt | 51.1 pt | `419 × 435 pt` | `481 × 497 pt` | Round cushion |
 
 ---
 
