@@ -74,8 +74,10 @@ public enum MapCompaction {
         public var header: ClosedRange<Double>?
         /// The hollow it was dispatched from, in its chain; nil for a chain's own.
         public var parent: String?
+        /// Its project's territory, when the map frames several; nil takes part in none.
+        public var project: String?
         public init(id: String, circle: PebbleCircle, chain: String, pad: Double, members: [Member],
-                    header: ClosedRange<Double>? = nil, parent: String? = nil) {
+                    header: ClosedRange<Double>? = nil, parent: String? = nil, project: String? = nil) {
             self.id = id
             self.circle = circle
             self.chain = chain
@@ -83,6 +85,7 @@ public enum MapCompaction {
             self.members = members
             self.header = header
             self.parent = parent
+            self.project = project
         }
     }
 
@@ -296,6 +299,8 @@ public enum MapCompaction {
         private let group: [Int]
         private let groupMembers: [[Int]]
         private let mass: [Double]
+        /// Each project's hollows, when two or more projects are framed (`separateProjects`).
+        private let projects: [[Int]]
         /// Uniform zoom grid from `compactZoom` (index 0) to `identityZoom` (index `steps`).
         private static let steps = 31  // 0.02 zoom per step across [0.18, 0.80]
         private let keyframes: [[CGPoint]]
@@ -323,11 +328,17 @@ public enum MapCompaction {
             self.group = group
             self.groupMembers = groupMembers
             self.mass = groupMembers.map { Double($0.count) }
+            var byProject: [String: [Int]] = [:]
+            for (i, h) in hollows.enumerated() { if let p = h.project { byProject[p, default: []].append(i) } }
+            let projects = byProject.count > 1 ? byProject.sorted { $0.key < $1.key }.map(\.value) : []
+            self.projects = projects
 
             let n = Self.steps
             var frames = Array(repeating: [CGPoint](), count: n + 1)
-            // Start at `identityZoom`: exact world geometry, already overlap-free.
+            // Start at `identityZoom`: exact world geometry, overlap-free but for project territories.
             frames[n] = hollows.map { CGPoint(x: $0.circle.center.x * identityZoom, y: $0.circle.center.y * identityZoom) }
+            Self.separateProjects(&frames[n], hollows: hollows, radii: hollows.map { MapCompaction.pack($0, zoom: identityZoom).radius },
+                                  projects: projects, zoom: identityZoom)
             var compactPacks: [(radius: Double, seats: [Seat])] = []
             // Walk backward from `identityZoom` to `compactZoom`, warm-starting each step from the
             // scaled previous step so chains ease apart smoothly without ever crossing a neighbour
@@ -350,6 +361,7 @@ public enum MapCompaction {
                 // shortcut: Gauss–Seidel push-apart, capped; a pathological crowd could stop short of
                 // every gap. Upgrade to a constraint solver if a map ever shows overlapping chains.
                 Self.relax(&c, rules: allRules, hollows: hollows, groupMembers: groupMembers, maxIterations: 300)
+                Self.separateProjects(&c, hollows: hollows, radii: radii, projects: projects, zoom: z)
                 frames[idx] = c
             }
             self.keyframes = frames
@@ -412,6 +424,58 @@ public enum MapCompaction {
             // Where a header and a link cannot both hold, the link does.
             if !headerRules.isEmpty, !tethers.isEmpty {
                 relax(&c, rules: links, hollows: hollows, groupMembers: alone, maxIterations: maxIterations)
+            }
+        }
+
+        /// Project territories never overlap (juancode-m3mt.32): the golden-angle field interleaves
+        /// projects, so their frames would. Each project moves whole, by just the overlap along its
+        /// shorter axis (the lighter project further), so nothing inside a project changes. The
+        /// frame is the scene's (`AgentMapChrome.territories`): grounds and docked headers, padded,
+        /// with the badge row on top, plus `groundGap` of air for the badge running past its frame.
+        static func separateProjects(_ c: inout [CGPoint], hollows: [Hollow], radii: [Double],
+                                     projects: [[Int]], zoom: Double) {
+            guard projects.count > 1 else { return }
+            let pad = PebbleLayout.chainGap / 2 * zoom, air = groundGap / 2
+            let boxes = projects.map { members -> CGRect in
+                var r = CGRect.null
+                for i in members {
+                    let g = radii[i] + groundPad(hollows[i].pad, zoom: zoom), p = c[i]
+                    r = r.union(CGRect(x: p.x - g, y: p.y - g, width: 2 * g, height: 2 * g))
+                    if let h = hollows[i].header {
+                        r = r.union(CGRect(x: p.x + h.lowerBound, y: p.y - g - 11, width: h.upperBound - h.lowerBound, height: 22))
+                    }
+                }
+                return CGRect(x: r.minX - pad - air, y: r.minY - pad - 30 * zoom - air,
+                              width: r.width + 2 * (pad + air), height: r.height + 2 * (pad + air) + 30 * zoom)
+            }
+            let mass = projects.map { Double($0.count) }
+            var shift = Array(repeating: CGPoint.zero, count: projects.count)
+            // shortcut: pairwise push-apart, capped; a pathological crowd could stop short. Upgrade to
+            // a packing pass if a map ever shows overlapping territories again.
+            for _ in 0..<100 {
+                var moved = false
+                for a in projects.indices {
+                    for b in projects.indices where b > a {
+                        let ra = boxes[a].offsetBy(dx: shift[a].x, dy: shift[a].y)
+                        let rb = boxes[b].offsetBy(dx: shift[b].x, dy: shift[b].y)
+                        let ox = min(ra.maxX, rb.maxX) - max(ra.minX, rb.minX)
+                        let oy = min(ra.maxY, rb.maxY) - max(ra.minY, rb.minY)
+                        guard ox > 0, oy > 0 else { continue }
+                        let wa = mass[b] / (mass[a] + mass[b]), wb = 1 - wa
+                        if ox <= oy {
+                            let s: Double = ra.midX <= rb.midX ? 1 : -1, d = ox + 1e-6
+                            shift[a].x -= s * d * wa; shift[b].x += s * d * wb
+                        } else {
+                            let s: Double = ra.midY <= rb.midY ? 1 : -1, d = oy + 1e-6
+                            shift[a].y -= s * d * wa; shift[b].y += s * d * wb
+                        }
+                        moved = true
+                    }
+                }
+                if !moved { break }
+            }
+            for (p, members) in projects.enumerated() {
+                for m in members { c[m].x += shift[p].x; c[m].y += shift[p].y }
             }
         }
 
@@ -514,6 +578,7 @@ public enum MapCompaction {
             let rules = Self.buildAcrossRules(hollows: hollows, radii: radii, group: group,
                                               mass: mass, zoom: zoom, includeHeaders: true)
             Self.relax(&c, rules: rules, hollows: hollows, groupMembers: groupMembers, maxIterations: 32)
+            Self.separateProjects(&c, hollows: hollows, radii: radii, projects: projects, zoom: zoom)
             return zip(hollows, zip(c, packs)).map { h, cp in
                 Placed(id: h.id, center: cp.0, radius: cp.1.radius, seats: cp.1.seats)
             }
@@ -539,8 +604,10 @@ public enum MapCompaction {
     /// unchained pebble is a lone hollow of its own. `drawn` drops pebbles the map does not
     /// draw (a chain centred on itself has no session at its centre); nil keeps all.
     /// `headers`: each hollow's docked header extent (`Hollow.header`), by hollow id.
+    /// `project`: a top-level group's project, by its id, for the territories (`Hollow.project`).
     public static func hollows(from layout: PebbleLayoutResult, drawn: Set<String>? = nil,
-                               headers: [String: ClosedRange<Double>] = [:]) -> [Hollow] {
+                               headers: [String: ClosedRange<Double>] = [:],
+                               project: (String) -> String? = { _ in nil }) -> [Hollow] {
         let byId = Dictionary(layout.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var leavesByParent: [String: [PebblePlacement]] = [:]
         for p in layout.pebbles where !p.isGroup {
@@ -568,11 +635,12 @@ public enum MapCompaction {
             out.append(Hollow(id: h.id, circle: h.circle, chain: chain(h.id), pad: PebbleLayout.chainGround,
                               members: pebbles.filter { drawn?.contains($0.id) ?? true }.map { member($0, fill: fill) },
                               header: headers[h.id],
-                              parent: byId[h.id].map(\.parent).flatMap { $0 == PebbleLayout.origin ? nil : $0 }))
+                              parent: byId[h.id].map(\.parent).flatMap { $0 == PebbleLayout.origin ? nil : $0 },
+                              project: project(chain(h.id))))
         }
         for p in leavesByParent[PebbleLayout.origin] ?? [] where drawn?.contains(p.id) ?? true {
             out.append(Hollow(id: p.id, circle: PebbleCircle(center: p.center, radius: p.diameter / 2), chain: p.id, pad: 0,
-                              members: [member(p, fill: 1)]))
+                              members: [member(p, fill: 1)], project: project(p.id)))
         }
         return out
     }

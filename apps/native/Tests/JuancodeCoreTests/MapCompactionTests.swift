@@ -370,4 +370,40 @@ import Testing
             #expect(nearestAcross >= 2 * widestWithin - 1e-6, "across \(nearestAcross) vs within \(widestWithin) at \(z)")
         }
     }
+
+    /// juancode-m3mt.32: a new project's territory never lands on another's, at any drawn zoom.
+    /// The frames are the scene's: each project's grounds (compacted pad), padded, badge row on top.
+    @Test func projectTerritoriesNeverOverlapAtAnyDrawnZoom() {
+        let project = ["fable": "juancode", "epic": "juancode", "drive": "juancode", "solo1": "juancode",
+                       "solo2": "juancode", "pr29495": "luma", "checkout": "coolblue"]
+        let settled = PebbleLayout.layout(Self.tree)
+        // A new project's chain arrives after the rest settled, as in the owner's screenshot.
+        let newcomer = Self.chain("triage", workers: 3)
+        let layout = PebbleLayout.layout(Self.tree + [newcomer], seats: settled.seats)
+        func of(_ id: String) -> String? { id == "triage" ? "triagerepo" : project[id] }
+        func frames(_ hollows: [MapCompaction.Hollow], _ z: Double) -> [String: CGRect] {
+            let c = MapCompaction.layout(layout, hollows: hollows, zoom: z).layout
+            var rects: [String: CGRect] = [:]
+            let circle = Dictionary(c.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
+            let pebble = Dictionary(c.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let lz = MapCompaction.layoutZoom(z)
+            for h in hollows {
+                guard let p = h.project else { continue }
+                let pc = circle[h.id] ?? pebble[h.id].map { PebbleCircle(center: $0.center, radius: $0.diameter / 2) }!
+                let g = pc.radius + MapCompaction.groundPad(h.pad, zoom: lz) / lz
+                rects[p] = (rects[p] ?? .null).union(CGRect(x: pc.center.x - g, y: pc.center.y - g, width: 2 * g, height: 2 * g))
+            }
+            let pad = PebbleLayout.chainGap / 2
+            return rects.mapValues { CGRect(x: $0.minX - pad, y: $0.minY - pad - 30, width: $0.width + 2 * pad, height: $0.height + 2 * pad + 30) }
+        }
+        let hollows = MapCompaction.hollows(from: layout, project: of)
+        for z in stride(from: 0.12, through: 0.6, by: 0.02) {
+            let f = frames(hollows, z).sorted { $0.key < $1.key }
+            for (i, a) in f.enumerated() {
+                for b in f[(i + 1)...] {
+                    #expect(!a.value.intersects(b.value), "\(a.key) and \(b.key) territories overlap at \(z)")
+                }
+            }
+        }
+    }
 }

@@ -721,7 +721,8 @@ final class AgentMapLayoutCache {
         let headers = Dictionary(scene.rimTabs.compactMap { t in
             t.kind == .hollow ? nil : t.chain.flatMap { hollowOf[$0] }.map { ($0, AgentMapChrome.headerExtent(t)) }
         }, uniquingKeysWith: { a, _ in a })
-        let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers)
+        func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
+        let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers, project: project)
         let sameCompaction = inputs?.hollows == hollows
         let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows)
         let worldHollowById = Dictionary(shown.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
@@ -736,7 +737,6 @@ final class AgentMapLayoutCache {
                 : []
             return GroundSpec(id: g.id, hollowIds: ids, fallback: g.hollows, pad: g.pad)
         }
-        func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
         let topLevelProjects: [TopProject] = shown.pebbles.compactMap { p in
             guard p.parent == PebbleLayout.origin, let key = project(p.id) else { return nil }
             return TopProject(id: p.id, project: key, worldCenter: p.center, diameter: p.diameter)
