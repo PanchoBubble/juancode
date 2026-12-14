@@ -113,7 +113,12 @@ private struct WindowContent: View {
         // above the session and the rail's own items above the rail (juancode-54qd).
         // The divider is native, like the sidebar's: the terminals hold their grid
         // through its live resize and reflow once when it ends.
-        .inspector(isPresented: $oracleRailShown) {
+        // Not over the map: its own PRs / Designs / Tickets / Assistant panels replace the
+        // rail, which there was an empty column with a strip of icons (juancode-m3mt.1).
+        .inspector(isPresented: Binding(
+            get: { oracleRailShown && !model.showingAgentMap },
+            set: { if !model.showingAgentMap { oracleRailShown = $0 } }
+        )) {
             RightRailPanels()
                 .titlebarBand(Color.appSurface)
                 .inspectorColumnWidth(min: railCollapsed ? 36 : 170,
