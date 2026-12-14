@@ -245,7 +245,7 @@ enum AgentMapChrome {
                       scene: AgentMapScene, camera cam: AgentMapCamera, taken: [CGRect]) -> CGPoint {
         guard let rim = tab.rim else { return at }
         // Its own ground and those it nests in hold its hollow's centre; the rest are neighbours.
-        let others = scene.grounds.filter { !$0.bounds.contains(rim.center) || !$0.path.contains(rim.center) }
+        let others = scene.grounds.filter { $0.wall?.contains(rim.center) != true }
         func blockerMidX(at p: CGPoint) -> Double? {
             let box = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w + trailing, height: h).insetBy(dx: -2, dy: -2)
             if let hit = taken.first(where: { $0.intersects(box) }) { return hit.midX }

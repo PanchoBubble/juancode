@@ -65,6 +65,7 @@ enum AgentMapStyle {
     static let groupGround = Color.white.opacity(0.035)
     static let groundEdge = Color.white.opacity(0.06)
     static let hollow = Color(red: 0.067, green: 0.067, blue: 0.071)
+    static let cellEdge = Color.white.opacity(0.08)
     static let label = Color.white.opacity(0.92)
     static let labelDim = Color.white.opacity(0.5)
     static let ink = Color(red: 0.11, green: 0.10, blue: 0.09)
@@ -144,6 +145,24 @@ struct AgentMapScene {
         var text: String
         var at: CGPoint
     }
+    /// A dispatcher's cell wall, from `OrganicContourCache`: only translated per scene.
+    struct Cell {
+        var id: String
+        var path: Path
+        var wall: OrganicPiece
+    }
+
+    /// An organic wall's cubic Béziers placed at its origin.
+    static func wallPath(_ w: OrganicPiece) -> Path {
+        var path = Path()
+        guard let s = w.contour.start else { return path }
+        let o = w.origin
+        func at(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + o.x, y: p.y + o.y) }
+        path.move(to: at(s))
+        for c in w.contour.curves { path.addCurve(to: at(c.to), control1: at(c.control1), control2: at(c.control2)) }
+        path.closeSubpath()
+        return path
+    }
     struct OriginAnchor: Equatable, Identifiable {
         var origin: MapAssistantOrigin
         /// World point the purple Assistant origin pill stands over: above its highest target.
@@ -172,14 +191,15 @@ struct AgentMapScene {
     /// Tween frames only: pebbles shrinking out. Drawn faded and nothing else: no label, link,
     /// tether or hit, which is why they are not in `pebbles`.
     var leavers: [Pebble] = []
-    /// Dispatcher hollows with seats, in world coordinates.
-    var hollows: [PebbleCircle] = []
+    /// Dispatcher cells with seats: organic walls hugging their members (juancode-m3mt.37).
+    var cells: [Cell] = []
     /// Reserved seats nobody sits in, drawn as a small "seat kept" ring (juancode-l4im.18).
     var kept: [CGPoint] = []
-    /// Grounds as hull paths with precomputed world bounding rects, outermost first; `isChain`
+    /// Grounds as organic wall paths with their world bounds, outermost first; `isChain`
     /// for a root chain's, `chain` the slug of the chain whose ground it is.
     /// `project` is its top-level group's, set only while the map shows several (juancode-l4im.60).
-    var grounds: [(path: Path, bounds: CGRect, isChain: Bool, chain: String?, project: String?)] = []
+    /// `wall` hit-tests and docks on the SDF (`OrganicPiece.contains`), never on `path`.
+    var grounds: [(path: Path, bounds: CGRect, isChain: Bool, chain: String?, project: String?, wall: OrganicPiece?)] = []
     /// Floating labels: only "N solo sessions" now; chain and hollow names are docked `rimTabs`.
     var labels: [Label] = []
     /// Chain headers and hollow names docked on their rims (AgentMapSceneChrome.swift).
@@ -253,14 +273,19 @@ struct AgentMapScene {
          numbers: [String: Int]? = nil, attribution: [String: String] = [:],
          groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:],
          compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil,
-         leaving: [String: MapSession] = [:], badgeRow: Double = 30) {
+         leaving: [String: MapSession] = [:], badgeRow: Double = 30, zoom: Double = MapCompaction.freezeZoom) {
+        // Walls come from the whole frame, leavers included (their weights retract them), and
+        // from the shared contour cache: a cell that only moved is a lookup (juancode-m3mt.36).
+        let organic = OrganicShapes(layout, diameters: compacted, zoom: zoom)
+        let cellWall = organic.cells.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
+        let groundWall = organic.grounds.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
+        cells = layout.hollows.compactMap { h in cellWall[h.id].map { Cell(id: h.id, path: Self.wallPath($0), wall: $0) } }
         // A tween frame's leavers draw as bare shapes; the rest of the scene never sees them.
         var layout = layout
-        var gone: (pebbles: [PebblePlacement], hollows: [PebbleCircle], grounds: [PebbleGround]) = ([], [], [])
+        var gone: (pebbles: [PebblePlacement], grounds: [PebbleGround]) = ([], [])
         if layout.pebbles.contains(where: { $0.leaving != nil }) || layout.hollows.contains(where: { $0.leaving != nil })
             || layout.grounds.contains(where: { $0.leaving != nil }) {
             gone.pebbles = layout.pebbles.filter { $0.leaving != nil }
-            gone.hollows = layout.hollows.filter { $0.leaving != nil && $0.visible && $0.size > 0 }.map(\.circle)
             gone.grounds = layout.grounds.filter { $0.leaving != nil }
             layout.pebbles.removeAll { $0.leaving != nil }
             layout.hollows.removeAll { $0.leaving != nil }
@@ -314,9 +339,9 @@ struct AgentMapScene {
         }
         kept = layout.kept.map(\.center)
         for h in layout.hollows where h.visible && h.size > 0 {
-            hollows.append(h.circle)
             grow(h.circle.center, h.circle.radius)
             let c = h.circle.center
+            let wall = cellWall[h.id]
             // Its finished work docks on its bottom rim: the dispatcher's own and, for a chain's
             // hollow, the chain's loose members.
             let hosts = [sessions[h.id].map { MapShelf.Host.session($0.seatKey) }, chains[h.id].map { .chain($0.slug) }]
@@ -324,14 +349,16 @@ struct AgentMapScene {
             if !hosts.isEmpty {
                 shelfChips.append(ShelfChip(hosts: Set(hosts), sessions: hosts.flatMap { shelves[$0]!.sessions },
                                             expanded: hosts.allSatisfy { shelves[$0]!.expanded },
-                                            at: CGPoint(x: c.x, y: c.y + h.circle.radius)))
+                                            at: wall.flatMap { $0.dock(x: $0.origin.x, top: false) }
+                                                ?? CGPoint(x: c.x, y: c.y + h.circle.radius)))
             }
             // A hollow says whose cell it is on its top rim; a chain's own hollow is named by its header.
             if let s = sessions[h.id], chains[h.id] == nil {
                 // An unchained group has no chain header, so its own name says its project.
                 let owner = topLevel.contains(h.id) ? project(h.id) : nil
                 rimTabs.append(RimTab(text: Self.cellName(s) + (owner.map { " · " + MapProjects.name($0) } ?? ""),
-                                      at: CGPoint(x: c.x, y: c.y - h.circle.radius), kind: .hollow, project: owner))
+                                      at: wall.flatMap { $0.dock(x: $0.origin.x, top: true) }
+                                          ?? CGPoint(x: c.x, y: c.y - h.circle.radius), kind: .hollow, project: owner))
             }
         }
         // A ground follows its dispatch tree: the hull of each group's hollow with its
@@ -357,17 +384,26 @@ struct AgentMapScene {
         var groundRectById: [String: CGRect] = [:]
         let groundPadById = Dictionary(layout.grounds.map { ($0.id, $0.pad) }, uniquingKeysWith: { a, _ in a })
         let state = Dictionary(map.sessions.map { ($0.id, $0.status.state) }, uniquingKeysWith: { a, _ in a })
+        // A ground's top rim right above its lead, on the drawn wall.
+        func groundTop(_ id: String) -> CGPoint? { groundWall[id].flatMap { $0.dock(x: $0.origin.x, top: true) } }
         for g in layout.grounds {
             let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
-            let hull = Self.ground(tree ?? g.hollows, pad: g.pad)
-            let r = hull.boundingRect
-            grounds.append((hull, r, g.isChain, chains[g.id]?.slug, project(g.id)))
+            let wall = groundWall[g.id]
+            // Bounds and territories keep the reservation (hollows grown by the pad), as
+            // `AgentMapLayoutCache.compactedBounds` measures them; the drawn wall sits inside.
+            let r = (tree ?? g.hollows).reduce(CGRect.null) { box, c in
+                box.union(CGRect(x: c.center.x - c.radius - g.pad, y: c.center.y - c.radius - g.pad,
+                                 width: 2 * (c.radius + g.pad), height: 2 * (c.radius + g.pad)))
+            }
+            grounds.append((wall.map(Self.wallPath) ?? Path(), wall?.bounds ?? r, g.isChain, chains[g.id]?.slug,
+                            project(g.id), wall))
             groundRectById[g.id] = r
             box = box.union(r)
             if let c = chains[g.id] {
-                // Docked on the ground's top edge right above the chain's own hollow (Overview:
+                // Docked on the ground's top edge right above the chain's own lead (Overview:
                 // names are docked, never floating); a nested chain's tab hangs off its stem.
-                let top = hollowById[g.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - g.pad) }
+                let top = groundTop(g.id)
+                    ?? hollowById[g.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - g.pad) }
                     ?? CGPoint(x: r.midX, y: r.minY)
                 // Chain and repo project (never "oracle"), plus concise multi-repo breakdown for cross-repo chains.
                 let owner = project(g.id)
@@ -407,7 +443,7 @@ struct AgentMapScene {
             // Its drawn top rim: its ground over its hollow, else the pebble's own.
             let pad = groundPadById[p.id] ?? 0
             let top = withHollow.contains(p.id)
-                ? hollowById[p.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - pad) }
+                ? groundTop(p.id) ?? hollowById[p.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - pad) }
                 : CGPoint(x: p.center.x, y: p.center.y - (compacted[p.id] ?? p.diameter) / 2)
             guard let top else { continue }
             recordOrigin(origin, target: top, members: sessionIds(s))
@@ -444,7 +480,7 @@ struct AgentMapScene {
                                        groups: groups, statuses: state, badgeRow: badgeRow)
         for t in territories { box = box.union(t.rect) }
         bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
-        self.stems = Self.stems(layout, sessions: sessions, attribution: attribution)
+        self.stems = Self.stems(layout, sessions: sessions, attribution: attribution, walls: cellWall)
         links = map.links
         for p in gone.pebbles {
             guard let s = sessions[p.id] ?? leaving[p.id] else { continue }
@@ -452,10 +488,8 @@ struct AgentMapScene {
             leavers.append(Pebble(session: s, center: p.center, diameter: p.diameter, fill: fill[p.parent] ?? 1,
                                   compacted: compacted[p.id], leaving: p.leaving))
         }
-        hollows += gone.hollows
-        grounds.insert(contentsOf: gone.grounds.map { g in
-            let hull = Self.ground(g.hollows, pad: g.pad)
-            return (hull, hull.boundingRect, g.isChain, nil, nil)
+        grounds.insert(contentsOf: gone.grounds.compactMap { g in
+            groundWall[g.id].map { (Self.wallPath($0), $0.bounds, g.isChain, nil, nil, $0) }
         }, at: 0)
     }
 
@@ -469,63 +503,6 @@ struct AgentMapScene {
     static func count(_ s: MapSession) -> Int { 1 + s.children.reduce(0) { $0 + count($1) } + s.subchains.reduce(0) { $0 + count($1) } }
     static func count(_ c: MapChain) -> Int { c.roots.reduce(0) { $0 + count($1) } + c.subchains.reduce(0) { $0 + count($1) } }
 
-    /// A ground that hugs its hollows (juancode-l4im.55): each hollow grown by `pad`, joined to
-    /// its neighbours by a fillet of radius `pad` (the closing of the discs), so no ground
-    /// reaches past the margin except to round a join. Hollows too far apart for that are joined
-    /// by the shortest necks that keep the ground one piece. The old convex hull of each pair
-    /// filled the whole notch between two hollows: the stray wedge.
-    static func ground(_ circles: [PebbleCircle], pad: Double) -> Path {
-        let discs = circles.map { (c: $0.center, r: $0.radius + pad) }
-        var path = Path()
-        for d in discs { path.addEllipse(in: CGRect(x: d.c.x - d.r, y: d.c.y - d.r, width: 2 * d.r, height: 2 * d.r)) }
-        let n = discs.count
-        guard n > 1 else { return path }
-        struct EdgePair: Hashable { var a: Int; var b: Int }
-        func dist(_ i: Int, _ j: Int) -> Double { hypot(discs[i].c.x - discs[j].c.x, discs[i].c.y - discs[j].c.y) }
-        func gap(_ i: Int, _ j: Int) -> Double { dist(i, j) - discs[i].r - discs[j].r }
-        var edges = Set<EdgePair>()
-        for i in 0..<n { for j in i + 1..<n where gap(i, j) <= 2 * pad { edges.insert(EdgePair(a: i, b: j)) } }
-        // Prim's minimum spanning tree by gap, so a far group still joins by its shortest neck.
-        var joined: Set<Int> = [0]
-        while joined.count < n {
-            var best: (i: Int, j: Int)?, bestGap = Double.infinity
-            for i in joined {
-                for j in 0..<n where !joined.contains(j) {
-                    let g = gap(i, j)
-                    if g < bestGap { bestGap = g; best = (i, j) }
-                }
-            }
-            guard let (i, j) = best else { break }
-            edges.insert(EdgePair(a: min(i, j), b: max(i, j)))
-            joined.insert(j)
-        }
-        for e in edges {
-            let (a, b) = (discs[e.a], discs[e.b])
-            let d = dist(e.a, e.b)
-            guard d > abs(a.r - b.r) else { continue }  // one disc inside the other
-            // The fillet circles touch both discs: centred where the discs grown by f cross.
-            let f = max(pad, (d - a.r - b.r) / 2 + 1)
-            let (ra, rb) = (a.r + f, b.r + f)
-            let x = (d * d + ra * ra - rb * rb) / (2 * d), h = (ra * ra - x * x).squareRoot()
-            let u = CGPoint(x: (b.c.x - a.c.x) / d, y: (b.c.y - a.c.y) / d)
-            let m = CGPoint(x: a.c.x + u.x * x, y: a.c.y + u.y * x)
-            let p1 = CGPoint(x: m.x - u.y * h, y: m.y + u.x * h), p2 = CGPoint(x: m.x + u.y * h, y: m.y - u.x * h)
-            var quad = Path()
-            quad.addLines([a.c, p1, b.c, p2])
-            quad.closeSubpath()
-            var fillets = Path()
-            for p in [p1, p2] { fillets.addEllipse(in: CGRect(x: p.x - f, y: p.y - f, width: 2 * f, height: 2 * f)) }
-            path = path.union(quad.subtracting(fillets))
-        }
-        // Three mutual neighbours: fill the pocket between them, as the Overview frame does.
-        for e in edges { for k in e.b + 1..<n where edges.contains(EdgePair(a: e.a, b: k)) && edges.contains(EdgePair(a: e.b, b: k)) {
-            var tri = Path()
-            tri.addLines([discs[e.a].c, discs[e.b].c, discs[k].c])
-            tri.closeSubpath()
-            path = path.union(tri)
-        } }
-        return path
-    }
 }
 
 /// Lays the map out only when its tree changes; activity alone never moves a pebble.
@@ -679,7 +656,8 @@ final class AgentMapLayoutCache {
         let e = tween.blend(key, k)
         let scene = AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains,
                                   numbers: i.numbers, attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                                  compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
+                                  compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving,
+                                  zoom: key)
         lastFrame = (id, key, now, scene)
         return scene
     }
@@ -823,7 +801,7 @@ final class AgentMapLayoutCache {
         return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
                              attribution: i.attribution, groups: i.groups, shelves: i.shelves,
                              compacted: c.diameters, chainMembers: i.chainMembers,
-                             badgeRow: MapCompaction.badgeRow(zoom: zoom))
+                             badgeRow: MapCompaction.badgeRow(zoom: zoom), zoom: zoom)
     }
 
     /// Exact compacted world bounds at `zoom` without building `Path` hulls or `AgentMapScene`,
@@ -2516,7 +2494,7 @@ struct AgentMapView: View {
     /// The innermost chain ground under a screen point.
     static func chainHit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> String? {
         let w = cam.toWorld(point)
-        return scene.grounds.last { $0.chain != nil && $0.bounds.contains(w) && $0.path.contains(w) }?.chain
+        return scene.grounds.last { $0.chain != nil && $0.wall?.contains(w) == true }?.chain
     }
 
     private func open(_ id: String) { model.revealSession(id) }
@@ -2932,7 +2910,9 @@ struct AgentMapView: View {
             for g in scene.grounds where g.bounds.intersects(worldView) {
                 let p = g.path.applying(world)
                 ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
-                ctx.stroke(p, with: .color(g.project.map { AgentMapStyle.project($0).opacity(0.3) } ?? AgentMapStyle.groundEdge), lineWidth: 1)
+                // A nested sub-chain's edge is dashed, so nesting depth reads at a glance (spec §4.1).
+                ctx.stroke(p, with: .color(g.project.map { AgentMapStyle.project($0).opacity(0.3) } ?? AgentMapStyle.groundEdge),
+                           style: StrokeStyle(lineWidth: 1, dash: g.chain != nil && !g.isChain ? [4, 4] : []))
                 // A focused chain's edge lights up crisp warm neutral (#ECE9E3) with a short ping; one it leaves fades out.
                 guard let slug = g.chain, highlight.focusChains.contains(slug) || highlight.fromChains.contains(slug) else { continue }
                 let t = highlight.focus(at: now), on = highlight.focusChains.contains(slug), k = on ? t : 1 - t
@@ -2946,10 +2926,11 @@ struct AgentMapView: View {
                 AgentMapOriginTethers.draw(&ctx, anchors: origins, camera: cam,
                                            highlightedOrigins: originFocus, view: view)
             }
-            for h in scene.hollows {
-                let c = cam.toScreen(h.center), r = h.radius * cam.zoom
-                guard view.intersects(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) else { continue }
-                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(AgentMapStyle.hollow))
+            // Cell walls: recessed fill and a 1 pt hairline at any zoom (spec §9).
+            for cell in scene.cells where cell.wall.bounds.intersects(worldView) {
+                let p = cell.path.applying(world)
+                ctx.fill(p, with: .color(AgentMapStyle.hollow))
+                ctx.stroke(p, with: .color(AgentMapStyle.cellEdge), lineWidth: 1)
             }
         }
         if back {

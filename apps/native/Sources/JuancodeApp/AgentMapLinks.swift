@@ -29,8 +29,9 @@ extension AgentMapScene {
         var project: String? = nil
     }
 
+    /// `walls`: cell walls by hollow id; a group stem leaves and lands flush on them (spec §3.5).
     static func stems(_ layout: PebbleLayoutResult, sessions: [String: MapSession],
-                      attribution: [String: String] = [:]) -> [Stem] {
+                      attribution: [String: String] = [:], walls: [String: OrganicPiece] = [:]) -> [Stem] {
         let byId = Dictionary(layout.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let hollows = Dictionary(layout.hollows.filter { $0.visible && $0.size > 0 }.map { ($0.id, $0.circle) },
                                  uniquingKeysWith: { a, _ in a })
@@ -51,6 +52,13 @@ extension AgentMapScene {
                           to: p.center, toRadius: p.diameter / 2, toHollow: false,
                           isGroup: true, project: project)
                 if let own { (stem.from, stem.fromRadius, stem.fromHollow) = (own.center, own.radius, true) }
+                let ray = CGVector(dx: p.center.x - d.center.x, dy: p.center.y - d.center.y)
+                if let hit = walls[d.id]?.trace(from: p.center, direction: CGVector(dx: -ray.dx, dy: -ray.dy)) {
+                    (stem.from, stem.fromRadius, stem.fromHollow) = (hit, 0, true)
+                }
+                if let hit = walls[p.id]?.trace(from: d.center, direction: ray) {
+                    (stem.to, stem.toRadius, stem.toHollow) = (hit, 0, true)
+                }
                 return stem
             }
             return Stem(fromId: fromSession.id, toId: toSession.id,

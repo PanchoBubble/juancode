@@ -210,7 +210,11 @@ import JuancodeWire
             let anchor = try! #require(scene.originAnchors.first)
             #expect(anchor.targets.count == 3, "at \(z)")
             for t in anchor.targets {
-                let onGround = scene.rimTabs.contains { $0.rim.map { abs($0.center.x - t.x) < 1e-6 && abs($0.center.y - $0.radius - t.y) < 1e-6 } ?? false }
+                // On a chain tab's dock, which is on its ground's drawn wall (juancode-m3mt.37).
+                let onGround = scene.rimTabs.contains { $0.rim != nil && $0.at == t }
+                    && scene.grounds.contains { g in
+                        g.wall.map { abs($0.sdf.evaluate(CGPoint(x: t.x - $0.origin.x, y: t.y - $0.origin.y))) < 0.1 } ?? false
+                    }
                 let onPebble = scene.pebbles.contains { p in
                     let d = p.compacted ?? p.diameter
                     return abs(p.center.x - t.x) < 1e-6 && abs(p.center.y - d / 2 - t.y) < 1e-6
