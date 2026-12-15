@@ -1106,7 +1106,7 @@ struct DesignFrameViewer: View {
 
     /// The draft pin's composer at the pin (juancode-khpn.8): ⌘↩ or "Add to draft" stages the
     /// note in the chat draft and closes, so several comments go out together on the chat's
-    /// one Send; ↩ is a newline (multilineSubmit). Cancel / Esc drops the pin. Clicking away
+    /// one Send; ↩ also stages, ⇧↩ is a newline. Cancel / Esc drops the pin. Clicking away
     /// keeps it.
     private func pinComposer(_ p: DesignPinRef) -> some View {
         let path = shown.path, key = p.pin.key
@@ -1132,13 +1132,24 @@ struct DesignFrameViewer: View {
                     if let i = d.pins.firstIndex(where: { $0.key == key }) { d.pins[i].text = v }
                 } }), axis: .vertical)
                 .textFieldStyle(.roundedBorder).font(.system(size: 12)).lineLimit(2...6)
-                .multilineSubmit(stage)
+                // Local rule, not multilineSubmit: here ↩ stages and ⇧↩ / ⌥↩ insert the newline (juancode-khpn.9).
+                .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { press in
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    if editor?.hasMarkedText() == true { return .ignored }
+                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                        guard let editor else { return .ignored }
+                        editor.insertNewlineIgnoringFieldEditor(nil)
+                    } else {
+                        stage()
+                    }
+                    return .handled
+                }
                 .onExitCommand(perform: cancel)
             HStack(spacing: 8) {
                 // The shortcut also keeps ⌘↩ in the popover from reaching the chat's Send.
                 Button("Add to draft", action: stage).buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
-                    .help("Keep this comment in the chat draft; the chat's Send delivers every pending one (⌘↩)")
+                    .help("Keep this comment in the chat draft; the chat's Send delivers every pending one (↩)")
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                     .help("Remove this pin (Esc)")
                 Spacer(minLength: 0)
@@ -1146,7 +1157,7 @@ struct DesignFrameViewer: View {
                     .help(target == nil ? "Link a session in the chat first" : "Send all \(pending) pending comments now as one turn")
             }
             .controlSize(.small)
-            Text("⌘↵ add to draft · ↵ new line · esc cancel")
+            Text("↵ add to draft · ⇧↵ new line · esc cancel")
                 .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
         .padding(12).frame(width: 300)
