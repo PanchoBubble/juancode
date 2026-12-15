@@ -172,6 +172,8 @@ import Observation
         let remountDeadline = Date().addingTimeInterval(5)
         while (resize.cols != first.cols || resize.rows != first.rows), Date() < remountDeadline { await Nap.ms(20) }
         await Nap.ms(450) // Include the delayed resize heal and its one-row nudge.
+        // A loaded main thread may still be between the two SIGWINCH updates.
+        while session.appliedGrid()?.rows != first.rows, Date() < remountDeadline { await Nap.ms(20) }
         let remounted = try #require(session.appliedGrid())
         #expect(remounted.cols == first.cols && remounted.rows == first.rows)
         #expect(remounted.cols == resize.cols && remounted.rows == resize.rows)
