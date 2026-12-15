@@ -43,20 +43,21 @@ struct WorkspaceOutputRail: View {
     @State private var ticketDetail: WorkspaceTicketKey?
 
     private var project: String? { allProjects ? nil : model.agentMapProject }
-    private var results: [AttentionItem] { OutputInbox.results(model.savedResults, project: project) }
-    private func isUnread(_ item: AttentionItem) -> Bool {
-        item.isUnreadResult && reads.transaction?.contains(item) != true
-    }
-    private var rows: [AttentionItem] { results.filter { isUnread($0) != read } }
-    private var currentPage: Int { min(max(0, page), max(0, (rows.count - 1) / 3)) }
 
     var body: some View {
+        let results = OutputInbox.scoped(model.savedResults, project: project)
+        let pending = Set(reads.transaction?.versions ?? [])
+        let rows = results.filter { item in
+            let unseen = item.isUnreadResult && !pending.contains(OutputReadTransaction.Version(item))
+            return unseen != read
+        }
+        let currentPage = min(max(0, page), max(0, (rows.count - 1) / 3))
         let needs = WorkspaceNeedsYou(model, project: project, replies: replies)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Output inbox").font(.system(size: 13, weight: .semibold))
                 HStack {
-                    Button("Unseen \(results.filter { isUnread($0) }.count)") { read = false; page = 0 }
+                    Button("Unseen \(read ? results.count - rows.count : rows.count)") { read = false; page = 0 }
                         .buttonStyle(WorkspaceButtonStyle(role: read ? .secondary : .selected))
                     Button("Read") { read = true; page = 0 }
                         .buttonStyle(WorkspaceButtonStyle(role: read ? .selected : .secondary))
@@ -111,11 +112,6 @@ struct WorkspaceOutputRail: View {
         .task(id: reads.transaction?.id) {
             reads.scheduleCommit(items: { model.savedResults }, acknowledge: { try await model.markResultRead(id: $0) })
         }
-        .task(id: Set(results.compactMap { $0.result?.session.cwd }).sorted()) {
-            for cwd in Set(results.compactMap { $0.result?.session.cwd }) where FileManager.default.fileExists(atPath: cwd) {
-                model.loadBeads(cwd)
-            }
-        }
         .onChange(of: project) { _, _ in page = 0 }
         .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
             if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
@@ -133,8 +129,8 @@ struct WorkspaceOutputRail: View {
             WorkspaceButton(role: active ? .selected : .secondary, action: { outputActions = item.id }) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: isUnread(item) ? "checkmark.circle.fill" : "checkmark.circle")
-                            .foregroundStyle(isUnread(item) ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
+                        Image(systemName: !read ? "checkmark.circle.fill" : "checkmark.circle")
+                            .foregroundStyle(!read ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
                         let prefix = Text(ticket.map { $0 + "  " } ?? "").foregroundColor(WorkspaceTheme.accent)
                         Text("\(prefix)\(session.title)").font(.system(size: 12, weight: .semibold))
                             .multilineTextAlignment(.leading).lineLimit(2)
@@ -153,7 +149,7 @@ struct WorkspaceOutputRail: View {
             .popover(isPresented: Binding(get: { outputActions == item.id }, set: { if !$0 { outputActions = nil } }),
                      arrowEdge: .leading) {
                 VStack(spacing: 2) {
-                    if isUnread(item) {
+                    if !read {
                         outputAction("Mark as read", icon: "checkmark") { reads.stage([item]) }
                             .disabled(reads.committing)
                     }
@@ -207,6 +203,7 @@ struct WorkspaceOutputRail: View {
         return Button {
             ticketDetail = WorkspaceTicketKey(project: project, ticket: ticket)
         } label: { Label(title, systemImage: "ticket").lineLimit(2).multilineTextAlignment(.leading) }
+            .task(id: project) { if FileManager.default.fileExists(atPath: project) { model.loadBeads(project) } }
             .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).help("\(ticket) · \(project)")
     }
 }

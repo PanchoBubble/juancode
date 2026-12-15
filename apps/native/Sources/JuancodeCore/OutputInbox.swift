@@ -3,8 +3,9 @@ import Foundation
 /// Only daemon-persisted completion results enter the output inbox. Questions have
 /// their own lifecycle and cannot be acknowledged by an output action.
 public enum OutputInbox {
-    public static func results(_ items: [AttentionItem], project: String?) -> [AttentionItem] {
-        AttentionItem.savedResults(items).filter { project == nil || $0.result?.session.cwd == project }
+    public static func scoped(_ savedResults: [AttentionItem], project: String?) -> [AttentionItem] {
+        guard let project else { return savedResults }
+        return savedResults.filter { $0.result?.session.cwd == project }
     }
 
     public static func page(_ items: [AttentionItem], index: Int, size: Int = 3) -> [AttentionItem] {
@@ -18,9 +19,13 @@ public enum OutputInbox {
 /// Persist this transaction before showing rows as read. A new result (even on the
 /// same session) cannot be consumed by the original Mark all snapshot.
 public struct OutputReadTransaction: Codable, Equatable, Sendable {
-    public struct Version: Codable, Equatable, Sendable {
+    public struct Version: Codable, Hashable, Sendable {
         public let id: String
         public let updatedAt: Int64
+        public init(_ item: AttentionItem) {
+            id = item.id
+            updatedAt = item.updatedAt
+        }
     }
     public let id: UUID
     public let versions: [Version]
@@ -31,11 +36,11 @@ public struct OutputReadTransaction: Codable, Equatable, Sendable {
         let additions = items.filter(\.isUnreadResult)
         let ids = Set(additions.map(\.id))
         versions = (previous?.versions ?? []).filter { !ids.contains($0.id) }
-            + additions.map { Version(id: $0.id, updatedAt: $0.updatedAt) }
+            + additions.map(Version.init)
         expires = now.addingTimeInterval(8)
     }
     public func contains(_ item: AttentionItem) -> Bool {
-        item.result != nil && versions.contains { $0.id == item.id && $0.updatedAt == item.updatedAt }
+        item.result != nil && versions.contains(Version(item))
     }
     public func pending(in items: [AttentionItem]) -> [AttentionItem] {
         items.filter { $0.isUnreadResult && contains($0) }

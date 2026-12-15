@@ -26,7 +26,7 @@ import JuancodeWire
         let outputs = try (1...10).map { try item("r\($0)", version: $0) }
         let question = try item("question", result: false)
         let other = try item("other", project: "/other")
-        let scoped = OutputInbox.results(outputs + [question, other], project: "/project")
+        let scoped = OutputInbox.scoped(AttentionItem.savedResults(outputs + [question, other]), project: "/project")
         #expect(scoped.count == 10)
         #expect(OutputInbox.page(scoped, index: 1).map(\.id) == ["r7", "r6", "r5"])
         #expect(OutputInbox.page(scoped, index: 99).map(\.id) == ["r1"])
