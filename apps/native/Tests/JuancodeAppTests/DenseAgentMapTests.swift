@@ -38,7 +38,10 @@ import Observation
         let core = FakeOracleCore([meta], liveIds: [meta.id])
         let app = AppModel(core: core)
         app.sessions = [meta]
+        app.activities[meta.id] = .busy
         app.mapStore.rebuild()
+        let mapped = try #require(app.mapStore.map.unchained.first { $0.id == meta.id })
+        #expect(mapped.status.state == .working)
         app.selection = meta.id
         app.openAgentMap()
         let (window, host) = self.window(AgentMapView().environment(app), size: CGSize(width: 1000, height: 680))
