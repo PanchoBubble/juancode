@@ -198,6 +198,7 @@ final class AppModel {
             applyReaperProtection()
         }
     }
+    let workspaceEntry = WorkspaceEntryModel()
     var showingNewSession = false
 
     /// A session the user asked for whose `core.create` hasn't returned yet. Worktree
@@ -2412,7 +2413,7 @@ final class AppModel {
         let id = newSessionPopover.ask(project: project)
         Task { @MainActor in
             await Nap.ms(700)
-            if newSessionPopover.expire(id) { showingNewSession = true }
+            if newSessionPopover.expire(id) { workspaceEntry.open(.launcher, project: project) }
         }
     }
 

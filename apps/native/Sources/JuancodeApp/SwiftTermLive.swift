@@ -410,6 +410,25 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         guard let window = host?.window, window.isKeyWindow, window.attachedSheet == nil
         else { return false }
         let mods = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if model.workspaceEntry.surface != nil {
+            if event.keyCode == 53, mods.isEmpty {
+                if !model.workspaceEntry.creating {
+                    model.workspaceEntry.surface = nil
+                    if let previous = model.workspaceEntry.previousResponder { window.makeFirstResponder(previous) }
+                    else { model.focusTerminal() }
+                }
+                return true
+            }
+            if shortcuts.action(matching: event) == .jumpPalette {
+                model.showingJumpPalette = true
+                return true
+            }
+            if window.firstResponder is JuancodeTerminalResponder {
+                model.workspaceEntry.focusToken &+= 1
+                return true
+            }
+            return false
+        }
         let inEditor = editorHasFocus(window.firstResponder, model: model)
         // Hint mode (⌃F). While it is up it takes every key, so none reaches the
         // pty or a panel underneath; Esc and the shortcut itself leave it.
@@ -476,6 +495,8 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
     let handle: @MainActor (UInt16, NSEvent.ModifierFlags) -> Bool = { [weak host] keyCode, mods in
         guard let window = host?.window, window.isKeyWindow, window.attachedSheet == nil
         else { return false }
+        // Entry fields own plain keys, including Escape before an underlying overlay.
+        if model.workspaceEntry.surface != nil { return false }
         // Review mode owns its Ctrl motions. Text fields retain editing bindings;
         // nvim retains Ctrl motions, as with the existing editor shortcut routing.
         if let direction = PaneFocusDirection.matching(

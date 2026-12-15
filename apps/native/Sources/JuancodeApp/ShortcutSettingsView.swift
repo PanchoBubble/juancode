@@ -62,7 +62,7 @@ struct ShortcutSettingsView: View {
             }
 
             Divider()
-            Text("Type a single letter, or “space”. A shortcut needs at least one modifier.")
+            Text("Type a single letter, “space” or “return”. A shortcut needs at least one modifier.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
@@ -162,7 +162,9 @@ private struct ShortcutRow: View {
     private func commitKey() {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalized: String
-        if trimmed == "space" || trimmed == " " {
+        if trimmed == "return" {
+            normalized = "return"
+        } else if trimmed == "space" || trimmed == " " {
             normalized = "space"
         } else if let last = trimmed.last {
             normalized = String(last)

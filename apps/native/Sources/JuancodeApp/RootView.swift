@@ -130,6 +130,7 @@ private struct WindowContent: View {
         // The file editor opens as a large, resizable floating window over the whole
         // window (not the narrow Changes side panel a sheet was confined near).
         .overlay { EditorHost() }
+        .overlay { WorkspaceEntryHost() }
         .overlay(alignment: .top) { DevRelaunchBanner() }
         // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
         // in the sidebar group: RootView is the one view that is always mounted.
@@ -156,15 +157,20 @@ private struct WindowContent: View {
         .sheet(isPresented: $model.showingDispatchGraph) {
             DispatchGraphPanel()
         }
-        .sheet(isPresented: $model.showingNewSession) {
-            NewSessionSheet()
+        .onChange(of: model.showingNewSession) { _, showing in
+            if showing {
+                model.showingNewSession = false
+                model.workspaceEntry.open(.launcher, project: model.activeProjectFolder)
+            }
         }
         .sheet(item: $model.newSessionInChain) { NewSessionInChainSheet(target: $0) }
         .sheet(item: $model.mapComposer) { AgentMapWorkComposer(target: $0) }
         .sheet(isPresented: $model.showingPromptPalette) {
             PromptPaletteView()
         }
-        .sheet(isPresented: $model.showingJumpPalette) {
+        .sheet(isPresented: $model.showingJumpPalette, onDismiss: {
+            if model.workspaceEntry.surface != nil { model.workspaceEntry.focusToken &+= 1 }
+        }) {
             JumpPaletteView()
         }
         .sheet(isPresented: $model.showingQuickOpen) {
@@ -3313,14 +3319,13 @@ private struct FolderHeader: View {
     /// Open sessions and those working right now (`SidebarProjectLayout.counts`).
     let counts: (open: Int, working: Int)
     let toggle: () -> Void
-    @State private var showingAgentPicker = false
 
     /// Take ⌘⇧N's pending ask if it is for this project. Also run on appear: the
     /// header may only mount once the sidebar scrolls to it.
     private func claimNewSessionPopover() {
         guard model.newSessionPopover.claim(for: group.cwd) else { return }
         model.loadFolderGitState(group.cwd)
-        showingAgentPicker = true
+        model.workspaceEntry.open(.launcher, project: group.cwd)
     }
     @State private var showingRunEditor = false
     @State private var headerHovering = false
@@ -3421,11 +3426,6 @@ private struct FolderHeader: View {
                 RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
                     .strokeBorder(AgentMapStyle.leadRing.opacity(0.85), lineWidth: 1)
             }
-        }
-        // Anchored on the header line, not the hover-only "+", so ⌘⇧N can open it
-        // while the "+" is hidden.
-        .popover(isPresented: $showingAgentPicker, arrowEdge: .bottom) {
-            NewSessionPopover(project: group.cwd, projectName: group.name) { showingAgentPicker = false }
         }
         .onChange(of: model.newSessionPopover.pending) { _, _ in claimNewSessionPopover() }
         .onAppear { claimNewSessionPopover() }

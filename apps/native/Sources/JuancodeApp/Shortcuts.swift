@@ -19,6 +19,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
     case newSessionSameProject
     case newSessionSplit
     case newSessionSheet
+    case quickWorkspaceInput
     case jumpPalette
     case quickOpen
     case promptTemplates
@@ -61,6 +62,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         case .newSessionSplit: return "New Session in Split"
         case .newSessionSameProject: return "New Session with This Agent"
         case .newSessionSheet: return "New Session…"
+        case .quickWorkspaceInput: return "Quick Request…"
         case .jumpPalette: return "Jump to Session…"
         case .quickOpen: return "Quick Open File…"
         case .promptTemplates: return "Prompt Templates…"
@@ -102,6 +104,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .newSessionSplit: return KeyBinding(key: "s", command: true)
         case .newSessionSameProject: return KeyBinding(key: "n", command: true)
+        case .quickWorkspaceInput: return KeyBinding(key: "return", command: true, shift: true)
         case .newSessionSheet: return KeyBinding(key: "n", command: true, shift: true)
         // ⌘K is the jump palette (juancode-dr0); prompt templates moved to ⌘⇧K.
         case .jumpPalette: return KeyBinding(key: "k", command: true)
@@ -229,6 +232,7 @@ struct KeyBinding: Codable, Equatable, Sendable {
 
     var keyEquivalent: KeyEquivalent {
         switch key {
+        case "return": return .return
         case "space": return .space
         case "": return KeyEquivalent(" ")
         default: return KeyEquivalent(Character(key))
@@ -253,6 +257,7 @@ struct KeyBinding: Codable, Equatable, Sendable {
         if option { want.insert(.option) }
         guard active == want else { return false }
         switch key {
+        case "return": return event.keyCode == 36 || event.keyCode == 76
         case "space": return event.keyCode == 49
         case "": return false
         default: return (event.charactersIgnoringModifiers ?? "").lowercased() == key
@@ -267,6 +272,7 @@ struct KeyBinding: Codable, Equatable, Sendable {
         if shift { s += "⇧" }
         if command { s += "⌘" }
         switch key {
+        case "return": s += "Return"
         case "space": s += "Space"
         case "": s += "—"
         default: s += key.uppercased()
@@ -417,7 +423,9 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         }
     case .newSessionSplit: model.quickNewSplitSession()
     case .newSessionSheet:
-        if model.showingAgentMap { model.agentMap(.compose(addTask: true)) } else { model.quickNewSession() }
+        model.workspaceEntry.open(.launcher)
+    case .quickWorkspaceInput:
+        model.workspaceEntry.open(.quick, project: model.showingAgentMap ? (model.agentMapSidebarProject ?? model.activeProjectFolder) : model.activeProjectFolder)
     case .jumpPalette: model.showingJumpPalette = true
     // On the map, ⌘P is its PRs (juancode-l4im.26).
     case .quickOpen: if model.showingAgentMap { model.agentMap(.prs) } else { model.openQuickOpen() }

@@ -20,22 +20,37 @@ import JuancodeDesktop
 private enum JumpRow: Identifiable {
     case session(SessionMeta)
     case hit(MapFind.Hit)
+    case workspace(WorkspaceJumpItem)
 
     var id: String {
         switch self {
         case let .session(meta): "row:\(meta.id)"
         case let .hit(hit): hit.id
+        case let .workspace(item): item.id
         }
     }
+}
+
+private struct WorkspaceJumpItem: Identifiable {
+    enum Destination {
+        case view(MapPanelTab), map, tool(ShortcutAction), ticket(String, String), design(String, String)
+    }
+    var id: String
+    var title: String
+    var detail: String
+    var icon: String
+    var destination: Destination
 }
 
 /// Presented as a sheet from `RootView`, toggled by `model.showingJumpPalette` (⌘K).
 struct JumpPaletteView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(OracleModel.self) private var oracle
 
     @State private var query = ""
     @State private var selectedIndex = 0
+    @State private var activated = false
     @FocusState private var searchFocused: Bool
 
     /// Same population as the sidebar — literally: `sidebarUniverse` is where the
@@ -83,13 +98,44 @@ struct JumpPaletteView: View {
 
     /// On the map its hits lead and stand in for their sessions' rows; elsewhere chains and
     /// PRs follow the sessions.
+    private var workspaceResults: [WorkspaceJumpItem] {
+        var items: [WorkspaceJumpItem] = [
+            .init(id: "view:designs", title: "Designs", detail: "Browse design files", icon: "square.grid.2x2", destination: .view(.designs)),
+            .init(id: "view:tickets", title: "Tickets", detail: "Browse by epic", icon: "ticket", destination: .view(.tickets)),
+            .init(id: "view:map", title: "Map", detail: "Agents at work", icon: "point.3.connected.trianglepath.dotted", destination: .map),
+            .init(id: "view:prs", title: "PRs", detail: "Pull requests", icon: "arrow.triangle.branch", destination: .view(.prs)),
+            .init(id: "view:assistant", title: "Assistant", detail: "Daily brief", icon: "sparkles", destination: .view(.assistant)),
+        ]
+        let tools: [ShortcutAction] = [.newSessionSheet, .quickWorkspaceInput, .quickOpen, .promptTemplates,
+            .sessionTemplates, .oracle, .openEditor, .toggleChanges]
+        items += tools.map { .init(id: "tool:" + $0.rawValue, title: $0.title, detail: "Tool", icon: "wrench.and.screwdriver", destination: .tool($0)) }
+        for (project, result) in model.beadsByCwd {
+            items += result.issues.map {
+                .init(id: "ticket:\(project):\($0.id)", title: "\($0.id)  \($0.title)",
+                      detail: project, icon: "ticket", destination: .ticket(project, $0.id))
+            }
+        }
+        for (project, docs) in model.designs.docs {
+            items += docs.map {
+                .init(id: "design:" + $0.path, title: $0.name, detail: project, icon: "doc.richtext",
+                      destination: .design(project, $0.path))
+            }
+        }
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        return Array(items.lazy.filter { item in words.allSatisfy { (item.title + " " + item.detail).localizedCaseInsensitiveContains($0) } }.prefix(100))
+    }
+
     private var results: [JumpRow] {
         let onMap = model.showingAgentMap
         let hits = MapFind.paletteHits(query, map: model.agentMap, prs: prs, onMap: onMap)
         let covered = Set(hits.compactMap(\.sessionId))
         let sessions = sessionResults.filter { !covered.contains($0.id) }.map(JumpRow.session)
         let found = hits.map(JumpRow.hit)
-        return onMap ? found + sessions : sessions + found
+        let workspace = workspaceResults
+        let isCommand: (WorkspaceJumpItem) -> Bool = { $0.id.hasPrefix("view:") || $0.id.hasPrefix("tool:") }
+        return workspace.filter(isCommand).map(JumpRow.workspace)
+            + (onMap ? found + sessions : sessions + found)
+            + workspace.filter { !isCommand($0) }.map(JumpRow.workspace)
     }
 
     var body: some View {
@@ -104,13 +150,22 @@ struct JumpPaletteView: View {
             Divider()
             footer
         }
-        .frame(width: 560, height: 460)
+        .frame(width: 620, height: 460)
+        .foregroundStyle(WorkspaceTheme.text)
+        .background(WorkspaceTheme.panel)
         // Keyboard-drive the list while the search field holds focus.
         .onKeyPress(.downArrow) { move(1); return .handled }
         .onKeyPress(.upArrow) { move(-1); return .handled }
         .onKeyPress(.return) { activateSelection(); return .handled }
         .onChange(of: query) { _, _ in selectedIndex = 0 }
-        .onAppear { searchFocused = true }
+        .task(id: model.showingAgentMap) {
+            if !model.showingAgentMap { await model.designs.poll(projects: model.designProjects) }
+        }
+        .onAppear {
+            searchFocused = true
+            for project in model.trackableFolders { model.loadBeads(project) }
+        }
+
     }
 
     // MARK: header / search
@@ -118,7 +173,7 @@ struct JumpPaletteView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.right.circle").font(.system(size: 12)).foregroundStyle(.secondary)
-            TextField("Jump to a session, chain, PR or folder…", text: $query)
+            TextField("Search sessions, designs, tickets, views and tools…", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($searchFocused)
@@ -130,7 +185,7 @@ struct JumpPaletteView: View {
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
                         row(item, selected: idx == selectedIndex)
                             .id(idx)
@@ -149,14 +204,24 @@ struct JumpPaletteView: View {
         switch item {
         case let .session(meta): sessionRow(meta, selected: selected)
         case let .hit(hit): hitRow(hit, selected: selected)
+        case let .workspace(item):
+            HStack(spacing: 10) {
+                Image(systemName: item.icon).foregroundStyle(WorkspaceTheme.accent).frame(width: 18)
+                Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Spacer()
+                Text(item.detail).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(selected ? WorkspaceTheme.selection : .clear)
+            .contentShape(Rectangle())
         }
     }
 
     private func hitRow(_ hit: MapFind.Hit, selected: Bool) -> some View {
         HStack(spacing: 10) {
-            Text(hit.kind)
-                .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .leading)
+            Image(systemName: hit.kind == "PR" ? "arrow.triangle.branch" : "point.3.connected.trianglepath.dotted")
+                .font(.system(size: 12)).foregroundStyle(WorkspaceTheme.accent).frame(width: 18)
+            Text(hit.kind).font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
             Text(hit.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
             Spacer(minLength: 8)
         }
@@ -220,7 +285,7 @@ struct JumpPaletteView: View {
             PaletteKeyHint(key: "↑↓", label: "Navigate")
             PaletteKeyHint(key: "return", label: "Open")
             Spacer()
-            Button("Close") { dismiss() }.clickCursor()
+            Button("Close") { dismiss(); if model.workspaceEntry.surface == nil { model.focusTerminal() } }.clickCursor()
                 .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -246,9 +311,38 @@ struct JumpPaletteView: View {
 
     private func activateSelection() {
         let rows = results
-        guard rows.indices.contains(selectedIndex) else { return }
+        guard !activated, rows.indices.contains(selectedIndex) else { return }
+        activated = true
         let meta: SessionMeta
         switch rows[selectedIndex] {
+        case let .workspace(item):
+            dismiss()
+            switch item.destination {
+            case let .view(tab):
+                switch tab {
+                case .designs: model.agentMap(.designs)
+                case .tickets: model.agentMap(.tickets)
+                case .prs: model.agentMap(.prs)
+                case .assistant: model.agentMap(.assistant)
+                }
+            case .map: model.openAgentMap()
+            case let .tool(action): performShortcut(action, model: model, oracle: oracle)
+            case let .ticket(project, id):
+                model.openBeads(project: project)
+                model.beadsBoard.ticket = id
+            case let .design(project, path):
+                model.agentMap(.designs)
+                model.designs.expandedProjects.insert(project)
+                model.designs.expandedDocs.insert(path)
+                if let page = model.designs.pages[path]?.first,
+                   let screen = DesignScreen.group(page.frames).first,
+                   let frame = screen.states.first {
+                    model.designs.shown = ShownDesignFrame(project: project, path: path,
+                        docName: model.designs.doc(path)?.name ?? (path as NSString).lastPathComponent,
+                        frame: frame, screen: screen)
+                }
+            }
+            return
         case let .hit(hit):
             // Opens the map first when it is closed (a chain or PR picked from anywhere).
             model.agentMap(.go(hit))
@@ -260,6 +354,7 @@ struct JumpPaletteView: View {
         if model.showingAgentMap, let s = model.agentMap.sessions.first(where: { $0.id == meta.id }) {
             model.agentMap(.go(.session(id: s.id, title: s.title)))
             dismiss()
+            model.focusTerminal()
             return
         }
         if model.isExternal(meta.id) {
@@ -267,8 +362,9 @@ struct JumpPaletteView: View {
         } else {
             // Selecting a pooled session just flips its keep-alive pane visible
             // (juancode-073); no remount, no replay.
-            model.selection = meta.id
+            model.selectSidebarSession(meta.id)
         }
+        model.focusTerminal()
         model.flashFocusRim() // flash the landed pane's rim (juancode-vz1)
         dismiss()
     }

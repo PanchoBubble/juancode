@@ -1,0 +1,128 @@
+import AppKit
+import Foundation
+import Testing
+import SwiftUI
+import JuancodeCore
+@testable import JuancodeApp
+
+private actor WorkspaceTransportFixture {
+    var requests: [URLRequest] = []
+    var receipt = "{\"state\":\"planned\"}"
+    func send(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        if request.httpMethod == "POST" { throw URLError(.networkConnectionLost) }
+        return (Data(receipt.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+    func finish() { receipt = "{\"state\":\"done\",\"value\":{\"ticket\":\"test-1\",\"sessionId\":\"session-1\",\"action\":\"dispatched\"}}" }
+    func all() -> [URLRequest] { requests }
+}
+
+@Suite struct WorkspaceRequestTests {
+    @MainActor @Test func lostAcknowledgementSurvivesReopenAndOnlyReadsOriginalReceipt() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "WorkspaceRequestTests-\(UUID())"))
+        let fixture = WorkspaceTransportFixture()
+        let input = WorkspaceRequestInput(project: "/tmp/original project", text: "Continue test-1", provider: .codex,
+                                          model: "custom-model", worktree: true)
+        let model = WorkspaceRequestModel(defaults: defaults, token: { "fixture" }, transport: { try await fixture.send($0) })
+        await model.submit(input)
+        #expect(model.pending == input)
+        #expect(model.message != nil)
+        await model.submit(WorkspaceRequestInput(project: "/tmp/elsewhere", text: "replacement", provider: .claude, worktree: false))
+        let reopened = WorkspaceRequestModel(defaults: defaults, token: { "fixture" }, transport: { try await fixture.send($0) })
+        #expect(reopened.pending == input)
+        await reopened.checkReceipt()
+        #expect(reopened.pending == input)
+        await fixture.finish()
+        await reopened.checkReceipt()
+        #expect(reopened.pending == nil)
+        #expect(reopened.takeResult()?.sessionId == "session-1")
+        let calls = await fixture.all()
+        #expect(calls.count == 3)
+        #expect(calls.filter { $0.httpMethod == "POST" }.count == 1)
+        let sent = try JSONDecoder().decode(WorkspaceRequestInput.self, from: #require(calls[0].httpBody))
+        #expect(sent == input)
+        for call in calls.dropFirst() {
+            #expect(call.url?.lastPathComponent == input.requestId)
+            #expect(URLComponents(url: call.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == input.project)
+        }
+    }
+
+    @MainActor @Test func missingReceiptNeverPermitsReplacement() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "WorkspaceRequestTests-\(UUID())"))
+        let model = WorkspaceRequestModel(defaults: defaults, token: { "fixture" }, transport: { request in
+            if request.httpMethod == "POST" { throw URLError(.timedOut) }
+            return (Data("null".utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        })
+        let input = WorkspaceRequestInput(project: "/tmp/p", text: "do work", provider: .opencode, worktree: false)
+        await model.submit(input)
+        await model.checkReceipt()
+        #expect(model.pending == input)
+        #expect(model.result == nil)
+    }
+
+    @MainActor @Test func keyboardEventsResolveQuickInputAndLauncherWithoutSpawning() throws {
+        _ = NSApplication.shared
+        let shortcuts = Shortcuts()
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        #expect(ShortcutAction.quickWorkspaceInput.defaultBinding.matches(event))
+        #expect(ShortcutAction.quickWorkspaceInput.defaultBinding.keyEquivalent == .return)
+        let app = AppModel(core: FakeOracleCore([]))
+        let oracle = OracleModel(app: app)
+        performShortcut(.newSessionSheet, model: app, oracle: oracle)
+        #expect(app.workspaceEntry.surface == .launcher)
+        #expect(app.workspaceEntry.project == nil)
+        app.workspaceEntry.text = "draft survives Spotlight"
+        performShortcut(.quickWorkspaceInput, model: app, oracle: oracle)
+        #expect(app.workspaceEntry.surface == .quick)
+        performShortcut(.jumpPalette, model: app, oracle: oracle)
+        #expect(app.showingJumpPalette)
+        #expect(app.workspaceEntry.text == "draft survives Spotlight")
+        _ = shortcuts
+    }
+}
+
+@Suite @MainActor struct WorkspaceEntryKeyboardTests {
+    private final class FixtureWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+    private final class FixtureTerminal: NSView, JuancodeTerminalResponder {
+        override var acceptsFirstResponder: Bool { true }
+    }
+
+    @Test func actualWindowKeysOpenPaletteAndEscapeRestoresResponderWithoutClosingUnderlyingTickets() throws {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let oracle = OracleModel(app: app)
+        let window = FixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        let terminal = FixtureTerminal(frame: window.contentView!.bounds)
+        window.contentView = terminal
+        #expect(window.makeFirstResponder(terminal))
+        let monitor = try #require(installPaneNavigation(model: app, oracle: oracle, shortcuts: Shortcuts(), host: terminal))
+        defer { NSEvent.removeMonitor(monitor); window.contentView = nil }
+        func key(_ code: UInt16, _ chars: String, _ mods: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+            NSApp.sendEvent(event)
+        }
+        try key(36, "\r", [.command, .shift])
+        #expect(app.workspaceEntry.surface == .quick)
+        app.workspaceEntry.previousResponder = terminal
+        app.workspaceEntry.text = "keep this draft"
+        try key(40, "k", .command)
+        #expect(app.showingJumpPalette)
+        app.showingJumpPalette = false
+        app.showingBeads = true
+        try key(53, "\u{1b}")
+        #expect(app.workspaceEntry.surface == nil)
+        #expect(app.showingBeads)
+        #expect(window.firstResponder === terminal)
+        #expect(app.workspaceEntry.text == "keep this draft")
+        try key(45, "N", [.command, .shift])
+        #expect(app.workspaceEntry.surface == .launcher)
+        #expect(app.workspaceEntry.project == nil)
+    }
+}

@@ -388,6 +388,8 @@ struct JuancodeApp: App {
                     performShortcut(.newSessionSheet, model: model, oracle: oracle)
                 }
                 .appShortcut(.newSessionSheet, shortcuts)
+                Button("Quick Request…") { performShortcut(.quickWorkspaceInput, model: model, oracle: oracle) }
+                    .appShortcut(.quickWorkspaceInput, shortcuts)
                 // ⌘K opens the session jump palette: fuzzy-find any session or
                 // worktree and switch to it; needs-attention sessions sort first
                 // (juancode-dr0).
