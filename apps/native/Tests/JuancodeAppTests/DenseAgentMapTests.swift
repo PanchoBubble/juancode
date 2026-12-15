@@ -165,6 +165,16 @@ import Observation
         while !String(decoding: session.getScrollback(), as: UTF8.self).contains(expected), Date() < outputDeadline { await Nap.ms(20) }
         #expect(String(decoding: session.getScrollback(), as: UTF8.self).contains(expected))
         try capture(host, name: "live-pty-small")
+
+        // A panel switch creates a new surface, even for a PTY we displayed before.
+        resize.generation += 1
+        window.setContentSize(CGSize(width: 600, height: 460))
+        let remountDeadline = Date().addingTimeInterval(5)
+        while (resize.cols != first.cols || resize.rows != first.rows), Date() < remountDeadline { await Nap.ms(20) }
+        await Nap.ms(450) // Include the delayed resize heal and its one-row nudge.
+        let remounted = try #require(session.appliedGrid())
+        #expect(remounted.cols == first.cols && remounted.rows == first.rows)
+        #expect(remounted.cols == resize.cols && remounted.rows == resize.rows)
     }
 
 }
@@ -172,6 +182,7 @@ import Observation
 @MainActor @Observable final class DenseMapBranchState { var branch = EpicMapBranch() }
 
 @MainActor @Observable final class DenseMapResizeState {
+    var generation = 0
     var held = false
     var cols = 0
     var rows = 0
@@ -183,5 +194,6 @@ import Observation
     var body: some View {
         GhosttyLive(session: session, remembersSize: false, autoFocusOnAppear: false,
             onGrid: { state.cols = $0; state.rows = $1 }, deferResize: state.held)
+            .id(state.generation)
     }
 }

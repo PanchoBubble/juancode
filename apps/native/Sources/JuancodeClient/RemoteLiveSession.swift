@@ -275,17 +275,9 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         subscribeOutput(replay: true, onBytes)
     }
 
-    /// Re-emit what we hold. The width guard the in-process path applies compares
-    /// the model's grid with the pane's; with no model there is nothing to compare,
-    /// so a repaint is refused only when the core has confirmed a different grid.
-    func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {
-        let bytes: [UInt8]? = lock.withLock {
-            if let grid, let acked, acked != grid { return nil }
-            return replayBytes()
-        }
-        guard let bytes, !bytes.isEmpty else { return }
-        onBytes(bytes)
-    }
+    /// The daemon sends raw history, not a parsed screen. Replaying it over a live
+    /// surface duplicates scrollback and overwrites the CLI's post-resize redraw.
+    func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {}
 
     // MARK: - Lifecycle and meta
 

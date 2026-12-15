@@ -45,7 +45,11 @@ struct DenseAgentMap: View {
     @State private var latest = Latest()
     @State private var camera: EpicMapGeometry.Camera?
     @State private var dragOrigin: CGPoint?
-    @State private var hoverDescription = ""
+    /// A pebble's Hand Off… / Delete… awaiting the same confirmation the sidebar asks.
+    @State private var handingOff: MapSession?
+    @State private var deleting: SessionMeta?
+    @State private var hoveredSessionID: String?
+    @State private var killing: SessionMeta?
     @State private var ticketDetail: WorkspaceTicketKey?
     @State private var branchCardSize = CGSize(width: 380, height: 220)
     @Binding var branch: EpicMapBranch
@@ -89,7 +93,8 @@ struct DenseAgentMap: View {
 
                         }
                     }
-                    .help(hoverDescription)
+                    .help(hoveredSessionID.flatMap { sessions[$0] }.map { $0.title + " · " + AgentMapStyle.name($0.status.state) } ?? "")
+                    .contextMenu { sessionMenu(hoveredSessionID) }
                     .contentShape(Rectangle())
                     .onTapGesture { point in
                         focused = true
@@ -173,6 +178,33 @@ struct DenseAgentMap: View {
         .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
             if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
         }
+        .confirmationDialog("Hand off “\(handingOff?.title ?? "")” to a fresh session?",
+                            isPresented: Binding(get: { handingOff != nil }, set: { if !$0 { handingOff = nil } }),
+                            titleVisibility: .visible) {
+            Button("Hand Off") { handingOff.map { model.handOffSession($0.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It writes a short note first, which can take up to 15 minutes. The new session "
+                 + "starts in the same checkout with the note, then this one goes to sleep.")
+        }
+        .alert("Delete \"\(deleting?.title ?? "session")\"?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { meta in
+            Button("Cancel", role: .cancel) {}
+            if model.deleteBlockReason(forSession: meta) == nil {
+                Button("Delete Session", role: .destructive) { model.delete(meta.id) }
+            }
+        } message: { meta in
+            Text(model.deleteBlockReason(forSession: meta) ?? model.closeWarning(meta))
+        }
+        .alert("Kill “\(killing?.title ?? "agent")”?", isPresented: Binding(
+            get: { killing != nil }, set: { if !$0 { killing = nil } }
+        ), presenting: killing) { meta in
+            Button("Cancel", role: .cancel) {}
+            Button("Kill Agent", role: .destructive) { model.killSession(meta.id) }
+        } message: { _ in
+            Text("Stops the running agent. Session history and the worktree are kept.")
+        }
         .accessibilityLabel("Epic map")
         .task(id: ticketProjects) {
             while !Task.isCancelled {
@@ -187,12 +219,40 @@ struct DenseAgentMap: View {
         switch phase {
         case let .active(point):
             panZoom.pointer = point
-            guard case let .agent(_, _, id) = layout.hit(at: point, camera: camera, viewport: viewport),
-                  let id, let session = sessions[id] else { hoverDescription = ""; return }
-            let state = AgentMapStyle.name(session.status.state)
-            hoverDescription = session.title + " · " + state
-        case .ended: panZoom.pointer = nil; hoverDescription = ""
+            if case let .agent(_, _, id) = layout.hit(at: point, camera: camera, viewport: viewport) {
+                hoveredSessionID = id
+            } else { hoveredSessionID = nil }
+        case .ended: panZoom.pointer = nil; hoveredSessionID = nil
         }
+    }
+
+    /// A pebble's right-click actions, each the app's existing one (sidebar row menu, tucked handle).
+    @ViewBuilder private func sessionMenu(_ id: String?) -> some View {
+        if let id, let session = sessions[id], let meta = model.sessions.first(where: { $0.id == id }) {
+            sessionActions(session, meta)
+        }
+    }
+
+    @ViewBuilder private func sessionActions(_ s: MapSession, _ meta: SessionMeta) -> some View {
+        Text(s.title)
+        Button("Open Terminal") { model.agentMap(.terminal(s.id)) }
+        if TerminalBackend.shared.useGhostty, model.liveSession(s.id) != nil,
+           !model.sessionPopOuts.poppedOut.contains(s.id) {
+            Button("Pop Out") {
+                let id = s.id, title = s.title
+                model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
+            }
+        }
+        if model.isLive(s.id) {
+            if model.activities[s.id] == .busy {
+                Button("Stop Turn") { model.liveSession(s.id)?.write(AssistantChatView.stopKeystroke) }
+            }
+            if meta.kind == .agent {
+                Button("Hand Off…") { handingOff = s }.disabled(model.handoffsInFlight.contains(s.id))
+            }
+            Button("Kill Agent…", role: .destructive) { killing = meta }
+        }
+        Button("Delete Session…", role: .destructive) { deleting = meta }
     }
 
     private func handleKey(_ press: KeyPress, camera cam: EpicMapGeometry.Camera,
@@ -293,6 +353,7 @@ struct DenseAgentMap: View {
                             }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 5))
                         }.buttonStyle(.plain)
+                        .contextMenu { sessionMenu(child.sessionID) }
                     }
                     if node.children.isEmpty {
                         Text(taskStatus(node)).foregroundStyle(WorkspaceTheme.secondary)
@@ -311,6 +372,7 @@ struct DenseAgentMap: View {
                 }
                 if let id = node.sessionID {
                     Button("Open session ↗") { openTerminal(id) }
+                        .contextMenu { sessionMenu(id) }
                 }
                 Spacer(minLength: 0)
                 Text("Esc Back").foregroundStyle(WorkspaceTheme.secondary)

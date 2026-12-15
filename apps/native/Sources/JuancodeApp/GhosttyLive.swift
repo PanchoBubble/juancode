@@ -323,7 +323,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         // a CLI that's still booting (mis-sized first paint on new sessions).
         context.coordinator.lastFocusToken = focusToken
         context.coordinator.lastResyncToken = resyncToken
-        let tv = TerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
         context.coordinator.attach(to: tv)
         let host = GhosttyHostView(terminal: tv)
         // A pane mounted hidden (pool rebuild) must not race the visible one for focus.
@@ -529,6 +529,9 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         func terminalDidAttachSurface(_: TerminalSurface) {
             guard !streaming else { return }
             streaming = true
+            // Ghostty normally measures after this callback. Establish the pane grid before replay.
+            syncZoom()
+            view?.fitToSize()
             // Seed from the shared headless model, then stream live output into the
             // surface. The seed is a clean VT repaint synthesized from PARSED state
             // (`SessionTerminalModel.seedBytes()`), encoded at the model's grid — so
@@ -565,8 +568,6 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak view] in
                 view?.fitToSize()
             }
-            // Seed the surface at the current global font-zoom level (juancode-fry).
-            syncZoom()
         }
 
         func terminalDidDetachSurface() {}
@@ -973,12 +974,9 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             lastSent = nil
             session.resizeLocal(cols: cols, rows: rows > 2 ? rows - 1 : rows + 1)
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(60)) { [weak self] in
-                guard let self else { return }
-                if self.session.resizeLocal(cols: cols, rows: rows) {
-                    self.lastSent = (cols, rows)
-                } else {
-                    self.lastSent = nil
-                }
+                // A pane switch or a new layout may have superseded the temporary grid.
+                guard let self, self.streaming, !self.sizingFrozen else { return }
+                self.flushSurfaceGrid()
             }
         }
 

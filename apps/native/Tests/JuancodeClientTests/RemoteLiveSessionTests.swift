@@ -430,10 +430,7 @@ final class RemoteLiveSessionTests: XCTestCase {
         XCTAssertNil(handle(FakeTransport()).childPid)
     }
 
-    /// The model seed is a raw replay on this side, and a repaint is refused when
-    /// the core has confirmed a different grid — the one width guard that can be
-    /// applied without holding the model.
-    func testRepaintIsGuardedByTheAckedGrid() {
+    func testResizeHealNeverAppendsRawHistoryToALiveSurface() {
         let transport = FakeTransport()
         let session = handle(transport)
         session.apply(output: Array("painted".utf8))
@@ -441,7 +438,7 @@ final class RemoteLiveSessionTests: XCTestCase {
 
         let matched = Recorder<String>()
         session.repaintFromModel(matching: (cols: 80, rows: 24)) { matched.record(text($0)) }
-        XCTAssertEqual(matched.all, ["painted"])
+        XCTAssertTrue(matched.all.isEmpty, "even a matching grid cannot turn raw history into a screen repaint")
 
         let mismatched = Recorder<String>()
         session.repaintFromModel(matching: (cols: 120, rows: 40)) { mismatched.record(text($0)) }
