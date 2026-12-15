@@ -57,6 +57,7 @@ struct SidebarChainRow: View {
         let name = displayName ?? chain.name
         let asks = needsYouCount
         // Not `.disabled` when held open: that would grey the name.
+        VStack(spacing: 0) {
         HStack(spacing: 0) {
         Button(action: toggle) {
             Image(systemName: open ? "chevron.down" : "chevron.right")
@@ -175,6 +176,9 @@ struct SidebarChainRow: View {
             Button(chain.pinnedAt == nil ? "Pin" : "Unpin") {
                 Task { await model.setChainPinned(chain.slug, chain.pinnedAt == nil) }
             }
+        }
+        SidebarQueuedTickets(chain: chain.slug)
+            .padding(.horizontal, SidebarStyle.margin)
         }
     }
 }

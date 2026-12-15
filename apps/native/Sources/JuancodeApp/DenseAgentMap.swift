@@ -68,6 +68,7 @@ struct DenseAgentMap: View {
     }
 
     var body: some View {
+        let _ = SidebarDispatchQueue.shared.statuses
         GeometryReader { proxy in
             let _ = refreshTasks()
             let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
@@ -303,6 +304,9 @@ struct DenseAgentMap: View {
                 Spacer(minLength: 0)
                 Text("Esc Back").foregroundStyle(WorkspaceTheme.secondary)
             }
+            if node.id.hasPrefix("chain:") {
+                SidebarQueuedTickets(chain: String(node.id.dropFirst(6)))
+            }
         }
         .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.text)
         .buttonStyle(.plain).padding(12)
@@ -365,7 +369,11 @@ struct DenseAgentMap: View {
             if let overflow = cluster.overflow { label("+\(cluster.overflowCount)", in: overflow, size: 12) }
             let detail = taskIDs.isEmpty ? "\(working) running · \(rows.count) sessions"
                 : "\(taskIDs.count) tasks · \(working) running"
-            label(detail, in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
+            let queued = root.id.hasPrefix("chain:")
+                ? SidebarDispatchQueue.shared.rows(chain: String(root.id.dropFirst(6)), model: model)
+                    .filter { $0.state == .queued }.count : 0
+            label(queued > 0 ? "\(working) running · \(queued) queued (recent)" : detail,
+                  in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
         }
     }
 

@@ -201,6 +201,7 @@ private struct WindowContent: View {
         .sheet(isPresented: $showDbRecovery) {
             DatabaseRecoveryView()
         }
+        .task { await SidebarDispatchQueue.shared.watch() }
         .task {
             while !Task.isCancelled {
                 await model.tiltRuntime.refresh()
@@ -1996,6 +1997,11 @@ struct SidebarView: View {
                            activity: model.activities)
         }
         return VStack(spacing: 0) {
+            if SidebarDispatchQueue.shared.unavailable {
+                Text("Dispatch queue unavailable")
+                    .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
+                    .padding(.horizontal, SidebarStyle.margin)
+            }
             HStack {
                 Menu {
                     Button("Projects") { showingHistory = false }
