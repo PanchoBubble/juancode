@@ -235,7 +235,7 @@ struct BriefChatView: View {
         TextField("Ask about your day…", text: $assistant.draft, axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
             .focused($composerFocused)
-            .onSubmit { Task { await assistant.send() } }
+            .multilineSubmit { Task { await assistant.send() } }
             .disabled(assistant.snapshot == nil)
             .padding(10)
             .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 10))

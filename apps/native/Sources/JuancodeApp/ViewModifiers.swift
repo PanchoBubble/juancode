@@ -9,6 +9,25 @@ extension View {
         environment(\.openURL, OpenURLAction { NSWorkspace.shared.open($0) ? .handled : .discarded })
     }
 
+    /// Key rule for a multi-line (`axis: .vertical`) TextField: ⌘↩ runs `submit`; ↩, ⇧↩ and ⌥↩
+    /// insert a newline at the caret; while IME text is being composed ↩ goes to the input method.
+    /// Use it instead of `.onSubmit` on such fields (juancode-88zp.5).
+    func multilineSubmit(_ submit: @escaping () -> Void) -> some View {
+        // "\u{3}" is the keypad Enter key's character.
+        onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { press in
+            let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+            if editor?.hasMarkedText() == true { return .ignored }
+            if press.modifiers.contains(.command) {
+                submit()
+            } else if let editor {
+                editor.insertNewlineIgnoringFieldEditor(nil)
+            } else {
+                return .ignored
+            }
+            return .handled
+        }
+    }
+
     /// Web-like affordance for a clickable control: the pointing-hand cursor on
     /// hover **and** a subtle background highlight so the control visibly reacts
     /// (macOS gives plain buttons neither by default). The highlight is drawn as a
