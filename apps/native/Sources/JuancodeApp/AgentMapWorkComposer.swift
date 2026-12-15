@@ -88,7 +88,8 @@ private struct AddTaskFlow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Add a task to \(chainName)").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Text("Add a task to \(chainName)").font(.system(size: 13, weight: .semibold))
+                .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
             Picker("Route", selection: Binding(get: { route }, set: { r in
                 // The prompt typed so far becomes the session form's draft.
                 if !text.isEmpty { model.newSessionDrafts[project] = prompt }
@@ -105,9 +106,10 @@ private struct AddTaskFlow: View {
 
     private func label(_ r: MapTaskRouting) -> String {
         switch r {
-        case .lead: "The lead decides"
-        case .newInChain: "New session in this chain"
-        case .underSelected: "Under the selected session"
+        // Short: a segmented control never shrinks below its labels, and the sheet is 408pt of content.
+        case .lead: "Lead decides"
+        case .newInChain: "New in chain"
+        case .underSelected: "Under selected"
         }
     }
 
