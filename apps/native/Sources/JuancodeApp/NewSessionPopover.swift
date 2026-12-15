@@ -130,7 +130,7 @@ struct NewSessionInChainSheet: View {
 }
 
 /// "New session in <project>" (designs/new-session-popover.fig): one-line provider tiles
-/// (⌘1…n), Model / Worktree / Chain rows, a prompt that takes images, Start ⏎. Opened by
+/// (⌘1…n), Model / Worktree / Chain rows, a prompt that takes images, Start ⌘⏎. Opened by
 /// the project header's "+" and by ⌘⇧N for the selected session's project.
 struct NewSessionPopover: View {
     @Environment(AppModel.self) private var model
@@ -282,8 +282,8 @@ struct NewSessionPopover: View {
                 if moreOptions != nil {
                     Button("Cancel", action: dismiss).clickCursor()
                 }
-                Button("Start ⏎", action: start)
-                    .keyboardShortcut(.defaultAction)
+                Button("Start ⌘⏎", action: start)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(started)
                     .clickCursor()
             }
@@ -348,7 +348,7 @@ struct NewSessionPopover: View {
                 .font(.system(size: 12))
                 .lineLimit(2...8)
                 .focused($focus, equals: .prompt)
-                .onSubmit(start)
+                .multilineSubmit(start)
             HStack {
                 Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
                     .buttonStyle(.borderless)
@@ -360,7 +360,7 @@ struct NewSessionPopover: View {
                         if case let .success(urls) = result { _ = attach(urls) }
                     }
                 Spacer()
-                Text("⇧⏎ new line").font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("⏎ new line").font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
         .padding(8)
@@ -383,13 +383,6 @@ struct NewSessionPopover: View {
         guard promptMonitor == nil else { return }
         promptMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard focus == .prompt, let window = event.window, window.isKeyWindow else { return event }
-            // Intercept before the default Start button consumes Shift-Return.
-            if (event.keyCode == 36 || event.keyCode == 76),
-               event.modifierFlags.intersection([.shift, .command, .option, .control]) == .shift,
-               let editor = window.firstResponder as? NSTextView, !editor.hasMarkedText() {
-                editor.insertText("\n", replacementRange: editor.selectedRange())
-                return nil
-            }
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "v" else { return event }
             return attach(AssistantChatView.pastedFiles(from: .general)) ? nil : event

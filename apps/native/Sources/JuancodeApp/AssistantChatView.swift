@@ -519,18 +519,7 @@ struct AssistantChatView: View {
                 .font(.system(size: 13))
                 .lineLimit(1...8)
                 .focused($composerFocused)
-                // A vertical TextField submits on ⇧⏎ too; make it a newline like chat apps,
-                // inserted at the caret by the focused field editor (not appended to the end).
-                .onKeyPress(.return, phases: .down) { press in
-                    guard press.modifiers.contains(.shift) else { return .ignored }
-                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-                        editor.insertNewlineIgnoringFieldEditor(nil)
-                    } else {
-                        draft += "\n"
-                    }
-                    return .handled
-                }
-                .onSubmit(send)
+                .multilineSubmit(send)
                 // Esc stops the turn, with or without a draft; never a compact.
                 .onKeyPress(.escape) {
                     guard turnRunning, !compacting, session != nil else { return .ignored }
@@ -581,7 +570,7 @@ struct AssistantChatView: View {
                     Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
                         .buttonStyle(.borderless)
                         .disabled((trimmed.isEmpty && attachments.isEmpty) || session == nil)
-                        .help("Send (Return). Option-Return adds a line.")
+                        .help("Send (⌘Return). Return adds a line.")
                         .accessibilityLabel("Send")
                         .clickCursor()
                 }
