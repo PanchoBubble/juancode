@@ -179,6 +179,20 @@ public extension RustCoreClient {
     /// is the one worth showing.
     private func gitGet<T: Decodable>(_ path: String, _ query: [(String, String)],
                                       as type: T.Type) async throws -> T {
+        let data = try await readData(path, query)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw ChangesError("could not read the core's answer to \(path): \(error)")
+        }
+    }
+
+    func promptScreen(sessionId: String) async throws -> String {
+        let data = try await readData("/api/sessions/\(sessionId)/screen", [])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func readData(_ path: String, _ query: [(String, String)]) async throws -> Data {
         try requireChanges()
         guard var comps = URLComponents(string: baseURL) else {
             throw ChangesError("not a usable core URL: \(baseURL)")
@@ -202,11 +216,7 @@ public extension RustCoreClient {
             throw ChangesError(Self.errorSentence(data)
                 ?? "the rust core answered \(status) for \(path)")
         }
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            throw ChangesError("could not read the core's answer to \(path): \(error)")
-        }
+        return data
     }
 
     /// One delete, with nothing to decode. A 204 is the whole answer; anything else

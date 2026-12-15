@@ -121,6 +121,10 @@ public extension CoreClient {
         throw changesUnsupported
     }
 
+    func promptScreen(sessionId: String) async throws -> String {
+        throw changesUnsupported
+    }
+
     /// The session's last dozen transcript rows, names, times and short targets only (juancode-l4im.23).
     func recentToolRecords(sessionId: String) async throws -> [MapCurrentAction.Record] {
         throw changesUnsupported

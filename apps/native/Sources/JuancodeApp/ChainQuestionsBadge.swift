@@ -312,6 +312,28 @@ private struct QuestionReply {
     var failure: String?
 }
 
+struct ProseReplySheet: View {
+    let question: QuestionItem
+    let openSession: (String) -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var reply = QuestionReply()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ChainQuestionDetail(question: question, reply: $reply, reveal: { id in
+                dismiss()
+                openSession(id)
+            })
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).padding(.bottom, 12)
+        }
+        .frame(width: 680, height: min(560, (NSScreen.main?.visibleFrame.height ?? 760) - 120))
+        .onChange(of: question.sessionId.flatMap { model.proseQuestions[$0]?.at }, initial: true) { _, at in
+            if at != question.askedAt { dismiss() }
+        }
+    }
+}
+
 private struct ChainQuestionDetail: View {
     @Environment(AppModel.self) private var model
     let question: QuestionItem
@@ -319,6 +341,7 @@ private struct ChainQuestionDetail: View {
     var insidePanel = true
     var docked = false
     var onSkip: (() -> Void)?
+    var reveal: ((String) -> Void)?
 
     private var asker: SessionMeta? {
         model.sessions.first { $0.id == question.sessionId }
@@ -514,6 +537,7 @@ private struct ChainQuestionDetail: View {
     }
 
     private func openSession(_ id: String) {
+        if let reveal { reveal(id); return }
         let member = ChainMemberRef(kind: .session, ref: id)
         // Docked, the session opens beside the panel; popped out, the window steps aside.
         if insidePanel && !docked { model.questionsWindow.returnToSession() }

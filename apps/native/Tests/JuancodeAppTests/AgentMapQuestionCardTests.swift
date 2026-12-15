@@ -73,6 +73,22 @@ import JuancodeWire
         #expect(q.ticket == "juancode-abc")
     }
 
+    @Test func railRoutesQuestionsToTheirAskerAndOnlyKeyPromptsToTerminal() throws {
+        let request = makeSession(id: "current", predecessors: ["original"])
+        let terminal = makeSession(id: "picker", terminal: true)
+        let prose = ["original": AppModel.ProseQuestion(questions: ["Should I continue?"], reply: "Should I continue?", at: 500)]
+        let rail = WorkspaceNeedsYou(pending: [], requests: [request, terminal], prose: prose, replies: .shared)
+        let question = try #require(rail.questions.first)
+        #expect(question.sessionId == "original")
+        #expect(question.options(at: 0) == ["Yes", "No"])
+        #expect(rail.sessions.map(\.id) == ["picker"])
+
+        let ask = makeHandoff(sessionId: "original", summary: "❓ Continue?\n1. Resume\n2. Stop")
+        let updated = WorkspaceNeedsYou(pending: [ask], requests: [request], prose: prose, replies: .shared)
+        #expect(updated.count == 1)
+        #expect(updated.questions.first?.options == ["Resume", "Stop"])
+    }
+
     @Test func resolvesProseQuestionsWithYesNoOptionsAndTerminalFallback() {
         let pebble = makeSession(id: "s1")
         let yesNo: [String: AppModel.ProseQuestion] = [
