@@ -166,14 +166,17 @@ private actor WorkspaceTransportFixture {
         try key(45, "N", [.command, .shift])
         #expect(app.workspaceEntry.surface == .launcher)
         #expect(app.workspaceEntry.project == nil)
-        await Nap.ms(150)
-        let editor = try #require(window.firstResponder as? NSTextView)
+        func focusedEditor() async throws -> NSTextView {
+            let deadline = Date().addingTimeInterval(2)
+            while !(window.firstResponder is NSTextView), Date() < deadline { await Nap.ms(15) }
+            return try #require(window.firstResponder as? NSTextView)
+        }
+        let editor = try await focusedEditor()
         editor.insertText("project", replacementRange: editor.selectedRange())
         #expect(app.workspaceEntry.query == "project")
         #expect(window.makeFirstResponder(terminal))
         try key(45, "N", [.command, .shift])
-        await Nap.ms(150)
-        #expect(window.firstResponder is NSTextView)
+        _ = try await focusedEditor()
         #expect(app.workspaceEntry.query == "project")
     }
 }

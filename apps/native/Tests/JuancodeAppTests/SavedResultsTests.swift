@@ -5,18 +5,58 @@ import JuancodeCore
 @testable import JuancodeApp
 
 @MainActor @Suite struct SavedResultsTests {
-    private func completion(_ id: String, read: Bool = false) throws -> AttentionItem {
+    private func completion(_ id: String, read: Bool = false, resultID: String? = nil) throws -> AttentionItem {
         let meta = SessionMeta(id: id, provider: .codex, cwd: "/project", title: id,
                                status: .running, exitCode: 0, createdAt: 1, updatedAt: 2,
                                cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
         let body: [String: Any] = [
-            "id": "result-\(id)", "sessionId": id, "kind": "completion", "createdAt": 1,
+            "id": resultID ?? "result-\(id)", "sessionId": id, "kind": "completion", "createdAt": 1,
             "updatedAt": 2, "acknowledged": read, "resolved": true,
             "result": ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)),
                        "messages": [["seq": 1, "role": "assistant", "text": "Saved \(id)"]],
                        "output": "Saved \(id)", "closedAt": 2, "role": id == "orchestrator" ? "orchestrator" : "solo"],
         ]
         return try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
+    }
+
+    private final class FocusWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    @Test func focusingMapTerminalReadsOnlyItsCompletionsIncludingNewArrivals() async throws {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
+        let window = FocusWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+        let terminal = CopyOnSelectTerminalView(frame: window.contentView!.bounds)
+        let host = TerminalHostView(terminal: terminal)
+        host.agentSessionID = "solo"
+        window.contentView = host
+        defer { window.contentView = nil }
+        app.hostWindow = window
+        app.selection = "other"
+        app.showingAgentMap = true
+        app.agentMapTerminalHost = "solo"
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        let first = try completion("solo"), other = try completion("other")
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        func waitFor(_ condition: () -> Bool) async {
+            let deadline = Date().addingTimeInterval(2)
+            while !condition(), Date() < deadline { await Nap.ms(10) }
+        }
+        publish([first, other])
+        await waitFor { app.unreadResultCount == 2 }
+        #expect(app.unreadResultCount == 2)
+        #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
+        #expect(window.makeFirstResponder(terminal))
+        await waitFor { core.acknowledgedAttention.withLock { !$0.isEmpty } }
+        #expect(core.acknowledgedAttention.withLock { $0 } == [first.id])
+        let next = try completion("solo", resultID: "later")
+        publish([try completion("solo", read: true), other, next])
+        await waitFor { core.acknowledgedAttention.withLock { $0.count >= 2 } }
+        let acknowledged = core.acknowledgedAttention.withLock { $0 }
+        #expect(acknowledged == [first.id, next.id])
     }
 
     @Test func viewingSelectionAndReconnectKeepResultsUntilIndividualAcknowledgment() async throws {

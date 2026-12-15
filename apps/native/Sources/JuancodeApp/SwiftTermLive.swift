@@ -604,6 +604,7 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
 ///    did nothing. We accept file URLs and hand their (shell-quoted) paths to
 ///    `onDrop`, which writes them into the session/pty as if typed.
 final class TerminalHostView: NSView {
+    var agentSessionID: String?
     let terminal: TerminalView
     /// Called with shell-quoted, space-joined dropped file paths. Nil ⇒ no drops.
     var onDrop: ((String) -> Void)?
@@ -992,6 +993,7 @@ private struct SwiftTermRepresentable: NSViewRepresentable {
         SwiftTermTheme.apply(to: tv)
         context.coordinator.attach(to: tv)
         let host = TerminalHostView(terminal: tv)
+        host.agentSessionID = session.id
         host.focusOnAppear = autoFocusOnAppear
         host.onTerminalFocused = onFocused
         host.onDrop = { [session] text in session.write(text) }

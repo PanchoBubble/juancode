@@ -809,7 +809,10 @@ final class AppModel {
             Task { @MainActor in
                 guard let self else { return }
                 self.attentionItems = items
-                if let items { self.savedResults = AttentionItem.savedResults(items) }
+                if let items {
+                    self.savedResults = AttentionItem.savedResults(items)
+                    self.readFocusedOutputs()
+                }
             }
         }
         subscribeHandoffsMirror()
@@ -823,6 +826,12 @@ final class AppModel {
         startViewerPrLoop() // your PRs + reviews you owe, for the Tools row's count
         runStoreMaintenance() // reclaim freelist + compact the FTS index (juancode-hv06)
         applyKeepAwake() // honour a persisted "keep awake" state on launch
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let window = notification.object as? NSWindow else { return }
+            MainActor.assumeIsolated { self?.observeOutputFocus(in: window) }
+        }
         // Returning to the app clears the badge for whatever session you land on,
         // and marks the desktop active so the phone-push gate stays quiet (juancode-2zp).
         NotificationCenter.default.addObserver(
@@ -6240,9 +6249,42 @@ final class AppModel {
         return true
     }
     func markResultRead(id: String) async throws { try await core.acknowledgeAttention(id) }
+    @ObservationIgnored private weak var outputFocusWindow: NSWindow?
+    @ObservationIgnored private var outputFocusObserver: NSKeyValueObservation?
+    @ObservationIgnored private var readingOutputs: Set<String> = []
+
+    private func observeOutputFocus(in window: NSWindow) {
+        outputFocusWindow = window
+        outputFocusObserver = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in self?.readFocusedOutputs() }
+        }
+    }
+
+    // Selection can be covered by the map or a tool. Only live agent hosts carry an ID.
+    private func readFocusedOutputs() {
+        guard let window = outputFocusWindow, window.isKeyWindow, let responder = window.firstResponder as? NSView,
+              !responder.isHiddenOrHasHiddenAncestor else { return }
+        let host = responder.superview
+        guard let id = (host as? GhosttyHostView)?.agentSessionID ?? (host as? TerminalHostView)?.agentSessionID,
+              window === hostWindow || sessionPopOuts.poppedOut.contains(id) else { return }
+        if window === hostWindow {
+            guard savedOutputId == nil, workspaceEntry.surface == nil else { return }
+            if showingAgentMap {
+                guard agentMapTerminalHost == id, agentMapActivePanel == nil || agentMapActivePanel == .prs else { return }
+            } else if selection != id { return }
+        }
+        markResultsRead(sessionIds: [id])
+    }
+
     private func markResultsRead(sessionIds: Set<String>) {
-        let ids = unreadResults.filter { sessionIds.contains($0.sessionId) }.map(\.id)
+        let ids = unreadResults.filter {
+            sessionIds.contains($0.sessionId) && !readingOutputs.contains($0.id)
+                && OutputInboxStore.shared.transaction?.contains($0) != true
+        }.map(\.id)
+        guard !ids.isEmpty else { return }
+        readingOutputs.formUnion(ids)
         Task { @MainActor in
+            defer { readingOutputs.subtract(ids) }
             do { for id in ids { try await markResultRead(id: id) } }
             catch { errorMessage = error.localizedDescription }
         }

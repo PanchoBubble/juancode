@@ -157,6 +157,7 @@ struct GhosttyLive: View {
 /// bounds, recomputes the grid, and fires the resize delegate, which is where the
 /// pty SIGWINCH flows from.
 final class GhosttyHostView: NSView {
+    var agentSessionID: String?
     let terminal: TerminalView
     var onDrop: ((String) -> Void)?
     /// False while another view covers this terminal (`terminalDropsAllowed`).
@@ -326,6 +327,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
         context.coordinator.attach(to: tv)
         let host = GhosttyHostView(terminal: tv)
+        host.agentSessionID = session.id
         // A pane mounted hidden (pool rebuild) must not race the visible one for focus.
         host.focusOnAppear = autoFocusOnAppear && !hidden && !passive
         host.onTerminalFocused = onFocused
