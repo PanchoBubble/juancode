@@ -88,7 +88,7 @@ struct AssistantGroup: View {
     @State private var renaming: SessionMeta?
     @State private var renameText = ""
     @State private var confirmingDelete: SessionMeta?
-    private static let recent = 5
+    private static let recent = 2
     private static let rowHeight: CGFloat = 24
 
     private static let cardFill = Color(nsColor: .appAdaptive(
@@ -120,7 +120,7 @@ struct AssistantGroup: View {
         for q in model.assistantQuestions {
             if let asker = q.source.sessionId, let chat = lineage.origin[asker] { asks[chat, default: 0] += 1 }
         }
-        // Pinned chats sit under Today, never fold and don't count against the recent five.
+        // Pinned chats stay above the recent unpinned chats.
         // Both bands keep the order the chats were dragged into (`orderedChats`).
         let pinned = chats.filter { model.pinnedSessions.contains($0.id) }
         let unpinned = chats.filter { !model.pinnedSessions.contains($0.id) }
@@ -168,24 +168,24 @@ struct AssistantGroup: View {
                                         providers: OracleModel.chatProviders) { oracle.newAssistantChat(provider: $0) }
                 }
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
+            .padding(.horizontal, 8).padding(.vertical, 3)
             if !collapsed {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(recent, id: \.id) { chat in
-                        row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id), work: work[chat.id])
+                    if !showOlder || older == 0 {
+                        chatRows(recent, lineage: lineage, asks: asks, work: work)
                     }
                     if older > 0 {
                         HStack(spacing: 8) {
-                            Text("\(older) older chat\(older == 1 ? "" : "s")")
+                            Text(showOlder ? "All chats" : "\(older) older chat\(older == 1 ? "" : "s")")
                                 .foregroundStyle(.secondary)
-                            Button { showOlder.toggle(); olderQuery = "" } label: { ShowPill(text: showOlder ? "Show less" : "Show") }
+                            Button { showOlder.toggle(); olderQuery = "" } label: { ShowPill(text: showOlder ? "Back" : "Show") }
                                 .buttonStyle(.plain)
                                 .clickCursor()
                         }
                         .frame(maxWidth: .infinity)
                         .font(.system(size: 10))
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        if showOlder { olderBox(Array(olderChats), lineage: lineage, asks: asks, work: work) }
+                        if showOlder { chatRows(chats, lineage: lineage, asks: asks, work: work) }
                     }
                 }
                 .clipped()
@@ -193,7 +193,6 @@ struct AssistantGroup: View {
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(.bottom, 4)
         .foregroundStyle(WorkspaceTheme.text)
         .alert("Rename chat", isPresented: Binding(
             get: { renaming != nil },
@@ -222,20 +221,20 @@ struct AssistantGroup: View {
         }
     }
 
-    /// The opened older chats, capped and filtered like a project's opened fold (design F).
+    /// Keep the header and search visible while the chat list scrolls.
     @ViewBuilder
-    private func olderBox(_ chats: [SessionMeta], lineage: AssistantLineage, asks: [String: Int],
+    private func chatRows(_ chats: [SessionMeta], lineage: AssistantLineage, asks: [String: Int],
                           work: [String: AssistantWorkRollup]) -> some View {
-        let capped = chats.count > SidebarStyle.foldCap
+        let capped = showOlder && chats.count > SidebarStyle.foldCap
         let query = olderQuery.trimmingCharacters(in: .whitespaces)
-        let shown = query.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let shown = !capped || query.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(query) }
         if capped {
-            TextField("Filter \(chats.count) older…", text: $olderQuery)
+            TextField("Filter \(chats.count) chats…", text: $olderQuery)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 11))
                 .padding(.horizontal, 8).padding(.vertical, 4)
         }
-        ContainedScroll(maxHeight: capped ? CGFloat(SidebarStyle.foldCap) * (Self.rowHeight + 1) : .greatestFiniteMagnitude) {
+        ContainedScroll(maxHeight: (showOlder ? 5 : 3) * (Self.rowHeight + 1)) {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(shown, id: \.id) { chat in
                     row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id), work: work[chat.id])

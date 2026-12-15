@@ -2197,10 +2197,9 @@ struct SidebarView: View {
             .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
             }
             Divider()
-            ContainedScroll(maxHeight: 220) {
-                AssistantGroup()
-                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
-            }
+            AssistantGroup()
+                .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 4)
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
             MyTasksPanel()
                 .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
