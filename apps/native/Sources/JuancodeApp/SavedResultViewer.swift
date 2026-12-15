@@ -35,6 +35,10 @@ struct UnreadResultsFooter: View {
                     Text("Unread results").fontWeight(.semibold)
                     Spacer()
                     Text("\(model.unreadResultCount) new").foregroundStyle(UnreadResultDot.color)
+                    if !model.unreadResults.isEmpty {
+                        Button("Clear all") { model.clearAllUnreadResults() }
+                            .buttonStyle(.link).clickCursor().help("Mark every result read")
+                    }
                 }.padding(12)
                 if model.unreadResults.isEmpty {
                     Text("All results read").foregroundStyle(.secondary).padding(12)

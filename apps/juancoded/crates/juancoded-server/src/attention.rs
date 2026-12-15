@@ -23,6 +23,16 @@ pub struct SavedSessionResult {
     pub closed_at: Option<i64>,
 }
 
+/// Only orchestrators leave the owner an unread result (juancode-6onq): a session
+/// dispatched with role orchestrator, or an unroled, parentless chain root that dispatched
+/// children. Children report to their orchestrator; solo sessions are left out too.
+fn owner_reads(role: Option<&str>, session: &SessionMeta, dispatched_children: bool) -> bool {
+    match role {
+        Some(role) => role == "orchestrator",
+        None => session.parent_session_id.is_none() && dispatched_children,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionItem {
@@ -73,7 +83,19 @@ impl Attention {
         chains: Option<Arc<dyn ChainStore>>,
     ) -> anyhow::Result<Arc<Self>> {
         let events = sessions.subscribe();
-        let items = serde_json::from_str(&store.attention()?)?;
+        let mut items: Vec<AttentionItem> = serde_json::from_str(&store.attention()?)?;
+        // Results saved before juancode-6onq (only orchestrators keep unread results).
+        for item in &mut items {
+            if item.result.as_ref().is_some_and(|r| {
+                !owner_reads(
+                    r.role.as_deref(),
+                    &r.session,
+                    r.chain_id.is_some() && r.role.is_none(),
+                )
+            }) {
+                item.result = None;
+            }
+        }
         let mut book = Book {
             dirty: false,
             items,
@@ -197,6 +219,19 @@ impl Attention {
                         .find(|m| m.kind == ChainMemberKind::Session && m.ref_id == id)
                 })
                 .and_then(|m| m.role.clone());
+            let dispatched = chain.as_ref().is_some_and(|c| {
+                c.members.iter().any(|m| {
+                    m.kind == ChainMemberKind::Session
+                        && m.ref_id != id
+                        && self
+                            .sessions
+                            .meta(&m.ref_id)
+                            .is_some_and(|meta| meta.parent_session_id.as_deref() == Some(id))
+                })
+            });
+            if !owner_reads(role.as_deref(), &session, dispatched) {
+                return Ok(());
+            }
             item.result = Some(SavedSessionResult {
                 session,
                 chain_id: chain.as_ref().map(|c| c.id.clone()),
@@ -509,7 +544,7 @@ mod tests {
         });
     }
     #[test]
-    fn saved_solo_and_orchestrator_results_survive_deletion_restart_and_individual_ack() {
+    fn only_orchestrator_results_survive_deletion_restart_and_individual_ack() {
         use juancoded_core::chain::ChainMember;
         use juancoded_persistence::TranscriptRow;
         let path =
@@ -530,30 +565,33 @@ mod tests {
             .unwrap();
         let engine =
             Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+        let member = |role: &str| -> ChainMember {
+            serde_json::from_value(serde_json::json!({
+                "kind": "session", "ref": "fake", "addedAt": 1, "role": role
+            }))
+            .unwrap()
+        };
+        // A solo session and a dispatched child leave no unread result (juancode-6onq).
         activity(&child, SessionActivity::Busy, false);
         activity(&child, SessionActivity::Idle, true);
         engine.retain_before_close("fake").unwrap();
-        let solo = engine.list().unwrap().pop().unwrap();
-        assert_eq!(solo.result.as_ref().unwrap().output, "Solo final");
-        assert!(solo.result.as_ref().unwrap().chain_id.is_none());
-        activity(&child, SessionActivity::Idle, true);
-        assert_eq!(engine.list().unwrap(), vec![solo.clone()]);
+        assert!(engine.list().unwrap().iter().all(|i| i.result.is_none()));
         store
             .create_named_chain("work", "Approved workspace", 1)
             .unwrap();
-        let member: ChainMember = serde_json::from_value(serde_json::json!({
-            "kind": "session", "ref": "fake", "addedAt": 1, "role": "orchestrator"
-        }))
-        .unwrap();
-        store.set_member("work", &member).unwrap();
+        store.set_member("work", &member("implementer")).unwrap();
+        activity(&child, SessionActivity::Busy, false);
+        activity(&child, SessionActivity::Idle, true);
+        engine.retain_before_close("fake").unwrap();
+        assert!(engine.list().unwrap().iter().all(|i| i.result.is_none()));
+        store.set_member("work", &member("orchestrator")).unwrap();
         activity(&child, SessionActivity::Busy, false);
         store
             .append_transcript("fake", &[row(2, "Orchestrator final")], 0)
             .unwrap();
         activity(&child, SessionActivity::Idle, true);
         let items = engine.list().unwrap();
-        assert_eq!(items.len(), 2);
-        let orchestrator = items.iter().find(|i| i.id != solo.id).unwrap();
+        let orchestrator = items.iter().find(|i| i.result.is_some()).unwrap();
         let result = orchestrator.result.as_ref().unwrap();
         assert_eq!(result.output, "Orchestrator final");
         assert_eq!(result.role.as_deref(), Some("orchestrator"));
@@ -567,7 +605,15 @@ mod tests {
             session_id: "fake".into(),
             records: vec![],
         });
-        assert_eq!(engine.list().unwrap().len(), 2);
+        assert_eq!(
+            engine
+                .list()
+                .unwrap()
+                .iter()
+                .filter(|i| i.result.is_some())
+                .count(),
+            1
+        );
         store.delete("fake").unwrap();
         child.publish(SessionEvent::Deleted {
             session_id: "fake".into(),
@@ -575,24 +621,24 @@ mod tests {
             worktree_removed: None,
         });
         let closed = engine.list().unwrap();
-        assert!(closed
-            .iter()
-            .all(|i| i.result.as_ref().unwrap().closed_at.is_some()));
-        assert!(closed.iter().all(|i| !i.acknowledged));
-        engine.acknowledge(&solo.id).unwrap();
+        assert_eq!(closed.len(), 1);
+        assert!(closed[0].result.as_ref().unwrap().closed_at.is_some());
+        assert!(!closed[0].acknowledged);
         drop(engine);
+        // A child result persisted before the filter is dropped on load.
+        let mut stale = closed[0].clone();
+        stale.id = "stale-child".into();
+        stale.result.as_mut().unwrap().role = Some("tester".into());
+        store
+            .save_attention(&serde_json::to_string(&vec![closed[0].clone(), stale]).unwrap())
+            .unwrap();
         drop(store);
         let store = Arc::new(SqliteStore::open(&path).unwrap());
         let engine = Attention::new(child.api(), store.clone()).unwrap();
         let recovered = engine.list().unwrap();
-        assert_eq!(recovered.len(), 2);
-        assert!(
-            recovered
-                .iter()
-                .find(|i| i.id == solo.id)
-                .unwrap()
-                .acknowledged
-        );
+        assert!(recovered
+            .iter()
+            .all(|i| i.id == second_id || i.result.is_none()));
         let unread = recovered.iter().find(|i| i.id == second_id).unwrap();
         assert!(!unread.acknowledged);
         assert_eq!(
@@ -605,7 +651,11 @@ mod tests {
         );
         assert!(store.get("fake").unwrap().is_none());
         engine.acknowledge(&second_id).unwrap();
-        assert!(engine.list().unwrap().iter().all(|i| i.acknowledged));
+        assert!(engine
+            .list()
+            .unwrap()
+            .iter()
+            .all(|i| i.acknowledged || i.result.is_none()));
         assert!(child.written().is_empty());
         drop(engine);
         drop(store);
