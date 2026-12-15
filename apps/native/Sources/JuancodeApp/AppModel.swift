@@ -2312,9 +2312,6 @@ final class AppModel {
                         }
                     })
             }.value
-            if orchestrator, seed == nil {
-                s.prefixFirstInput(NewSessionDraft.orchestratorInstruction + "\n\n")
-            }
             insertLiveRow(s.meta)
             scheduleRefresh()
             // The map's session panel focuses its terminal itself, as a pebble click does.
@@ -2383,7 +2380,7 @@ final class AppModel {
         let worktree = isolateWorktree ?? worktreeDefault(forProject: cwd)
         Task {
             await create(provider: provider, cwd: cwd, skipPermissions: true, isolateWorktree: worktree,
-                         select: true, orchestrator: true)
+                         select: true)
         }
     }
 

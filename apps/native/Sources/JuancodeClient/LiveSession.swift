@@ -51,9 +51,6 @@ public protocol LiveSession: AnyObject, Sendable {
 
     // MARK: - Input (wire: input, inputAck)
 
-    /// Prepend to the first native text input, without submitting a startup turn.
-    func prefixFirstInput(_ prefix: String)
-
     /// Write raw bytes to the pty.
     func write(_ bytes: [UInt8])
 
@@ -164,8 +161,6 @@ public protocol LiveSession: AnyObject, Sendable {
 
 public extension LiveSession {
     // Legacy in-process handles are not used by the native launch flow.
-    func prefixFirstInput(_ prefix: String) {}
-
     func reclaimGrid() {}
 
     /// Protocol requirements cannot carry default arguments, so the fire-and-forget

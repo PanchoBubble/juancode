@@ -200,9 +200,6 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
         self.onKill = onKill
     }
 
-    let inputPrefixes = OSAllocatedUnfairLock<[String]>(initialState: [])
-    func prefixFirstInput(_ prefix: String) { inputPrefixes.withLock { $0.append(prefix) } }
-
     func write(_ bytes: [UInt8]) {}
     func write(_ text: String) {}
     func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}

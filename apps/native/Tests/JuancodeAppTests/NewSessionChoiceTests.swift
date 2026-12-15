@@ -44,26 +44,23 @@ import Testing
             == instruction + "\n\n" + shellQuote(shot.path))
     }
 
-    @MainActor @Test func launchesEmptyWithoutATurnAndPrefixesOnlyTheOpeningInput() async throws {
+    @MainActor @Test func launchesEmptyWithoutATurnAndPrefixesOnlyThePopoverPrompt() async throws {
         _ = NSApplication.shared
         let core = FakeOracleCore([])
         let app = AppModel(core: core)
         for provider in [ProviderId.claude, .codex, .opencode] {
-            let empty = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
+            _ = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
                 isolateWorktree: false, orchestrator: true) as? FakeLiveSession)
             #expect(core.initialInputs.withLock { $0.last! } == nil)
-            #expect(empty.inputPrefixes.withLock { $0 } == ["Use orchestrator mode\n\n"])
 
             let input = "  fix it\n\n'/tmp/a b.png'  "
-            let seeded = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
+            _ = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
                 isolateWorktree: false, initialInput: input, orchestrator: true) as? FakeLiveSession)
             #expect(core.initialInputs.withLock { $0.last! } == "Use orchestrator mode\n\n" + input)
-            #expect(seeded.inputPrefixes.withLock { $0 }.isEmpty)
 
-            let normal = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
+            _ = try #require(await app.create(provider: provider, cwd: "/tmp", skipPermissions: false,
                 isolateWorktree: false, initialInput: input) as? FakeLiveSession)
             #expect(core.initialInputs.withLock { $0.last! } == input)
-            #expect(normal.inputPrefixes.withLock { $0 }.isEmpty)
         }
     }
 

@@ -57,8 +57,6 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     private let transport: RemoteSessionTransport
     private let lock = NSLock()
 
-    // shortcut: pending mode is native-handle state; persist it if it must survive app restarts.
-    private var firstInputPrefix: String?
     private var storedMeta: SessionMeta
     private var storedActivity: SessionActivity = .idle
     private var running: Bool
@@ -118,17 +116,6 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     // MARK: - Input
 
-    func prefixFirstInput(_ prefix: String) {
-        lock.withLock { firstInputPrefix = prefix }
-    }
-
-    private func takeFirstInputPrefix() -> String {
-        lock.withLock {
-            defer { firstInputPrefix = nil }
-            return firstInputPrefix ?? ""
-        }
-    }
-
     func write(_ bytes: [UInt8]) { write(String(decoding: bytes, as: UTF8.self)) }
 
     func write(_ text: String) {
@@ -147,19 +134,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             if let grid { _ = transport.sendResize(sessionId: id, cols: grid.cols, rows: grid.rows, take: true) }
         }
         // Device replies, focus reports and navigation keys must not consume the mode.
-        if text.hasPrefix("\u{1b}[200~") {
-            let body = String(text.dropFirst(6))
-            let prefix = body == "\u{1b}[201~" ? "" : takeFirstInputPrefix()
-            transport.sendInput(sessionId: id, text: "\u{1b}[200~" + prefix + body)
-        } else if let first = text.unicodeScalars.first, !CharacterSet.controlCharacters.contains(first) {
-            let prefix = takeFirstInputPrefix()
-            if !prefix.isEmpty {
-                transport.sendInput(sessionId: id, text: "\u{1b}[200~" + prefix + "\u{1b}[201~")
-            }
-            transport.sendInput(sessionId: id, text: text)
-        } else {
-            transport.sendInput(sessionId: id, text: text)
-        }
+        transport.sendInput(sessionId: id, text: text)
     }
 
     /// Bracketed paste plus a separate CR, which is the *shape* of what the core's
@@ -535,7 +510,6 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             onResult?(.aborted(reason: "the session is not running"))
             return
         }
-        let text = text.isEmpty ? text : takeFirstInputPrefix() + text
         let spec = Providers.spec(for: meta.provider)
         let payload = spec.bracketedPaste ? "\u{1b}[200~\(text)\u{1b}[201~" : text
         transport.sendInput(sessionId: id, text: payload)
