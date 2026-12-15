@@ -1,3 +1,4 @@
+// Saved result association snapshot: ticket, epic, chainParent, chainMembers (optional on older records).
 // Native-backend session-event listener for the Oracle sidecar. Owns the single
 // long-lived WebSocket client to the native app's embedded server and re-emits
 // every `activity` broadcast to in-process subscribers (the Telegram bridge),

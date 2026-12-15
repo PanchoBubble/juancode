@@ -4830,8 +4830,24 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
-        let attention =
-            crate::attention::Attention::new(wire.sessions().clone(), store.clone()).unwrap();
+        // Only orchestrators retain owner-facing results. Keep this deletion
+        // fixture eligible under the unread policy while testing transcript retention.
+        use juancoded_persistence::chain_store::ChainStore;
+        let chains = Arc::new(juancoded_persistence::SqliteStore::in_memory().unwrap());
+        chains.create_chain("work", 1).unwrap();
+        chains.set_chain_epic("work", Some("p-1")).unwrap();
+        let member = serde_json::from_value(serde_json::json!({
+            "kind": "session", "ref": id, "addedAt": 1,
+            "role": "orchestrator", "ticket": "p-1.2"
+        }))
+        .unwrap();
+        chains.set_member("work", &member).unwrap();
+        let attention = crate::attention::Attention::with_results(
+            wire.sessions().clone(),
+            store.clone(),
+            Some(chains),
+        )
+        .unwrap();
         wire.handles.attention = Some(attention.clone());
         // The fixture supplies the persisted transcript, without reading a real CLI file.
         wire.handles.transcripts = None;
@@ -4860,6 +4876,8 @@ mod tests {
         assert!(!items[0].acknowledged);
         let result = items[0].result.as_ref().unwrap();
         assert_eq!(result.output, "Final saved output");
+        assert_eq!(result.ticket.as_deref(), Some("p-1.2"));
+        assert_eq!(result.epic.as_deref(), Some("p-1"));
         assert_eq!(result.session.id, id);
         assert!(result.closed_at.is_some());
         let restored = crate::attention::Attention::new(wire.sessions().clone(), store).unwrap();

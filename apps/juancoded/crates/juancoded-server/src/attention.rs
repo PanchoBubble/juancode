@@ -1,6 +1,6 @@
 //! Shared attention state. Only lifecycle evidence creates items; terminal text is
 //! never interpreted as an approval contract. Full snapshots are replacement values.
-use juancoded_core::chain::ChainMemberKind;
+use juancoded_core::chain::{ChainMember, ChainMemberKind};
 use juancoded_core::model::{now_ms, SessionActivity, SessionMeta};
 use juancoded_persistence::chain_store::ChainStore;
 use juancoded_persistence::SessionStore;
@@ -18,6 +18,15 @@ pub struct SavedSessionResult {
     pub chain_id: Option<String>,
     pub chain_name: Option<String>,
     pub role: Option<String>,
+    /// Association snapshot at completion; never reconstructed from a later chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_members: Option<Vec<ChainMember>>,
     pub messages: Vec<serde_json::Value>,
     pub output: String,
     pub closed_at: Option<i64>,
@@ -236,6 +245,15 @@ impl Attention {
                 session,
                 chain_id: chain.as_ref().map(|c| c.id.clone()),
                 chain_name: chain.as_ref().map(|c| c.name.clone()),
+                ticket: chain.as_ref().and_then(|c| {
+                    c.members
+                        .iter()
+                        .find(|m| m.kind == ChainMemberKind::Session && m.ref_id == id)
+                        .and_then(|m| m.ticket.clone())
+                }),
+                epic: chain.as_ref().and_then(|c| c.epic.clone()),
+                chain_parent: chain.as_ref().and_then(|c| c.parent.clone()),
+                chain_members: chain.as_ref().map(|c| c.members.clone()),
                 role,
                 messages: messages
                     .iter()
@@ -584,7 +602,17 @@ mod tests {
         activity(&child, SessionActivity::Idle, true);
         engine.retain_before_close("fake").unwrap();
         assert!(engine.list().unwrap().iter().all(|i| i.result.is_none()));
-        store.set_member("work", &member("orchestrator")).unwrap();
+        let mut orchestrator = member("orchestrator");
+        orchestrator.ticket = Some("p-1.2".into());
+        store.set_member("work", &orchestrator).unwrap();
+        store.set_chain_epic("work", Some("p-1")).unwrap();
+        store.create_chain("parent", 0).unwrap();
+        store.set_chain_parent("work", Some("parent")).unwrap();
+        let change: ChainMember = serde_json::from_value(serde_json::json!({
+            "kind": "tracked_pr", "ref": "/project#7", "addedAt": 2
+        }))
+        .unwrap();
+        store.set_member("work", &change).unwrap();
         activity(&child, SessionActivity::Busy, false);
         store
             .append_transcript("fake", &[row(2, "Orchestrator final")], 0)
@@ -596,6 +624,15 @@ mod tests {
         assert_eq!(result.output, "Orchestrator final");
         assert_eq!(result.role.as_deref(), Some("orchestrator"));
         assert_eq!(result.chain_name.as_deref(), Some("Approved workspace"));
+        // Additive fields must not prevent loading snapshots saved before this version.
+        let mut legacy = serde_json::to_value(result).unwrap();
+        for field in ["ticket", "epic", "chainParent", "chainMembers"] {
+            legacy.as_object_mut().unwrap().remove(field);
+        }
+        let legacy: SavedSessionResult = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.ticket.is_none());
+        assert!(legacy.chain_members.is_none());
+        assert_eq!(legacy.output, "Orchestrator final");
         let second_id = orchestrator.id.clone();
         // A late transcript flush must update output without minting another result.
         store
@@ -614,6 +651,8 @@ mod tests {
                 .count(),
             1
         );
+        // Removing the chain must not erase the original output's links.
+        store.delete_chain("work").unwrap();
         store.delete("fake").unwrap();
         child.publish(SessionEvent::Deleted {
             session_id: "fake".into(),
@@ -641,6 +680,14 @@ mod tests {
             .all(|i| i.id == second_id || i.result.is_none()));
         let unread = recovered.iter().find(|i| i.id == second_id).unwrap();
         assert!(!unread.acknowledged);
+        let links = unread.result.as_ref().unwrap();
+        assert_eq!(links.ticket.as_deref(), Some("p-1.2"));
+        assert_eq!(links.epic.as_deref(), Some("p-1"));
+        assert_eq!(links.chain_parent.as_deref(), Some("parent"));
+        let members = links.chain_members.as_ref().unwrap();
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].ticket.as_deref(), Some("p-1.2"));
+        assert_eq!(members[1].ref_id, "/project#7");
         assert_eq!(
             unread.result.as_ref().unwrap().output,
             "Flushed final output"

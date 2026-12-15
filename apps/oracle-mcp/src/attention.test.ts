@@ -21,11 +21,20 @@ describe("shared attention", () => {
       chainId: "chain",
       chainName: "Workspace",
       role: "orchestrator",
+      ticket: "p-1.2",
+      epic: "p-1",
+      chainParent: "parent",
+      chainMembers: [{ kind: "session", ref: "closed", addedAt: 1, ticket: "p-1.2" }],
       messages: [{ seq: 1, role: "assistant", text: "Final output" }],
       output: "Final output",
       closedAt: 3,
     };
+    const legacy: Record<string, unknown> = { ...result };
+    for (const field of ["ticket", "epic", "chainParent", "chainMembers"]) delete legacy[field];
+    expect(parseAttention([{ ...item, result: legacy }])?.[0]?.result).toEqual(legacy);
     const saved = { ...item, resolved: true, result };
+    expect(parseAttention([{ ...saved, result: { ...result, ticket: 42 } }])).toBeNull();
+    expect(parseAttention([{ ...saved, result: { ...result, chainMembers: [null] } }])).toBeNull();
     expect(parseAttention([saved])).toEqual([saved]);
     expect(parseAttention([{ ...saved, acknowledged: true }])?.[0]?.result).toEqual(result);
     expect(parseAttention([{ ...saved, result: { ...result, messages: [null] } }])).toBeNull();

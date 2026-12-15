@@ -6,6 +6,11 @@ public struct SavedSessionResult: Codable, Equatable, Sendable {
     public let chainId: String?
     public let chainName: String?
     public let role: String?
+    /// Completion-time links, retained even if the chain is later removed or changed.
+    public let ticket: String?
+    public let epic: String?
+    public let chainParent: String?
+    public let chainMembers: [ChainMember]?
     public let messages: [ChatTranscript.Message]
     /// Final assistant prose, or recorded terminal output when no transcript exists.
     public let output: String

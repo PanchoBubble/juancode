@@ -1,3 +1,4 @@
+// Saved result association snapshot: ticket, epic, chainParent, chainMembers (optional on older records).
 import Foundation
 
 

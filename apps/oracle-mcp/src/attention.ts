@@ -1,9 +1,16 @@
+import type { ChainMember } from "./native-events.ts";
+
 /** Durable identity and output, independent of the original session's lifetime. */
 export interface SavedSessionResult {
   session: { id: string; title: string; provider: string; cwd: string; [key: string]: unknown };
   chainId: string | null;
   chainName: string | null;
   role: string | null;
+  /** Completion-time links; absent on snapshots saved by older daemons. */
+  ticket?: string;
+  epic?: string;
+  chainParent?: string;
+  chainMembers?: ChainMember[];
   messages: { seq: number; role: string; tool?: string; text: string }[];
   output: string;
   closedAt: number | null;
@@ -47,6 +54,23 @@ function isSavedResult(value: unknown): value is SavedSessionResult {
         typeof (m as Record<string, unknown>).role === "string" &&
         typeof (m as Record<string, unknown>).text === "string",
     ) &&
+    [r.ticket, r.epic, r.chainParent].every((v) => v === undefined || typeof v === "string") &&
+    (r.chainMembers === undefined ||
+      (Array.isArray(r.chainMembers) &&
+        r.chainMembers.every((m: unknown) => {
+          if (!m || typeof m !== "object") return false;
+          const member = m as Record<string, unknown>;
+          return (
+            ["session", "tracked_pr", "beads", "linear"].includes(String(member.kind)) &&
+            typeof member.ref === "string" &&
+            typeof member.addedAt === "number" &&
+            Number.isFinite(member.addedAt) &&
+            [member.ticket, member.role, member.title, member.url].every(
+              (v) => v === undefined || typeof v === "string",
+            ) &&
+            (member.done === undefined || typeof member.done === "boolean")
+          );
+        }))) &&
     [r.chainId, r.chainName, r.role].every((v) => v === null || typeof v === "string") &&
     (r.closedAt === null || (typeof r.closedAt === "number" && Number.isFinite(r.closedAt)))
   );

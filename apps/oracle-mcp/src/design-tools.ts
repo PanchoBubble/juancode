@@ -27,7 +27,7 @@ import {
   watchDesignEdits,
 } from "./design-chat.ts";
 import { registerDesignEventRoute } from "./design-events.ts";
-import { docSession, linkDocSession } from "./design-sessions.ts";
+import { docSession, docSessions, sessionDocs, linkDocSession } from "./design-sessions.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 
@@ -336,7 +336,18 @@ export function registerDesignRoutes(app: Express): void {
     if (!project) return void res.status(400).json({ error: "project required" });
     try {
       const docs = await listDesignDocs(project);
-      res.json(docs.map((d) => ({ ...d, sessionId: docSession(d.path) })));
+      res.json(
+        docs.map((d) => ({ ...d, sessionId: docSession(d.path), sessionIds: docSessions(d.path) })),
+      );
+    } catch (e) {
+      designErr(res, e);
+    }
+  });
+  app.get("/api/designs/associations", (req, res) => {
+    const sessionId = q(req, "sessionId");
+    if (!sessionId) return void res.status(400).json({ error: "sessionId required" });
+    try {
+      res.json({ sessionId, paths: sessionDocs(sessionId) });
     } catch (e) {
       designErr(res, e);
     }
