@@ -1104,19 +1104,22 @@ struct DesignFrameViewer: View {
         Task { @MainActor in composing = key }
     }
 
-    /// The draft pin's composer at the pin: its note, Send (the whole draft, as the chat's
-    /// Send) and Cancel / Esc, which drops the pin. Clicking away keeps the draft pin.
+    /// The draft pin's composer at the pin (juancode-khpn.8): ⌘↩ or "Add to draft" stages the
+    /// note in the chat draft and closes, so several comments go out together on the chat's
+    /// one Send; ↩ is a newline (multilineSubmit). Cancel / Esc drops the pin. Clicking away
+    /// keeps it.
     private func pinComposer(_ p: DesignPinRef) -> some View {
         let path = shown.path, key = p.pin.key
         let target = model.designChatTarget(path)
-        let canSend = target != nil && !(store.drafts[path]?.isEmpty ?? true)
+        let pending = store.drafts[path]?.pins.count ?? 0
         let cancel = {
             composing = nil
             if selectedPin == p.id { selectedPin = nil }
             store.editDraft(path) { $0.pins.removeAll { $0.key == key } }
         }
-        let send = {
-            guard canSend, let target else { return }
+        let stage = { composing = nil }
+        let sendAll = {
+            guard let target, !(store.drafts[path]?.isEmpty ?? true) else { return }
             composing = nil
             Task { await store.sendDraft(path, to: target) }
         }
@@ -1129,18 +1132,22 @@ struct DesignFrameViewer: View {
                     if let i = d.pins.firstIndex(where: { $0.key == key }) { d.pins[i].text = v }
                 } }), axis: .vertical)
                 .textFieldStyle(.roundedBorder).font(.system(size: 12)).lineLimit(2...6)
-                .onSubmit(send)
+                .multilineSubmit(stage)
                 .onExitCommand(perform: cancel)
             HStack(spacing: 8) {
-                Button("Send", action: send).buttonStyle(.borderedProminent).disabled(!canSend)
-                    .help(target == nil ? "Link a session in the chat first" : "Send the draft's pins and message as one turn")
+                // The shortcut also keeps ⌘↩ in the popover from reaching the chat's Send.
+                Button("Add to draft", action: stage).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Keep this comment in the chat draft; the chat's Send delivers every pending one (⌘↩)")
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                     .help("Remove this pin (Esc)")
                 Spacer(minLength: 0)
-                Text(target == nil ? "Link a session in the chat" : "↵ send · esc cancel")
-                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+                Button("Send \(pending)", action: sendAll).buttonStyle(.link).disabled(target == nil)
+                    .help(target == nil ? "Link a session in the chat first" : "Send all \(pending) pending comments now as one turn")
             }
             .controlSize(.small)
+            Text("⌘↵ add to draft · ↵ new line · esc cancel")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
         }
         .padding(12).frame(width: 300)
     }
