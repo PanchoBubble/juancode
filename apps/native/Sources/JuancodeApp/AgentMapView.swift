@@ -888,6 +888,7 @@ struct AgentMapView: View {
     /// observed: writing it redraws nothing (juancode-m3mt.17).
     private final class Latest {
         var size: CGSize = .zero
+        var containerWidth = 0.0
         var frame: Frame?
     }
     @State private var dragStart: CGPoint?
@@ -951,6 +952,8 @@ struct AgentMapView: View {
     @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
+    @State private var compactInboxOpen = false
+    @FocusState private var inboxToggleFocused: Bool
     // The PRs panel (juancode-l4im.9).
     @AppStorage("agentMap.prsPanel.width") private var prsWidth = AgentMapPanelWidth.peekWidth
     @State private var prScope: MapPrScope?
@@ -1038,20 +1041,25 @@ struct AgentMapView: View {
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
         let lens = focusLens ?? (hoverPill ?? hoverScope).map { $0.resolve(in: shown, groups: groups) }
         GeometryReader { outer in
-            // One right panel (juancode-l4im.41): a tab, else the session panel (juancode-l4im.7)
-            // on selection. An open design keeps its Designs tab beside it (juancode-l4im.46).
-            // PRs and Tickets open beside the session panel, pushing it left (juancode-l4im.61).
+            // Desktop keeps the output inbox beside tools and the selected terminal.
+            // Below the room for a terminal, PR panel and inbox (480 + 320 + 276),
+            // tools and outputs overlay the same mounted terminal instead of resizing it.
             let design = model.designs.shown
             let tab = panel ?? (design != nil ? .designs : nil)
-            let beside = tab == .prs || tab == .tickets
-            let pebble = tab != nil && !beside ? nil : selectedSession
             let total = outer.size.width
-            let tw: Double = switch tab {
-            case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
-            case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: total, besideSession: pebble != nil)
-            case .some: min(AgentMapPanelWidth.peekWidth, total)
-            case nil: min(276, total)
+            let compact = total < 1080
+            let beside = compact || tab == .prs || tab == .tickets
+            let pebble = tab != nil && !beside ? nil : selectedSession
+            let railWidth = min(276.0, total)
+            let toolRoom = compact ? total : max(0, total - railWidth)
+            let toolWidth: Double = switch tab {
+            case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
+            case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
+            case .some: min(AgentMapPanelWidth.peekWidth, max(0, toolRoom - (!compact && pebble != nil ? AgentMapPanelWidth.minFree : 0)))
+            case nil: 0
             }
+            let tw = compact ? 0 : railWidth + toolWidth
+            let coveringTerminal = compact && (compactInboxOpen || tab != nil)
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - tw
             let sw = pebble == nil && model.savedOutput == nil ? 0
@@ -1064,179 +1072,219 @@ struct AgentMapView: View {
             let f = Frame(map: map, shown: shown, scene: scene, world: world, nav: nav, byId: byId,
                           cam: cam, size: mapSize,
                           attribution: attribution, groups: groups, lens: lens)
-            let _ = { latest.size = mapSize; latest.frame = f }()
+            let _ = { latest.size = mapSize; latest.containerWidth = total; latest.frame = f }()
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
                                                   tucked: tucks.ids)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
-            let panelHeight = max(0, outer.size.height)
-            ZStack(alignment: .topTrailing) {
-                if total > 0 {
-                    ZStack {
-                        DenseAgentMap(map: shown, projects: attribution, selected: $selected,
-                                      openTerminal: openTerminal, branch: $epicBranch)
-                            .background { compactMapRequests(f) }
-                        // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
-                        if let design {
-                            DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
-                                .id(design.path)
+            let panelHeight = max(0, outer.size.height - (compact ? 32 : 0))
+            VStack(spacing: 0) {
+                if compact {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        Button {
+                            compactInboxOpen.toggle()
+                        } label: {
+                            Label("Outputs \(model.savedResults.filter { $0.isUnreadResult }.count) · Needs you \(model.assistantQuestions.filter { $0.target == .human }.count)",
+                                  systemImage: "sidebar.right")
                         }
+                        .buttonStyle(WorkspaceButtonStyle(role: compactInboxOpen ? .selected : .quiet))
+                        .keyboardShortcut("i", modifiers: [.command, .option])
+                        .focused($inboxToggleFocused)
+                        .help("Toggle output inbox and pending decisions (⌥⌘I)")
+                        .accessibilityIdentifier("workspace.outputInbox.toggle")
                     }
-                    .frame(width: mapSize.width, height: outer.size.height)
-                    .clipped()
-                    .frame(width: outer.size.width, height: outer.size.height, alignment: .topLeading)
-                    .allowsHitTesting(pw < total)
-                    .accessibilityHidden(pw >= total)
-                    .transition(.opacity)
-                    .zIndex(0)
+                    .padding(.horizontal, 8).frame(height: 32)
+                    .background(WorkspaceTheme.panel)
                 }
-                if let pebble, sw > 0 {
-                    // Focus has no map; its minimap is the only part of the panel that follows the camera.
-                    let focusCamera: AgentMapCamera?? = panelWidth == .focus ? .some(camera) : nil
-                    MapPartHost(key: SessionPanelKey(session: pebble, map: map, width: panelWidth,
-                                                     tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
-                                                     total: total, height: panelHeight, deferResize: panelResizing,
-                                                     focusCamera: focusCamera)) {
-                        sessionPanel(pebble, total: total, height: panelHeight, deferResize: panelResizing)
-                    }
-                    .equatable()
-                    .id(pebble.id)
-                    .transition(.identity)
-                        .frame(width: sw, height: panelHeight)
-                        .overlay(alignment: .leading) {
-                            DragResizeHandle(axis: .vertical,
-                                             value: Binding(get: { sw }, set: { w in
-                                                 let landed = AgentMapPanelWidth.settle(w, in: room)
-                                                 if let free = landed.free { panelFreeWidth = free }
-                                                 else if landed.mode == .work { panelFreeWidth = 0 }
-                                                 panelWidth = landed.mode
-                                             }),
-                                             min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
-                                .offset(x: -7)
-                        }
-                        .offset(x: -tw)
-                        .transition(.move(edge: .trailing))
-                        .zIndex(1)
-                }
-                if let tab {
-                    MapPartHost(key: RightPanelKey(tab: tab, map: map, groups: groups, selected: selected,
-                                                   prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
-                                                   designsAll: designsAll, designPin: designPin,
-                                                   ticketScope: ticketScope, pickedTicket: pickedTicket)) {
-                        rightPanel(tab)
-                    }
-                    .equatable()
-                        .frame(width: tw, height: panelHeight)
-                        .clipped()
-                        .overlay(alignment: .leading) {
-                            if tab == .assistant {
-                                DragResizeHandle(axis: .vertical,
-                                                 value: Binding(get: { tw }, set: { assistantWidth = $0 }),
-                                                 min: min(AgentMapPanelWidth.peekWidth, total), max: total, previewOnly: true)
-                                    .offset(x: -7)
-                            } else if tab == .prs {
-                                let bounds = AgentMapPanelWidth.prsWidthBounds(in: total, besideSession: pebble != nil)
-                                DragResizeHandle(axis: .vertical,
-                                                 value: Binding(get: { tw }, set: { prsWidth = $0 }),
-                                                 min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
-                                    .offset(x: -7)
+                ZStack(alignment: .topTrailing) {
+                    if total > 0 {
+                        ZStack {
+                            DenseAgentMap(map: shown, projects: attribution, selected: $selected,
+                                          openTerminal: openTerminal, branch: $epicBranch)
+                                .background { compactMapRequests(f) }
+                            // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
+                            if let design {
+                                DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
+                                    .id(design.path)
                             }
                         }
-                        .transition(.move(edge: .trailing))
-                        .zIndex(2)
-                }
-                if tab == nil {
-                    WorkspaceOutputRail(openSession: openTerminal)
-                        .frame(width: tw, height: panelHeight)
+                        .frame(width: mapSize.width, height: panelHeight)
                         .clipped()
-                        .zIndex(2)
+                        .frame(width: outer.size.width, height: panelHeight, alignment: .topLeading)
+                        .allowsHitTesting(pw < total)
+                        .accessibilityHidden(pw >= total)
+                        .transition(.opacity)
+                        .zIndex(0)
+                    }
+                    if let pebble, sw > 0 {
+                        // Focus has no map; its minimap is the only part of the panel that follows the camera.
+                        let focusCamera: AgentMapCamera?? = panelWidth == .focus ? .some(camera) : nil
+                        MapPartHost(key: SessionPanelKey(session: pebble, map: map, width: panelWidth,
+                                                         tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
+                                                         total: total, height: panelHeight, deferResize: panelResizing,
+                                                         focusCamera: focusCamera)) {
+                            sessionPanel(pebble, total: total, height: panelHeight, deferResize: panelResizing)
+                        }
+                        .equatable()
+                        .id(pebble.id)
+                        .allowsHitTesting(!coveringTerminal)
+                        .accessibilityHidden(coveringTerminal)
+                        .transition(.identity)
+                            .frame(width: sw, height: panelHeight)
+                            .overlay(alignment: .leading) {
+                                DragResizeHandle(axis: .vertical,
+                                                 value: Binding(get: { sw }, set: { w in
+                                                     let landed = AgentMapPanelWidth.settle(w, in: room)
+                                                     if let free = landed.free { panelFreeWidth = free }
+                                                     else if landed.mode == .work { panelFreeWidth = 0 }
+                                                     panelWidth = landed.mode
+                                                 }),
+                                                 min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
+                                    .offset(x: -7)
+                            }
+                            .offset(x: -tw)
+                            .transition(.move(edge: .trailing))
+                            .zIndex(1)
+                    }
+                    if let tab {
+                        MapPartHost(key: RightPanelKey(tab: tab, map: map, groups: groups, selected: selected,
+                                                       prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
+                                                       designsAll: designsAll, designPin: designPin,
+                                                       ticketScope: ticketScope, pickedTicket: pickedTicket)) {
+                            rightPanel(tab)
+                        }
+                        .equatable()
+                            .frame(width: toolWidth, height: panelHeight)
+                            .clipped()
+                            .overlay(alignment: .leading) {
+                                if tab == .assistant {
+                                    DragResizeHandle(axis: .vertical,
+                                                     value: Binding(get: { toolWidth }, set: { assistantWidth = $0 }),
+                                                     min: min(AgentMapPanelWidth.peekWidth, toolRoom), max: toolRoom, previewOnly: true)
+                                        .offset(x: -7)
+                                } else if tab == .prs {
+                                    let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: !compact && pebble != nil)
+                                    DragResizeHandle(axis: .vertical,
+                                                     value: Binding(get: { toolWidth }, set: { prsWidth = $0 }),
+                                                     min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
+                                        .offset(x: -7)
+                                }
+                            }
+                            .offset(x: compact ? 0 : -railWidth)
+                            .opacity(compact && compactInboxOpen ? 0 : 1)
+                            .allowsHitTesting(!compact || !compactInboxOpen)
+                            .accessibilityHidden(compact && compactInboxOpen)
+                            .transition(.move(edge: .trailing))
+                            .zIndex(2)
+                    }
+                    // Keep the inbox mounted so drafts, pagination and pending read commits survive toggles.
+                    if total > 0 {
+                        WorkspaceOutputRail(openSession: { id in
+                            compactInboxOpen = false
+                            openTerminal(id)
+                        })
+                            .frame(width: railWidth, height: panelHeight)
+                            .offset(x: compact && !compactInboxOpen ? railWidth : 0)
+                            .allowsHitTesting(!compact || compactInboxOpen)
+                            .accessibilityHidden(compact && !compactInboxOpen)
+                            .clipped()
+                            .zIndex(2)
+                    }
+                    let tucked = tucks.ids.compactMap { byId[$0]?.session }
+                    if !tucked.isEmpty, pebble == nil, pw < total {
+                        // On the map's trailing edge, which is an open side panel's leading seam.
+                        AgentMapTuckedHandle(sessions: tucked,
+                                             pullWidth: panelWidth.width(in: room, free: panelFreeWidth),
+                                             tool: actionLabel, resume: { resume($0) }, dismiss: { tucks.close($0) },
+                                             hover: { hovered = $0 })
+                            .frame(maxHeight: .infinity, alignment: .center)
+                            .offset(x: -tw)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                            .zIndex(2.5)
+                    }
                 }
-                let tucked = tucks.ids.compactMap { byId[$0]?.session }
-                if !tucked.isEmpty, pebble == nil, pw < total {
-                    // On the map's trailing edge, which is an open side panel's leading seam.
-                    AgentMapTuckedHandle(sessions: tucked,
-                                         pullWidth: panelWidth.width(in: room, free: panelFreeWidth),
-                                         tool: actionLabel, resume: { resume($0) }, dismiss: { tucks.close($0) },
-                                         hover: { hovered = $0 })
-                        .frame(maxHeight: .infinity, alignment: .center)
-                        .offset(x: -tw)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                        .zIndex(2.5)
+                .frame(width: outer.size.width, height: panelHeight, alignment: .topTrailing)
+                .background(AgentMapStyle.canvas)
+                .clipped()
+                .overlay(alignment: .trailing) {
+                    if let item = model.savedOutput {
+                        SavedResultViewer(item: item).id(item.id)
+                            .frame(width: panelWidth.width(in: total, free: panelFreeWidth))
+                    }
                 }
-            }
-            .frame(width: outer.size.width, height: outer.size.height, alignment: .topTrailing)
-            .background(AgentMapStyle.canvas)
-            .clipped()
-            .overlay(alignment: .trailing) {
-                if let item = model.savedOutput {
-                    SavedResultViewer(item: item).id(item.id)
-                        .frame(width: panelWidth.width(in: total, free: panelFreeWidth))
+                .onChange(of: compactInboxOpen) { _, open in
+                    inboxToggleFocused = open
+                    if !open && tab == nil { model.focusTerminal() }
                 }
-            }
-            .animation(panelAnimation, value: panelMotion)
-            .task(id: panelMotion) {
-                let shouldDefer = panelResizeSettling
-                    || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion)
-                if shouldDefer && panelMotion.sessionOpen && !reduceMotion {
-                    panelResizeSettling = true
-                    LayoutTransitionGate.shared.begin(for: .milliseconds(AgentMapPanelMotion.gateDurationMs))
-                    await Nap.ms(AgentMapPanelMotion.settleDelayMs)
-                    guard !Task.isCancelled else { return }
+                .onChange(of: panel) { _, _ in compactInboxOpen = false }
+                .animation(panelAnimation, value: panelMotion)
+                .task(id: panelMotion) {
+                    let shouldDefer = panelResizeSettling
+                        || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion)
+                    if shouldDefer && panelMotion.sessionOpen && !reduceMotion {
+                        panelResizeSettling = true
+                        LayoutTransitionGate.shared.begin(for: .milliseconds(AgentMapPanelMotion.gateDurationMs))
+                        await Nap.ms(AgentMapPanelMotion.settleDelayMs)
+                        guard !Task.isCancelled else { return }
+                    }
+                    settledPanelMotion = panelMotion
+                    panelResizeSettling = false
                 }
-                settledPanelMotion = panelMotion
-                panelResizeSettling = false
-            }
-            // An auto-fitted view eases to its new fit when the layout changes (juancode-m3mt.9).
-            .onChange(of: camera == nil ? CameraFlight.AutoFit(camera: cam, size: mapSize) : nil) { old, new in
-                let now = Date()
-                if let next = CameraFlight.fitFlight(from: old, to: new, active: flight, at: now, animate: !reduceMotion,
-                                                     landing: cache.tweenEnd(after: now)) {
-                    flight = next
+                // An auto-fitted view eases to its new fit when the layout changes (juancode-m3mt.9).
+                .onChange(of: camera == nil ? CameraFlight.AutoFit(camera: cam, size: mapSize) : nil) { old, new in
+                    let now = Date()
+                    if let next = CameraFlight.fitFlight(from: old, to: new, active: flight, at: now, animate: !reduceMotion,
+                                                         landing: cache.tweenEnd(after: now)) {
+                        flight = next
+                    }
                 }
-            }
-            // The map keeps its zoom and position as the panel opens, snaps or closes:
-            // a fitted view is pinned at the width it had; if opening/widening a panel covers
-            // the selected pebble, ease it back into the visible map area.
-            .onChange(of: pw) { old, new in
-                var baseCam = camera
-                if baseCam == nil, old < total {
-                    baseCam = cache.automaticFit(in: CGSize(width: total - old, height: outer.size.height), insets: Self.insets)
-                    camera = baseCam
+                // The map keeps its zoom and position as the panel opens, snaps or closes:
+                // a fitted view is pinned at the width it had; if opening/widening a panel covers
+                // the selected pebble, ease it back into the visible map area.
+                .onChange(of: pw) { old, new in
+                    var baseCam = camera
+                    if baseCam == nil, old < total {
+                        baseCam = cache.automaticFit(in: CGSize(width: total - old, height: outer.size.height), insets: Self.insets)
+                        camera = baseCam
+                    }
+                    let newSize = CGSize(width: max(0, total - new), height: outer.size.height)
+                    let currentTarget = baseCam ?? cache.fit(in: newSize, insets: Self.insets)
+                    guard new > old, new < total, let s = selected,
+                          let p = cache.compacted().pebbles.first(where: { $0.session.id == s }) else { return }
+                    if !Self.viewport(newSize).contains(currentTarget.toScreen(p.center)) {
+                        fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize,
+                            duration: AgentMapPanelMotion.duration, curve: .panelEaseOut)
+                    }
                 }
-                let newSize = CGSize(width: max(0, total - new), height: outer.size.height)
-                let currentTarget = baseCam ?? cache.fit(in: newSize, insets: Self.insets)
-                guard new > old, new < total, let s = selected,
-                      let p = cache.compacted().pebbles.first(where: { $0.session.id == s }) else { return }
-                if !Self.viewport(newSize).contains(currentTarget.toScreen(p.center)) {
-                    fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize,
-                        duration: AgentMapPanelMotion.duration, curve: .panelEaseOut)
-                }
-            }
-            // Esc steps back: from a travelled-to request to the old view, then off the
-            // selection, then off the map.
-            .onExitCommand {
-                if epicBranch.back() {
-                    // Back through the approved nested branch before leaving the map.
-                } else if historyHollow != nil {
-                    historyHollow = nil
-                } else if let back = travelledFrom {
-                    fly(to: back, from: f.cam, in: f.size)
-                    travelledFrom = nil
-                    focusScope = nil
-                } else if focusScope != nil {
-                    focusScope = nil
-                } else if ticketFocus != nil {
-                    ticketFocus = nil
-                    pickedTicket = nil
-                } else if selectedPr != nil {
-                    selectedPr = nil
-                } else if panel != nil {
-                    closePanel()
-                } else if selected != nil {
-                    tuckSelected()
-                } else {
-                    model.showingAgentMap = false
+                // Esc steps back: from a travelled-to request to the old view, then off the
+                // selection, then off the map.
+                .onExitCommand {
+                    if compactInboxOpen {
+                        compactInboxOpen = false
+                    } else if epicBranch.back() {
+                        // Back through the approved nested branch before leaving the map.
+                    } else if historyHollow != nil {
+                        historyHollow = nil
+                    } else if let back = travelledFrom {
+                        fly(to: back, from: f.cam, in: f.size)
+                        travelledFrom = nil
+                        focusScope = nil
+                    } else if focusScope != nil {
+                        focusScope = nil
+                    } else if ticketFocus != nil {
+                        ticketFocus = nil
+                        pickedTicket = nil
+                    } else if selectedPr != nil {
+                        selectedPr = nil
+                    } else if panel != nil {
+                        closePanel()
+                    } else if selected != nil {
+                        tuckSelected()
+                    } else {
+                        model.showingAgentMap = false
+                    }
                 }
             }
         }
@@ -2438,6 +2486,10 @@ struct AgentMapView: View {
         case .find: model.showingJumpPalette = true
         case let .go(hit): find(hit, f)
         case .needsYou:
+            if latest.containerWidth < 1080 {
+                compactInboxOpen = true
+                return
+            }
             // Each press travels to the next request, in the rail's order.
             let asks = MapAttention.requests(f.map).map(\.id).filter { f.byId[$0] != nil }
             guard !asks.isEmpty else { return }
