@@ -2201,7 +2201,6 @@ struct SidebarView: View {
                 AssistantGroup()
                     .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
             }
-            UnreadResultsFooter()
             Divider()
             MyTasksPanel()
                 .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)

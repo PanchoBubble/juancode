@@ -9,75 +9,6 @@ struct UnreadResultDot: View {
     }
 }
 
-struct UnreadResultsFooter: View {
-    @Environment(AppModel.self) private var model
-    @State private var showing = false
-
-    var body: some View {
-        Button { showing.toggle() } label: {
-            HStack(spacing: 7) {
-                if model.unreadResultCount > 0 { UnreadResultDot() }
-                Text("Unread results").font(.system(size: 11, weight: .semibold))
-                Text("\(model.unreadResultCount)")
-                    .font(.system(size: 10).monospacedDigit())
-                    .padding(.horizontal, 5).background(Capsule().fill(UnreadResultDot.color.opacity(0.18)))
-                Spacer(minLength: 0)
-                Image(systemName: showing ? "chevron.down" : "chevron.up").font(.system(size: 9))
-            }
-            .padding(8).contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 5).fill(UnreadResultDot.color.opacity(model.unreadResultCount > 0 ? 0.09 : 0)))
-        }
-        .buttonStyle(.plain).clickCursor()
-        .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
-        .popover(isPresented: $showing, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("Unread results").fontWeight(.semibold)
-                    Spacer()
-                    Text("\(model.unreadResultCount) new").foregroundStyle(UnreadResultDot.color)
-                    if !model.unreadResults.isEmpty {
-                        Button("Clear all") { model.clearAllUnreadResults() }
-                            .buttonStyle(.link).clickCursor().help("Mark every result read")
-                    }
-                }.padding(12)
-                if model.unreadResults.isEmpty {
-                    Text("All results read").foregroundStyle(.secondary).padding(12)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(model.unreadResults) { item in
-                                Button {
-                                    showing = false
-                                    model.openSavedOutput(id: item.id)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        UnreadResultDot()
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack {
-                                                Text(item.result?.session.title ?? item.sessionId).fontWeight(.semibold).lineLimit(1)
-                                                Spacer(minLength: 4)
-                                                Text(SessionDateFormat.age(msSinceEpoch: Int(item.createdAt)))
-                                                    .font(.system(size: 10)).foregroundStyle(.secondary)
-                                            }
-                                            Text(Self.subtitle(item)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                    }.padding(10).contentShape(Rectangle())
-                                }.buttonStyle(.plain).clickCursor().help("Read output")
-                            }
-                        }
-                    }.frame(maxHeight: 300)
-                }
-            }.font(.system(size: 11)).frame(width: 260)
-        }
-    }
-
-    static func subtitle(_ item: AttentionItem) -> String {
-        guard let result = item.result else { return "" }
-        let project = (result.session.cwd as NSString).lastPathComponent
-        return "\(result.role?.capitalized ?? (result.chainId == nil ? "Solo" : "Orchestrator")) · \(project)"
-    }
-}
-
 /// A snapshot over the mounted terminal: opening and closing never changes its selection or PTY.
 struct SavedResultViewer: View {
     @Environment(AppModel.self) private var model
@@ -85,13 +16,18 @@ struct SavedResultViewer: View {
     @State private var pending = false
     @State private var error: String?
 
+    private func subtitle(_ result: SavedSessionResult) -> String {
+        let project = (result.session.cwd as NSString).lastPathComponent
+        return "\(result.role?.capitalized ?? (result.chainId == nil ? "Solo" : "Orchestrator")) · \(project)"
+    }
+
     var body: some View {
         if let result = item.result {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(result.session.title).font(.system(size: 14, weight: .semibold))
-                        Text(UnreadResultsFooter.subtitle(item)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(subtitle(result)).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                     Label("Finished", systemImage: "checkmark").font(.system(size: 11)).foregroundStyle(.green)

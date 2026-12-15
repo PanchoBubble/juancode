@@ -1684,6 +1684,7 @@ struct AgentMapView: View {
 
     /// An explicit Terminal request also shows a stopped session without reviving it.
     private func showTerminalPanel(_ id: String) {
+        compactInboxOpen = false
         model.savedOutputId = nil
         panel = nil
         model.designs.shown = nil

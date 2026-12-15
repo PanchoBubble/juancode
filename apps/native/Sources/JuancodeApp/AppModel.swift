@@ -6240,9 +6240,6 @@ final class AppModel {
         return true
     }
     func markResultRead(id: String) async throws { try await core.acknowledgeAttention(id) }
-    /// The Unread results "Clear all": acknowledged in the daemon, so it survives a reload.
-    func clearAllUnreadResults() { markResultsRead(sessionIds: unreadResultSessionIds) }
-
     private func markResultsRead(sessionIds: Set<String>) {
         let ids = unreadResults.filter { sessionIds.contains($0.sessionId) }.map(\.id)
         Task { @MainActor in

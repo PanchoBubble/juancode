@@ -37,6 +37,7 @@ struct WorkspaceOutputRail: View {
     @AppStorage("workspace.outputs.read") private var read = false
     @AppStorage("workspace.outputs.page") private var page = 0
     @AppStorage("workspace.outputs.allProjects") private var allProjects = true
+    @State private var outputActions: String?
     @State private var replying: ChainHandoff?
     @State private var ticketDetail: WorkspaceTicketKey?
 
@@ -130,31 +131,57 @@ struct WorkspaceOutputRail: View {
         }
     }
 
-    private func outputRow(_ item: AttentionItem) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top, spacing: 4) {
-                Button { model.openSavedOutput(id: item.id) } label: {
-                    Text(item.result?.session.title ?? item.title).fontWeight(.semibold).lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(.plain).help("Read saved output")
-                Text(Date(timeIntervalSince1970: Double(item.createdAt) / 1000), style: .relative)
-                    .font(.system(size: 9)).foregroundStyle(WorkspaceTheme.secondary)
-                if isUnread(item) {
-                    WorkspaceIconButton(label: "Mark output as read", systemImage: "checkmark") { reads.stage([item]) }
-                        .disabled(reads.transaction != nil)
-                }
+    @ViewBuilder private func outputRow(_ item: AttentionItem) -> some View {
+        if let result = item.result {
+            let session = result.session
+            let ticket = result.ticket ?? result.epic
+            let active = outputActions == item.id
+            WorkspaceButton(role: active ? .selected : .secondary, action: { outputActions = item.id }) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: isUnread(item) ? "checkmark.circle.fill" : "checkmark.circle")
+                            .foregroundStyle(isUnread(item) ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
+                        let prefix = Text(ticket.map { $0 + "  " } ?? "").foregroundColor(WorkspaceTheme.accent)
+                        Text("\(prefix)\(session.title)").font(.system(size: 12, weight: .semibold))
+                            .multilineTextAlignment(.leading).lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ProviderIcon(provider: session.provider, size: 14, tint: WorkspaceTheme.text)
+                    }
+                    HStack(alignment: .bottom, spacing: 8) {
+                        Text(result.output).font(.system(size: 11)).lineLimit(2)
+                            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(shortAge(Int(item.createdAt))).font(.system(size: 10)).fixedSize()
+                    }.foregroundStyle(WorkspaceTheme.secondary)
+                }.padding(.vertical, 10)
             }
-            HStack(alignment: .bottom) {
-                Text(item.result?.output ?? "").lineLimit(2).foregroundStyle(WorkspaceTheme.secondary)
-                Spacer(minLength: 0)
-                if let result = item.result {
-                    if let ticket = result.ticket { ticketShortcut(ticket, project: result.session.cwd) }
-                    Button { openSession(result.session.id) } label: { ProviderIcon(provider: result.session.provider) }
-                        .buttonStyle(.plain).help("Open \(result.session.title)")
-                        .accessibilityLabel("Open session \(result.session.title)")
-                }
+            .clickCursor()
+            .accessibilityHint("Show output actions")
+            .popover(isPresented: Binding(get: { outputActions == item.id }, set: { if !$0 { outputActions = nil } }),
+                     arrowEdge: .leading) {
+                VStack(spacing: 2) {
+                    if isUnread(item) {
+                        outputAction("Mark as read", icon: "checkmark") { reads.stage([item]) }
+                            .disabled(reads.transaction != nil)
+                    }
+                    outputAction("Open terminal", icon: "terminal") { model.agentMap(.terminal(session.id)) }
+                        .disabled(model.sessionOnAgentMap(session.id) == nil)
+                    outputAction("See ticket", icon: "ticket") {
+                        if let ticket { ticketDetail = WorkspaceTicketKey(project: session.cwd, ticket: ticket) }
+                    }.disabled(ticket == nil)
+                    Divider()
+                    outputAction("Read output", icon: "doc.text") { model.openSavedOutput(id: item.id) }
+                }.padding(6).frame(width: 184).background(WorkspaceTheme.panel)
             }
-        }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    private func outputAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        WorkspaceButton(role: .quiet, action: {
+            outputActions = nil
+            action()
+        }) {
+            Label(title, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func decisionRow(_ q: ChainHandoff) -> some View {
