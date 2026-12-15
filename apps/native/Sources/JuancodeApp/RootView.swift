@@ -938,8 +938,9 @@ private struct SidebarColumn: View {
                 // stay in the titlebar, so the toggle still brings it back.
                 if #available(macOS 26, *) { ToolbarSpacer(.flexible) }
                 ToolbarItem {
-                    // One cluster at the sidebar's trailing edge: … then the toggle.
+                    // Shared Map/Terminal switch precedes project overflow.
                     HStack(spacing: 2) {
+                        WorkspaceViewSwitcher()
                         SidebarActionsMenu()
                         SidebarToggleButton()
                     }
@@ -948,6 +949,34 @@ private struct SidebarColumn: View {
             }
             .navigationTitle(model.showingAgentMap ? "" : Config.windowTitle)
             .environment(bridge)
+    }
+}
+
+/// Shared shell navigation. Use the existing destinations so history, PTYs and
+/// split/sidebar state survive switching between the map and terminal.
+private struct WorkspaceViewSwitcher: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text("juancode")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(WorkspaceTheme.text)
+                .padding(.trailing, 6)
+            WorkspaceIconButton(label: "Map", systemImage: "point.3.connected.trianglepath.dotted",
+                                isSelected: model.showingAgentMap) {
+                if !model.showingAgentMap { model.openAgentMap() }
+            }
+            WorkspaceIconButton(label: "Terminal", systemImage: "terminal",
+                                isSelected: !model.showingAgentMap) {
+                if let id = model.agentMapTerminalHost ?? model.selection {
+                    model.selectSidebarSession(id)
+                } else {
+                    model.showingAgentMap = false
+                    model.focusTerminal()
+                }
+            }
+        }
     }
 }
 
@@ -1456,6 +1485,7 @@ struct SidebarView: View {
             ? visible
             : visible.filter {
                 $0.title.lowercased().contains(q) || $0.cwd.lowercased().contains(q)
+                    || cachedProjectKey($0.cwd).lowercased().contains(q)
                     || bodyHits[$0.id] != nil
             }
         // Facet tallies come off the same pass that applies them, so the dropdown's
@@ -1960,30 +1990,31 @@ struct SidebarView: View {
                            activity: model.activities)
         }
         return VStack(spacing: 0) {
-            AssistantGroup()
-                .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
-            Picker("Sidebar", selection: $showingHistory) {
-                Text("Projects").tag(false)
-                Text("History").tag(true)
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            .padding(.horizontal, SidebarStyle.margin).padding(.bottom, 8)
             HStack {
-                Text("\(filteredVisibleCount(groups)) \(liveOnly ? "active" : "open")")
-                    .font(.system(size: 11)).foregroundStyle(SidebarStyle.textFaint)
-                Spacer(minLength: 4)
-                Picker("Sessions", selection: $liveOnly) {
-                    Text("All").tag(false)
-                    Text("Active").tag(true)
+                Menu {
+                    Button("Projects") { showingHistory = false }
+                    Button("History") { showingHistory = true }
+                    Divider()
+                    Toggle("Active sessions only", isOn: $liveOnly)
+                    Button("Search projects and sessions") { model.focusSessionSearch() }
+                } label: {
+                    HStack {
+                        Text(showingHistory ? "History" : "Projects")
+                            .font(.system(size: 13, weight: .semibold))
+                        Spacer(minLength: 4)
+                        WorkspaceBadge(text: "\(filteredVisibleCount(groups))",
+                                       accessibilityLabel: "\(filteredVisibleCount(groups)) visible sessions")
+                    }
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .menuStyle(.borderlessButton)
+                .foregroundStyle(WorkspaceTheme.text)
             }
-            .padding(.horizontal, SidebarStyle.margin).padding(.bottom, 6)
+            .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 8)
             let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
             if showingSearch {
                 HStack(spacing: 6) {
                     facetMenu(counts: content.facetCounts, active: filtering)
-                    TextField(searchBodies ? "Filter sessions + bodies…" : "Filter sessions…", text: $query)
+                    TextField(searchBodies ? "Filter projects, sessions + bodies…" : "Filter projects and sessions…", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .focused($searchFocused)
@@ -2090,18 +2121,6 @@ struct SidebarView: View {
                 }
             )) {
                 pinnedSection(content.pinned, chainProgress: chainProgress)
-                if !showingHistory && !groups.isEmpty {
-                    Text("PROJECTS")
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(1)
-                        .foregroundStyle(SidebarStyle.textFaint)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, SidebarStyle.margin)
-                        .padding(.top, 8).padding(.bottom, 4)
-                        .modifier(SidebarListRow())
-                        .selectionDisabled()
-                        .background(NativeListSelectionSuppressor())
-                }
                 // Flat rows, not a Section per project: the sidebar style puts a gap
                 // above every section header.
                 // A hairline divides open projects; idle ones list as plain dim rows.
@@ -2164,6 +2183,11 @@ struct SidebarView: View {
             // Keep the moved selection on-screen (g/G can jump far).
             .onChange(of: model.selection) { _, _ in revealAndScroll(proxy) }
             .onChange(of: model.sidebarRevealToken) { _, _ in revealAndScroll(proxy) }
+            }
+            Divider()
+            ContainedScroll(maxHeight: 220) {
+                AssistantGroup()
+                    .padding(.horizontal, SidebarStyle.margin).padding(.vertical, 6)
             }
             UnreadResultsFooter()
             Divider()
@@ -3339,14 +3363,6 @@ private struct FolderHeader: View {
     /// Whether this folder has a bd tracker, so the header offers its board.
     private var hasBeads: Bool { model.beads(group.cwd)?.available == true }
 
-    /// The "+" is drawn only while wanted (hover, keyboard focus, hint mode, or its
-    /// popover open); run, beads and the rest live in the context menu (design: hover
-    /// shows only "+").
-    private var showsActions: Bool {
-        HintController.shared.isActive || headerHovering || showingAgentPicker
-            || model.panelNavigation.isFocused(.sessions, row: "folder:" + group.cwd)
-    }
-
     /// Fold or open as ever; with the map open a click focuses (or unfocuses) this project's
     /// work there instead, opening the header but never folding it away.
     private func click() {
@@ -3363,7 +3379,9 @@ private struct FolderHeader: View {
         // missing (the core was busy, or still starting). Coalesced in the model.
         model.loadFolderGitState(group.cwd)
         // Next tick: from the context menu, a popover opened while the menu closes is lost.
-        DispatchQueue.main.async { showingAgentPicker = true }
+        DispatchQueue.main.async {
+            _ = model.newSessionPopover.ask(project: group.cwd)
+        }
     }
 
     /// The project's run command in the main checkout; unset, it opens the editor
@@ -3377,12 +3395,10 @@ private struct FolderHeader: View {
     }
 
     var body: some View {
-        // One compact line (design A/B): folder, name, the running-session count, a
-        // non-default main-checkout branch, and "+" on hover. No band, no divider: an
-        // open project gets a soft fill.
+        // The project-scoped launcher stays visible in both Map and Terminal.
         ProjectHeaderBar(name: group.name, nameHelp: folderHelp,
                          branch: branchIsDefault ? nil : model.folderGitState(group.cwd)?.branch,
-                         collapsed: collapsed, showsPlus: showsActions,
+                         collapsed: collapsed, showsPlus: true,
                          plusHelp: "New session in \(group.cwd)",
                          toggle: click, onPlus: openNewSession,
                          openCount: counts.open, workingCount: counts.working,

@@ -2,9 +2,8 @@ import AppKit
 import JuancodeCore
 import SwiftUI
 
-/// The sidebar's metrics and colours, taken from the approved OpenPencil frame
-/// ("assistant" › "4 · Needs you panel (sidebar)", columns A–H; juancode-42ku).
-/// Dark values are the frame's fills; light values are the nearest system greys.
+/// Compact workspace tree metrics. Shared palette aliases keep every live row,
+/// disclosure and status indicator on the approved workspace surface.
 enum SidebarStyle {
     // Metrics (pt).
     static let margin: CGFloat = 12          // column padding: row fills start here
@@ -38,7 +37,7 @@ enum SidebarStyle {
     static let projectHeaderHeight: CGFloat = 28
     static let idleProjectHeight: CGFloat = 26
     static let chainHeaderHeight: CGFloat = 26
-    static let memberRowHeight: CGFloat = 22
+    static let memberRowHeight: CGFloat = 26
     static let sessionRowHeight: CGFloat = 24
     static let moreRowHeight: CGFloat = 20
     /// The rail sits this far in from the header's leading edge; content starts `railContentInset` past it.
@@ -50,56 +49,56 @@ enum SidebarStyle {
     static let nestedMemberPadLeading: CGFloat = 22
 
     // Colours.
-    static let surface = tone(0x141416, light: NSColor(calibratedWhite: 0.97, alpha: 1))
+    static let surface = WorkspaceTheme.panel
     /// The titlebar's icon buttons (sidebar-titlebar.fig "Titlebar · proposed"): glyph, hovered glyph, hover fill.
     static let titlebarGlyph = tone(0xA1A1A6, light: NSColor(calibratedWhite: 0.45, alpha: 1))
     static let titlebarGlyphHover = tone(0xF2F2F2, light: .labelColor)
     static let titlebarHover = tone(0x2A2A2D, light: NSColor(calibratedWhite: 0, alpha: 0.08))
     /// The 1pt line between the sidebar column and the content column.
-    static let columnDivider = tone(0x232326, light: NSColor(calibratedWhite: 0, alpha: 0.1))
-    static let headerOpen = tone(0x1C1C1E, light: NSColor(calibratedWhite: 0, alpha: 0.05))
+    static let columnDivider = WorkspaceTheme.border
+    static let headerOpen = WorkspaceTheme.panel
     /// The selected row (sidebar-projects.fig "Session · selected"), with a semibold title.
-    static let selection = tone(0x33264D, light: NSColor.controlAccentColor.withAlphaComponent(0.14))
+    static let selection = WorkspaceTheme.selection
     static let hover = Color.appHairline(0.05)
-    static let plusFill = tone(0x2C2C2E, light: NSColor(calibratedWhite: 0, alpha: 0.08))
+    static let plusFill = WorkspaceTheme.raised
     /// The folder tile before a project name (design E1), so projects read as a different kind of row.
-    static let projectTile = tone(0x2A2D35, light: NSColor(calibratedWhite: 0, alpha: 0.07))
-    static let textStrong = tone(0xF2F2F7, light: .labelColor)
-    static let text = tone(0xAEAEB2, light: NSColor(calibratedWhite: 0.25, alpha: 1))
-    static let textDim = tone(0x8E8E93, light: NSColor(calibratedWhite: 0.45, alpha: 1))
+    static let projectTile = WorkspaceTheme.raised
+    static let textStrong = WorkspaceTheme.text
+    static let text = WorkspaceTheme.secondary
+    static let textDim = WorkspaceTheme.secondary
     static let textFaint = tone(0x636366, light: NSColor(calibratedWhite: 0.6, alpha: 1))
     static let idleDot = tone(0x3A3A3C, light: NSColor(calibratedWhite: 0.78, alpha: 1))
     // Yellow, drawn as `WorkingSpinner`: a still green dot read as "online" (juancode-cjfb).
-    static let working = hex(0xFFD60A)
-    static let waiting = hex(0x4C8DFF)
+    static let working = WorkspaceTheme.inProgress
+    static let waiting = WorkspaceTheme.attention
     /// A live idle session's glyph, and an exited one's (design "3 · Glyph shows status").
     static let glyphIdle = tone(0xA1A1AA, light: NSColor(calibratedWhite: 0.45, alpha: 1))
     static let glyphStopped = tone(0x5A5A62, light: NSColor(calibratedWhite: 0.7, alpha: 1))
-    static let warn = hex(0xFF9F0A)
-    static let danger = hex(0xFF453A)
+    static let warn = WorkspaceTheme.attention
+    static let danger = WorkspaceTheme.error
     static let uncommitted = hex(0xFFD60A)
 
     // Projects redesign colours (juancode-v68m).
-    static let projectName = tone(0xF2F2F2, light: .labelColor)
-    static let projectChevron = tone(0x8E8E93, light: NSColor(calibratedWhite: 0.45, alpha: 1))
-    static let projectPlus = tone(0x6E6E73, light: NSColor(calibratedWhite: 0.5, alpha: 1))
+    static let projectName = WorkspaceTheme.text
+    static let projectChevron = WorkspaceTheme.secondary
+    static let projectPlus = WorkspaceTheme.secondary
     static let idleChevron = tone(0x48484A, light: NSColor(calibratedWhite: 0.7, alpha: 1))
     static let idleFolder = tone(0x6E6E73, light: NSColor(calibratedWhite: 0.55, alpha: 1))
     static let idleName = tone(0x8E8E93, light: NSColor(calibratedWhite: 0.45, alpha: 1))
     static let workingPill = tone(0x3A3210, light: NSColor(srgbRed: 1, green: 0.84, blue: 0.04, alpha: 0.18))
-    static let rail = tone(0x2C2C2E, light: NSColor(calibratedWhite: 0, alpha: 0.1))
-    static let projectDivider = tone(0x222224, light: NSColor(calibratedWhite: 0, alpha: 0.07))
+    static let rail = WorkspaceTheme.border
+    static let projectDivider = WorkspaceTheme.border
     static let sectionLabel = tone(0x6E6E73, light: NSColor(calibratedWhite: 0.5, alpha: 1))
-    /// Chains: light blue, never the Assistant's purple.
-    static let chainBlue = hex(0x64D2FF)
+    /// Chain affordances share the workspace accent; their guides remain neutral.
+    static let chainBlue = WorkspaceTheme.accent
     static let chainFill = chainBlue.opacity(0.08)
     static let chainBorder = chainBlue.opacity(0.2)
-    static let chainTitle = tone(0xF2F2F2, light: .labelColor)
-    static let chainTitleQuiet = tone(0xD1D9DE, light: NSColor(calibratedWhite: 0.25, alpha: 1))
-    static let chainMeta = tone(0xA1B4BF, light: NSColor(calibratedWhite: 0.45, alpha: 1))
-    static let chainTrack = tone(0x36586B, light: NSColor(srgbRed: 0.39, green: 0.82, blue: 1, alpha: 0.25))
-    static let chainDone = hex(0x30D158)
-    static let elbow = tone(0x6F8A99, light: NSColor(calibratedWhite: 0.55, alpha: 1))
+    static let chainTitle = WorkspaceTheme.text
+    static let chainTitleQuiet = WorkspaceTheme.secondary
+    static let chainMeta = WorkspaceTheme.secondary
+    static let chainTrack = WorkspaceTheme.raised
+    static let chainDone = WorkspaceTheme.ready
+    static let elbow = WorkspaceTheme.border
     static let roleChipFill = tone(0x2A4757, light: NSColor(srgbRed: 0.39, green: 0.82, blue: 1, alpha: 0.2))
     static let roleChipText = tone(0x9FDDF7, light: NSColor(srgbRed: 0.1, green: 0.4, blue: 0.55, alpha: 1))
 
@@ -233,20 +232,15 @@ struct ProjectHeaderBar<Badge: View>: View {
                         .frame(width: 11, height: 11)
                     Image(systemName: collapsed || idle ? "folder" : "folder.fill")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(idle ? SidebarStyle.idleFolder : SidebarStyle.projectName)
-                        .frame(width: 13, height: 13)
+                        .foregroundStyle(WorkspaceTheme.accent)
+                        .frame(width: 20, height: 20)
+                        .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 4))
                     Text(name)
                         .font(.system(size: 13, weight: idle ? .regular : .bold))
                         .foregroundStyle(idle ? SidebarStyle.idleName : SidebarStyle.projectName)
                         .lineLimit(1)
                         .help(nameHelp)
                         .layoutPriority(1)
-                    if !idle, let openCount, openCount > 0 {
-                        Text("\(openCount)")
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(SidebarStyle.projectChevron)
-                            .help("\(openCount) open session\(openCount == 1 ? "" : "s")")
-                    }
                     if !idle, workingCount > 0 {
                         WorkingPill(count: workingCount)
                     }
@@ -272,9 +266,13 @@ struct ProjectHeaderBar<Badge: View>: View {
                 }
                 .buttonStyle(.plain)
                 .help(plusHelp)
+                .accessibilityLabel(plusHelp)
                 .hintTarget(onPlus)
                 .clickCursor()
                 .onHover { plusHovering = $0 }
+            }
+            if let openCount, openCount > 0 {
+                WorkspaceBadge(text: "\(openCount)", accessibilityLabel: "\(openCount) open sessions")
             }
         }
         .padding(.horizontal, 6)
@@ -346,6 +344,7 @@ struct ProjectHeaderBar<Badge: View>: View {
                 }
                 .buttonStyle(.plain)
                 .help(plusHelp)
+                .accessibilityLabel(plusHelp)
                 .hintTarget(onPlus)
                 .clickCursor()
                 .onHover { plusHovering = $0 }

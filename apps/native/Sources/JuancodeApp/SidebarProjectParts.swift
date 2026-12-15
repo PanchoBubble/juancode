@@ -55,24 +55,21 @@ enum ChainCardPart {
     case whole, top, middle, bottom
 }
 
-/// A chain card's tint and 1 pt border for one segment: rounded at the ends it owns,
-/// the border left open where it continues into the next row.
+/// The chain guide continues through adjacent header and member rows.
 struct ChainCardSegment: ViewModifier {
     let part: ChainCardPart
 
     func body(content: Content) -> some View {
-        let r = SidebarStyle.cornerRadius
-        let topR: CGFloat = part == .whole || part == .top ? r : 0
-        let bottomR: CGFloat = part == .whole || part == .bottom ? r : 0
         content
-            // The card's bottom padding (design pb 4) belongs to its last segment.
-            .padding(.bottom, part == .bottom ? 4 : 0)
-            .background {
-                UnevenRoundedRectangle(topLeadingRadius: topR, bottomLeadingRadius: bottomR,
-                                       bottomTrailingRadius: bottomR, topTrailingRadius: topR,
-                                       style: .continuous)
-                    .fill(SidebarStyle.chainFill)
-                CardEdge(part: part, radius: r).stroke(SidebarStyle.chainBorder, lineWidth: 1)
+            .background(alignment: .leading) {
+                Canvas { context, size in
+                    var path = Path()
+                    path.move(to: CGPoint(x: 5, y: 0))
+                    path.addLine(to: CGPoint(x: 5, y: size.height))
+                    context.stroke(path, with: .color(WorkspaceTheme.border.opacity(0.7)), lineWidth: 1)
+                }
+                .frame(width: 10)
+                .accessibilityHidden(true)
             }
     }
 }
@@ -84,42 +81,6 @@ extension View {
     /// parent card's `outer` segment. Nil leaves the row as it is.
     @ViewBuilder func nestedCard(_ outer: ChainCardPart?) -> some View {
         if let outer { padding(.horizontal, 5).chainCard(outer) } else { self }
-    }
-}
-
-/// The border of one card segment: sides always, the top edge on `.top`/`.whole`, the bottom on `.bottom`/`.whole`.
-private struct CardEdge: Shape {
-    let part: ChainCardPart
-    let radius: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let r = rect.insetBy(dx: 0.5, dy: 0.5)
-        let closesTop = part == .whole || part == .top
-        let closesBottom = part == .whole || part == .bottom
-        if closesTop && closesBottom {
-            return Path(roundedRect: r, cornerRadius: radius, style: .continuous)
-        }
-        var p = Path()
-        let rad = min(radius, r.height / 2)
-        if closesTop {
-            p.move(to: CGPoint(x: r.minX, y: rect.maxY))
-            p.addLine(to: CGPoint(x: r.minX, y: r.minY + rad))
-            p.addQuadCurve(to: CGPoint(x: r.minX + rad, y: r.minY), control: CGPoint(x: r.minX, y: r.minY))
-            p.addLine(to: CGPoint(x: r.maxX - rad, y: r.minY))
-            p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY + rad), control: CGPoint(x: r.maxX, y: r.minY))
-            p.addLine(to: CGPoint(x: r.maxX, y: rect.maxY))
-        } else if closesBottom {
-            p.move(to: CGPoint(x: r.minX, y: rect.minY))
-            p.addLine(to: CGPoint(x: r.minX, y: r.maxY - rad))
-            p.addQuadCurve(to: CGPoint(x: r.minX + rad, y: r.maxY), control: CGPoint(x: r.minX, y: r.maxY))
-            p.addLine(to: CGPoint(x: r.maxX - rad, y: r.maxY))
-            p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY - rad), control: CGPoint(x: r.maxX, y: r.maxY))
-            p.addLine(to: CGPoint(x: r.maxX, y: rect.minY))
-        } else {
-            p.move(to: CGPoint(x: r.minX, y: rect.minY)); p.addLine(to: CGPoint(x: r.minX, y: rect.maxY))
-            p.move(to: CGPoint(x: r.maxX, y: rect.minY)); p.addLine(to: CGPoint(x: r.maxX, y: rect.maxY))
-        }
-        return p
     }
 }
 

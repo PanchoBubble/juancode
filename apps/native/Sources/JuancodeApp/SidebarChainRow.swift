@@ -58,6 +58,18 @@ struct SidebarChainRow: View {
         let asks = needsYouCount
         // Not `.disabled` when held open: that would grey the name.
         HStack(spacing: 0) {
+        Button(action: toggle) {
+            Image(systemName: open ? "chevron.down" : "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(WorkspaceTheme.secondary)
+                .frame(width: 20, height: SidebarStyle.chainHeaderHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(node.fold == .forced)
+        .accessibilityLabel("\(open ? "Collapse" : "Expand") chain \(name)")
+        .help(node.fold == .forced ? "Held open: a member is selected" : "\(open ? "Collapse" : "Expand") chain")
+        .pointerCursor()
         Button(action: click) {
             HStack(spacing: 6) {
                 Image(systemName: "link")
@@ -79,7 +91,8 @@ struct SidebarChainRow: View {
                 if !open { FoldStrip(strip: node.strip) }
                 if asks > 0 { NeedsYouCount(count: asks) }
                 if let progress, progress.total > 0 {
-                    if open { ChainCardProgress(done: progress.done, total: progress.total) }
+                    WorkspaceProgressRing(value: Double(progress.done) / Double(progress.total),
+                                          label: progress.caption, size: 16)
                     Text("\(progress.done)/\(progress.total)")
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(SidebarStyle.chainMeta)
@@ -87,7 +100,7 @@ struct SidebarChainRow: View {
                         .help(progress.caption)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.trailing, 8)
             .frame(height: SidebarStyle.chainHeaderHeight)
             .contentShape(Rectangle())
         }

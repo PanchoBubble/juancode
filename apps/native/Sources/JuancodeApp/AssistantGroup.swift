@@ -128,19 +128,15 @@ struct AssistantGroup: View {
         let olderChats = unpinned.dropFirst(Self.recent)
         let older = olderChats.count
         return VStack(alignment: .leading, spacing: 1) {
+            briefRow
             HStack(spacing: 6) {
                 Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { collapsed.toggle() } } label: {
                     HStack(spacing: 6) {
-                        // No chevron: the badge is the disclosure, filled when open and
-                        // outlined when collapsed, like the Projects folder icons.
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(collapsed ? Self.badgeStroke : .white)
-                            .frame(width: 16, height: 16)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(Self.sparkle).opacity(collapsed ? 0 : 1))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Self.badgeStroke, lineWidth: 1)
-                                .opacity(collapsed ? 1 : 0))
-                        Text("Assistant").font(.system(size: 12, weight: .semibold))
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(WorkspaceTheme.secondary)
+                        Text("Oracle").font(.system(size: 12, weight: .semibold))
+                        WorkspaceBadge(text: "\(chats.count)", accessibilityLabel: "\(chats.count) Oracle conversations")
                         Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
@@ -175,7 +171,6 @@ struct AssistantGroup: View {
             .padding(.horizontal, 8).padding(.vertical, 6)
             if !collapsed {
                 VStack(alignment: .leading, spacing: 1) {
-                    briefRow
                     ForEach(recent, id: \.id) { chat in
                         row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id), work: work[chat.id])
                     }
@@ -199,8 +194,7 @@ struct AssistantGroup: View {
             }
         }
         .padding(.bottom, 4)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Self.cardFill))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Self.cardStroke, lineWidth: 1))
+        .foregroundStyle(WorkspaceTheme.text)
         .alert("Rename chat", isPresented: Binding(
             get: { renaming != nil },
             set: { if !$0 { renaming = nil } }
@@ -262,9 +256,10 @@ struct AssistantGroup: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Self.amber)
                 // A pinned entry, not a chat: bold label, amber tint.
-                Text("Daily brief").fontWeight(.bold)
+                Text("Assistant").fontWeight(.bold)
                     .font(.system(size: 12))
                     .lineLimit(1)
+                Text("Daily brief").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
                 Spacer(minLength: 4)
                 let status = Self.briefStatus(assistant.snapshot)
                 if let at = status.at {
