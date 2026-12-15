@@ -23,6 +23,11 @@ struct MapPrRow: Identifiable {
     let needsYou: Bool
     var id: String { row.id }
     var pr: PullRequest { row.pr }
+
+    func belongs(to project: String?) -> Bool {
+        guard let project else { return true }
+        return cwd.map { mainCheckoutFolder($0) == mainCheckoutFolder(project) } ?? false
+    }
 }
 
 enum MapPrScope: Hashable {
@@ -48,9 +53,10 @@ struct MapPrSections {
     var inScopeCount: Int { needs.count + waiting.count }
     var navigationOrder: [MapPrRow] { needs + waiting + fyi }
 
-    init(rows: [MapPrRow], scope: MapPrScope, sort: PrSort) {
-        let inScope = rows.filter(scope.contains)
-        let outside = rows.filter { !scope.contains($0) }
+    init(rows: [MapPrRow], scope: MapPrScope, sort: PrSort, project: String? = nil) {
+        let projectRows = rows.filter { $0.belongs(to: project) }
+        let inScope = projectRows.filter(scope.contains)
+        let outside = projectRows.filter { !scope.contains($0) }
         grouped = sort == .needsYou
         if grouped {
             needs = inScope.filter(\.needsYou)
@@ -96,6 +102,7 @@ struct AgentMapPrsPanel: View {
     @AppStorage(PrSort.storageKey) private var sortRaw = PrSort.needsYou.rawValue
     private var sort: PrSort { PrSort(rawValue: sortRaw) ?? .needsYou }
     @FocusState private var focused: Bool
+    @FocusState private var trackFocused: Bool
     @State private var tracking = false
     @State private var trackText = ""
     @State private var trackError: String?
@@ -104,32 +111,32 @@ struct AgentMapPrsPanel: View {
     @State private var prSession: PrSessionTarget?
 
     var body: some View {
-        let sections = MapPrSections(rows: rows, scope: scope, sort: sort)
+        let sections = MapPrSections(rows: rows, scope: scope, sort: sort, project: model.agentMapProject)
         VStack(alignment: .leading, spacing: 0) {
             tabs
             chips
             sortBar
-            Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
+            Rectangle().fill(WorkspaceTheme.border).frame(height: 1)
             ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Pull requests").font(.system(size: 17, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                            Text("Pull requests").font(.system(size: 17, weight: .semibold)).foregroundStyle(WorkspaceTheme.text)
                                 .lineLimit(1)
-                            Text(summary(sections.inScopeCount, sections.needs.count)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                            Text(summary(sections.inScopeCount, sections.needs.count)).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         VStack(alignment: .trailing, spacing: 4) {
                             if let fetchedAt, let age = prAgeLabel(ISO8601DateFormatter().string(from: fetchedAt)) {
-                                Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                                Text("updated \(age) ago").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
                             }
                             Button("+ Review or track a PR URL") {
                                 tracking.toggle()
                                 if !tracking { focused = true }
                             }
-                                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
+                                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent).clickCursor()
                         }
                         .fixedSize()
                     }
@@ -137,13 +144,13 @@ struct AgentMapPrsPanel: View {
                     if tracking { trackField }
                     if !sections.needs.isEmpty {
                         if sections.grouped { sectionTitle("Needs you", sections.needs.count) }
-                        ForEach(sections.needs) { card($0) }
+                        VStack(spacing: 0) { ForEach(sections.needs) { line($0) } }
                     }
                     if !sections.waiting.isEmpty {
                         if sections.grouped { sectionTitle("Waiting", sections.waiting.count) }
                         VStack(spacing: 0) {
                             ForEach(Array(sections.waiting.enumerated()), id: \.element.id) { i, r in
-                                if i > 0 { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1).padding(.horizontal, 10) }
+                                if i > 0 { Rectangle().fill(WorkspaceTheme.border).frame(height: 1).padding(.horizontal, 10) }
                                 line(r)
                             }
                         }
@@ -151,15 +158,15 @@ struct AgentMapPrsPanel: View {
                     }
                     if sections.inScopeCount == 0 {
                         Text(rows.isEmpty ? "No open PRs of yours, no reviews waiting." : "No PRs in this scope.")
-                            .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 8)
+                            .font(.system(size: 12)).foregroundStyle(WorkspaceTheme.secondary).padding(.vertical, 8)
                     }
                     if !sections.fyi.isEmpty {
                         HStack(alignment: .firstTextBaseline) {
                             sectionTitle("FYI", sections.fyi.count)
-                            Text("outside this scope").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+                            Text("outside this scope").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                             Spacer(minLength: 8)
-                            Button("Show all \(rows.count)") { scope = .all }
-                                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.accentColor).clickCursor()
+                            Button("Show all \(projectRows.count)") { scope = .all }
+                                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent).clickCursor()
                                 .fixedSize()
                         }
                         VStack(spacing: 0) { ForEach(sections.fyi) { line($0) } }
@@ -169,9 +176,12 @@ struct AgentMapPrsPanel: View {
             }
             .onChange(of: selectedPr) { _, id in if let id { proxy.scrollTo(id) } }
             }
-            Spacer(minLength: 0)
+            if let row = sections.navigationOrder.first(where: { $0.id == selectedPr }) {
+                Rectangle().fill(WorkspaceTheme.border).frame(height: 1)
+                card(row).padding(10)
+            }
             Text("↑ ↓ rows · ↩ open agent · R review · G show on map · esc back to map")
-                .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).padding(16)
+                .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).padding(16)
         }
         .focusable().focused($focused).focusEffectDisabled()
         .task { focused = true }
@@ -203,23 +213,30 @@ struct AgentMapPrsPanel: View {
                 .opacity(0).frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .background(AgentMapStyle.canvas)
-        .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
+        .background(WorkspaceTheme.panel)
+        .overlay(alignment: .leading) { Rectangle().fill(WorkspaceTheme.border).frame(width: 1) }
+    }
+
+    private var projectRows: [MapPrRow] {
+        rows.filter { $0.belongs(to: model.agentMapProject) }
     }
 
     private var trackField: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 TextField("https://github.com/owner/repo/pull/123", text: $trackText)
-                    .textFieldStyle(.roundedBorder).font(.system(size: 11)).disabled(trackBusy)
+                    .textFieldStyle(.plain).padding(6).workspaceField(isFocused: trackFocused).focused($trackFocused).disabled(trackBusy)
                     .onSubmit(submitReview).onChange(of: trackText) { _, _ in trackError = nil }
-                Button("Review", action: submitReview).controlSize(.small).disabled(trackBusy || trackText.isEmpty)
-                Button("Track", action: submitTrack).controlSize(.small).disabled(trackBusy || trackText.isEmpty)
+                WorkspaceButton(role: .primary, action: submitReview) { Text("Review") }.disabled(trackBusy || trackText.isEmpty)
+                WorkspaceButton(action: submitTrack) { Text("Track") }.disabled(trackBusy || trackText.isEmpty)
             }
+            if trackBusy { WorkspaceProgress(value: nil, label: "Tracking pull request") }
             if let trackError {
-                Text(trackError).font(.system(size: 10)).foregroundStyle(AgentMapStyle.color(.needsYou))
+                Text(trackError).font(.system(size: 10)).foregroundStyle(WorkspaceTheme.attention)
             }
         }
+        .onAppear { trackFocused = true }
+        .onExitCommand { if !trackBusy { tracking = false; focused = true } }
     }
 
     /// Review any PR by URL, no checkout needed (the PRs tab's old URL field, juancode-99l).
@@ -262,10 +279,10 @@ struct AgentMapPrsPanel: View {
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                Text("Scope").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
-                if let chain { chip("\(chain) · \(rows.filter(MapPrScope.chain(chain).contains).count)", .chain(chain)) }
-                chip("On this map · \(rows.filter(MapPrScope.onMap.contains).count)", .onMap)
-                chip("All · \(rows.count)", .all)
+
+                if let chain { chip("\(chain) · \(projectRows.filter(MapPrScope.chain(chain).contains).count)", .chain(chain)) }
+                chip("On this map · \(projectRows.filter(MapPrScope.onMap.contains).count)", .onMap)
+                chip("All · \(projectRows.count)", .all)
             }
             .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 6)
         }
@@ -287,15 +304,15 @@ struct AgentMapPrsPanel: View {
             HStack(spacing: 4) {
                 Image(systemName: "line.3.horizontal.decrease")
                     .font(.system(size: 10))
-                    .foregroundStyle(AgentMapStyle.labelDim)
+                    .foregroundStyle(WorkspaceTheme.secondary)
                 Text("Sort:")
-                    .foregroundStyle(AgentMapStyle.labelDim)
+                    .foregroundStyle(WorkspaceTheme.secondary)
                 Text(sort.title)
-                    .foregroundStyle(AgentMapStyle.label)
+                    .foregroundStyle(WorkspaceTheme.text)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(AgentMapStyle.labelDim)
+                    .foregroundStyle(WorkspaceTheme.secondary)
             }
             .font(.system(size: 11))
             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -313,7 +330,7 @@ struct AgentMapPrsPanel: View {
             if sort == .recentlyUpdated {
                 let note = Text("✎ times: last updated")
                     .font(.system(size: 10))
-                    .foregroundStyle(AgentMapStyle.labelDim)
+                    .foregroundStyle(WorkspaceTheme.secondary)
                     .lineLimit(1)
                     .fixedSize()
                 ViewThatFits(in: .horizontal) {
@@ -339,24 +356,19 @@ struct AgentMapPrsPanel: View {
 
     private func chip(_ title: String, _ s: MapPrScope) -> some View {
         let on = s == scope
-        return Button { scope = s } label: {
-            Text(title).font(.system(size: 11, weight: on ? .semibold : .regular)).lineLimit(1).fixedSize()
-                .foregroundStyle(on ? AgentMapStyle.label : AgentMapStyle.labelDim)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Capsule().fill(on ? Color.white.opacity(0.14) : .clear))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0.2 : 0.1)))
+        return WorkspaceButton(role: on ? .selected : .secondary, action: { scope = s }) {
+            Text(title).lineLimit(1).fixedSize()
         }
-        .buttonStyle(.plain).clickCursor()
-        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 
     // MARK: Rows
 
     private func sectionTitle(_ name: String, _ n: Int) -> some View {
         HStack(spacing: 6) {
-            Circle().fill(AgentMapStyle.labelDim).frame(width: 4, height: 4)
-            Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-            Text("\(n)").font(.system(size: 11).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
+            Circle().fill(WorkspaceTheme.secondary).frame(width: 4, height: 4)
+            Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(WorkspaceTheme.text)
+            Text("\(n)").font(.system(size: 11).monospacedDigit()).foregroundStyle(WorkspaceTheme.secondary)
         }
         .padding(.top, 6)
     }
@@ -370,11 +382,11 @@ struct AgentMapPrsPanel: View {
 
     private func ci(_ pr: PullRequest) -> (String, Color)? {
         switch pr.checks {
-        case .failing where pr.checkCount == 0: ("CI failed", AgentMapStyle.color(.needsYou))
-        case .passing where pr.checkCount == 0: ("checks passing", AgentMapStyle.labelDim)
-        case .failing: ("CI failed \(pr.checkCount - pr.passedCount)/\(pr.checkCount)", AgentMapStyle.color(.needsYou))
-        case .pending: ("checks running", AgentMapStyle.labelDim)
-        case .passing: ("checks \(pr.passedCount)/\(pr.checkCount)", AgentMapStyle.labelDim)
+        case .failing where pr.checkCount == 0: ("CI failed", WorkspaceTheme.attention)
+        case .passing where pr.checkCount == 0: ("checks passing", WorkspaceTheme.secondary)
+        case .failing: ("CI failed \(pr.checkCount - pr.passedCount)/\(pr.checkCount)", WorkspaceTheme.attention)
+        case .pending: ("checks running", WorkspaceTheme.inProgress)
+        case .passing: ("checks \(pr.passedCount)/\(pr.checkCount)", WorkspaceTheme.secondary)
         case .none: nil
         }
     }
@@ -390,18 +402,19 @@ struct AgentMapPrsPanel: View {
                 if let (text, color) = ci(r.pr) {
                     Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(color).lineLimit(1).fixedSize()
                 }
-                PrFacts(row: r.row, tracked: r.tracked, showsStatus: false)
+
                 if let age = prAgeLabel(sort.stamp(r.pr)) { PrAge(age: age, updated: sort == .recentlyUpdated).fixedSize() }
             }
-            Text(facts(r)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-            Text("\(r.watcherTitle ?? "The watcher") \(ask.map { "asks: \($0)" } ?? "is waiting at a prompt")")
-                .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label).fixedSize(horizontal: false, vertical: true)
+            PrFacts(row: r.row, tracked: r.tracked, showsStatus: true)
+            Text(facts(r)).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+            Text(ask.map { "\(r.watcherTitle ?? "The watcher") asks: \($0)" } ?? (r.needsYou ? "Needs your attention" : "Select an action"))
+                .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.text).fixedSize(horizontal: false, vertical: true)
             let buttons = HStack(spacing: 8) {
-                Button("Open terminal") { openTerminal(r) }.buttonStyle(.borderedProminent).disabled(r.tracked == nil)
-                Button("Review") { review(r) }.buttonStyle(.bordered)
-                Button("On map") { showOnMap(r) }.buttonStyle(.bordered).disabled(r.watcher == nil)
+                WorkspaceButton(role: .primary, action: { openTerminal(r) }) { Text("Open terminal") }.disabled(r.tracked == nil)
+                WorkspaceButton(action: { review(r) }) { Text("Review") }
+                WorkspaceButton(action: { showOnMap(r) }) { Text("On map") }.disabled(r.watcher == nil)
             }
-            let note = Text("approve in the terminal").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
+            let note = Text("approve in the terminal").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).fixedSize()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     buttons.fixedSize()

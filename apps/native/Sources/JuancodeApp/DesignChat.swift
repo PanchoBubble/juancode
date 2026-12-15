@@ -136,28 +136,28 @@ struct DesignPinBadge: View {
         case "addressed": .gray.opacity(0.6)
         case "question": .orange
         case "draft": .clear
-        default: .accentColor
+        default: WorkspaceTheme.accent
         }
         Text(quote ? "↩\(number)" : "\(number)")
             .font(.system(size: 10, weight: .bold, design: .rounded))
-            .foregroundStyle(state == "draft" ? Color.accentColor : .white)
+            .foregroundStyle(state == "draft" ? WorkspaceTheme.accent : .white)
             .frame(minWidth: 18, minHeight: 18)
             .background(Circle().fill(fill))
             .overlay {
                 if state == "draft" {
-                    Circle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
+                    Circle().stroke(WorkspaceTheme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
                 } else {
                     Circle().stroke(.white, lineWidth: 1.5)
                 }
             }
-            .overlay { if selected { Circle().stroke(Color.accentColor, lineWidth: 2).padding(-4) } }
+            .overlay { if selected { Circle().stroke(WorkspaceTheme.accent, lineWidth: 2).padding(-4) } }
             .overlay(alignment: .topTrailing) {
                 if state == "addressed" {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 9)).foregroundStyle(.green)
-                        .background(Circle().fill(Color.appSurface)).offset(x: 5, y: -5)
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 9)).foregroundStyle(WorkspaceTheme.ready)
+                        .background(Circle().fill(WorkspaceTheme.panel)).offset(x: 5, y: -5)
                 } else if state == "question" {
                     Image(systemName: "questionmark.circle.fill").font(.system(size: 9)).foregroundStyle(.orange)
-                        .background(Circle().fill(Color.appSurface)).offset(x: 5, y: -5)
+                        .background(Circle().fill(WorkspaceTheme.panel)).offset(x: 5, y: -5)
                 }
             }
             .accessibilityLabel("Pin \(number), \(state)")
@@ -217,6 +217,7 @@ struct DesignChatPanel: View {
     /// as a bubble, pins as chips with their state, a plain message box. Elsewhere unchanged.
     var mapStyle = false
     @State private var showAll = false
+    @State private var showingComments = false
     @State private var linking: String?
     @FocusState private var focus: String?
 
@@ -240,7 +241,15 @@ struct DesignChatPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let session = target {
+            HStack(spacing: 6) {
+                WorkspaceButton(role: showingComments ? .quiet : .selected, action: { showingComments = false }) { Text("Chat") }
+                WorkspaceButton(role: showingComments ? .selected : .quiet, action: { showingComments = true }) { Text("Comments") }
+                Spacer(minLength: 0)
+            }.padding(10)
+            Divider()
+            if showingComments {
+                DesignCommentsPanel(shown: shown, selected: $selected).id(path)
+            } else if let session = target {
                 if !mapStyle {
                     header(session.meta)
                     Divider()
@@ -251,6 +260,9 @@ struct DesignChatPanel: View {
                 linkSession
             }
         }
+        .tint(WorkspaceTheme.accent)
+        .foregroundStyle(WorkspaceTheme.text)
+        .background(WorkspaceTheme.panel)
         .task(id: path) { await store.loadChat(path) }
     }
 
@@ -258,7 +270,7 @@ struct DesignChatPanel: View {
 
     private func status(_ id: String) -> (String, Color) {
         switch model.activity(id) {
-        case .busy?: ("Busy", .green)
+        case .busy?: ("Busy", WorkspaceTheme.inProgress)
         case .waitingInput?: ("Needs you", .orange)
         default: ("Idle", .secondary)
         }
@@ -312,10 +324,10 @@ struct DesignChatPanel: View {
                                 .font(.system(size: 10)).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
-                        if linking == s.id { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        if linking == s.id { Image(systemName: "checkmark").foregroundStyle(WorkspaceTheme.accent) }
                     }
                     .padding(8).contentShape(Rectangle())
-                    .background(RoundedRectangle(cornerRadius: 6).fill(linking == s.id ? Color.appSelection : .clear))
+                    .background(RoundedRectangle(cornerRadius: 6).fill(linking == s.id ? WorkspaceTheme.selection : .clear))
                 }
                 .buttonStyle(.plain).clickCursor()
                 .accessibilityAddTraits(linking == s.id ? .isSelected : [])
@@ -327,7 +339,7 @@ struct DesignChatPanel: View {
                 Button { store.link(path, to: s.id) } label: {
                     Text("Link \(s.title)").lineLimit(1).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(WorkspaceButtonStyle(role: .primary)).controlSize(.large)
             }
             Spacer(minLength: 0)
         }
@@ -372,8 +384,8 @@ struct DesignChatPanel: View {
                     }
                     if store.editing[path]?.sessionId == s.id {
                         HStack(spacing: 6) {
-                            Circle().fill(.green).frame(width: 6, height: 6)
-                            Text("\(s.title) is editing…").foregroundStyle(.green)
+                            Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)
+                            Text("\(s.title) is editing…").foregroundStyle(WorkspaceTheme.inProgress)
                         }
                         .font(.system(size: 11)).id("editing")
                     }
@@ -415,8 +427,8 @@ struct DesignChatPanel: View {
         switch e.kind {
         case "owner" where mapStyle:
             ownerEntry(e, s).padding(10)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.16)))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.3)))
+                .background(RoundedRectangle(cornerRadius: 12).fill(WorkspaceTheme.accent.opacity(0.16)))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(WorkspaceTheme.accent.opacity(0.3)))
                 .padding(.leading, 36)
         case "owner": ownerEntry(e, s)
         case "agent": agentEntry(e)
@@ -495,7 +507,7 @@ struct DesignChatPanel: View {
                     if let trailing { trailing }
                 }
                 .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
-                .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : .clear))
+                .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? WorkspaceTheme.selection : .clear))
             }
         }
         .buttonStyle(.plain).clickCursor()
@@ -536,7 +548,7 @@ struct DesignChatPanel: View {
     private func agentEntry(_ e: DesignChatEntry) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(sessionTitle(e.sessionId)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.accentColor)
+                Text(sessionTitle(e.sessionId)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(WorkspaceTheme.accent)
                 Spacer()
                 time(e.at)
             }
@@ -599,10 +611,10 @@ struct DesignChatPanel: View {
         return VStack(alignment: .leading, spacing: 6) {
             if n > 0 {
                 HStack {
-                    Text("Draft").foregroundStyle(Color.accentColor)
+                    Text("Draft").foregroundStyle(WorkspaceTheme.accent)
                     Text("·").foregroundStyle(.tertiary)
                     Text(Set(d.pins.map(\.frameId)).compactMap { store.frameName(path, $0) }.sorted().joined(separator: ", "))
-                        .foregroundStyle(Color.accentColor).lineLimit(1)
+                        .foregroundStyle(WorkspaceTheme.accent).lineLimit(1)
                     Spacer()
                     Text(d.id == nil ? "Not saved" : "Saved").foregroundStyle(.secondary)
                 }
@@ -624,15 +636,15 @@ struct DesignChatPanel: View {
                 } label: {
                     Label(sendLabel(d), systemImage: "arrow.up").labelStyle(.titleAndIcon).lineLimit(1)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(WorkspaceButtonStyle(role: .primary))
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(d.isEmpty || target == nil)
                 .help("Send the pins and message as one turn (⌘↩)")
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(n > 0 ? Color.accentColor.opacity(0.6)
+        .workspaceField(isFocused: focus != nil)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(n > 0 ? WorkspaceTheme.accent.opacity(0.6)
                                                          : mapStyle ? Color.white.opacity(0.12) : Color.secondary.opacity(0.3)))
     }
 
@@ -665,7 +677,7 @@ struct DesignChatPanel: View {
                 .help("Remove this pin").accessibilityLabel("Remove pin \(number)")
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? Color.appSelection : Color.primary.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(selected == id ? WorkspaceTheme.selection : Color.primary.opacity(0.04)))
     }
 
     /// The visible choice of who gets the turn; the design's own session comes first.

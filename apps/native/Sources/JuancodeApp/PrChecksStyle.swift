@@ -13,7 +13,7 @@ extension PrChecks {
         switch self {
         case .passing: return .green
         case .failing: return .red
-        case .pending: return .orange
+        case .pending: return WorkspaceTheme.inProgress
         case .none: return .secondary
         }
     }

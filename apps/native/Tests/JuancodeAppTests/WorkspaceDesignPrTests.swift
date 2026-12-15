@@ -1,0 +1,101 @@
+import AppKit
+import SwiftUI
+import Testing
+import Observation
+import JuancodeCore
+import JuancodeWire
+@testable import JuancodeApp
+
+@MainActor @Suite(.serialized) struct WorkspaceDesignPrTests {
+    private func row(_ number: Int, project: String = "/tmp/juancode", watcher: String? = nil, needs: Bool = false) -> MapPrRow {
+        let pr = PullRequest(number: number, title: "Recover saved output \(number)",
+            url: "https://github.com/test/juancode/pull/\(number)", branch: "recovery", draft: false,
+            checks: .pending, author: "owner", checkCount: 8, passedCount: 5, unresolvedComments: 2)
+        return MapPrRow(row: ViewerPr(pr: pr, repo: "test/juancode", reason: .mine), cwd: project,
+            tracked: nil, watcher: watcher, watcherTitle: watcher, chains: [], needsYou: needs)
+    }
+
+    @Test func projectScopeExcludesOtherProjectsFromFyiAndKeyboardOrder() {
+        let sections = MapPrSections(rows: [row(1, watcher: "agent", needs: true), row(2),
+            row(3, project: "/tmp/mobile", needs: true), row(4, project: "/tmp/juancode-worktrees/slot-01")], scope: .onMap, sort: .needsYou, project: "/tmp/juancode")
+        #expect(sections.needs.map(\.pr.number) == [1])
+        #expect(sections.fyi.map(\.pr.number) == [2, 4])
+        #expect(sections.navigationOrder.map(\.pr.number) == [1, 2, 4])
+    }
+
+    @Test func stagedPinsStayLocalAndSelectExistingCommentAcrossFrames() throws {
+        let sent = try JSONDecoder().decode(DesignChatEntry.self, from: Data(#"""
+        {"kind":"owner","id":"turn-one","at":1,"state":"delivered","pins":[
+          {"key":"p1","frameId":"frame-one","nodeIds":[],"text":"Keep the saved log","commentId":"comment-one",
+           "state":"question","region":{"x":10,"y":20,"width":0,"height":0}}]}
+        """#.utf8))
+        let fresh = DesignChatPin(key: "p2", frameId: "frame-two", region: DesignRegion(x: 30, y: 40, width: 0, height: 0), text: "Export this")
+        let draft = DesignDraft(text: "Please fix both", pins: [fresh])
+        let store = DesignsStore()
+        store.drafts["/tmp/one.fig"] = draft
+        store.commentReplies["/tmp/one.fig"] = ["comment-one": "Keep the partial line"]
+        #expect(DesignChatPins.sent([sent])["comment-one"]?.id == "turn-one|p1")
+        #expect(DesignChatPins.onCanvas([sent], draft: draft, frame: "frame-two").map(\.state) == ["draft"])
+        #expect(DesignChatPins.sent([sent])["p2"] == nil)
+        #expect(store.drafts["/tmp/one.fig"] == draft)
+        #expect(store.commentReplies["/tmp/two.fig"] == nil)
+        #expect(store.commentReplies["/tmp/one.fig"]?["comment-one"] == "Keep the partial line")
+    }
+
+    @Test func mountedPrKeyboardUsesVisibleOrderAndExistingActions() async throws {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let savedProject = app.agentMapProject
+        app.agentMapProject = nil
+        defer { app.agentMapProject = savedProject }
+        let preferences = try #require(UserDefaults(suiteName: "WorkspaceDesignPrTests-\(UUID())"))
+        preferences.set(PrSort.needsYou.rawValue, forKey: PrSort.storageKey)
+        let state = WorkspacePrTestState()
+        let rows = [row(1, needs: true), row(2)]
+        let view = AgentMapPrsPanel(rows: rows, chain: nil,
+            scope: Binding(get: { state.scope }, set: { state.scope = $0 }),
+            selectedPr: Binding(get: { state.selected }, set: { state.selected = $0 }), fetchedAt: nil,
+            review: { state.actions.append("review:\($0.pr.number)") },
+            openTerminal: { state.actions.append("terminal:\($0.pr.number)") },
+            showOnMap: { state.actions.append("map:\($0.pr.number)") }, track: { _ in nil },
+            tabs: AgentMapPanelTabs(active: .prs, prs: rows.count, pick: { _ in }, close: {}))
+            .environment(app).defaultAppStorage(preferences).preferredColorScheme(.dark)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 521, height: 720),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        func key(_ code: UInt16, _ chars: String) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        try key(125, "\u{f701}")
+        await Nap.ms(60)
+        #expect(state.selected == rows[0].id)
+        try key(15, "r")
+        try key(5, "g")
+        try key(36, "\r")
+        #expect(state.actions == ["review:1", "map:1", "terminal:1"])
+        try key(125, "\u{f701}")
+        await Nap.ms(60)
+        #expect(state.selected == rows[1].id)
+        if let path = ProcessInfo.processInfo.environment["JUANCODE_DESIGN_PR_SNAPSHOTS"] {
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path).appendingPathComponent("prs.png"))
+        }
+    }
+}
+
+@MainActor @Observable private final class WorkspacePrTestState {
+    var scope = MapPrScope.all
+    var selected: String?
+    var actions: [String] = []
+}

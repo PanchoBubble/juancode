@@ -103,7 +103,10 @@ struct PrLine: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { click() }
         .focusEffectDisabled()
-        .modifier(SelectableRowBackground(selected: selected ?? false))
+        .background {
+            Rectangle().fill(selected == true ? WorkspaceTheme.selection : WorkspaceTheme.text.opacity(hovering ? 0.06 : 0))
+                .allowsHitTesting(false)
+        }
         .onHover { hovering = $0 }
         .help("\(row.repo) #\(pr.number)\(pr.draft ? " (draft)" : "")\n\(pr.title)" + prAgesHelp(pr))
         .contextMenu { menu }
@@ -240,7 +243,7 @@ struct PrFacts: View {
             switch pr.checks {
             case .passing: Image(systemName: "checkmark.circle").foregroundStyle(.green)
             case .failing: Image(systemName: "xmark.circle").foregroundStyle(.red)
-            case .pending: Image(systemName: "arrow.trianglehead.2.clockwise").foregroundStyle(.orange)
+            case .pending: Image(systemName: "arrow.trianglehead.2.clockwise").foregroundStyle(WorkspaceTheme.inProgress)
             case .none: Image(systemName: "circle.dashed").foregroundStyle(.secondary)
             }
         }

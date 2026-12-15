@@ -73,6 +73,8 @@ final class DesignsStore {
     /// Each doc's design chat (juancode-r9e3.7), and the owner's unsent draft.
     var chats: [String: [DesignChatEntry]] = [:]
     var drafts: [String: DesignDraft] = [:]
+    var commentReplies: [String: [String: String]] = [:]
+    var selectedComment: String?
     var chatErrors: [String: String] = [:]
     @ObservationIgnored private var fetchedAt: [String: Double] = [:]
     /// The mtime each doc was last known at, by an event or a listing.
@@ -108,6 +110,10 @@ final class DesignsStore {
     }
 
     func markAllSeen() {
+        if seenState.markAllSeen(in: docs) { persistSeenState() }
+    }
+
+    func markSeen(in docs: [String: [DesignDoc]]) {
         if seenState.markAllSeen(in: docs) { persistSeenState() }
     }
 
@@ -494,7 +500,7 @@ struct DesignFrameViewer: View {
                     .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
         }
-        .background(Color.appSurface)
+        .background(WorkspaceTheme.panel)
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
                             presenting: confirming) { what in
             Button(what == .doc ? "Move to Trash" : "Delete", role: .destructive) { delete(what) }
@@ -509,6 +515,9 @@ struct DesignFrameViewer: View {
         // Compare belongs to one screen; entering or leaving it refits.
         .onChange(of: "\(shown.path)|\(shown.screen.id)") { comparing = false; referenceId = nil }
         .onChange(of: comparing) { zoom = 1; pan = .zero }
+        .onChange(of: store.selectedComment) { _, id in
+            if let id, comments.contains(where: { $0.id == id }) { openThread = id; replyText = "" }
+        }
         .onChange(of: f.id) { old, _ in
             if shown.screen.states.first(where: { $0.id == old }).map({ $0.width != f.width || $0.height != f.height }) ?? true {
                 zoom = 1; pan = .zero
@@ -517,6 +526,7 @@ struct DesignFrameViewer: View {
         .task(id: "\(shown.path)|\(f.id)|\(version)|\(reloads)") {
             do {
                 comments = try await store.comments(path: shown.path, frame: f.id)
+                if let id = store.selectedComment, comments.contains(where: { $0.id == id }) { openThread = id }
             } catch {
                 if !Task.isCancelled { status = "Comments unavailable: \(error.localizedDescription)" }
             }
@@ -533,7 +543,7 @@ struct DesignFrameViewer: View {
                 Spacer(minLength: 0)
             }
             .font(.system(size: 11.5))
-            .foregroundStyle(active ? Color.accentColor : .secondary)
+            .foregroundStyle(active ? WorkspaceTheme.accent : .secondary)
             .lineLimit(1)
             .padding(.horizontal, 24).frame(height: Self.labelHeight, alignment: .bottom)
             .accessibilityElement(children: .combine)
@@ -650,7 +660,7 @@ struct DesignFrameViewer: View {
                 Text(status).font(.system(size: 10.5)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.bottom, 6)
             }
         }
-        .background(Color.appSurface)
+        .background(WorkspaceTheme.panel)
     }
 
     /// A state as a small render over its name: what it looks like before opening it.
@@ -670,8 +680,8 @@ struct DesignFrameViewer: View {
                 .font(.system(size: 10.5)).frame(width: 64, alignment: .leading)
             }
             .padding(4).contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(current ? Color.appSelection : Color.primary.opacity(0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(current ? Color.accentColor : .clear, lineWidth: 1.5))
+            .background(RoundedRectangle(cornerRadius: 6).fill(current ? WorkspaceTheme.selection : Color.primary.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(current ? WorkspaceTheme.accent : .clear, lineWidth: 1.5))
         }
         .buttonStyle(.plain).clickCursor()
         .help(s == reference ? "\(shown.screen.stateName(s)) (reference)" : shown.screen.stateName(s))
@@ -688,8 +698,7 @@ struct DesignFrameViewer: View {
     private var mapBar: some View {
         let owner = store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
         return HStack(spacing: 8) {
-            Button { store.shown = nil } label: { Label("Map", systemImage: "arrow.left") }
-                .controlSize(.small)
+            WorkspaceButton(action: { store.shown = nil }) { Label("Map", systemImage: "arrow.left") }
                 .help("Back to the agents map (Esc)").accessibilityLabel("Back to the agents map")
             Text("Designs › \(URL(fileURLWithPath: shown.project).lastPathComponent) ›").foregroundStyle(.secondary)
             Text(shown.docName).fontWeight(.semibold)
@@ -700,7 +709,7 @@ struct DesignFrameViewer: View {
                     _ = model.focusAgentMap(owner.id)
                 } label: {
                     Label("\(owner.title) · on map", systemImage: "circle.fill")
-                        .labelStyle(.titleAndIcon).foregroundStyle(Color.accentColor)
+                        .labelStyle(.titleAndIcon).foregroundStyle(WorkspaceTheme.accent)
                 }
                 .buttonStyle(.borderless)
                 .help("Show \(owner.title) on the agents map")
@@ -794,7 +803,7 @@ struct DesignFrameViewer: View {
                         }
                     }
                     .overlay(RoundedRectangle(cornerRadius: 3)
-                        .stroke(isActive ? Color.accentColor : Color.white.opacity(0.1), lineWidth: isActive ? 1.5 : 1))
+                        .stroke(isActive ? WorkspaceTheme.accent : Color.white.opacity(0.1), lineWidth: isActive ? 1.5 : 1))
                     .frame(width: max(r.width, 1), height: max(r.height, 1))
                     .offset(x: r.minX, y: r.minY)
             }
@@ -859,7 +868,7 @@ struct DesignFrameViewer: View {
             }
             if labels, multi {
                 Text("\(t.screen.name) / \(t.screen.stateName(t.frame))").font(.system(size: 10.5))
-                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                    .foregroundStyle(active ? WorkspaceTheme.accent : .secondary)
             }
         }
         .lineLimit(1).fixedSize()
@@ -872,12 +881,12 @@ struct DesignFrameViewer: View {
             let who = model.sessions.first { $0.id == id }?.title ?? "An agent"
             let frame = e.frames.first.flatMap { store.frameName(shown.path, $0) } ?? shown.docName
             HStack(spacing: 6) {
-                Circle().fill(.green).frame(width: 6, height: 6)
+                Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)
                 Text("\(who) is editing \(frame)").fontWeight(.semibold)
             }
-            .font(.system(size: 11.5)).foregroundStyle(.green)
+            .font(.system(size: 11.5)).foregroundStyle(WorkspaceTheme.inProgress)
             .padding(.horizontal, 12).frame(height: 26)
-            .background(Capsule().fill(Color.green.opacity(0.15)))
+            .background(Capsule().fill(WorkspaceTheme.inProgress.opacity(0.15)))
             .transition(.opacity)
         }
     }
@@ -941,13 +950,13 @@ struct DesignFrameViewer: View {
             ForEach(otherComments) { c in box(c.region, k: k, color: .orange) }
             // The layers the agent's last call touched: its presence, fading with the badge.
             ForEach(outline, id: \.id) { n in
-                Rectangle().stroke(Color.green, lineWidth: 2)
+                Rectangle().stroke(WorkspaceTheme.inProgress, lineWidth: 2)
                     .frame(width: max(n.width * k, 2), height: max(n.height * k, 2))
                     .offset(x: n.x * k, y: n.y * k)
                     .allowsHitTesting(false)
             }
             if let (a, b) = dragging {
-                Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                Rectangle().stroke(WorkspaceTheme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                     .frame(width: abs(b.x - a.x), height: abs(b.y - a.y))
                     .offset(x: min(a.x, b.x), y: min(a.y, b.y))
                     .allowsHitTesting(false)
@@ -1147,7 +1156,7 @@ struct DesignFrameViewer: View {
                 .onExitCommand(perform: cancel)
             HStack(spacing: 8) {
                 // The shortcut also keeps ⌘↩ in the popover from reaching the chat's Send.
-                Button("Add to draft", action: stage).buttonStyle(.borderedProminent)
+                WorkspaceButton(role: .primary, action: stage) { Text("Add to draft") }
                     .keyboardShortcut(.return, modifiers: .command)
                     .help("Keep this comment in the chat draft; the chat's Send delivers every pending one (↩)")
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)

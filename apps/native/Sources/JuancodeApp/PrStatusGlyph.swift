@@ -33,7 +33,7 @@ struct PrStatusGlyph: View {
             : pr.checks == .passing ? 1 : 0
         let rest: Color? = switch pr.checks {
         case .failing: .red
-        case .pending: .orange
+        case .pending: WorkspaceTheme.inProgress
         case .passing, .none: nil
         }
         // A lone failing/running check still gets a quarter of the ring, so it reads at a glance.
@@ -66,7 +66,7 @@ struct PrStatusGlyph: View {
             .foregroundStyle(Color.black.opacity(0.85))
             .padding(.horizontal, 3)
             .frame(minWidth: 11, minHeight: 11)
-            .background(Capsule().fill(Color.orange))
+            .background(Capsule().fill(WorkspaceTheme.accent))
             .background(Capsule().stroke(Color.appPanel, lineWidth: 2.5))
             .fixedSize()
             .offset(x: 7, y: -4)
