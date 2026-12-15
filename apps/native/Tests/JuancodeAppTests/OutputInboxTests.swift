@@ -1,0 +1,171 @@
+import AppKit
+import SwiftUI
+import Testing
+import JuancodeCore
+import JuancodeWire
+@testable import JuancodeApp
+
+@MainActor @Suite(.serialized) struct OutputInboxTests {
+    private func item(_ id: String, project: String = "/project", version: Int = 1, result: Bool = true, read: Bool = false) throws -> AttentionItem {
+        let meta = SessionMeta(id: "session", provider: .codex, cwd: project, title: "Restore persisted terminal output",
+            status: .exited, exitCode: 0, createdAt: 1, updatedAt: 2, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)
+        var body: [String: Any] = ["id": id, "sessionId": "session", "kind": result ? "completion" : "waiting",
+            "createdAt": version, "updatedAt": version, "acknowledged": read, "resolved": result]
+        if result {
+            body["result"] = ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)),
+                "role": "orchestrator", "ticket": "p-1", "messages": [], "output": "Final output retained after session removal."] as [String: Any]
+        }
+        return try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
+    }
+    private func defaults() throws -> UserDefaults {
+        try #require(UserDefaults(suiteName: "output-inbox-test-" + UUID().uuidString))
+    }
+
+    @Test func allPagesSnapshotExcludesNewResultsDecisionsAndOtherProjects() throws {
+        let outputs = try (1...10).map { try item("r\($0)", version: $0) }
+        let question = try item("question", result: false)
+        let other = try item("other", project: "/other")
+        let scoped = OutputInbox.results(outputs + [question, other], project: "/project")
+        #expect(scoped.count == 10)
+        #expect(OutputInbox.page(scoped, index: 1).map(\.id) == ["r7", "r6", "r5"])
+        #expect(OutputInbox.page(scoped, index: 99).map(\.id) == ["r1"])
+        let transaction = OutputReadTransaction(items: scoped)
+        #expect(transaction.versions.count == 10)
+        #expect(!transaction.contains(question))
+        #expect(!transaction.contains(other))
+        #expect(!transaction.contains(try item("new", version: 11)))
+        #expect(!transaction.contains(try item("r1", version: 12)))
+        #expect(try JSONDecoder().decode(OutputReadTransaction.self, from: JSONEncoder().encode(transaction)) == transaction)
+    }
+
+    @Test func undoSurvivesReloadAndNeverAcknowledgesAnything() async throws {
+        let preferences = try defaults()
+        let store = OutputInboxStore(defaults: preferences)
+        store.stage([try item("r1"), try item("q", result: false)])
+        let restored = OutputInboxStore(defaults: preferences)
+        #expect(restored.transaction?.versions.map(\.id) == ["r1"])
+        restored.undo()
+        var acknowledged: [String] = []
+        await restored.commit(items: { [] }, acknowledge: { acknowledged.append($0) })
+        #expect(acknowledged.isEmpty)
+        #expect(OutputInboxStore(defaults: preferences).transaction == nil)
+    }
+
+    @Test func expiredReadAcknowledgesOnlyCapturedVersionsAndReportsFailures() async throws {
+        let store = OutputInboxStore(defaults: try defaults())
+        let a = try item("a")
+        let b = try item("b")
+        store.stage([a, b], now: Date(timeIntervalSinceNow: -10))
+        var acknowledged: [String] = []
+        let current = [a, try item("b", version: 2), try item("c"), try item("q", result: false)]
+        await store.commit(items: { current }, acknowledge: { acknowledged.append($0) })
+        #expect(acknowledged == ["a"])
+        #expect(store.transaction == nil)
+        store.stage([b], now: Date(timeIntervalSinceNow: -10))
+        struct Failure: Error {}
+        await store.commit(items: { [b] }, acknowledge: { _ in throw Failure() })
+        #expect(store.error != nil)
+        #expect(store.transaction == nil)
+    }
+
+    @Test func leavingPanelDoesNotAbandonScheduledRead() async throws {
+        let store = OutputInboxStore(defaults: try defaults())
+        let output = try item("reserved")
+        store.stage([output], now: Date(timeIntervalSinceNow: -10))
+        var acknowledged: [String] = []
+        let viewTask = Task {
+            store.scheduleCommit(items: { [output] }, acknowledge: { acknowledged.append($0) })
+        }
+        await viewTask.value
+        viewTask.cancel()
+        await Nap.ms(20)
+        #expect(acknowledged == ["reserved"])
+        #expect(store.transaction == nil)
+    }
+
+    @Test func multipleMountedRailsCommitOneSnapshotOnce() async throws {
+        let store = OutputInboxStore(defaults: try defaults())
+        let output = try item("one")
+        store.stage([output], now: Date(timeIntervalSinceNow: -10))
+        var acknowledged: [String] = []
+        let first = Task { await store.commit(items: { [output] }, acknowledge: { id in
+            acknowledged.append(id)
+            await Nap.ms(20)
+        }) }
+        let second = Task { await store.commit(items: { [output] }, acknowledge: { acknowledged.append($0) }) }
+        await first.value
+        await second.value
+        #expect(acknowledged == ["one"])
+    }
+
+    @Test func replyReservationSurvivesReloadAndNeverReplaysAmbiguousOrRecordedAnswers() throws {
+        let preferences = try defaults()
+        let first = WorkspaceReplyStore(defaults: preferences)
+        #expect(first.reserve("question", answer: "Keep the partial line"))
+        let reloaded = WorkspaceReplyStore(defaults: preferences)
+        #expect(reloaded.receipts["question"]?.state == "submitting")
+        #expect(!reloaded.reserve("question", answer: "Duplicate"))
+        reloaded.finish("question", recorded: false)
+        let uncertain = WorkspaceReplyStore(defaults: preferences)
+        #expect(uncertain.receipts["question"]?.state == "uncertain")
+        #expect(!uncertain.reserve("question", answer: "Retry"))
+        #expect(uncertain.reserve("different-question", answer: "Discard"))
+        uncertain.finish("different-question", recorded: true)
+        #expect(!WorkspaceReplyStore(defaults: preferences).reserve("different-question", answer: "Duplicate"))
+    }
+
+    @Test func captureIsolatedRail() async throws {
+        guard let path = ProcessInfo.processInfo.environment["JUANCODE_OUTPUT_SNAPSHOTS"] else { return }
+        _ = NSApplication.shared
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
+        let outputs = try (1...8).map { try item("capture\($0)", version: $0) }
+        core.attentionListener.withLock { $0 }?(outputs)
+        await Nap.ms(50)
+        let host = NSHostingView(rootView: WorkspaceOutputRail(openSession: { _ in }, readStore: OutputInboxStore(defaults: try defaults()),
+            replyStore: WorkspaceReplyStore(defaults: try defaults())).environment(app).defaultAppStorage(try defaults()))
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 276, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(100)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path).appendingPathComponent("output-rail.png"))
+        #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
+        let question = ChainHandoff(id: "visual-question", chainSlug: "restore", source: .session("session"),
+            target: .human, summary: """
+            ❓ Keep incomplete lines when the session closes?
+            1. Keep the last line and mark it as incomplete. (recommended)
+            2. Discard the incomplete line.
+            Blocked: Complete scrollback recovery
+            """)
+        func captureReply(_ store: WorkspaceReplyStore, name: String) async throws {
+            let modal = NSHostingView(rootView: WorkspaceReplyModal(question: question, openSession: { _ in }, replyStore: store).environment(app))
+            let modalWindow = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 500, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            modalWindow.isReleasedWhenClosed = false
+            modalWindow.contentView = modal
+            modalWindow.orderBack(nil)
+            defer { modalWindow.close() }
+            await Nap.ms(80)
+            modal.layoutSubtreeIfNeeded()
+            let bitmap = try #require(modal.bitmapImageRepForCachingDisplay(in: modal.bounds))
+            modal.cacheDisplay(in: modal.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path).appendingPathComponent(name + ".png"))
+        }
+        try await captureReply(WorkspaceReplyStore(defaults: try defaults()), name: "reply-options")
+        let recorded = WorkspaceReplyStore(defaults: try defaults())
+        #expect(recorded.reserve(question.id, answer: "Keep the last line and mark it as incomplete."))
+        recorded.finish(question.id, recorded: true)
+        try await captureReply(recorded, name: "reply-recorded")
+        let uncertain = WorkspaceReplyStore(defaults: try defaults())
+        #expect(uncertain.reserve(question.id, answer: "Keep the last line and mark it as incomplete."))
+        uncertain.finish(question.id, recorded: false, error: "The connection closed before a receipt arrived.")
+        try await captureReply(uncertain, name: "reply-unconfirmed")
+
+    }
+}

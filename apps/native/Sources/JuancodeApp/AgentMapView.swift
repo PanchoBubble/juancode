@@ -1050,7 +1050,7 @@ struct AgentMapView: View {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, total)), total)
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: total, besideSession: pebble != nil)
             case .some: min(AgentMapPanelWidth.peekWidth, total)
-            case nil: 0
+            case nil: min(276, total)
             }
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - tw
@@ -1144,6 +1144,12 @@ struct AgentMapView: View {
                             }
                         }
                         .transition(.move(edge: .trailing))
+                        .zIndex(2)
+                }
+                if tab == nil {
+                    WorkspaceOutputRail(openSession: openTerminal)
+                        .frame(width: tw, height: panelHeight)
+                        .clipped()
                         .zIndex(2)
                 }
                 let tucked = tucks.ids.compactMap { byId[$0]?.session }
