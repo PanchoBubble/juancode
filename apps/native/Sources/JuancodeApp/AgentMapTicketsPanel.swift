@@ -4,198 +4,215 @@ import JuancodeDesktop
 import JuancodeWire
 import SwiftUI
 
-// The Tickets tab on the Agents at work map (juancode-l4im.45). No frame: it follows the PRs
-// panel's look. It reads the Beads view's per-project listings (`AppModel.beads`) and the
-// tracked Linear issues; no second tracker store. Picking a ticket lights up the pebbles
-// working it and travels there; Open reaches the existing Beads detail or Linear page.
-
 enum MapTicketScope: Hashable {
-    case epic(String), project(String)
+    case all, epic(String), project(String), scopedEpic(WorkspaceTicketKey)
 }
 
 struct AgentMapTicketsPanel: View {
     let tabs: AgentMapPanelTabs
     let map: AgentMap
-    /// The selected session's chain epic, when it has one: the first scope chip.
     let epic: String?
-    /// Projects with sessions on the map, most sessions first.
     let projects: [String]
     @Binding var scope: MapTicketScope?
-    /// The picked ticket's key, and the pebbles working it, for the map to light up.
     @Binding var picked: String?
     let pick: ([String]) -> Void
     @Environment(AppModel.self) private var model
+    @State private var detail: WorkspaceTicketKey?
+    @FocusState private var focusedTicket: WorkspaceTicketKey?
+
+    private var trackers: [String] { Array(Set(projects + model.beadsTrackers)).sorted() }
+    private var tickets: [WorkspaceLaneTicket] {
+        trackers.flatMap { cwd in
+            WorkspaceTicketLanes.tickets(project: cwd, issues: model.beads(cwd)?.issues ?? [],
+                                        closed: model.beadsBoard.closed(cwd), book: model.chains,
+                                        sessions: model.sessions, results: model.savedResults,
+                                        handoffs: model.chainHandoffs.handoffs)
+        }
+    }
+    private var epics: [WorkspaceTicketKey] {
+        trackers.flatMap { cwd in
+            (model.beads(cwd)?.issues ?? []).filter { $0.issueType == "epic" }
+                .map { WorkspaceTicketKey(project: cwd, ticket: $0.id) }
+        }
+    }
+    private var selectedProject: String? {
+        switch scope {
+        case let .project(cwd): cwd
+        case let .scopedEpic(key): key.project
+        default: nil
+        }
+    }
+    private var visible: [WorkspaceLaneTicket] {
+        tickets.filter { row in
+            switch scope ?? .all {
+            case .all: true
+            case let .project(cwd): row.key.project == cwd
+            case let .scopedEpic(key): WorkspaceTicketLanes.contains(row, epic: key)
+            case let .epic(id):
+                // Legacy callers pass only an id. Never guess across multiple trackers.
+                epics.filter { $0.ticket == id }.count == 1 && row.ancestors.contains { $0.id == id }
+            }
+        }
+    }
 
     var body: some View {
-        let scopes = (epic.map { [MapTicketScope.epic($0)] } ?? []) + projects.map { .project($0) }
-        let current = scope.flatMap { s in scopes.contains(s) ? s : nil } ?? scopes.first
-        let listed = current.map(issues) ?? (cwd: nil, issues: [])
-        let sections = MapTickets.sections(listed.issues)
-        let linear = model.trackedIssuesList
         VStack(alignment: .leading, spacing: 0) {
             tabs
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Text("Scope").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                    ForEach(scopes, id: \.self) { s in
-                        MapScopeChip(title: "\(title(s)) · \(MapTickets.sections(issues(s).issues).reduce(0) { $0 + $1.issues.count })",
-                                     on: s == current) { scope = s }
+            HStack {
+                Text("Tickets").font(WorkspaceTheme.Typography.heading)
+                Spacer()
+                Menu {
+                    Button("All projects") { scope = .all }
+                    ForEach(trackers, id: \.self) { cwd in
+                        Button(cwd) { scope = .project(cwd) }
                     }
-                }
+                } label: { Label(projectTitle, systemImage: "chevron.down") }
+                .menuStyle(.borderlessButton).fixedSize()
+                Menu {
+                    Button("All epics") {
+                        scope = selectedProject.map { .project($0) } ?? .all
+                    }
+                    ForEach(epics.filter { selectedProject == nil || $0.project == selectedProject }, id: \.self) { key in
+                        Button("\(projectName(key.project)) / \(key.ticket)") { scope = .scopedEpic(key) }
+                    }
+                } label: { Label(epicTitle, systemImage: "chevron.down") }
+                .menuStyle(.borderlessButton).fixedSize()
+                WorkspaceIconButton(label: "Refresh tickets", systemImage: "arrow.clockwise") { refresh() }
+            }.padding(16)
+            if trackers.allSatisfy({ model.beads($0) == nil }) {
+                WorkspaceProgress(value: nil, label: "Loading project trackers").padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Tickets").font(.system(size: 17, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                        Text(summary(sections, linear: linear.count)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+            Divider()
+            ScrollView([.horizontal, .vertical]) {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 22) {
+                        lane(.blocked)
+                        lane(.done)
                     }
-                    .padding(.bottom, 6)
-                    if current == nil {
-                        note("No project on this map has a beads tracker.")
-                    } else if let cwd = listed.cwd, model.beads(cwd) == nil {
-                        ProgressView().controlSize(.small)
-                    } else if sections.isEmpty {
-                        note("No open tickets in this scope.")
-                    }
-                    if let cwd = listed.cwd {
-                        ForEach(sections, id: \.column) { section in
-                            sectionTitle(section.column.title, section.issues.count)
-                            box(section.issues.map(\.id)) { id in
-                                if let issue = section.issues.first(where: { $0.id == id }) { beadsRow(issue, cwd: cwd) }
+                    lane(.working)
+                    lane(.queued)
+                }.padding(16)
+            }
+            if !model.trackedIssuesList.isEmpty {
+                DisclosureGroup("Linear · \(model.trackedIssuesList.count)") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(model.trackedIssuesList, id: \.id) { issue in
+                                HStack {
+                                    Button(issue.title) {
+                                        picked = "linear:\(issue.id)"
+                                        pick(MapTickets.workers(chain: model.chain(of: .linear, ref: issue.identifier),
+                                                                also: [issue.sessionId], map: map))
+                                    }.buttonStyle(WorkspaceButtonStyle(role: .quiet))
+                                    Spacer()
+                                    if let url = URL(string: issue.url) { Link("Open in Linear ↗", destination: url) }
+                                }
                             }
                         }
-                    }
-                    if !linear.isEmpty {
-                        sectionTitle("Linear", linear.count).padding(.top, 4)
-                        box(linear.map(\.id)) { id in
-                            if let issue = linear.first(where: { $0.id == id }) { linearRow(issue) }
-                        }
-                    }
-                }
-                .padding(16)
-            }
-            Spacer(minLength: 0)
-            Text("click a ticket: its sessions light up on the map · Open for the ticket · esc back to map")
-                .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-                .padding(.horizontal, 16).padding(.bottom, 10)
-        }
-        .background(AgentMapStyle.canvas)
-        .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
-        // A refresh per open; `loadBeads` coalesces a fetch already in flight.
-        .onAppear { for cwd in projects { model.loadBeads(cwd) } }
-    }
-
-    /// The scope's issues and the tracker they come from: an epic's children wherever the
-    /// epic lives, or a project's whole tracker.
-    private func issues(_ s: MapTicketScope) -> (cwd: String?, issues: [BeadsIssue]) {
-        switch s {
-        case let .project(cwd):
-            return (cwd, model.beads(cwd)?.issues ?? [])
-        case let .epic(id):
-            guard let cwd = (projects + model.beadsProjects).first(where: { model.beads($0)?.issues.contains { $0.id == id } == true })
-            else { return (nil, []) }
-            return (cwd, model.beads(cwd)?.issues.filter { $0.parent == id } ?? [])
-        }
-    }
-
-    private func title(_ s: MapTicketScope) -> String {
-        switch s {
-        case let .epic(id): "Epic \(id)"
-        case let .project(cwd): URL(fileURLWithPath: cwd).lastPathComponent
-        }
-    }
-
-    private func summary(_ sections: [(column: BeadsColumn, issues: [BeadsIssue])], linear: Int) -> String {
-        let open = sections.reduce(0) { $0 + $1.issues.count }
-        let working = sections.first { $0.column == .inProgress }?.issues.count ?? 0
-        return "\(open) open · \(working) in progress · \(linear) tracked in Linear"
-    }
-
-    private func sectionTitle(_ title: String, _ n: Int) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(AgentMapStyle.labelDim).frame(width: 4, height: 4)
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-            Text("\(n)").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-        }
-    }
-
-    /// Rows in one bordered box with hairlines between them, like the PRs panel's Waiting list.
-    private func box<Row: View>(_ ids: [String], @ViewBuilder row: @escaping (String) -> Row) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(ids.enumerated()), id: \.element) { i, id in
-                if i > 0 { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1).padding(.horizontal, 12) }
-                row(id)
+                    }.frame(maxHeight: 140)
+                }.padding(16)
             }
         }
-        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
-    }
-
-    private func beadsRow(_ issue: BeadsIssue, cwd: String) -> some View {
-        let key = "beads:\(issue.id)"
-        let workers = MapTickets.workers(chain: model.chain(of: .beads, ref: issue.id), map: map)
-        return row(key: key, workers: workers, glyph: glyph(BeadsColumn.of(issue)), title: issue.title,
-                   detail: "\(issue.id) · P\(issue.priority) · \(issue.issueType)") {
-            model.openBeads(project: cwd)
-            model.beadsBoard.ticket = issue.id
+        .foregroundStyle(WorkspaceTheme.text).tint(WorkspaceTheme.accent)
+        .background(WorkspaceTheme.canvas)
+        .onAppear { refresh() }
+        .onChange(of: trackers) { _, _ in refresh() }
+        .sheet(isPresented: Binding(get: { detail != nil }, set: { if !$0 { detail = nil } })) {
+            if let detail { WorkspaceTicketDetail(key: detail) }
         }
     }
 
-    private func linearRow(_ issue: TrackedIssue) -> some View {
-        let key = "linear:\(issue.id)"
-        let workers = MapTickets.workers(chain: model.chain(of: .linear, ref: issue.identifier), also: [issue.sessionId], map: map)
-        return row(key: key, workers: workers, glyph: ("ticket", AgentMapStyle.labelDim), title: issue.title,
-                   detail: [issue.identifier, issue.lastStateName].filter { !$0.isEmpty }.joined(separator: " · ")) {
-            if let u = URL(string: issue.url) { NSWorkspace.shared.open(u) }
+    private var projectTitle: String {
+        if case let .project(cwd) = scope { return projectName(cwd) }
+        if case let .scopedEpic(key) = scope { return projectName(key.project) }
+        return "All projects"
+    }
+    private var epicTitle: String {
+        if case let .scopedEpic(key) = scope { return key.ticket }
+        if case let .epic(id) = scope { return id }
+        return "All epics"
+    }
+    private func projectName(_ cwd: String) -> String { URL(fileURLWithPath: cwd).lastPathComponent }
+    private func refresh() {
+        for cwd in trackers { model.loadBeads(cwd); model.beadsBoard.loadClosed(cwd) }
+    }
+    private func color(_ lane: WorkspaceTicketLane) -> Color {
+        switch lane {
+        case .blocked: WorkspaceTheme.attention
+        case .working: WorkspaceTheme.inProgress
+        case .queued: WorkspaceTheme.secondary
+        case .done: WorkspaceTheme.ready
         }
     }
-
-    private func row(key: String, workers: [String], glyph: (String, Color), title: String, detail: String,
-                     open: @escaping () -> Void) -> some View {
-        let on = picked == key
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: glyph.0).font(.system(size: 12)).foregroundStyle(glyph.1).frame(width: 16).padding(.top, 1)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(2)
-                HStack(spacing: 6) {
-                    Text(detail).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-                    if !workers.isEmpty {
-                        Text("· \(workers.count) on map").font(.system(size: 11)).foregroundStyle(Color.accentColor)
-                    }
+    private func lane(_ lane: WorkspaceTicketLane) -> some View {
+        let rows = visible.filter { $0.lane == lane }
+        // Group by the complete project-qualified parent path. Every task remains
+        // reachable in a lazy list, even in deeply nested or very large epics.
+        let groups = Dictionary(grouping: rows) { row in
+            [row.key.project] + row.ancestors.map(\.id)
+        }
+        let paths = groups.keys.sorted { a, b in
+            let aQuestion = groups[a]?.contains { !$0.questions.isEmpty } == true
+            let bQuestion = groups[b]?.contains { !$0.questions.isEmpty } == true
+            if aQuestion != bQuestion { return aQuestion }
+            return a.lexicographicallyPrecedes(b)
+        }
+        return LazyVStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(lane.rawValue).font(.system(size: 13, weight: .semibold))
+                Text("\(rows.count)").monospacedDigit()
+            }.foregroundStyle(color(lane))
+            if rows.isEmpty { Text("No \(lane.rawValue.lowercased()) tickets").font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary) }
+            ForEach(paths, id: \.self) { path in
+                if let grouped = groups[path], let first = grouped.first {
+                    Text(([projectName(first.key.project)] + first.ancestors.map(\.title)).joined(separator: " / "))
+                        .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
+                        .lineLimit(2)
+                        .help(([first.key.project] + first.ancestors.map(\.title)).joined(separator: " / "))
+                        .textSelection(.enabled)
+                    ForEach(grouped) { row in ticket(row) }
                 }
             }
-            Spacer(minLength: 6)
-            Button("Open", action: open)
-                .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
-                .padding(.horizontal, 9).frame(height: 22)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
-                .clickCursor().help(key.hasPrefix("linear:") ? "Open in Linear" : "Open in the Beads view")
-        }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(on ? 0.07 : 0)))
-        .contentShape(Rectangle())
-        .onTapGesture {
-            picked = on ? nil : key
-            pick(on ? [] : workers)
-        }
-        .help(workers.isEmpty ? "No session on the map is working this" : "Light up the sessions working this and travel there")
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: "Open", open)
+        }.frame(width: 232, alignment: .leading)
     }
-
-    private func glyph(_ c: BeadsColumn) -> (String, Color) {
-        switch c {
-        case .inProgress: ("circle.lefthalf.filled", AgentMapStyle.color(.working))
-        case .inReview: ("eye.circle", AgentMapStyle.color(.working))
-        case .blocked: ("exclamationmark.circle", AgentMapStyle.color(.needsYou))
-        case .done: ("checkmark.circle", AgentMapStyle.color(.done))
-        default: ("circle", AgentMapStyle.labelDim)
+    private func ticket(_ row: WorkspaceLaneTicket) -> some View {
+        let workers = WorkspaceTicketLanes.workers(row.links, map: map)
+        let key = "beads:\(row.key.project):\(row.key.ticket)"
+        return VStack(alignment: .leading, spacing: 8) {
+            Button { detail = row.key } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("P\(row.issue.priority)").foregroundStyle(WorkspaceTheme.secondary)
+                        Spacer()
+                        Text(row.issue.id).foregroundStyle(WorkspaceTheme.accent)
+                    }.font(.system(size: 10))
+                    Text(row.issue.title).font(.system(size: 13, weight: .semibold)).multilineTextAlignment(.leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(.plain)
+                .focused($focusedTicket, equals: row.key)
+                .workspaceFocusRing(focusedTicket == row.key)
+                .accessibilityLabel("Open \(row.issue.id): \(row.issue.title)")
+            if let question = row.questions.first {
+                Text(question).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.attention)
+            } else if !row.issue.blockedBy.isEmpty {
+                Text("After " + row.issue.blockedBy.joined(separator: ", ")).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
+            } else if row.issue.status != "open" && row.issue.status != "closed" {
+                Text(row.issue.status.replacingOccurrences(of: "_", with: " "))
+                    .font(.system(size: 11)).foregroundStyle(color(row.lane))
+            }
+            HStack {
+                if !workers.isEmpty {
+                    WorkspaceButton(role: .quiet, action: { picked = key; pick(workers) }) {
+                        Text("\(workers.count) on map")
+                    }
+                }
+                if !row.links.resultIDs.isEmpty {
+                    Text("\(row.links.resultIDs.count) outputs").font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
+                }
+            }
         }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 8)
+        .padding(12)
+        .background(WorkspaceTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1).fill(color(row.lane)).frame(width: 3) }
     }
 }
