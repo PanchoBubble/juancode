@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import JuancodeCore
+import JuancodeWire
 
 /// Presentation state only. Conversations and session history remain daemon-owned.
 @MainActor @Observable
@@ -29,6 +30,14 @@ final class WorkspaceAssistantState {
         feed.filter { entry in
             Calendar.current.isDate(Date(timeIntervalSince1970: entry.at / 1000), inSameDayAs: day)
                 && (project == nil || sessions.first { $0.id == entry.sessionId }?.cwd == project)
+        }
+    }
+
+
+    static func decision(for entry: NotifyFeedEntry, questions: [ChainHandoff]) -> ChainHandoff? {
+        questions.first {
+            entry.key == "ask:\($0.id)" && $0.target == .human
+                && entry.sessionId != nil && $0.source.sessionId == entry.sessionId
         }
     }
 

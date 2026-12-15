@@ -197,8 +197,7 @@ struct BriefChatView: View {
                         Button("Review…") { assistant.reviewApproval(id: id) }
                             .buttonStyle(.borderedProminent).help("See what it wants to run, then approve or deny")
                     }
-                    if let id = entry.sessionId,
-                       let decision = model.assistantQuestions.first(where: { $0.source.sessionId == id && $0.target == .human }) {
+                    if let decision = WorkspaceAssistantState.decision(for: entry, questions: model.assistantQuestions) {
                         Button("Reply") { replying = decision }.buttonStyle(WorkspaceButtonStyle(role: .primary))
                     }
                     if let id = entry.sessionId {

@@ -46,6 +46,18 @@ import JuancodeWire
         #expect(WorkspaceAssistantState.notifications(feed, sessions: sessions, project: nil, day: date).count == 3)
     }
 
+    @Test func notificationDecisionLinkUsesExactHandoffAndSource() {
+        let first = ChainHandoff(id: "first", chainSlug: "chain", source: .session("a"), target: .human, summary: "First question")
+        let second = ChainHandoff(id: "second", chainSlug: "chain", source: .session("a"), target: .human, summary: "Second question")
+        func entry(key: String, session: String?) -> NotifyFeedEntry {
+            NotifyFeedEntry(id: "notice", kind: "blocking", title: "Needs you", body: "", key: key,
+                sessionId: session, at: 0, resolved: false)
+        }
+        #expect(WorkspaceAssistantState.decision(for: entry(key: "ask:second", session: "a"), questions: [first, second])?.id == "second")
+        #expect(WorkspaceAssistantState.decision(for: entry(key: "ask:second", session: "b"), questions: [first, second]) == nil)
+        #expect(WorkspaceAssistantState.decision(for: entry(key: "oracle:a:1", session: "a"), questions: [first, second]) == nil)
+    }
+
     @Test func browsingSavedChatsPreservesSessionAndDoesNotResumeSpawnOrDelete() async {
         _ = NSApplication.shared
         let sessions = [meta("workspace-chat-a", cwd: OraclePaths.controlDir), meta("workspace-chat-b", cwd: OraclePaths.controlDir, archived: true), meta("not-an-oracle")]
