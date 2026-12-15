@@ -260,8 +260,12 @@ pub async fn deliver_text(
         }
     }
 
-    // Never paste into the middle of what a person is typing.
-    if human_drafting(&sessions, id) {
+    // Never paste into the middle of what a person is typing. Only a live session can
+    // hold a person's draft: a booting one's input so far is its pane's automatic
+    // replies (focus, device and mouse reports), which refused every new session's
+    // opening prompt as a "draft".
+    let guards_draft = matches!(precondition, Precondition::LiveIdle);
+    if guards_draft && human_drafting(&sessions, id) {
         return SeedOutcome::stopped(wrote, HUMAN_DRAFT);
     }
     let paste_at = now_ms();
@@ -329,7 +333,7 @@ pub async fn deliver_text(
         }
         // A person who started typing after our paste owns the box now: an Enter
         // would submit their half-typed text along with ours.
-        if sessions.human_draft(id).is_some_and(|at| at >= paste_at) {
+        if guards_draft && sessions.human_draft(id).is_some_and(|at| at >= paste_at) {
             return SeedOutcome::stopped(
                 wrote,
                 "a person started typing during the delivery; Enter was not pressed on their draft",
@@ -599,6 +603,24 @@ mod tests {
         // multi-line prompt cannot submit itself line by line.
         assert!(!bytes.contains(&b'\r'));
         assert_eq!(paste_bytes("plain", false), b"plain".to_vec());
+    }
+
+    #[tokio::test]
+    async fn a_new_sessions_prompt_is_not_held_back_by_its_panes_replies() {
+        // The pane's boot-time replies (focus, device, mouse reports) arrive as client
+        // input and can read as a draft; the opening prompt is still delivered.
+        let child = FakeChild::new(true);
+        child
+            .draft_ms
+            .store(juancoded_core::model::now_ms(), Ordering::Relaxed);
+        child.human_types_after_paste.store(true, Ordering::Relaxed);
+        let outcome = deliver_seed(child.api(), "fake", "fix the failing test", fast()).await;
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: true
+            }
+        );
     }
 
     #[tokio::test]
