@@ -520,6 +520,7 @@ struct AgentMapQuestionCard: View {
             .foregroundStyle(AgentMapStyle.label)
             .lineLimit(2...5)
             .focused($draftFocused)
+            .multilineSubmit { send(question) }
             .disabled(draft.sending)
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06)))
