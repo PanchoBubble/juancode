@@ -14,6 +14,7 @@ struct AssistantChatView: View {
     let sessionId: String
     /// Set when the chat is the map's right panel (juancode-l4im.11).
     var map: AssistantMapHooks? = nil
+    var readTranscript: (String) async -> [ChatMessage]? = Self.readTranscript
     @Environment(OracleModel.self) private var oracle
     @Environment(AppModel.self) private var model
     @State private var messages: [ChatMessage] = []
@@ -83,7 +84,7 @@ struct AssistantChatView: View {
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
         }
-        .background(Color.appPanel)
+        .background(WorkspaceTheme.field)
         // The whole pane takes a file drop, not just the composer.
         .dropDestination(for: URL.self) { urls, _ in
             let before = attachments.count
@@ -92,10 +93,14 @@ struct AssistantChatView: View {
         } isTargeted: { dropTargeted = $0 }
         .overlay { if dropTargeted { Self.dropOverlay() } }
         .task(id: sessionId) { await follow(sessionId) }
-        .onChange(of: oracle.handedFiles, initial: true) { _, _ in takeHandedFiles() }
-        .onChange(of: oracle.handedDraft, initial: true) { _, _ in takeHandedDraft() }
-        .onChange(of: sessionId) { _, _ in
-            composerFocused = true; pending = nil; draft = ""; attachments = []; takeHandedFiles()
+        .onChange(of: draft) { _, _ in saveDraft(for: sessionId) }
+        .onChange(of: attachments) { _, _ in saveDraft(for: sessionId) }
+        .onChange(of: oracle.handedFiles) { _, _ in takeHandedFiles() }
+        .onChange(of: oracle.handedDraft) { _, _ in takeHandedDraft() }
+        .onChange(of: sessionId) { old, next in
+            saveDraft(for: old)
+            restoreDraft(for: next)
+            composerFocused = true; pending = nil; takeHandedFiles()
             turnStart = nil; stopping = false; stoppedAfter = nil; kidsFolded = false; kidsUnfolded = false
         }
         .onChange(of: activity, initial: true) { _, now in
@@ -109,9 +114,10 @@ struct AssistantChatView: View {
         }
         .onChange(of: runningKids.isEmpty) { _, empty in if empty { kidsFolded = false; kidsUnfolded = false } }
         .onChange(of: oracle.chatFocusToken) { _, _ in composerFocused = true }
-        .onAppear { composerFocused = true; installPasteMonitor() }
+        .onAppear { restoreDraft(for: sessionId); takeHandedDraft(); takeHandedFiles(); composerFocused = true; installPasteMonitor() }
         .onChange(of: composerFocused) { _, focused in oracle.composerFocused = focused }
         .onDisappear {
+            saveDraft(for: sessionId)
             oracle.composerFocused = false
             if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
             pasteMonitor = nil
@@ -577,7 +583,7 @@ struct AssistantChatView: View {
             }
         }
         .padding(10)
-        .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 12))
+        .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
             .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
     }
@@ -664,6 +670,16 @@ struct AssistantChatView: View {
         }
         .padding(12)
         .frame(width: 280, alignment: .leading)
+    }
+
+    private func saveDraft(for id: String) {
+        oracle.workspaceAssistant.drafts[id] = .init(text: draft, files: attachments)
+    }
+
+    private func restoreDraft(for id: String) {
+        let saved = oracle.workspaceAssistant.drafts[id] ?? .init()
+        draft = saved.text
+        attachments = saved.files
     }
 
     private func takeHandedDraft() {
@@ -771,17 +787,23 @@ struct AssistantChatView: View {
     /// the records, so a missed tick is caught by the next one.
     private func follow(_ id: String) async {
         messages = []; loaded = false
-        let url = URL(string: "\(Config.rustCoreBaseURL)/api/sessions/\(id)/messages?limit=400")!
         while !Task.isCancelled {
-            if let (data, response) = try? await URLSession.shared.data(from: url),
-               (response as? HTTPURLResponse)?.statusCode == 200,
-               let body = try? JSONDecoder().decode(ChatTranscript.Page.self, from: data) {
-                if body.messages != messages { messages = body.messages }
-                if let p = pending, body.messages.contains(where: { $0.role == "user" && $0.text.contains(p) }) { pending = nil }
+            if let next = await readTranscript(id) {
+                guard !Task.isCancelled, id == sessionId else { return }
+                if next != messages { messages = next }
+                if let p = pending, next.contains(where: { $0.role == "user" && $0.text.contains(p) }) { pending = nil }
                 loaded = true
             }
             await Nap.duration(.seconds(activity == .busy || pending != nil ? 1 : 3))
         }
+    }
+
+    private static func readTranscript(_ id: String) async -> [ChatMessage]? {
+        guard let url = URL(string: "\(Config.rustCoreBaseURL)/api/sessions/\(id)/messages?limit=400"),
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let body = try? JSONDecoder().decode(ChatTranscript.Page.self, from: data) else { return nil }
+        return body.messages
     }
 
     /// Icon and colour for a sidecar note, from the session state in its title.

@@ -20,6 +20,11 @@ import JuancodeServices
 final class OracleModel {
     private let app: AppModel
     let assistant = AssistantModel()
+    let workspaceAssistant = WorkspaceAssistantState()
+
+    var workspaceChats: [SessionMeta] {
+        app.sessions.filter { $0.cwd == controlDir }.sorted(by: sessionCreationPrecedes)
+    }
 
     /// True once the control dir is bootstrapped and the agent session is up.
     var ready = false
@@ -114,7 +119,8 @@ final class OracleModel {
     /// inherit it, so picking codex/opencode for an Oracle carries through to the
     /// agents it starts.
     var oracleProvider: ProviderId {
-        currentOracleProvider(active: oracleSessionId, oracles: oracleSessions)
+        if let active = workspaceChats.first(where: { $0.id == oracleSessionId }) { return active.provider }
+        return currentOracleProvider(active: nil, oracles: oracleSessions)
     }
 
     /// ⌃Space: open the last-used chat in the main pane (the map's Assistant panel while
@@ -189,7 +195,7 @@ final class OracleModel {
     /// at, so reviving THAT Oracle has to win over adopting some other live one.
     func startAgent() {
         guard ready else { bootstrap(); return }
-        let resumable = oracleSessionId.map { id in oracleSessions.contains { $0.id == id } } ?? false
+        let resumable = oracleSessionId.map { id in workspaceChats.contains { $0.id == id } } ?? false
         apply(OracleChatRouting.start(
             active: oracleSessionId, activeIsResumable: resumable,
             otherLive: app.liveSession(inCwd: controlDir)?.id,
@@ -200,7 +206,7 @@ final class OracleModel {
     /// brand-new Oracle), so the button can say which.
     var canResumeActiveOracle: Bool {
         guard let id = oracleSessionId, app.liveSession(id) == nil else { return false }
-        return oracleSessions.contains { $0.id == id }
+        return workspaceChats.contains { $0.id == id }
     }
 
     /// Open an assistant chat as messages in the main pane (juancode-i2hv.9): select it
@@ -503,4 +509,14 @@ struct ChatCompaction: Decodable, Equatable {
     let state: State
     /// The context % that set it off.
     let percent: Int
+}
+
+extension OracleModel {
+    /// Browsing history must not revive a CLI or replace a retained conversation.
+    func browseWorkspaceChat(_ id: String) {
+        guard workspaceChats.contains(where: { $0.id == id }) else { return }
+        oracleSessionId = id
+        showTerminal = false
+        focusChat()
+    }
 }

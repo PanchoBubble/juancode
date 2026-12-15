@@ -4122,7 +4122,7 @@ struct DetailView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 } else {
-                    AssistantChatView(sessionId: id)
+                    WorkspaceOracleView(openSession: model.revealSession, initialSessionId: id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -4139,7 +4139,7 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if model.showingBrief {
-                BriefChatView(assistant: oracle.assistant)
+                WorkspaceAssistantDestination()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if model.showingAgentMap {

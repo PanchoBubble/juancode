@@ -11,6 +11,21 @@ struct BriefChatView: View {
     @Environment(OracleModel.self) private var oracle
     @FocusState private var composerFocused: Bool
     @State private var dropTargeted = false
+    @State private var selectedDay: Date?
+    @State private var replying: ChainHandoff?
+    @State private var project: String?
+
+    private var day: Date { Calendar.current.startOfDay(for: selectedDay ?? .now) }
+    private var days: [Date] {
+        Array(Set((assistant.snapshot?.messages ?? []).filter { $0.conversationId == assistant.snapshot?.conversationId }
+            .compactMap { AssistantModel.date($0.createdAt) }.map { Calendar.current.startOfDay(for: $0) } + [Calendar.current.startOfDay(for: .now)])).sorted(by: >)
+    }
+    private var shownMessages: [AssistantMessage] {
+        WorkspaceAssistantState.messages(assistant.snapshot?.messages ?? [], conversation: assistant.snapshot?.conversationId, day: day)
+    }
+    private var shownFeed: [NotifyFeedEntry] {
+        WorkspaceAssistantState.notifications(assistant.feed, sessions: model.sessions + model.externalSessions, project: project, day: day)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,9 +37,27 @@ struct BriefChatView: View {
                         if let error = assistant.error {
                             Text(error).font(.system(size: 12)).foregroundStyle(.red)
                         }
-                        BriefTaskList(assistant: assistant, draft: draftInAgentChat)
-                        if assistant.snapshot != nil && !assistant.briefMessages.contains(where: \.isBrief) {
-                            Text("No brief yet today.").font(.system(size: 13)).foregroundStyle(.secondary)
+                        HStack {
+                            Text("Daily brief").font(.system(size: 17, weight: .semibold))
+                            Spacer()
+                            Picker("Brief", selection: $selectedDay) {
+                                Text("Today").tag(Date?.none)
+                                ForEach(days.filter { !Calendar.current.isDateInToday($0) }, id: \.self) { date in
+                                    Text(date.formatted(date: .abbreviated, time: .omitted)).tag(Optional(date))
+                                }
+                            }.fixedSize()
+                        }
+                        if Calendar.current.isDateInToday(day) { BriefTaskList(assistant: assistant, draft: draftInAgentChat) }
+                        Picker("Notifications", selection: $project) {
+                            Text("All projects").tag(String?.none)
+                            ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in
+                                Text(MapProjects.name(path)).tag(Optional(path))
+                            }
+                        }.pickerStyle(.menu)
+                        Text("Daily brief covers all projects; notification scope: \(project.map(MapProjects.name) ?? "All projects")")
+                            .font(.caption).foregroundStyle(WorkspaceTheme.secondary)
+                        if assistant.snapshot != nil && !shownMessages.contains(where: \.isBrief) {
+                            Text("No written brief for this day.").font(.system(size: 13)).foregroundStyle(.secondary)
                         }
                         ForEach(timeline) { row in
                             switch row {
@@ -51,7 +84,8 @@ struct BriefChatView: View {
             .padding(.horizontal, 20).padding(.vertical, 12)
             .frame(maxWidth: .infinity)
         }
-        .background(Color.appPanel)
+        .background(WorkspaceTheme.field)
+        .sheet(item: $replying) { WorkspaceReplyModal(question: $0, openSession: model.revealSession) }
         // Today's runner has no tools to read a file, so a drop goes to the Assistant chat's composer.
         .dropDestination(for: URL.self) { urls, _ in
             let files = AssistantChatView.adding(urls, to: [])
@@ -93,12 +127,12 @@ struct BriefChatView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "sun.max").foregroundStyle(.orange)
-            Text("Daily brief").font(.system(size: 14, weight: .semibold))
+            Text("Assistant").font(.system(size: 14, weight: .semibold))
             Spacer()
             Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            if !assistant.feed.isEmpty {
-                Button("Clear all") { Task { await assistant.clearFeed() } }
-                    .controlSize(.small).help("Clear every notification; none of them will go to Telegram").clickCursor()
+            if !shownFeed.isEmpty {
+                Button("Mark notifications read") { let ids = shownFeed.map(\.id); Task { await assistant.clearFeed(ids) } }
+                    .controlSize(.small).help("Clear notifications in this day and project; none of them will go to Telegram").clickCursor()
             }
             Button { model.showingBrief = false } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless).help("Close").clickCursor()
@@ -126,8 +160,8 @@ struct BriefChatView: View {
 
     /// Today's messages and the feed, in time order.
     private var timeline: [Row] {
-        let dated = assistant.briefMessages.map { (AssistantModel.date($0.createdAt) ?? .distantPast, Row.message($0)) }
-            + assistant.feed.map { (Date(timeIntervalSince1970: $0.at / 1000), Row.notice($0)) }
+        let dated = shownMessages.map { (AssistantModel.date($0.createdAt) ?? .distantPast, Row.message($0)) }
+            + shownFeed.map { (Date(timeIntervalSince1970: $0.at / 1000), Row.notice($0)) }
         // Stable for equal times: messages keep their order.
         return dated.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
     }
@@ -162,6 +196,10 @@ struct BriefChatView: View {
                     if let id = entry.approvalId, !entry.resolved {
                         Button("Review…") { assistant.reviewApproval(id: id) }
                             .buttonStyle(.borderedProminent).help("See what it wants to run, then approve or deny")
+                    }
+                    if let id = entry.sessionId,
+                       let decision = model.assistantQuestions.first(where: { $0.source.sessionId == id && $0.target == .human }) {
+                        Button("Reply") { replying = decision }.buttonStyle(WorkspaceButtonStyle(role: .primary))
                     }
                     if let id = entry.sessionId {
                         Button("Open") { model.showingBrief = false; model.revealSession(id) }
@@ -232,15 +270,21 @@ struct BriefChatView: View {
     }
 
     private var composer: some View {
-        TextField("Ask about your day…", text: $assistant.draft, axis: .vertical)
-            .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
-            .focused($composerFocused)
-            .multilineSubmit { Task { await assistant.send() } }
-            .disabled(assistant.snapshot == nil)
-            .padding(10)
-            .background(Color.appPanelElevated, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(composerFocused ? Color.accentColor.opacity(0.6) : Color.appDivider))
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("Ask about your day…", text: $assistant.draft, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
+                .focused($composerFocused)
+                .multilineSubmit { Task { await assistant.send() } }
+                .disabled(assistant.snapshot == nil)
+            Button("Send") { Task { await assistant.send() } }
+                .buttonStyle(WorkspaceButtonStyle(role: .primary))
+                .disabled(assistant.snapshot == nil || assistant.busy || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Send (⌘Return)")
+        }
+        .padding(10)
+        .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(composerFocused ? WorkspaceTheme.accent.opacity(0.6) : WorkspaceTheme.border))
     }
 }
 
