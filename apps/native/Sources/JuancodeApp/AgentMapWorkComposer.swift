@@ -126,6 +126,7 @@ private struct AddTaskFlow: View {
         TextField("What should the chain do next?", text: $prompt, axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(3...10)
             .focused($focused)
+            .multilineSubmit { if !sending, !text.isEmpty { send(to: lead) } }
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.appHairline(0.14)))
             .disabled(queued != nil)
@@ -262,43 +263,51 @@ private struct NewWorkFlow: View {
             case .solo:
                 NewSessionPopover(project: project, projectName: name, embedded: true, dismiss: dismiss).id(project)
             case .chain:
-                promptField("The goal; the lead plans it and dispatches the work")
+                promptField("The goal; the lead plans it and dispatches the work", submit: continueChain)
                 HStack {
                     Spacer()
                     Button("Cancel", action: dismiss).clickCursor()
-                    // Start chain's sheet takes the goal; nothing is dispatched until it confirms.
-                    Button("Continue…") {
-                        let goal = prompt, project = project
-                        dismiss()
-                        Task { @MainActor in
-                            await Nap.ms(250)
-                            model.startChain(fromPopoverGoal: goal, project: project)
-                        }
-                    }
-                    .keyboardShortcut(.defaultAction).clickCursor()
+                    Button("Continue… ⌘⏎", action: continueChain)
+                        .keyboardShortcut(.return, modifiers: .command).clickCursor()
                 }
             case .assistant:
-                promptField("Ask the assistant about \(name)")
+                promptField("Ask the assistant about \(name)", submit: ask)
                 HStack {
                     Spacer()
                     Button("Cancel", action: dismiss).clickCursor()
-                    Button("Ask") {
-                        oracle.assistant.draft = prompt
-                        model.agentMap(.showAssistant)
-                        Task { await oracle.assistant.send() }
-                        dismiss()
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .clickCursor()
+                    Button("Ask ⌘⏎", action: ask)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(promptIsEmpty)
+                        .clickCursor()
                 }
             }
         }
     }
 
-    private func promptField(_ placeholder: String) -> some View {
+    private var promptIsEmpty: Bool { prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    // Start chain's sheet takes the goal; nothing is dispatched until it confirms.
+    private func continueChain() {
+        let goal = prompt, project = project
+        dismiss()
+        Task { @MainActor in
+            await Nap.ms(250)
+            model.startChain(fromPopoverGoal: goal, project: project)
+        }
+    }
+
+    private func ask() {
+        guard !promptIsEmpty else { return }
+        oracle.assistant.draft = prompt
+        model.agentMap(.showAssistant)
+        Task { await oracle.assistant.send() }
+        dismiss()
+    }
+
+    private func promptField(_ placeholder: String, submit: @escaping () -> Void) -> some View {
         TextField(placeholder, text: $prompt, axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(3...10)
+            .multilineSubmit(submit)
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.appHairline(0.14)))
     }
