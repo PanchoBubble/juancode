@@ -4,6 +4,8 @@ import type { AssistantStore } from "./assistant-store.ts";
 import { inQuietHours, type AssistantScheduler } from "./assistant-scheduler.ts";
 
 export const notificationActionSchema = z.enum([
+  "read",
+  "unread",
   "submitted",
   "inbox",
   "open",
@@ -18,6 +20,7 @@ const receiptSchema = z.object({
   itemId: z.string().nullable(),
   revision: z.string(),
   state: z.enum(["pending", "submitted", "inbox"]),
+  read: z.boolean().optional(),
 });
 
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -41,7 +44,10 @@ export const matterStateSchema = z.object({
   /** A Telegram nudge held back by quiet hours or a failed send; delivered by flush(). */
   pending: z.string().nullable(),
   /** The native banner for the latest nudge; `high` bypasses quiet hours. */
-  banner: z.object({ id: z.string(), high: z.boolean() }).nullable().optional(),
+  banner: z
+    .object({ id: z.string(), high: z.boolean(), silent: z.boolean().optional() })
+    .nullable()
+    .optional(),
 });
 export type MatterState = z.infer<typeof matterStateSchema>;
 export const mattersSchema = z.record(z.string(), matterStateSchema);
@@ -79,12 +85,13 @@ export class AssistantNotifications {
               itemId: item?.id ?? null,
               revision: revision(item ?? occurrence),
               state: "pending",
+              read: false,
             };
             this.store.putServiceState(key, receipt);
           }
           // Changed/dismissed work cannot be acted on through an old banner.
           if (receipt.revision !== revision(item ?? occurrence)) return undefined;
-          return { ...receipt, deliverable: deliverable.has(receipt.id) };
+          return { ...receipt, deliverable: !receipt.read && deliverable.has(receipt.id) };
         })
         .filter((entry) => entry !== undefined),
       ...this.matterBanners(),
@@ -102,14 +109,20 @@ export class AssistantNotifications {
       let receipt = this.store.serviceState(key, receiptSchema);
       if (!receipt) {
         if (item.state !== "proposed") return []; // Closed before any banner went out.
-        receipt = { id: matter.banner.id, itemId, revision: revision(item), state: "pending" };
+        receipt = {
+          id: matter.banner.id,
+          itemId,
+          revision: revision(item),
+          state: "pending",
+          read: false,
+        };
         this.store.putServiceState(key, receipt);
       }
       if (receipt.revision !== revision(item)) return [];
       return [
         {
           ...receipt,
-          deliverable: matter.banner.high || !quiet,
+          deliverable: !receipt.read && !matter.banner.silent && (matter.banner.high || !quiet),
           title: item.title,
           body: item.body,
         },
@@ -117,15 +130,23 @@ export class AssistantNotifications {
     });
   }
 
+  markItemRead(itemId: string) {
+    for (const receipt of this.pending().filter((r) => r.itemId === itemId))
+      this.act(receipt.id, "read", () => {});
+  }
+
   act(id: string, action: NotificationAction, apply: (itemId: string) => void) {
     const receipt = this.store.serviceState(`notification:${id}`, receiptSchema);
     if (!receipt) return; // An OS banner may outlive a reset of the local assistant store.
     const current = this.pending().find((entry) => entry.id === id);
     if (!current) return; // Stale OS action is a durable no-op, never resurrection.
-    if (action === "submitted" || action === "inbox") {
+    if (action === "read" || action === "unread") {
+      this.store.putServiceState(`notification:${id}`, { ...receipt, read: action === "read" });
+    } else if (action === "submitted" || action === "inbox") {
       this.store.putServiceState(`notification:${id}`, { ...receipt, state: action });
-    } else if (receipt.itemId) {
-      apply(receipt.itemId);
+    } else {
+      this.store.putServiceState(`notification:${id}`, { ...receipt, read: true });
+      if (receipt.itemId) apply(receipt.itemId);
     }
   }
 }

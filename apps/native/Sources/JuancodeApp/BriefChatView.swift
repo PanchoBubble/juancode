@@ -48,7 +48,10 @@ struct BriefChatView: View {
                                 }
                             }.fixedSize()
                         }
-                        if Calendar.current.isDateInToday(day) { BriefTaskList(assistant: assistant, draft: draftInAgentChat) }
+                        if Calendar.current.isDateInToday(day) {
+                            AssistantInboxView(assistant: assistant)
+                            BriefTaskList(assistant: assistant, draft: draftInAgentChat)
+                        }
                         Picker("Notifications", selection: $project) {
                             Text("All projects").tag(String?.none)
                             ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in

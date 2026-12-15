@@ -43,7 +43,9 @@ struct AssistantSourcesView: View {
             }
             Button("Cancel", role: .cancel) { disabling = nil }
         } message: {
-            Text("The assistant stops reading it. Your account is not changed.")
+            Text(disabling?.reason?.hasPrefix("Source selection changed") == true
+                 ? "The source selection changed. Turn off and delete saved evidence, then turn this source on to approve the new selection. Your account is not changed."
+                 : "The assistant stops reading it. Your account is not changed.")
         }
     }
 
@@ -82,6 +84,9 @@ struct AssistantSourcesView: View {
             }))
             .labelsHidden().toggleStyle(.switch).controlSize(.small)
             .disabled(assistant.busy)
+        case .resetConsent:
+            Button("Review changed selection…") { disabling = coverage }
+                .controlSize(.small).disabled(assistant.busy).clickCursor()
         case .connect, .reconnect:
             Button(control == .connect ? "Connect…" : "Reconnect…") {
                 settingsTab = "assistant"
@@ -96,7 +101,7 @@ struct AssistantSourcesView: View {
         }
     }
 
-    enum Control: Equatable { case toggle(Bool), connect, reconnect, importCall, none }
+    enum Control: Equatable { case toggle(Bool), connect, reconnect, importCall, resetConsent, none }
 
     private func state(_ c: AssistantCoverage) -> (text: String, tint: Color, control: Control) {
         let last = AssistantModel.date(c.lastSuccessAt).map { relativeTime(Int($0.timeIntervalSince1970 * 1000)) }
@@ -106,6 +111,9 @@ struct AssistantSourcesView: View {
             return (count == 0 ? "Nothing imported" : "\(count) document\(count == 1 ? "" : "s")", .secondary, .importCall)
         }
         if c.accountId == "unconfigured" { return ("Not connected", .secondary, .connect) }
+        if c.reason?.hasPrefix("Source selection changed") == true {
+            return ("Selection changed; consent required", .orange, .resetConsent)
+        }
         switch c.status {
         case "disabled":
             return (c.sourceKind == "chat" ? "What you tell the assistant in Chat" : "Off", .secondary, .toggle(false))

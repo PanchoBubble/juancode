@@ -362,10 +362,31 @@ import JuancodeCore
     var orderedItems: [AssistantItem] {
         snapshot?.brief?.itemIds.compactMap { id in activeItems.first { $0.id == id } } ?? []
     }
+    var unreadNotifications: [AssistantNotificationReceipt] {
+        snapshot?.notifications?.filter { $0.read != true } ?? []
+    }
+    var unreadNotificationCount: Int { unreadNotifications.count }
+
+    /// Read actions must not disappear behind a background reload's busy flag.
+    func markNotification(_ id: String, read: Bool) async {
+        mutationEpoch += 1
+        do {
+            let fresh = try await service.perform(.notification(id: id, action: read ? "read" : "unread", until: nil))
+            mutationEpoch += 1
+            snapshot = fresh
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func markAllNotificationsRead() async {
+        let ids = unreadNotifications.map(\.id)
+        for id in ids { await markNotification(id, read: true) }
+    }
+
     /// Delivered morning-brief receipts (no item), for the bell. The sidecar only keeps the latest
     /// brief's receipt, so this is at most one row, dated by the brief it announced.
     var briefReceipts: [AssistantNotificationReceipt] {
-        snapshot?.notifications?.filter { $0.itemId == nil && $0.title == nil } ?? []
+        snapshot?.notifications?.filter { $0.itemId == nil && $0.title == nil && $0.read != true } ?? []
     }
     /// When the current brief landed, for the bell row.
     var briefDate: Date? { Self.date(snapshot?.brief?.generatedAt) }

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssistantStore } from "./assistant-store.ts";
-import { AssistantService, type AssistantAdapter } from "./assistant-service.ts";
+import { AssistantService, type AssistantAdapter, type OwnerNotify } from "./assistant-service.ts";
 import { createFixtureSourceAdapter } from "./assistant-sources.ts";
 import type { SourceRecord } from "./assistant-types.ts";
 import { z } from "zod";
@@ -723,6 +723,44 @@ describe("owner-local assistant composition", () => {
     ).rejects.toThrow();
     expect(read).not.toHaveBeenCalled();
     expect(next.snapshot().settings.find((s) => s.accountId === "synthetic")?.enabled).toBe(false);
+    await next.mutate({
+      version: 1,
+      key: "keep-old-evidence",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: false,
+    });
+    await expect(
+      next.mutate({
+        version: 1,
+        key: "cannot-bypass-purge",
+        type: "source",
+        sourceKind: "slack",
+        accountId: "synthetic",
+        enabled: true,
+        disclosure: "analysis-v1",
+      }),
+    ).rejects.toThrow();
+    await next.mutate({
+      version: 1,
+      key: "purge-old-evidence",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: false,
+      purge: true,
+    });
+    await next.mutate({
+      version: 1,
+      key: "approve-current-scope",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    expect(next.snapshot().settings.find((s) => s.accountId === "synthetic")?.enabled).toBe(true);
   });
 
   it("propagates the scheduler deadline through analysis and drains cancellation before shutdown", async () => {
@@ -1184,4 +1222,226 @@ it("keeps the 200 newest untriaged records and counts the dropped ones for the n
   await s.mutate(refresh("r1"));
   expect(store.serviceState("triagePending", z.array(z.string()))).toHaveLength(200);
   expect(store.serviceState("triageDropped", z.number())).toBe(5);
+});
+
+it("revisits unchanged upcoming meetings, ignores cancelled/stale events and honors consent", async () => {
+  const store = storeAt();
+  const notify = vi.fn(async () => "ok");
+  let clock = Date.parse(time);
+  const records: SourceRecord[] = [
+    {
+      ...source,
+      sourceKind: "calendar",
+      ownerAuthored: false,
+      occurredAt: "2026-12-02T13:00:00.000Z",
+      text: "Team sync\nMeeting details",
+    },
+  ];
+  const calendarCoverage = { ...coverage, sourceKind: "calendar" as const };
+  const s = setup(store, {
+    notify,
+    now: () => new Date(clock).toISOString(),
+    sources: () => [
+      {
+        ...createFixtureSourceAdapter({ version: 1, coverage: calendarCoverage, records }),
+        includesRecord: () => true,
+      },
+    ],
+  });
+  await enable(s);
+  await s.mutate({
+    version: 1,
+    key: "calendar-consent",
+    type: "source",
+    sourceKind: "calendar",
+    accountId: "synthetic",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+  await s.mutate(refresh("meeting-read"));
+  await s.checkUpcomingMeetings();
+  expect(notify).not.toHaveBeenCalled();
+  clock += 40 * 60_000;
+  // Old evidence must not announce an event that may have been cancelled offline.
+  await s.checkUpcomingMeetings();
+  expect(notify).not.toHaveBeenCalled();
+  store.putCoverage({ ...calendarCoverage, lastSuccessAt: new Date(clock).toISOString() });
+  await s.checkUpcomingMeetings();
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "Upcoming: Team sync",
+      body: "Starts 2026-12-02T13:00:00.000Z",
+      link: source.uri,
+    }),
+  );
+  const key = notify.mock.calls[0];
+  await s.checkUpcomingMeetings();
+  expect(notify.mock.calls[1]).toEqual(key); // OwnerNotifier dedupes this stable matter key.
+  store.ingest({
+    sources: [{ ...records[0]!, revision: "cancelled", deleted: true, text: "" }],
+    coverage: calendarCoverage,
+    cursor: "",
+  });
+  notify.mockClear();
+  await s.checkUpcomingMeetings();
+  expect(notify).not.toHaveBeenCalled();
+  await s.mutate({
+    version: 1,
+    key: "calendar-off",
+    type: "source",
+    sourceKind: "calendar",
+    accountId: "synthetic",
+    enabled: false,
+  });
+  store.ingest({
+    sources: [{ ...records[0]!, revision: "back" }],
+    coverage: calendarCoverage,
+    cursor: "",
+  });
+  await s.checkUpcomingMeetings();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("shows only current source scope and explains consent blocked by a changed selection", () => {
+  const store = storeAt();
+  store.putCoverage({ ...coverage, scope: "old-selection", status: "ok" });
+  store.putServiceState('source:["slack","synthetic"]', {
+    enabled: true,
+    scope: "old-selection",
+    nextPollAt: 0,
+  });
+  const s = setup(store, {
+    sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [] })],
+  });
+  const rows = s.snapshot().coverage.filter((c) => c.sourceKind === "slack");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    scope: coverage.scope,
+    status: "disabled",
+    reason: expect.stringContaining("Source selection changed"),
+  });
+  expect(s.snapshot().settings.find((s) => s.sourceKind === "slack")?.enabled).toBe(false);
+});
+
+it("automatically polls consented mail/Slack and revisits meetings on the background tick", async () => {
+  vi.useFakeTimers();
+  const store = storeAt();
+  const notify = vi.fn<OwnerNotify>(async () => "ok");
+  const kinds = ["gmail", "slack", "calendar"] as const;
+  const s = setup(store, {
+    notify,
+    sources: () =>
+      kinds.map((kind) => ({
+        ...createFixtureSourceAdapter({
+          version: 1,
+          coverage: { ...coverage, sourceKind: kind },
+          records: [
+            {
+              ...source,
+              sourceKind: kind,
+              ownerAuthored: false,
+              externalId: kind,
+              threadId: kind,
+              occurredAt: "2026-12-02T12:20:00.000Z",
+              text: "Review the budget",
+            },
+          ],
+        }),
+        includesRecord: () => true,
+      })),
+    generate: async (request, schema) => {
+      const r = request as { task: string; evidence: SourceRecord[] };
+      return schema.parse(
+        r.task.startsWith("Triage")
+          ? {
+              version: 1,
+              threads: r.evidence.map((e) => ({
+                threadId: e.threadId,
+                verdict: e.sourceKind === "calendar" ? "fyi" : "needs-owner",
+                why: "Review budget",
+              })),
+            }
+          : { version: 1, claims: [] },
+      );
+    },
+  });
+  await enable(s);
+  for (const kind of kinds)
+    await s.mutate({
+      version: 1,
+      key: `enable-${kind}`,
+      type: "source",
+      sourceKind: kind,
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+  s.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(notify.mock.calls.map(([n]) => n.matterKey)).toEqual(
+    expect.arrayContaining([
+      "meeting:synthetic:calendar:2026-12-02T12:20:00.000Z",
+      "gmail:synthetic:gmail",
+      "slack:synthetic:slack",
+    ]),
+  );
+  await s.stop();
+});
+
+it("continues to later sources after an earlier source exhausts its poll deadline", async () => {
+  const deadlines: AbortController[] = [];
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const controller = new AbortController();
+    deadlines.push(controller);
+    return controller.signal;
+  });
+  try {
+    const store = storeAt();
+    const readCalendar = vi.fn<AssistantAdapter["readPage"]>(async ({ signal } = {}) => {
+      signal?.throwIfAborted();
+      return {
+        version: 1,
+        records: [],
+        nextCursor: null,
+        coverage: { ...coverage, sourceKind: "calendar" },
+      };
+    });
+    const s = setup(store, {
+      sources: () => [
+        {
+          sourceKind: "slack",
+          accountId: "synthetic",
+          scope: coverage.scope,
+          readPage: async () => {
+            deadlines.at(-1)!.abort();
+            throw new Error("Source poll deadline elapsed");
+          },
+        },
+        {
+          sourceKind: "calendar",
+          accountId: "synthetic",
+          scope: coverage.scope,
+          readPage: readCalendar,
+        },
+      ],
+    });
+    await enable(s);
+    for (const kind of ["slack", "calendar"])
+      await s.mutate({
+        version: 1,
+        key: `enable-${kind}`,
+        type: "source",
+        sourceKind: kind,
+        accountId: "synthetic",
+        enabled: true,
+        disclosure: "analysis-v1",
+      });
+    await s.mutate(refresh("poll-deadlines"));
+    expect(readCalendar).toHaveBeenCalledOnce();
+    expect(s.snapshot().coverage.find((c) => c.sourceKind === "calendar")?.lastSuccessAt).toBe(
+      time,
+    );
+  } finally {
+    timeout.mockRestore();
+  }
 });

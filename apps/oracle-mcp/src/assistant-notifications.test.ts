@@ -206,3 +206,29 @@ it("expired offline snooze is acknowledged without moving the due instant or blo
   expect(f.store.getItem(receipt.itemId!)?.state).toBe("proposed");
   expect(f.store.getItem(receipt.itemId!)?.dueAt).toBe("2026-12-02T12:00:00.000Z");
 });
+
+it("persists unread independently of delivery, supports read/unread and direct item actions", async () => {
+  const f = fixture();
+  await f.service.scheduler.tick();
+  const receipt = f.service.snapshot().notifications[0]!;
+  expect(f.service.snapshot().unreadCount).toBe(1);
+  await f.service.mutate(mutation(receipt.id, "submitted"));
+  expect(f.open().service.snapshot().unreadCount).toBe(1);
+  await f.service.mutate(mutation(receipt.id, "read"));
+  expect(f.open().service.snapshot().unreadCount).toBe(0);
+  // A late delivery ACK cannot undo a read; read receipts cannot trigger a banner.
+  await f.service.mutate(mutation(receipt.id, "inbox"));
+  expect(f.service.snapshot().notifications[0]?.deliverable).toBe(false);
+  await f.service.mutate(mutation(receipt.id, "unread"));
+  expect(f.open().service.snapshot().unreadCount).toBe(1);
+  await f.service.mutate({
+    version: 1,
+    key: "open-item",
+    type: "item",
+    itemId: receipt.itemId,
+    action: "open",
+  });
+  expect(f.open().service.snapshot().unreadCount).toBe(0);
+  expect(f.store.getItem(receipt.itemId!)?.state).toBe("proposed");
+  expect(f.generate).not.toHaveBeenCalled();
+});

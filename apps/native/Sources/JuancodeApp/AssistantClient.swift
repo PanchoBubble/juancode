@@ -118,6 +118,7 @@ struct AssistantNotificationReceipt: Codable, Identifiable {
     var revision: String
     var state: String
     var deliverable: Bool?
+    var read: Bool?
     /// Set for notify_owner nudges; brief banners stay generic.
     var title: String?
     var body: String?

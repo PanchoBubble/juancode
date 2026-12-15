@@ -32,6 +32,7 @@ import UserNotifications
             actions.append(action)
             if case let .notification(_, verb, _) = action {
                 if verb == "submitted" || verb == "inbox" { value.notifications?[0].state = verb }
+                if verb == "read" || verb == "unread" { value.notifications?[0].read = verb == "read" }
             } else { Issue.record("Reconciliation may only read or send receipt actions") }
             value.requestState = "done"
             return value
@@ -40,6 +41,22 @@ import UserNotifications
     private func isolated() throws -> (String, UserDefaults) {
         let suite = "AssistantNotificationTests.\(UUID().uuidString)"
         return (suite, try #require(UserDefaults(suiteName: suite)))
+    }
+
+    @Test func unreadCountsFollowDurableReceiptsAndReadActions() async {
+        let service = Service()
+        let model = AssistantModel(service: service)
+        await model.load()
+        #expect(model.unreadNotificationCount == 1)
+        service.value.notifications?[0].state = "submitted"
+        await model.load()
+        #expect(model.unreadNotificationCount == 1)
+        await model.markAllNotificationsRead()
+        #expect(model.unreadNotificationCount == 0)
+        #expect(service.value.notifications?[0].read == true)
+        await model.markNotification("synthetic-receipt", read: false)
+        #expect(model.unreadNotificationCount == 1)
+        #expect(service.value.items.map(\.state) == FixtureAssistantClient.seed.items.map(\.state))
     }
 
     @Test func genericStableDeliverySurvivesLostAckAndRestartWithoutFocus() async throws {

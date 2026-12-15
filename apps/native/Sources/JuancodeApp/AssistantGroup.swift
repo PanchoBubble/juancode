@@ -279,13 +279,13 @@ struct AssistantGroup: View {
                 if let at = status.at {
                     Text(at).font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
                 }
-                if status.new > 0 {
-                    Text("\(status.new) new")
+                if assistant.unreadNotificationCount > 0 {
+                    Text("\(assistant.unreadNotificationCount) unread")
                         .font(.system(size: 9, weight: .bold).monospacedDigit())
                         .foregroundStyle(AgentMapStyle.badgeInk)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill(Self.amber))
-                        .help("\(status.new) brief item\(status.new == 1 ? "" : "s") still in Today's inbox")
+                        .help("Unread Assistant notifications; open Daily brief to review or mark read")
                 }
             }
             .padding(.horizontal, 8)

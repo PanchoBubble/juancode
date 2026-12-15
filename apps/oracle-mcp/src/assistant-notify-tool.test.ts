@@ -141,3 +141,48 @@ it("a card the owner cleared is not recreated or pinged again, even with a chang
   expect(store.items("owner")).toEqual([]);
   expect(sent).toHaveLength(1);
 });
+
+it("keeps materially changed cards unread during ping cooldown without resending repeats", async () => {
+  const store = new AssistantStore(":memory:");
+  try {
+    store.ensureAssistant("owner");
+    let sends = 0;
+    const notifier = new OwnerNotifier(
+      store,
+      "owner",
+      async () => {
+        sends++;
+      },
+      () => Date.parse("2026-12-02T12:00:00Z"),
+      undefined,
+      async (item) => {
+        await item.send();
+        return "sent";
+      },
+    );
+    const notifications = new AssistantNotifications(
+      store,
+      new AssistantScheduler(store, "owner", async () => {
+        throw new Error("No model");
+      }),
+    );
+    const input = { matterKey: "mail:thread", title: "Review budget", body: "Approval needed" };
+    await notifier.notify(input);
+    const first = notifications.pending()[0]!;
+    notifications.act(first.id, "read", () => {});
+    await notifier.notify(input);
+    expect(notifications.pending()[0]?.read).toBe(true);
+    await notifier.notify({ ...input, title: "Approve revised budget" });
+    const updated = notifications.pending()[0]!;
+    expect(updated.id).not.toBe(first.id);
+    expect(updated.read).toBe(false);
+    expect(updated.deliverable).toBe(false);
+    expect(updated.title).toBe("Approve revised budget");
+    expect(sends).toBe(1);
+    notifications.act(first.id, "done", () => {
+      throw new Error("Stale banner acted on new work");
+    });
+  } finally {
+    store.close();
+  }
+});

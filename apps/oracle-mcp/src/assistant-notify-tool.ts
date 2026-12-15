@@ -56,7 +56,7 @@ export class OwnerNotifier {
     const itemId = `matter:${digest(input.matterKey).slice(0, 32)}`;
     if (this.store.isCleared(itemId)) return `Card ${itemId} was cleared by the owner; ignored`;
     const text = [input.title, input.body, input.link].filter(Boolean).join("\n");
-    const hash = digest(input.body);
+    const hash = digest(JSON.stringify([input.title, input.body, input.link]));
     const old = this.store.getItem(itemId);
     const prev = this.matters()[itemId];
     const now = this.clock();
@@ -83,8 +83,8 @@ export class OwnerNotifier {
       lastNudgeAt: prev?.lastNudgeAt ?? null,
       // A held-back nudge carries the newest text when it finally goes out.
       pending: nudge || prev?.pending ? text : null,
-      banner: nudge
-        ? { id: `${itemId}:${hash.slice(0, 12)}`, high: input.urgency === "high" }
+      banner: isNew
+        ? { id: `${itemId}:${hash.slice(0, 12)}`, high: input.urgency === "high", silent: !nudge }
         : (prev?.banner ?? null),
     };
     this.putMatter(itemId, state);

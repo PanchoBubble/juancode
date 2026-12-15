@@ -336,6 +336,23 @@ export class AssistantService {
         coveredTo: null,
         reason: "Configured scoped source; explicit analysis consent required",
       });
+    const setting = this.store.serviceState(key, settingSchema);
+    if (setting?.scope && setting.scope !== adapter.scope) {
+      const current = this.store
+        .coverage()
+        .find(
+          (c) =>
+            c.sourceKind === adapter.sourceKind &&
+            c.accountId === adapter.accountId &&
+            c.scope === adapter.scope,
+        )!;
+      this.store.putCoverage({
+        ...current,
+        status: "disabled",
+        reason:
+          "Source selection changed; turn off and purge saved evidence, then enable with analysis consent",
+      });
+    }
     this.scopes.push({
       sourceKind: adapter.sourceKind,
       accountId: adapter.accountId,
@@ -383,10 +400,12 @@ export class AssistantService {
       rows.push(this.unconfiguredCoverage("calendar"));
     const coverage = rows.filter(
       (c) =>
-        c.accountId !== "unconfigured" ||
-        !rows.some(
-          (other) => other.sourceKind === c.sourceKind && other.accountId !== "unconfigured",
-        ),
+        (!this.adapters.has(accountKey(c.sourceKind, c.accountId)) ||
+          this.adapters.get(accountKey(c.sourceKind, c.accountId))!.scope === c.scope) &&
+        (c.accountId !== "unconfigured" ||
+          !rows.some(
+            (other) => other.sourceKind === c.sourceKind && other.accountId !== "unconfigured",
+          )),
     );
     const brief = this.store.briefs(this.assistantId).at(-1);
     // A Set, not refs.some per source: sourceKey parses, and sources × refs blocked the loop for seconds.
@@ -397,6 +416,7 @@ export class AssistantService {
         .concat(this.store.memories(this.assistantId).flatMap((m) => m.sourceRefs))
         .map(sourceKey),
     );
+    const notifications = this.notifications.pending();
     return {
       version: 1,
       assistantId: this.assistantId,
@@ -414,7 +434,8 @@ export class AssistantService {
         .filter((s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s)),
       messages: this.store.messages(this.conversationId),
       schedules: this.scheduler.inspect(),
-      notifications: this.notifications.pending(),
+      notifications,
+      unreadCount: notifications.filter((r) => !r.read).length,
       quietHours: this.store.serviceState(QUIET_HOURS_KEY, quietHoursSchema.nullable()) ?? null,
       recovery: this.store.generationState(this.conversationId).turnId,
       settings: coverage.map((c) => ({
@@ -443,8 +464,9 @@ export class AssistantService {
       void this.serial(async () => {
         this.operation = new AbortController();
         await this.poll(this.lifetime.signal);
-        if (this.enabled("chat", "owner")) await this.extractMemory();
+        await this.checkUpcomingMeetings();
         await this.triageNew();
+        if (this.enabled("chat", "owner")) await this.extractMemory();
         await this.scheduler.tick();
         await this.briefing?.catch(() => undefined);
       })
@@ -494,7 +516,7 @@ export class AssistantService {
         const ref = sourceRefSchema.safeParse({ sourceKind, accountId, externalId, revision });
         return ref.success ? this.store.getSource(ref.data) : undefined;
       })
-      .filter((r): r is SourceRecord => !!r && !this.store.isSuppressed(r));
+      .filter((r): r is SourceRecord => !!r && this.currentRecord(r));
     let unsent = new Set<string>();
     let failed = false;
     try {
@@ -556,14 +578,60 @@ export class AssistantService {
     );
   }
 
+  private currentRecord(record: SourceRecord) {
+    const adapter = this.adapters.get(accountKey(record.sourceKind, record.accountId));
+    return (
+      this.enabled(record.sourceKind, record.accountId) &&
+      adapter?.includesRecord?.(record) === true &&
+      !record.deleted &&
+      !this.store.isSuppressed(record)
+    );
+  }
+
+  /** Revisit unchanged events as they approach; new-source triage alone cannot do this. */
+  async checkUpcomingMeetings() {
+    if (!this.notify || !this.enabled("chat", "owner")) return;
+    const now = Date.parse(this.now());
+    const latest = new Map<string, SourceRecord>();
+    for (const record of this.store.sources())
+      if (record.sourceKind === "calendar")
+        latest.set(JSON.stringify([record.accountId, record.externalId]), record);
+    for (const record of latest.values()) {
+      const start = Date.parse(record.occurredAt);
+      const coverage = this.store
+        .coverage()
+        .find(
+          (c) =>
+            c.sourceKind === record.sourceKind &&
+            c.accountId === record.accountId &&
+            c.scope === this.adapters.get(accountKey(record.sourceKind, record.accountId))?.scope,
+        );
+      if (
+        !this.currentRecord(record) ||
+        start < now ||
+        start > now + 30 * 60_000 ||
+        !coverage?.lastSuccessAt ||
+        now - Date.parse(coverage.lastSuccessAt) > 30 * 60_000 ||
+        !["ok", "partial", "fixture"].includes(coverage.status)
+      )
+        continue;
+      await this.notify({
+        matterKey: `meeting:${record.accountId}:${record.externalId}:${record.occurredAt}`,
+        title: `Upcoming: ${record.text.split("\n", 1)[0]}`.slice(0, 200),
+        body: `Starts ${record.occurredAt}`,
+        link: record.uri,
+      });
+    }
+  }
+
   private async poll(signal: AbortSignal, force = false) {
-    const deadline = AbortSignal.any([
-      signal,
-      this.operation.signal,
-      this.lifetime.signal,
-      AbortSignal.timeout(60_000),
-    ]);
     for (const [key, adapter] of this.adapters) {
+      const deadline = AbortSignal.any([
+        signal,
+        this.operation.signal,
+        this.lifetime.signal,
+        AbortSignal.timeout(60_000),
+      ]);
       const setting = this.store.serviceState(key, settingSchema);
       if (
         !setting?.enabled ||
@@ -717,7 +785,7 @@ export class AssistantService {
     }
     // Card actions are one synchronous write: queued behind a poll, triage or plan refresh
     // (model calls, up to minutes) they left the Today card hanging (juancode-c41p).
-    if (action.type === "item") {
+    if (action.type === "item" || action.type === "notification") {
       if (existingReceipt) return { ...this.snapshot(), requestState: existingReceipt.state };
       return this.store.transaction(() => {
         this.validate(action);
@@ -735,15 +803,7 @@ export class AssistantService {
       const previous = this.store.serviceState(key, receiptSchema);
       if (previous) {
         if (previous.digest !== hash) throw new Error("Idempotency key conflict");
-        if (previous.state === "done" || action.type !== "notification")
-          return { ...this.snapshot(), requestState: previous.state };
-      }
-      if (action.type === "notification") {
-        return this.store.transaction(() => {
-          this.apply(action);
-          this.store.putServiceState(key, { digest: hash, state: "done" });
-          return { ...this.snapshot(), requestState: "done" };
-        });
+        return { ...this.snapshot(), requestState: previous.state };
       }
       this.operation = new AbortController();
       const cancel = () => this.operation.abort();
@@ -927,6 +987,7 @@ export class AssistantService {
     if (this.closed) throw new Error("Assistant stopped");
     this.validate(action);
     const item = this.store.getItem(action.itemId)!;
+    this.notifications.markItemRead(item.id);
     if (["completed", "dismissed", "failed"].includes(item.state)) return;
     if (action.action === "start" && item.state === "accepted") return; // already handed over
     // Triage: the card leaves the inbox for the owner's tasks; its state is unchanged.
@@ -960,7 +1021,13 @@ export class AssistantService {
     switch (action.type) {
       case "notification":
         this.notifications.act(action.notificationId, action.action, (itemId) => {
-          if (action.action === "submitted" || action.action === "inbox") return;
+          if (
+            action.action === "submitted" ||
+            action.action === "inbox" ||
+            action.action === "read" ||
+            action.action === "unread"
+          )
+            return;
           // An offline snooze keeps its original instant; an expired click is a no-op.
           if (
             action.action === "snooze" &&
@@ -1024,7 +1091,7 @@ export class AssistantService {
           );
         this.store.putServiceState(key, {
           ...previous,
-          scope,
+          scope: !action.enabled && !action.purge ? (previous?.scope ?? scope) : scope,
           enabled: action.enabled,
           nextPollAt: previous?.nextPollAt ?? 0,
         });
