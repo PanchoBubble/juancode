@@ -15,6 +15,7 @@ struct WorkspaceReplyModal: View {
         _replies = State(initialValue: replyStore)
     }
 
+    @State private var contentHeight: CGFloat = 480
     @State private var answer = ""
     @State private var selected: Int?
     @State private var custom = false
@@ -36,7 +37,7 @@ struct WorkspaceReplyModal: View {
             HStack {
                 if let source = model.sessions.first(where: { $0.id == question.source.sessionId }) {
                     ProviderIcon(provider: source.provider)
-                    Text(source.title).foregroundStyle(WorkspaceTheme.secondary)
+                    Text(source.title).lineLimit(1).foregroundStyle(WorkspaceTheme.secondary)
                 }
                 Spacer()
                 WorkspaceIconButton(label: "Close reply", systemImage: "xmark") { dismiss() }
@@ -49,48 +50,66 @@ struct WorkspaceReplyModal: View {
                     .foregroundStyle(WorkspaceTheme.secondary)
                 Button("Open session") { if let id = question.source.sessionId { openSession(id) }; dismiss() }
             } else {
-                Text(details?.question ?? QuestionItem(question).asks.joined(separator: "\n\n")).font(.headline).textSelection(.enabled)
-                if let details, !details.blocked.isEmpty {
-                    Text("Blocked · \(details.blocked)").foregroundStyle(WorkspaceTheme.attention)
-                }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(Self.prompt(details?.question ?? QuestionItem(question).asks.joined(separator: "\n\n")))
+                            .font(.system(size: 16, weight: .medium)).lineSpacing(3).textSelection(.enabled)
+                        if let blocked = details?.blocked ?? QuestionItem(question).blocked, !blocked.isEmpty {
+                            Text(blocked).font(.system(size: 13)).lineSpacing(2)
+                                .foregroundStyle(WorkspaceTheme.secondary).textSelection(.enabled)
+                        }
+                        if !options.isEmpty {
+                            Text("Choose an answer").font(.headline).padding(.top, 4)
+                        }
                         ForEach(options.indices, id: \.self) { index in
                             Button {
                                 selected = index; custom = false; answer = options[index]
                             } label: {
                                 HStack(alignment: .top) {
                                     Image(systemName: selected == index && !custom ? "largecircle.fill.circle" : "circle")
-                                    Text(options[index]).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                    Text(options[index]).font(.system(size: 14)).lineSpacing(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
                                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                                     .background(selected == index && !custom ? WorkspaceTheme.selection : WorkspaceTheme.raised,
                                                 in: RoundedRectangle(cornerRadius: 6))
                             }.buttonStyle(.plain)
                         }
-                        Button("Write a different answer…") { custom = true; selected = nil; answer = ""; focused = true }
-                            .buttonStyle(WorkspaceButtonStyle(role: custom ? .selected : .secondary))
-                        if custom || options.isEmpty {
-                            TextField("Your response", text: $answer, axis: .vertical).lineLimit(3...6)
-                                .textFieldStyle(.plain).focused($focused).padding(10).workspaceField(isFocused: focused)
-                        }
-                    }
-                }.frame(maxHeight: 240)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 14)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .frame(idealHeight: contentHeight, maxHeight: contentHeight)
+                .scrollBounceBehavior(.basedOnSize)
+                if custom || options.isEmpty {
+                    TextField("Your response", text: $answer, axis: .vertical).lineLimit(2...5)
+                        .textFieldStyle(.plain).focused($focused).padding(10).workspaceField(isFocused: focused)
+                }
                 if let error { Text(error).foregroundStyle(WorkspaceTheme.error).textSelection(.enabled) }
                 if unavailable { Text("This decision is closed or its submission is uncertain. Inspect the session.").foregroundStyle(WorkspaceTheme.attention) }
                 Divider()
                 HStack {
+                    if !custom && !options.isEmpty {
+                        Button("Write a different answer…") {
+                            custom = true; selected = nil; answer = ""; focused = true
+                        }.buttonStyle(WorkspaceButtonStyle(role: .secondary))
+                    }
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button(sending ? "Recording…" : "Reply") { send() }
+                    Button(sending ? "Recording…" : "Reply  ⌘↩") { send() }
+                        .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(WorkspaceButtonStyle(role: .primary))
                         .disabled(sending || unavailable || (isWorkspace && details == nil) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-        }.padding(20).frame(width: 460).background(WorkspaceTheme.panel)
+        }
+        .padding(20)
+        .frame(width: 680)
+        .frame(maxHeight: min(640, (NSScreen.main?.visibleFrame.height ?? 760) - 120))
+        .fixedSize(horizontal: false, vertical: true)
+        .background(WorkspaceTheme.panel)
         .foregroundStyle(WorkspaceTheme.text)
         .task {
             do {
+                guard replies.receipts[question.id] == nil else { return }
                 if isWorkspace {
                     guard let project else { throw WorkspaceDecisionClient.Failure.unavailable }
                     details = try await WorkspaceDecisionClient().details(id: question.id, project: project)
@@ -98,9 +117,25 @@ struct WorkspaceReplyModal: View {
                 } else {
                     selected = QuestionItem(question).recommended
                 }
+                if options.isEmpty { focused = true }
                 if let selected, options.indices.contains(selected) { answer = options[selected] }
             } catch { self.error = "Decision receipt unavailable: \(error.localizedDescription)" }
         }
+    }
+
+    static func prompt(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        var start = text.startIndex
+        for match in text.matches(of: #/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(#discussion_r\d+)?/#) {
+            guard let url = URL(string: String(match.0)) else { continue }
+            result += AttributedString(text[start..<match.range.lowerBound])
+            var link = AttributedString("\(match.1)#\(match.2)" + (match.3 == nil ? "" : " review"))
+            link.link = url
+            result += link
+            start = match.range.upperBound
+        }
+        result += AttributedString(text[start...])
+        return result
     }
 
     private func send() {
@@ -114,6 +149,7 @@ struct WorkspaceReplyModal: View {
                     try await model.answerQuestion(question, answer)
                 }
                 replies.finish(question.id, recorded: true)
+                dismiss()
             } catch {
                 replies.finish(question.id, recorded: false, error: error.localizedDescription)
                 self.error = error.localizedDescription

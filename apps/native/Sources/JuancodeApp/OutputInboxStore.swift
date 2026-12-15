@@ -18,9 +18,11 @@ import JuancodeCore
         transaction = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(OutputReadTransaction.self, from: $0) }
     }
     func stage(_ items: [AttentionItem], now: Date = Date()) {
-        guard transaction == nil, !committing else { return }
-        let next = OutputReadTransaction(items: items, now: now)
-        guard !next.versions.isEmpty else { return }
+        guard !committing, items.contains(where: \.isUnreadResult) else { return }
+        let next = OutputReadTransaction(items: items, now: now, extending: transaction)
+        commitTask?.cancel()
+        commitTask = nil
+        scheduledID = nil
         defaults.set(try? JSONEncoder().encode(next), forKey: key)
         transaction = next
         error = nil

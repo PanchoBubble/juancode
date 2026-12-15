@@ -7,15 +7,16 @@ struct WorkspaceNeedsYou {
     let sessions: [MapSession]
     var count: Int { questions.count + sessions.count }
 
-    @MainActor init(_ model: AppModel, project: String?) {
+    @MainActor init(_ model: AppModel, project: String?, replies: WorkspaceReplyStore = .shared) {
         let map = MapProjects.showing(model.agentMap, groups: model.mapStore.groups, project: project)
-        questions = model.assistantQuestions.filter { q in
+        let pending = model.assistantQuestions.filter { q in
             guard q.target == .human else { return false }
             guard let project else { return true }
             guard let source = model.sessions.first(where: { $0.id == q.source.sessionId }) else { return false }
             return model.repoRoot(forSession: source) == project || source.cwd == project
         }
-        let asking = Set(questions.compactMap { $0.source.sessionId })
+        questions = pending.filter { replies.receipts[$0.id]?.state != "recorded" }
+        let asking = Set(pending.compactMap { $0.source.sessionId })
         sessions = MapAttention.requests(map).filter { !asking.contains($0.id) }
     }
 }
@@ -48,15 +49,9 @@ struct WorkspaceOutputRail: View {
     }
     private var rows: [AttentionItem] { results.filter { isUnread($0) != read } }
     private var currentPage: Int { min(max(0, page), max(0, (rows.count - 1) / 3)) }
-    private var recentAnswers: [ChainHandoff] {
-        Array(model.chainHandoffs.handoffs.filter { q in
-            q.state == .closed && replies.receipts[q.id] != nil && q.target == .human
-                && (project == nil || model.sessions.first { $0.id == q.source.sessionId }?.cwd == project)
-        }.sorted { $0.updatedAt > $1.updatedAt }.prefix(2))
-    }
 
     var body: some View {
-        let needs = WorkspaceNeedsYou(model, project: project)
+        let needs = WorkspaceNeedsYou(model, project: project, replies: replies)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Output inbox").font(.system(size: 13, weight: .semibold))
@@ -77,7 +72,7 @@ struct WorkspaceOutputRail: View {
                     Spacer(minLength: 0)
                     if !read {
                         Button("Mark all as read") { reads.stage(rows) }
-                            .disabled(rows.isEmpty || reads.transaction != nil)
+                            .disabled(rows.isEmpty || reads.committing)
                     }
                 }.buttonStyle(.plain).font(.system(size: 10))
                 ForEach(OutputInbox.page(rows, index: page)) { outputRow($0) }
@@ -105,8 +100,7 @@ struct WorkspaceOutputRail: View {
                         }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
                     }.buttonStyle(.plain).help("Open terminal for \(session.title)")
                 }
-                ForEach(recentAnswers) { question in decisionRow(question) }
-                if needs.count == 0 && recentAnswers.isEmpty { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
+                if needs.count == 0 { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
                 Divider()
                 Toggle("All projects", isOn: $allProjects).toggleStyle(.checkbox)
                     .disabled(model.agentMapProject == nil)
@@ -127,7 +121,7 @@ struct WorkspaceOutputRail: View {
             if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
         }
         .sheet(item: $replying) { question in
-            WorkspaceReplyModal(question: question, openSession: openSession)
+            WorkspaceReplyModal(question: question, openSession: openSession, replyStore: replies)
         }
     }
 
@@ -161,7 +155,7 @@ struct WorkspaceOutputRail: View {
                 VStack(spacing: 2) {
                     if isUnread(item) {
                         outputAction("Mark as read", icon: "checkmark") { reads.stage([item]) }
-                            .disabled(reads.transaction != nil)
+                            .disabled(reads.committing)
                     }
                     outputAction("Open terminal", icon: "terminal") { model.agentMap(.terminal(session.id)) }
                         .disabled(model.sessionOnAgentMap(session.id) == nil)
@@ -196,8 +190,8 @@ struct WorkspaceOutputRail: View {
                 Spacer(minLength: 0)
                 Text(shortAge(q.createdAt)).foregroundStyle(WorkspaceTheme.secondary)
             }
-            Text(receipt?.state == "recorded" ? "Answer recorded" : QuestionItem(q).asks.joined(separator: "\n")).fontWeight(.semibold).lineLimit(3)
-            if let receipt { Text(receipt.state == "recorded" ? receipt.answer : "Submission unconfirmed. Inspect the session before taking further action.").lineLimit(3) }
+            Text(QuestionItem(q).asks.joined(separator: "\n")).fontWeight(.semibold).lineLimit(3)
+            if receipt != nil { Text("Submission unconfirmed. Inspect the session before taking further action.").lineLimit(3) }
             HStack {
                 if let ticket = q.beadsIssue, let source { ticketShortcut(ticket, project: source.cwd) }
                 Spacer(minLength: 0)

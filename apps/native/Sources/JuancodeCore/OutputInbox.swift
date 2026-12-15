@@ -26,9 +26,12 @@ public struct OutputReadTransaction: Codable, Equatable, Sendable {
     public let versions: [Version]
     public let expires: Date
 
-    public init(items: [AttentionItem], now: Date = Date()) {
+    public init(items: [AttentionItem], now: Date = Date(), extending previous: OutputReadTransaction? = nil) {
         id = UUID()
-        versions = items.filter(\.isUnreadResult).map { Version(id: $0.id, updatedAt: $0.updatedAt) }
+        let additions = items.filter(\.isUnreadResult)
+        let ids = Set(additions.map(\.id))
+        versions = (previous?.versions ?? []).filter { !ids.contains($0.id) }
+            + additions.map { Version(id: $0.id, updatedAt: $0.updatedAt) }
         expires = now.addingTimeInterval(8)
     }
     public func contains(_ item: AttentionItem) -> Bool {

@@ -69,6 +69,19 @@ import JuancodeWire
         #expect(store.transaction == nil)
     }
 
+    @Test func consecutiveReadsShareUndoAndKeepExactVersions() async throws {
+        let preferences = try defaults()
+        let store = OutputInboxStore(defaults: preferences)
+        let items = try [item("first"), item("second")]
+        var acknowledged: [String] = []
+        store.stage([items[0]])
+        store.scheduleCommit(items: { items }, acknowledge: { acknowledged.append($0) })
+        store.stage([items[1]], now: Date(timeIntervalSinceNow: -10))
+        #expect(OutputInboxStore(defaults: preferences).transaction?.versions.map(\.id) == ["first", "second"])
+        await store.commit(items: { items }, acknowledge: { acknowledged.append($0) })
+        #expect(acknowledged == ["first", "second"])
+    }
+
     @Test func leavingPanelDoesNotAbandonScheduledRead() async throws {
         let store = OutputInboxStore(defaults: try defaults())
         let output = try item("reserved")
@@ -115,6 +128,47 @@ import JuancodeWire
         #expect(!WorkspaceReplyStore(defaults: preferences).reserve("different-question", answer: "Duplicate"))
     }
 
+    @Test func reviewLinksKeepTheirDistinctDestinations() {
+        let pr = "https://github.com/example/project/pull/42"
+        let links = [pr, pr + "#discussion_r123", pr + "#discussion_r456"]
+        let prompt = WorkspaceReplyModal.prompt("See (\(links[0])), \(links[1]) and \(links[2]).")
+        #expect(prompt.runs.compactMap { $0.link?.absoluteString } == links)
+    }
+
+    @Test func commandReturnReservesAnswerAndOnlyRecordedRepliesDisappear() async throws {
+        _ = NSApplication.shared
+        let meta = SessionMeta(id: "reply-test", provider: .codex, cwd: "/tmp", title: "Recovery",
+            status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)
+        let chain = Chain(slug: "reply", members: [.init(kind: .session, ref: meta.id, role: "orchestrator")])
+        let question = ChainHandoff(id: "reply-key", chainSlug: chain.slug, source: .session(meta.id),
+            target: .human, summary: "❓ Recover?\n1. Keep lines (recommended)\n2. Discard lines")
+        let app = AppModel(core: FakeOracleCore([meta], liveIds: [meta.id], chains: [chain], handoffs: [question]))
+        app.sessions = [meta]
+        let replies = WorkspaceReplyStore(defaults: try defaults())
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 680, height: 640),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: WorkspaceReplyModal(question: question,
+            openSession: { _ in }, replyStore: replies).environment(app))
+        window.orderBack(nil)
+        defer { window.close() }
+        let shortcut = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        for _ in 0..<100 {
+            await Nap.ms(20)
+            if window.performKeyEquivalent(with: shortcut) { break }
+        }
+        // FakeOracleCore rejects closeHandoff, leaving the answer available for inspection.
+        for _ in 0..<100 where replies.receipts[question.id]?.state != "uncertain" { await Nap.ms(20) }
+        #expect(replies.receipts[question.id]?.answer == "Keep lines")
+        #expect(replies.receipts[question.id]?.state == "uncertain")
+        #expect(WorkspaceNeedsYou(app, project: nil, replies: replies).count == 1)
+        replies.finish(question.id, recorded: true)
+        #expect(WorkspaceNeedsYou(app, project: nil, replies: replies).count == 0)
+    }
+
     @Test func captureIsolatedRail() async throws {
         guard let path = ProcessInfo.processInfo.environment["JUANCODE_OUTPUT_SNAPSHOTS"] else { return }
         _ = NSApplication.shared
@@ -146,7 +200,7 @@ import JuancodeWire
             """)
         func captureReply(_ store: WorkspaceReplyStore, name: String) async throws {
             let modal = NSHostingView(rootView: WorkspaceReplyModal(question: question, openSession: { _ in }, replyStore: store).environment(app))
-            let modalWindow = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 500, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            let modalWindow = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 680, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
             modalWindow.isReleasedWhenClosed = false
             modalWindow.contentView = modal
             modalWindow.orderBack(nil)
