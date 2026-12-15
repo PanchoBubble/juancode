@@ -198,7 +198,9 @@ final class AppModel {
             applyReaperProtection()
         }
     }
-    let workspaceEntry = WorkspaceEntryModel()
+    @ObservationIgnored lazy var workspaceEntry = WorkspaceEntryModel { [weak self] project in
+        self?.worktreeDefault(forProject: project) ?? false
+    }
     var showingNewSession = false
 
     /// A session the user asked for whose `core.create` hasn't returned yet. Worktree
@@ -6229,7 +6231,7 @@ final class AppModel {
     var unreadResults: [AttentionItem] { savedResults.filter(\.isUnreadResult) }
     var unreadResultCount: Int { unreadResults.count }
     func result(id: String) -> AttentionItem? { savedResults.first { $0.id == id } }
-    /// Snapshot-only rows are projections, never adopted into the daemon session store.
+    /// Rendering a saved result never restores a daemon row. Only an explicit open can.
     var resultSessions: [SessionMeta] {
         guard !savedResults.isEmpty else { return sessions }
         let snapshots = savedResults.compactMap { item -> SessionMeta? in
@@ -6637,6 +6639,40 @@ final class AppModel {
     /// The chains that lens lights, for the sidebar's synced outline; the map keeps it current.
     var agentMapFocusChains: Set<String> = []
 
+    /// Only explicit opens revive a PTY. Browsing the map must not launch agents.
+    func openMapSession(_ id: String) -> Bool {
+        savedOutputId = nil
+        guard !isLive(id), !isActivating(id) else { return true }
+        let stored = core.session(id)
+        if stored?.status == .running {
+            core.attachRunningSession(id)
+            return true
+        }
+        guard let meta = stored ?? savedResults.first(where: { $0.sessionId == id })?.result?.session,
+              stored != nil || (meta.cliSessionId != nil && core.info.has("reopenResult")) else {
+            return !openClosedResult(sessionId: id)
+        }
+        stoppedPanes.remove(id)
+        activatingSessions.insert(id)
+        Task {
+            defer { activatingSessions.remove(id) }
+            if stored != nil {
+                await reactivate(id)
+                return
+            }
+            let grid = resumeGrid(for: meta)
+            do {
+                _ = try await offMain { [core] in
+                    try core.reopenResult(id, cols: grid.cols, rows: grid.rows)
+                }
+                refresh()
+            } catch {
+                errorMessage = "Failed to reopen session: \(error.localizedDescription)"
+            }
+        }
+        return true
+    }
+
     func attachRunningMapSession(_ id: String) {
         guard sessions.first(where: { $0.id == id })?.status == .running else { return }
         core.attachRunningSession(id)
@@ -6656,8 +6692,6 @@ final class AppModel {
         let map = agentMap
         switch pick {
         case let .session(id):
-            if openClosedResult(sessionId: id) { return true }
-            savedOutputId = nil
             // History rows also open in the map panel, without pinning them back onto the canvas.
             guard let pebble = sessionOnAgentMap(id) else { return false }
             agentMapSidebarSession = id

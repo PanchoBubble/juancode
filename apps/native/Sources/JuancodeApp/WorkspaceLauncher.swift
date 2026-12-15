@@ -8,7 +8,33 @@ import JuancodeServices
 final class WorkspaceEntryModel {
     enum Surface { case launcher, quick }
     var surface: Surface?
-    var project: String?
+    private let worktreeDefault: (String) -> Bool
+    init(worktreeDefault: @escaping (String) -> Bool = { _ in true }) {
+        self.worktreeDefault = worktreeDefault
+    }
+
+    var project: String? {
+        didSet { if project != oldValue { resetCheckout() } }
+    }
+
+    func resetCheckout() {
+        existingCheckout = nil
+        branch = ""
+        base = ""
+        checkoutMode = project.map(worktreeDefault) == false ? .current : .new
+    }
+
+    func matches(_ candidates: [String]) -> [String] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let paths = Set(candidates).sorted()
+        guard !term.isEmpty else { return paths }
+        let byPath = term.contains("/")
+        return paths.compactMap { path -> (Int, Int, String)? in
+            let name = (byPath ? path : (path as NSString).lastPathComponent).lowercased()
+            guard name.contains(term) else { return nil }
+            return (name.hasPrefix(term) ? 0 : 1, name.count, path)
+        }.sorted(by: <).map(\.2)
+    }
     var query = ""
     var text = ""
     var provider: ProviderId = .codex
@@ -34,15 +60,9 @@ final class WorkspaceEntryModel {
     func open(_ surface: Surface, project: String? = nil) {
         guard !creating else { return }
         if self.surface == nil { previousResponder = NSApp.keyWindow?.firstResponder }
-        let retainCheckout = self.project == project && (self.surface != nil || !text.isEmpty)
+        if self.project == project && self.surface == nil && text.isEmpty { resetCheckout() }
         self.project = project
         started = false
-        if !retainCheckout {
-            existingCheckout = nil
-            branch = ""
-            base = ""
-            checkoutMode = .new
-        }
         query = ""
         self.surface = surface
         focusToken &+= 1
@@ -92,11 +112,11 @@ struct WorkspaceEntryHost: View {
         let cwd = project
         let checkout = entry.checkout
         let provider = entry.provider, agentModel = entry.agentModel
-        let isolate = entry.checkoutMode == .new, name = entry.branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isolate = checkout.mode == .new
         Task {
             let session = await model.create(provider: provider, cwd: cwd,
                 skipPermissions: true, isolateWorktree: isolate, select: true,
-                model: agentModel, worktreeName: name.isEmpty ? nil : name, checkout: checkout)
+                model: agentModel, worktreeName: checkout.branch, checkout: checkout)
             entry.creating = false
             entry.started = false
             if session != nil { entry.surface = nil; model.focusTerminal() }
@@ -130,9 +150,7 @@ private struct WorkspaceLauncherView: View {
     @State private var showOptions = false
     private var entry: WorkspaceEntryModel { model.workspaceEntry }
     private var projects: [String] {
-        Array(Set(model.trackableFolders + model.projectOrder + model.designProjects)).sorted().filter {
-            entry.query.isEmpty || $0.localizedCaseInsensitiveContains(entry.query)
-        }
+        entry.matches(model.trackableFolders + model.projectOrder + model.designProjects)
     }
 
     private var typedProject: String? {
@@ -188,15 +206,25 @@ private struct WorkspaceLauncherView: View {
                 }
                 .onChange(of: entry.provider) { _, _ in entry.agentModel = nil }
                 if let project = entry.project {
-                    Picker("Worktree", selection: $entry.checkoutMode) {
-                        Text("New worktree").tag(WorkspaceCheckout.Mode.new)
-                        Text("Current").tag(WorkspaceCheckout.Mode.current)
-                        Text("Existing…").tag(WorkspaceCheckout.Mode.existing)
-                    }.pickerStyle(.segmented)
-                    if entry.checkoutMode == .existing {
-                        Picker("Checkout", selection: $entry.existingCheckout) {
+                    Toggle("New worktree", isOn: Binding(
+                        get: { entry.checkoutMode == .new },
+                        set: { on in
+                            model.setWorktreeDefault(on, forProject: project)
+                            entry.checkoutMode = on ? .new : .current
+                            entry.existingCheckout = nil
+                        }
+                    )).toggleStyle(.switch).controlSize(.small)
+                    let trees = model.worktreeGroups.filter { $0.main.path == project }.flatMap(\.children)
+                    if entry.checkoutMode != .new && !trees.isEmpty {
+                        Picker("Checkout", selection: Binding(
+                            get: { entry.existingCheckout },
+                            set: { path in
+                                entry.existingCheckout = path
+                                entry.checkoutMode = path == nil ? .current : .existing
+                            }
+                        )) {
                             Text("Current · \(project)").tag(String?.none)
-                            ForEach(model.worktreeGroups.filter { $0.main.path == project }.flatMap(\.children), id: \.path) { tree in
+                            ForEach(trees, id: \.path) { tree in
                                 Text(tree.path).tag(Optional(tree.path))
                             }
                         }
@@ -207,7 +235,7 @@ private struct WorkspaceLauncherView: View {
                             .help("Exact name of the new branch")
                         TextField("Base · repository default", text: $entry.base)
                             .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
-                    } else {
+                    } else if entry.checkoutMode == .current {
                         Text(model.folderGitState(project)?.branch ?? "Current checkout")
                             .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
                     }
@@ -221,8 +249,9 @@ private struct WorkspaceLauncherView: View {
                         .buttonStyle(WorkspaceButtonStyle(role: .quiet))
                 } else {
                     Button("Reset defaults") {
-                        entry.provider = .codex; entry.agentModel = nil; entry.branch = ""
-                        entry.existingCheckout = nil; entry.base = ""; entry.checkoutMode = .new
+                        entry.provider = .codex; entry.agentModel = nil
+                        if let project = entry.project { model.setWorktreeDefault(model.worktreeDefaultAll, forProject: project) }
+                        entry.resetCheckout()
                     }.buttonStyle(WorkspaceButtonStyle(role: .quiet))
                 }
                 Spacer()
@@ -239,8 +268,7 @@ private struct WorkspaceLauncherView: View {
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(WorkspaceTheme.border) }
         .onExitCommand(perform: close)
         .onAppear { model.loadWorktrees() }
-        .onChange(of: entry.project) { _, project in
-            entry.existingCheckout = nil; entry.branch = ""; entry.base = ""
+        .onChange(of: entry.project, initial: true) { _, project in
             if let project { model.loadFolderGitState(project) }
         }
         .onKeyPress(.downArrow) { moveProject(1); return .handled }
@@ -250,9 +278,7 @@ private struct WorkspaceLauncherView: View {
     private func projectRow(_ path: String?, title: String, subtitle: String) -> some View {
         Button {
             entry.project = path
-            entry.existingCheckout = nil
-            entry.branch = ""
-            if let path { model.loadFolderGitState(path) }
+            entry.query = ""
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: path == nil ? "sparkle" : "folder").foregroundStyle(WorkspaceTheme.accent)

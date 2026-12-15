@@ -5,10 +5,10 @@ import JuancodeCore
 @testable import JuancodeApp
 
 @MainActor @Suite struct SavedResultsTests {
-    private func completion(_ id: String, read: Bool = false, resultID: String? = nil) throws -> AttentionItem {
+    private func completion(_ id: String, read: Bool = false, resultID: String? = nil, cliID: String? = nil) throws -> AttentionItem {
         let meta = SessionMeta(id: id, provider: .codex, cwd: "/project", title: id,
                                status: .running, exitCode: 0, createdAt: 1, updatedAt: 2,
-                               cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+                               cliSessionId: cliID, skipPermissions: false, worktreePath: nil, usage: nil)
         let body: [String: Any] = [
             "id": resultID ?? "result-\(id)", "sessionId": id, "kind": "completion", "createdAt": 1,
             "updatedAt": 2, "acknowledged": read, "resolved": true,
@@ -92,6 +92,27 @@ import JuancodeCore
         #expect(app.unreadResults.map(\.id) == [second.id])
         #expect(app.result(id: first.id)?.result?.output == "Saved solo")
     }
+    @Test(arguments: [true, false])
+    func mapClickResumesClosedSessionOnceEvenWithSavedOutput(stored: Bool) async throws {
+        _ = NSApplication.shared
+        let item = try completion("closed", cliID: UUID().uuidString)
+        var session = try #require(item.result?.session)
+        session.status = .exited
+        let core = FakeOracleCore(stored ? [session] : [])
+        let app = AppModel(core: core)
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([item])
+        for _ in 0..<100 where app.savedResults.isEmpty { await Nap.ms(10) }
+        try #require(app.openClosedResult(sessionId: session.id))
+        #expect(app.openMapSession(session.id))
+        #expect(app.openMapSession(session.id))
+        #expect(app.savedOutputId == nil)
+        for _ in 0..<100 where app.isActivating(session.id) { await Nap.ms(10) }
+        #expect(core.resumedIds.withLock { $0 } == (stored ? [session.id] : []))
+        #expect(core.reopenedIds.withLock { $0 } == (stored ? [] : [session.id]))
+        #expect(core.created.withLock { $0 }.isEmpty)
+    }
+
     @Test func closedSnapshotsStayInActiveAndHistoryWithoutChangingTerminalOrRespawning() async throws {
         _ = NSApplication.shared
         let core = FakeOracleCore([])
@@ -129,7 +150,7 @@ import JuancodeCore
         app.closeSavedOutput()
         #expect(app.unreadResults.map(\.id) == [lead.id])
         #expect(app.sidebarUniverse.contains { $0.id == "solo" })
-        #expect(app.openClosedResult(sessionId: "solo"))
+        #expect(!app.openMapSession("solo"))
         #expect(app.savedOutput?.result?.output == "Saved solo")
         #expect(core.acknowledgedAttention.withLock { $0 } == [solo.id])
         #expect(app.sessions.isEmpty)

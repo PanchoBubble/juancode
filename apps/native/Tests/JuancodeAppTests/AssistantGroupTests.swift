@@ -226,7 +226,7 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
 }
 
 final class FakeOracleCore: CoreClient, @unchecked Sendable {
-    let info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: [])
+    let info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: ["reopenResult"])
     let globalPause = GlobalPauseBook(storage: .memory())
     let metas: OSAllocatedUnfairLock<[SessionMeta]>
     let live: OSAllocatedUnfairLock<[String: FakeLiveSession]>
@@ -301,7 +301,15 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     func createEditorSession(parent: SessionMeta, file: String?, line: Int?, cols: Int,
                              rows: Int) throws -> any LiveSession { throw Refused() }
     func resume(_ meta: SessionMeta, cols: Int, rows: Int,
-                priorScrollback: [UInt8]) throws -> any LiveSession { throw Refused() }
+                priorScrollback: [UInt8]) throws -> any LiveSession {
+        resumedIds.withLock { $0.append(meta.id) }
+        throw Refused()
+    }
+    let reopenedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func reopenResult(_ id: String, cols: Int, rows: Int) throws -> any LiveSession {
+        reopenedIds.withLock { $0.append(id) }
+        throw Refused()
+    }
     func restartFresh(_ meta: SessionMeta, cols: Int, rows: Int) throws -> any LiveSession { throw Refused() }
     func setSkipPermissions(_ sessionId: String, skipPermissions: Bool, cols: Int,
                             rows: Int) async throws -> any LiveSession { throw Refused() }
@@ -309,6 +317,7 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
         killedIds.withLock { $0.append(sessionId) }
         _ = live.withLock { $0.removeValue(forKey: sessionId) }
     }
+    let resumedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
     let attachedIds = OSAllocatedUnfairLock<[String]>(initialState: [])
     func attachRunningSession(_ id: String) { attachedIds.withLock { $0.append(id) } }
     func liveSession(_ id: String) -> (any LiveSession)? { live.withLock { $0[id] } }

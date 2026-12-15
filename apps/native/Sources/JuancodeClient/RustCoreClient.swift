@@ -575,6 +575,14 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                       operation: "reactivate", timeout: 60)
     }
 
+    public func reopenResult(_ id: String, cols: Int, rows: Int) throws -> any LiveSession {
+        guard info.has("reopenResult") else {
+            throw CoreRemoteError(message: "Update the daemon to reopen saved results.", sessionId: id)
+        }
+        return try lifecycle(["type": "reopenResult", "sessionId": id, "cols": cols, "rows": rows],
+                             operation: "reopenResult", timeout: 60)
+    }
+
     @discardableResult
     public func restartFresh(_ meta: SessionMeta, cols: Int, rows: Int) throws -> any LiveSession {
         guard supports(.restartFresh) else { throw CoreCapabilityError(.restartFresh, backend: backendName) }

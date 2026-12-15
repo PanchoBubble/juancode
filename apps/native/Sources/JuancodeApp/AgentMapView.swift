@@ -1105,7 +1105,7 @@ struct AgentMapView: View {
                     if total > 0 {
                         ZStack {
                             DenseAgentMap(map: shown, projects: attribution, selected: $selected,
-                                          openTerminal: openTerminal, branch: $epicBranch) {
+                                          openTerminal: openTerminal, browseTerminal: showTerminalPanel, branch: $epicBranch) {
                                 model.savedOutputId = nil
                                 if panel == .assistant { closePanel() }
                                 tuckSelected()
@@ -1674,11 +1674,10 @@ struct AgentMapView: View {
     /// Keyboard walks keep the selection in view; a click is already in view.
     /// The session panel at work width on `id`'s terminal, in place of the PRs panel.
     private func openTerminal(_ id: String) {
-        if model.openClosedResult(sessionId: id) { return }
-        showTerminalPanel(id)
+        if model.openMapSession(id) { showTerminalPanel(id) }
     }
 
-    /// An explicit Terminal request also shows a stopped session without reviving it.
+    /// Browsing can show a stopped session without reviving it.
     private func showTerminalPanel(_ id: String) {
         compactInboxOpen = false
         model.savedOutputId = nil
@@ -1952,11 +1951,7 @@ struct AgentMapView: View {
             let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
             let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
             // Empty canvas tucks an open session rather than closing it.
-            if id == nil { tuckSelected() } else {
-                // A clicked session opens in the side panel, replacing the Assistant (juancode-m3mt.8).
-                if panel == .assistant { panel = nil }
-                select(id, f)
-            }
+            if let id { openTerminal(id) } else { tuckSelected() }
             // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
             // clears it, a pebble outside the focused chain too (juancode-l4im.59).
             if let id {
@@ -2082,7 +2077,7 @@ struct AgentMapView: View {
             // The session panel with its terminal, over any open tab or design (owner, 2026-12-13).
             panel = nil
             model.designs.shown = nil
-            select(id, f)
+            openTerminal(id)
         case let .chain(slug):
             let ids = MapNavigation.members(ofChain: slug, in: f.map)
             let box = f.scene.pebbles.filter { ids.contains($0.session.id) }

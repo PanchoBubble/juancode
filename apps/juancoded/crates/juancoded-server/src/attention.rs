@@ -270,9 +270,33 @@ impl Attention {
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
         self.refresh(&mut book)?;
         self.capture_result(&mut book, id)?;
+        // The CLI id and permissions may have changed since completion.
+        if let Some(session) = self.sessions.meta(id) {
+            if let Some(result) = book
+                .items
+                .iter_mut()
+                .rev()
+                .filter_map(|item| item.result.as_mut())
+                .find(|result| result.session.id == id)
+            {
+                result.session = session;
+            }
+        }
         self.store
             .save_attention(&serde_json::to_string(&book.items)?)
     }
+    pub fn closed_session(&self, id: &str) -> anyhow::Result<Option<SessionMeta>> {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh(&mut book)?;
+        Ok(book
+            .items
+            .iter()
+            .rev()
+            .filter_map(|item| item.result.as_ref())
+            .find(|result| result.session.id == id && result.closed_at.is_some())
+            .map(|result| result.session.clone()))
+    }
+
     pub fn list(&self) -> anyhow::Result<Vec<AttentionItem>> {
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
         self.refresh(&mut book)?;

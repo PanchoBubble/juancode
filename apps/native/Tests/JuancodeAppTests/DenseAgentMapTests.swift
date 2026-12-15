@@ -76,7 +76,7 @@ import Observation
         guard ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] != nil else { return }
         let app = AppModel(core: FakeOracleCore([]))
         let map = AgentMapLowZoomTests.map
-        let view = DenseAgentMap(map: map, projects: [:], selected: .constant(nil), openTerminal: { _ in }, branch: .constant(EpicMapBranch()))
+        let view = DenseAgentMap(map: map, projects: [:], selected: .constant(nil), openTerminal: { _ in }, browseTerminal: { _ in }, branch: .constant(EpicMapBranch()))
             .environment(app)
         let (window, host) = self.window(view, size: CGSize(width: 880, height: 680))
         defer { window.close() }
@@ -102,7 +102,7 @@ import Observation
         let roots = EpicMapBranch.roots(EpicMapGeometry.epics(from: map))
         state.branch.open(worker.id, in: roots)
         let app = AppModel(core: FakeOracleCore([]))
-        let view = DenseAgentMap(map: map, projects: [:], selected: .constant(nil), openTerminal: { _ in },
+        let view = DenseAgentMap(map: map, projects: [:], selected: .constant(nil), openTerminal: { _ in }, browseTerminal: { _ in },
             branch: Binding(get: { state.branch }, set: { state.branch = $0 })).environment(app)
         let (window, host) = self.window(view, size: CGSize(width: 880, height: 680))
         defer { window.close() }

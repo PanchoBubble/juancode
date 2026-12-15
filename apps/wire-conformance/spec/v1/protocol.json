@@ -23,6 +23,7 @@
       "screen",
       "sessionMeta",
       "gridOwner",
+      "reopenResult",
       "restartFresh",
       "spawnModel",
       "spawnPreset",
@@ -77,6 +78,7 @@
       "screen": ["subscribeScreen", "unsubscribeScreen", "screen"],
       "sessionMeta": ["sessionMeta"],
       "gridOwner": ["gridChange", "releaseGrid", "resize.take"],
+      "reopenResult": ["reopenResult"],
       "restartFresh": ["restartFresh"],
       "spawnModel": ["create.model"],
       "spawnPreset": ["create.preset"],
@@ -183,6 +185,12 @@
       "required": ["sessionId", "cols", "rows"],
       "optional": [],
       "notes": "The resume path: answers `attached` when the prior CLI conversation came back, and `unresumable` when there is no conversation id to resume. A core MAY self-heal a pinned id whose transcript never got written by booting fresh instead (the Swift core does), so a client that specifically WANTS a fresh conversation must ask for one with `restartFresh` rather than infer it here."
+    },
+    "reopenResult": {
+      "required": ["sessionId", "cols", "rows"],
+      "optional": [],
+      "capability": "reopenResult",
+      "notes": "Explicitly resume a closed session from its retained result under the original session id. The daemon reads the conversation and directory from its own snapshot and answers attached or error. Automatic adoption remains blocked."
     },
     "restartFresh": {
       "required": ["sessionId", "cols", "rows"],

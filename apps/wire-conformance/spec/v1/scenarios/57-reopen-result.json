@@ -1,0 +1,24 @@
+{
+  "id": "reopen-result",
+  "title": "Reopening a session requires a retained result",
+  "asserts": "An unknown session id cannot start a conversation. The daemon returns an error for the requested id.",
+  "capabilities": ["reopenResult"],
+  "ignore": ["activity", "output", "sessionMeta", "gridChange"],
+  "steps": [
+    {
+      "send": {
+        "type": "reopenResult",
+        "sessionId": "conformance-missing",
+        "cols": 80,
+        "rows": 24
+      }
+    },
+    {
+      "expect": {
+        "type": "error",
+        "sessionId": "conformance-missing",
+        "message": "Session not found"
+      }
+    }
+  ]
+}

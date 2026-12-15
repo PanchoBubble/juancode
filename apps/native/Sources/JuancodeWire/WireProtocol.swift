@@ -46,6 +46,8 @@ public enum ClientMessage: Sendable {
                 dispatchId: String?, workspaceCheckout: WorkspaceCheckout? = nil)
     case attach(sessionId: String, cols: Int, rows: Int)
     case reactivate(sessionId: String, cols: Int, rows: Int)
+    /// Explicitly reopen the CLI conversation retained in a closed result.
+    case reopenResult(sessionId: String, cols: Int, rows: Int)
     /// Restart an exited session as a brand-new CLI conversation under the same
     /// juancode id, discarding the prior one. Its own message rather than a flag on
     /// `reactivate`: reactivate promises the prior conversation back (it needs a
@@ -241,6 +243,10 @@ extension ClientMessage: Decodable {
                            rows: try c.decode(Int.self, forKey: .rows))
         case "reactivate":
             self = .reactivate(sessionId: try c.decode(String.self, forKey: .sessionId),
+                               cols: try c.decode(Int.self, forKey: .cols),
+                               rows: try c.decode(Int.self, forKey: .rows))
+        case "reopenResult":
+            self = .reopenResult(sessionId: try c.decode(String.self, forKey: .sessionId),
                                cols: try c.decode(Int.self, forKey: .cols),
                                rows: try c.decode(Int.self, forKey: .rows))
         case "restartFresh":

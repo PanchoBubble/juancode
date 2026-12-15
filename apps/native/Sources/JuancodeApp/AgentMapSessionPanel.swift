@@ -504,6 +504,8 @@ private struct AgentMapTerminal: View {
                     if model.agentMapTerminalHost == sessionId { model.agentMapTerminalHost = nil }
                     model.showingFindBar = false
                 }
+        } else if model.isActivating(sessionId) {
+            ProgressView("Resuming session…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 10) {
                 Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")

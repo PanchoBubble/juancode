@@ -187,6 +187,7 @@ pub const CAPABILITIES: &[&str] = &[
     "sessionSleep",
     "sessionEdit",
     "globalPause",
+    "reopenResult",
     "restartFresh",
     "editor",
     "terminal",
@@ -378,6 +379,12 @@ pub enum ClientMessage {
         successor_of: Option<String>,
     },
     Attach {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Explicitly reclaim a conversation retained after closing its session.
+    ReopenResult {
         session_id: String,
         cols: u16,
         rows: u16,
@@ -1244,6 +1251,11 @@ impl ClientMessage {
                 successor_of: raw.successor_of.filter(|s| !s.is_empty()),
             }),
             "attach" => Ok(Self::Attach {
+                session_id: need_session()?,
+                cols: raw.cols.ok_or("missing cols")?,
+                rows: raw.rows.ok_or("missing rows")?,
+            }),
+            "reopenResult" => Ok(Self::ReopenResult {
                 session_id: need_session()?,
                 cols: raw.cols.ok_or("missing cols")?,
                 rows: raw.rows.ok_or("missing rows")?,
@@ -2729,6 +2741,7 @@ mod tests {
             r#"{"type":"setMeta","sessionId":"s","title":"named"}"#,
             // And for `restartFresh`: falling through to `Unknown` would leave a
             // client that asked for a fresh conversation staring at a dead pane.
+            r#"{"type":"reopenResult","sessionId":"s","cols":80,"rows":24}"#,
             r#"{"type":"restartFresh","sessionId":"s","cols":80,"rows":24}"#,
             // And for the two ephemeral panes. An `openTerminal` without its
             // `requestId` is rejected rather than answered with a made-up one: the id
@@ -2895,6 +2908,7 @@ mod tests {
                     "sessionSleep",
                     "sessionEdit",
                     "globalPause",
+                    "reopenResult",
                     "restartFresh",
                     "editor",
                     "terminal",

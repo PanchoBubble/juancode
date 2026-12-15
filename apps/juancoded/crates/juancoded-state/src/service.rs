@@ -102,6 +102,16 @@ pub trait SessionsApi: Send + Sync {
         cols: u16,
         rows: u16,
     ) -> Result<Attached, StateError>;
+    fn reopen_result(
+        &self,
+        _meta: SessionMeta,
+        _owner: ClientId,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<Attached, StateError> {
+        Err(StateError::NotFound)
+    }
+
     fn reactivate(
         &self,
         id: &str,
@@ -382,6 +392,16 @@ impl SessionsApi for SessionRegistry {
         rows: u16,
     ) -> Result<Attached, StateError> {
         SessionRegistry::attach(self, id, owner, cols, rows)
+    }
+
+    fn reopen_result(
+        &self,
+        meta: SessionMeta,
+        owner: ClientId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Attached, StateError> {
+        SessionRegistry::reopen_result(self, meta, owner, cols, rows)
     }
 
     fn reactivate(

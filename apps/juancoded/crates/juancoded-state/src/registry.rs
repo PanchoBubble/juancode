@@ -1187,10 +1187,6 @@ impl SessionRegistry {
         }
 
         let id = uuid::Uuid::new_v4().to_string();
-        let opts = SpawnOptions::default();
-        let (program, args) =
-            self.program_for(req.provider, &id, &opts, Some(&req.cli_session_id))?;
-
         let title = std::path::Path::new(&req.cwd)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -1207,12 +1203,72 @@ impl SessionRegistry {
         meta.created_at = req.start_ms;
         meta.cli_session_id = Some(req.cli_session_id.clone());
 
+        self.resume_conversation(meta, req.owner, req.cols, req.rows)
+            .map(Some)
+    }
+
+    /// Only an explicit open of a daemon-owned result can reclaim its deleted id.
+    /// Keep the tombstone so discovery never adopts it automatically.
+    pub fn reopen_result(
+        &self,
+        mut meta: SessionMeta,
+        owner: ClientId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Attached, StateError> {
+        let cli_id = meta
+            .cli_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| StateError::Unresumable(UNRESUMABLE_REASON.into()))?;
+        if self
+            .inner
+            .store
+            .used_cli_session_ids()
+            .map_err(|e| StateError::Store(e.to_string()))?
+            .iter()
+            .any(|used| used == cli_id)
+        {
+            return Err(StateError::StillRunning);
+        }
+        // A deleted worktree's slot may now belong to a different branch.
+        if meta.worktree_path.is_some() || meta.parked_branch.is_some() {
+            return Err(StateError::Unresumable(
+                "The original worktree was released".into(),
+            ));
+        }
+        if !std::path::Path::new(&meta.cwd).is_dir() {
+            return Err(StateError::NotADirectory(meta.cwd));
+        }
+        meta.status = SessionStatus::Running;
+        meta.exit_code = None;
+        meta.archived = false;
+        meta.dormant = false;
+        meta.updated_at = now_ms();
+        let restored = self.resume_conversation(meta, owner, cols, rows)?;
+        self.attach(&restored.id, owner, cols, rows)
+    }
+
+    fn resume_conversation(
+        &self,
+        meta: SessionMeta,
+        owner: ClientId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SessionMeta, StateError> {
+        let id = meta.id.clone();
+        let opts = SpawnOptions {
+            skip_permissions: meta.skip_permissions,
+            ..Default::default()
+        };
+        let (program, args) =
+            self.program_for(meta.provider, &id, &opts, meta.cli_session_id.as_deref())?;
         let live = Arc::new(LiveSession {
             usage: Mutex::new(UsageFold::resuming(meta.usage.as_ref())),
             meta: Mutex::new(meta.clone()),
             pty: Mutex::new(None),
             scrollback: Mutex::new(Ring::new(self.inner.config.scrollback_cap)),
-            grid: Mutex::new(GridState::new(req.cols, req.rows)),
+            grid: Mutex::new(GridState::new(cols, rows)),
             activity: Mutex::new(ActivityDetector::for_provider(meta.provider)),
             program_status: Mutex::new(Vec::new()),
             program_status_gate: Mutex::new(()),
@@ -1223,27 +1279,31 @@ impl SessionRegistry {
         live.grid
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .request(req.owner);
-        self.lock_sessions().insert(id.clone(), Arc::clone(&live));
-        self.inner
-            .store
-            .upsert(&meta)
-            .map_err(|e| StateError::Store(e.to_string()))?;
-        self.inner
-            .terminal
-            .open(&id, req.cols as usize, req.rows as usize);
+            .request(owner);
+        {
+            let mut sessions = self.lock_sessions();
+            if sessions.contains_key(&id) {
+                return Err(StateError::StillRunning);
+            }
+            self.inner
+                .store
+                .upsert(&meta)
+                .map_err(|e| StateError::Store(e.to_string()))?;
+            sessions.insert(id.clone(), Arc::clone(&live));
+        }
+        self.inner.terminal.open(&id, cols as usize, rows as usize);
 
         let plan = SpawnPlan {
             program,
             args,
-            cwd: req.cwd.clone(),
-            cols: req.cols,
-            rows: req.rows,
+            cwd: meta.cwd.clone(),
+            cols,
+            rows,
         };
         match self.spawn_into(&id, &live, plan) {
             Ok(()) => {
-                self.broadcast_grid(&id, Some(req.owner), req.cols, req.rows);
-                Ok(Some(meta))
+                self.broadcast_grid(&id, Some(owner), cols, rows);
+                Ok(meta)
             }
             Err(e) => {
                 self.lock_sessions().remove(&id);

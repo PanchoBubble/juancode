@@ -1473,6 +1473,33 @@ fn handle_client_message(
             }),
         },
 
+        ClientMessage::ReopenResult {
+            session_id,
+            cols,
+            rows,
+        } => {
+            if refuse_if_busy(fanout, &session_id, outbound) {
+                return;
+            }
+            let attention = attention.cloned();
+            start_lifecycle(
+                session_id.clone(),
+                sessions,
+                client,
+                fanout,
+                move |sessions, reply| {
+                    let result = (|| {
+                        let meta = attention.ok_or(StateError::NotFound)?
+                            .closed_session(&session_id)
+                            .map_err(|e| StateError::Store(e.to_string()))?
+                            .ok_or(StateError::NotFound)?;
+                        sessions.reopen_result(meta, client, cols, rows)
+                    })();
+                    attached_or_error(sessions, session_id, result, reply)
+                },
+            );
+        }
+
         // Off-task: a parked session checks its branch out into a slot first, which is
         // the same git a create runs.
         ClientMessage::Reactivate {
@@ -4896,6 +4923,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             items
         );
+        let reopen = || ClientMessage::ReopenResult {
+            session_id: id.clone(),
+            cols: 80,
+            rows: 24,
+        };
+        let frames = wire.step(reopen(), &mut fanout());
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(f, ServerMessage::Attached { .. })),
+            "{frames:?}"
+        );
+        assert_eq!(
+            wire.sessions().meta(&id).unwrap().cli_session_id,
+            result.session.cli_session_id
+        );
+        assert!(wire
+            .step(reopen(), &mut fanout())
+            .iter()
+            .any(|f| matches!(f, ServerMessage::Error { .. })));
     }
 
     #[tokio::test]

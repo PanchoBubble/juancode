@@ -48,6 +48,30 @@ private actor WorkspaceTransportFixture {
         }
     }
 
+    @MainActor @Test func projectSearchIgnoresParentNamesUnlessSearchingByPath() {
+        let entry = WorkspaceEntryModel()
+        let paths = ["/.juancode/oracle", "/a/my-juancode", "/b/juancode-tools", "/z/juancode"]
+        entry.query = "juan"
+        #expect(entry.matches(paths).first == "/z/juancode")
+        entry.query = "JuanCode"
+        #expect(entry.matches(paths) == ["/z/juancode", "/b/juancode-tools", "/a/my-juancode"])
+        entry.query = "juancode/or"
+        #expect(entry.matches(paths) == ["/.juancode/oracle"])
+    }
+
+    @MainActor @Test func projectChoiceRestoresWorktreePreferenceAndClearsBranch() {
+        let entry = WorkspaceEntryModel { $0 == "/one" }
+        entry.open(.launcher, project: "/one")
+        entry.branch = "only-one"
+        entry.project = "/two"
+        #expect(entry.checkout == WorkspaceCheckout(mode: .current))
+        entry.project = "/one"
+        #expect(entry.checkout == WorkspaceCheckout(mode: .new))
+        entry.surface = nil
+        entry.open(.quick, project: "/two")
+        #expect(entry.checkout.mode == .current)
+    }
+
     @MainActor @Test func checkoutChoicesSurviveEntrySurfaceSwitchesAndResetWithProject() {
         let entry = WorkspaceEntryModel()
         entry.open(.launcher, project: "/tmp/project")

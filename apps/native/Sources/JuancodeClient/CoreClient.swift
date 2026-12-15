@@ -94,6 +94,9 @@ public protocol CoreClient: AnyObject, Sendable {
     func resume(_ meta: SessionMeta, cols: Int, rows: Int,
                 priorScrollback: [UInt8]) throws -> any LiveSession
 
+    /// Restore a closed conversation from the daemon's saved result on explicit request.
+    func reopenResult(_ id: String, cols: Int, rows: Int) throws -> any LiveSession
+
     /// Restart an exited session as a fresh conversation under the same id, for
     /// sessions with no transcript to resume.
     @discardableResult
@@ -431,6 +434,10 @@ public protocol CoreClient: AnyObject, Sendable {
 }
 
 public extension CoreClient {
+    func reopenResult(_ id: String, cols: Int, rows: Int) throws -> any LiveSession {
+        throw CoreRemoteError(message: "This core cannot reopen saved results.", sessionId: id)
+    }
+
     func attachRunningSession(_ id: String) {}
 
     /// What a core with no `heavyQueue` capability does: nothing, visibly.

@@ -12,6 +12,7 @@ struct DenseAgentMap: View {
     let projects: [String: String]
     @Binding var selected: String?
     let openTerminal: (String) -> Void
+    let browseTerminal: (String) -> Void
     private struct TaskInput: Equatable {
         var epics: [EpicMapGeometry.Epic]
         var issues: [String: [BeadsIssue]]
@@ -271,16 +272,16 @@ struct DenseAgentMap: View {
             if branch.back() { return .handled }
             let next = selected.flatMap { press.key == .upArrow ? nav.dispatcher(of: $0) : nav.sibling(of: $0, step: -1) }
             guard let next else { return .ignored }
-            openTerminal(next)
+            browseTerminal(next)
         case .rightArrow, .downArrow:
             if let first = branch.nodes(in: roots).last?.children.first {
                 branch.open(first.id, in: roots)
             } else if let id = selected.flatMap({ press.key == .downArrow ? nav.children[$0]?.first : nav.sibling(of: $0, step: 1) }) ?? map.sessions.first?.id {
-                openTerminal(id)
+                browseTerminal(id)
             }
         case .tab:
             guard let id = MapAttention.tab(from: selected, in: MapAttention.tabOrder(map), back: press.modifiers.contains(.shift)) else { return .ignored }
-            openTerminal(id)
+            browseTerminal(id)
         case .return:
             guard let id = branch.nodes(in: roots).last?.sessionID ?? selected ?? map.sessions.first?.id else { return .ignored }
             openTerminal(id)
