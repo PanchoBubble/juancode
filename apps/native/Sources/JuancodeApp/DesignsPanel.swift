@@ -331,6 +331,20 @@ final class DesignsStore {
         try await post(DesignRoutes.updateComment(base), body)
     }
 
+    /// The owner links the doc to a session (juancode-khpn.7): it gets the doc's messages now,
+    /// and after a relaunch, because the sidecar keeps the link like an agent's edit link.
+    func link(_ path: String, to sessionId: String) {
+        recipients[path] = sessionId
+        for (project, list) in docs {
+            if let i = list.firstIndex(where: { $0.path == path }) { docs[project]?[i].sessionId = sessionId }
+        }
+        Task {
+            do { try await post(DesignRoutes.linkSession(base), ["path": path, "sessionId": sessionId]) } catch {
+                chatErrors[path] = "Link not saved: \(error.localizedDescription)"
+            }
+        }
+    }
+
     @discardableResult
     func post(_ url: URL, _ body: [String: Any]) async throws -> Data {
         var request = URLRequest(url: url)

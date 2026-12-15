@@ -111,6 +111,9 @@ public enum DesignRoutes {
         base.appendingPathComponent("api/designs/chat/\(action)")
     }
 
+    /// POST {path, sessionId}: the owner links a doc to a session (juancode-khpn.7).
+    public static func linkSession(_ base: URL) -> URL { base.appendingPathComponent("api/designs/session") }
+
     public static func deleteFrames(_ base: URL) -> URL { base.appendingPathComponent("api/designs/frames/delete") }
 
     public static func newComment(_ base: URL) -> URL { base.appendingPathComponent("api/designs/comments") }

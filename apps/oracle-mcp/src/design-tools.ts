@@ -244,6 +244,11 @@ const ChatSend = z.object({
   to: z.string().min(1),
 });
 
+const DocLink = z.object({
+  path: z.string().min(1),
+  sessionId: z.string().min(1),
+});
+
 const ChatDelivery = z.object({
   path: z.string().min(1),
   turn: z.number().int().positive(),
@@ -317,6 +322,14 @@ export function registerDesignRoutes(app: Express): void {
     } catch (e) {
       designErr(res, e);
     }
+  });
+  // The owner's pick in the viewer's To menu (juancode-khpn.7): kept like an agent's edit link,
+  // so it survives an app relaunch instead of living in the app's memory only.
+  app.post("/api/designs/session", (req, res) => {
+    const body = DocLink.safeParse(req.body);
+    if (!body.success) return void res.status(400).json({ error: body.error.message });
+    linkDocSession(resolve(body.data.path), body.data.sessionId);
+    res.json({ ok: true });
   });
   app.get("/api/designs", async (req, res) => {
     const project = q(req, "project");

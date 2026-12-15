@@ -16,8 +16,9 @@ struct DesignDraft: Equatable {
 }
 
 extension AppModel {
-    /// Where Send goes, from the chat or a pin: the session the owner picked, else the last
-    /// turn's, else the design's own while it runs, else its chain's orchestrator (juancode-rqks).
+    /// Where Send goes, from the chat or a pin: the session the owner picked, else the design's
+    /// own (the owner's saved pick or the last agent to edit it, juancode-khpn.7) while it runs,
+    /// else the last turn's, else its chain's orchestrator (juancode-rqks).
     /// Never the sidebar selection (juancode-khpn.1) nor an unrelated running session.
     func designChatTarget(_ path: String) -> (any LiveSession)? {
         let lastTo = (designs.chats[path] ?? []).last { $0.kind == "owner" && $0.to != nil }?.to
@@ -25,7 +26,7 @@ extension AppModel {
         let fallback = DesignChatRecipient.fallback(
             author: author, chain: author.flatMap { chain(forSession: $0) },
             isRunning: { self.liveSession($0)?.isRunning == true })
-        return [designs.recipients[path], lastTo, fallback].compactMap { $0 }
+        return [designs.recipients[path], author, lastTo, fallback].compactMap { $0 }
             .lazy.compactMap { self.liveSession($0) }.first { $0.isRunning }
     }
 }
@@ -319,8 +320,11 @@ struct DesignChatPanel: View {
                 .buttonStyle(.plain).clickCursor()
                 .accessibilityAddTraits(linking == s.id ? .isSelected : [])
             }
+            Button("New session", systemImage: "plus", action: startSession)
+                .buttonStyle(.borderless).font(.system(size: 11.5)).clickCursor()
+                .help("Start a session in this project and link it to this design")
             if let id = linking, let s = candidates.first(where: { $0.id == id }) {
-                Button { store.recipients[path] = s.id } label: {
+                Button { store.link(path, to: s.id) } label: {
                     Text("Link \(s.title)").lineLimit(1).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
@@ -328,6 +332,18 @@ struct DesignChatPanel: View {
             Spacer(minLength: 0)
         }
         .padding(12)
+    }
+
+    /// Starts a session in the doc's project, with the doc session's agent, and links it.
+    private func startSession() {
+        let provider = docSession?.provider ?? target?.meta.provider ?? .claude
+        let project = shown.project, path = path
+        Task {
+            if let s = await model.create(provider: provider, cwd: project, skipPermissions: true,
+                                          isolateWorktree: model.worktreeDefault(forProject: project)) {
+                store.link(path, to: s.id)
+            }
+        }
     }
 
     // MARK: Messages
@@ -658,11 +674,13 @@ struct DesignChatPanel: View {
             Text("To").foregroundStyle(.secondary)
             Menu {
                 ForEach(candidates, id: \.id) { s in
-                    Button(s.id == docSession?.id ? "\(s.title) (edited this design)" : s.title) {
-                        store.recipients[path] = s.id
+                    Button(s.id == docSession?.id ? "\(s.title) (this design's session)" : s.title) {
+                        store.link(path, to: s.id)
                     }
                 }
                 if candidates.isEmpty { Text("No running session in this project") }
+                Divider()
+                Button("New session", action: startSession)
             } label: {
                 Text(target?.meta.title ?? "Choose a session").lineLimit(1).truncationMode(.tail)
             }
