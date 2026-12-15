@@ -1,0 +1,385 @@
+import SwiftUI
+import JuancodeCore
+import JuancodeWire
+
+/// Approved compact epic map. Geometry owns both the painted marks and their hit targets;
+/// activity changes update the marks without changing seats or the drilldown path.
+struct DenseAgentMap: View {
+    @Environment(AppModel.self) private var model
+    let map: AgentMap
+    let projects: [String: String]
+    @Binding var selected: String?
+    let openTerminal: (String) -> Void
+    private struct TaskInput: Equatable {
+        var epics: [EpicMapGeometry.Epic]
+        var issues: [String: [BeadsIssue]]
+        var book: ChainBook
+        var sessions: [SessionMeta]
+        var results: [AttentionItem]
+        var map: AgentMap
+    }
+    private final class Latest {
+        var layout: EpicMapGeometry.Layout?
+        var tasks = EpicMapTasks(epics: [])
+        private var taskInput: TaskInput?
+        func resolveTasks(_ input: TaskInput) {
+            guard input != taskInput else { return }
+            tasks = EpicMapTasks(epics: input.epics, issues: input.issues, book: input.book,
+                sessions: input.sessions, results: input.results, map: input.map)
+            taskInput = input
+        }
+        var viewport = EpicMapGeometry.Viewport(size: .zero)
+        private var epics: [EpicMapGeometry.Epic] = []
+        private var columns = 0
+
+        func resolve(_ input: [EpicMapGeometry.Epic], in viewport: EpicMapGeometry.Viewport) -> EpicMapGeometry.Layout {
+            let count = max(1, Int(max(0, viewport.rect.width - 32) / EpicMapGeometry.columnWidth))
+            if layout == nil || input != epics || count != columns {
+                layout = EpicMapGeometry.layout(input, in: viewport)
+                epics = input; columns = count
+            }
+            self.viewport = viewport
+            return layout!
+        }
+    }
+    @State private var latest = Latest()
+    @State private var camera: EpicMapGeometry.Camera?
+    @State private var dragOrigin: CGPoint?
+    @State private var hoverDescription = ""
+    @State private var branchCardSize = CGSize(width: 380, height: 220)
+    @Binding var branch: EpicMapBranch
+    @State private var panZoom = ChainGraphPanZoom()
+    @FocusState private var focused: Bool
+
+    private var ticketProjects: [String] {
+        let ids = Set(map.sessions.map(\.id))
+        return Set(model.sessions.filter { ids.contains($0.id) }.map(\.cwd)).sorted()
+    }
+    private var taskMap: EpicMapTasks { latest.tasks }
+    private func refreshTasks() {
+        latest.resolveTasks(TaskInput(epics: EpicMapGeometry.epics(from: map, projects: projects),
+            issues: Dictionary(uniqueKeysWithValues: ticketProjects.compactMap { cwd in model.beads(cwd).map { (cwd, $0.issues) } }),
+            book: model.chains, sessions: model.sessions, results: model.attentionItems ?? [], map: map))
+    }
+    private var epics: [EpicMapGeometry.Epic] { taskMap.epics }
+    private var roots: [EpicMapGeometry.Node] { EpicMapBranch.roots(epics) }
+    private var sessions: [String: MapSession] {
+        Dictionary(map.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let _ = refreshTasks()
+            let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
+            let layout = latest.resolve(epics, in: viewport)
+            let cam = camera ?? layout.fit(in: viewport)
+            ZStack(alignment: .topLeading) {
+                Canvas { context, _ in draw(&context, layout: layout, camera: cam) }
+                    .accessibilityRepresentation {
+                        VStack {
+                            ForEach(map.sessions) { session in
+                                Button("\(session.title), \(AgentMapStyle.name(session.status.state))") { openTerminal(session.id) }
+                            }
+                            ForEach(roots, id: \.id) { root in
+                                Button(title(root)) { branch.open(root.id, in: roots) }
+                            }
+
+                        }
+                    }
+                    .help(hoverDescription)
+                    .contentShape(Rectangle())
+                    .onTapGesture { point in
+                        focused = true
+                        switch layout.hit(at: point, camera: cam, viewport: viewport) {
+                        case let .agent(_, node, session):
+                            if let session { openTerminal(session) }
+                            else { branch.open(node, in: roots) }
+                        case let .disclosure(epic, node):
+                            // The epic lead and its synthetic root share a seat; open its workers.
+                            branch.open(node == epics.first(where: { $0.id == epic })?.lead?.id ? epic : node, in: roots)
+                        case let .epic(id), let .overflow(id): branch.open(id, in: roots)
+                        case nil: branch = EpicMapBranch()
+                        }
+                    }
+                    .gesture(DragGesture(minimumDistance: 4).onChanged { value in
+                        let start = dragOrigin ?? cam.pan
+                        dragOrigin = start
+                        camera = .init(zoom: cam.zoom, pan: CGPoint(x: start.x + value.translation.width,
+                                                                  y: start.y + value.translation.height))
+                    }.onEnded { _ in dragOrigin = nil })
+                    .onContinuousHover { phase in hover(phase, layout: layout, camera: cam, viewport: viewport) }
+                if let node = branch.nodes(in: roots).last {
+                    let anchor = layout.anchors[node.id]
+                        ?? layout.clusters.first(where: { $0.id == node.id })?.agents.first?.frame ?? .zero
+                    let at = cam.screen(anchor)
+                    branchCard(node, size: proxy.size)
+                        .onHover { if $0 { panZoom.pointer = nil } }
+                        .frame(width: min(380, max(0, proxy.size.width - 24)))
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { branchCardSize = $0 }
+                        .offset(x: min(max(12, at.minX), max(12, proxy.size.width - branchCardSize.width - 12)),
+                                y: min(max(12, at.maxY + 8), max(12, proxy.size.height - branchCardSize.height - 48)))
+                }
+            }
+            .background(WorkspaceTheme.canvas)
+            .overlay(alignment: .bottom) { chrome(layout, cam: cam, viewport: viewport) }
+            .overlay {
+                if epics.isEmpty { Text("No agent sessions in this scope").foregroundStyle(WorkspaceTheme.secondary) }
+            }
+            .clipped()
+            .focusable().focused($focused).focusEffectDisabled()
+            .onKeyPress(keys: [.escape, .leftArrow, .rightArrow, .upArrow, .downArrow, .tab, .return, "+", "=", "-", "0"]) {
+                handleKey($0, camera: cam, viewport: viewport)
+            }
+            .onAppear {
+                focused = true
+                panZoom.install(pan: { dx, dy in
+                    let base = camera ?? latest.layout?.fit(in: latest.viewport) ?? .init()
+                    camera = .init(zoom: base.zoom, pan: CGPoint(x: base.pan.x + dx, y: base.pan.y + dy))
+                }, zoomBy: { factor, point in
+                    let base = camera ?? latest.layout?.fit(in: latest.viewport) ?? .init()
+                    camera = base.zoomed(to: min(3, max(0.12, base.zoom * factor)),
+                                         around: point ?? CGPoint(x: latest.viewport.rect.midX, y: latest.viewport.rect.midY))
+                })
+            }
+            .onDisappear { panZoom.remove() }
+            .onChange(of: model.agentMapFocusScope) { _, scope in
+                if case let .chains(slugs) = scope, let slug = slugs.sorted().first {
+                    let id = "chain:" + slug
+                    branch.open(id, in: roots)
+                    if let frame = layout.clusters.first(where: { $0.id == id })?.frame {
+                        camera = cam.focused(on: frame, in: viewport)
+                    }
+                }
+            }
+            .onChange(of: roots) { _, next in branch.reconcile(in: next) }
+            .onChange(of: selected) { _, id in
+                guard let id else { focused = true; return }
+                guard let rect = layout.sessionAnchors[id] else { return }
+                if !viewport.rect.contains(cam.screen(CGPoint(x: rect.midX, y: rect.midY))) {
+                    camera = cam.focused(on: rect, in: viewport)
+                }
+            }
+        }
+        .accessibilityLabel("Epic map")
+        .task(id: ticketProjects) {
+            while !Task.isCancelled {
+                for cwd in ticketProjects { model.loadBeads(cwd) }
+                await Nap.duration(.seconds(15))
+            }
+        }
+    }
+
+    private func hover(_ phase: HoverPhase, layout: EpicMapGeometry.Layout,
+                       camera: EpicMapGeometry.Camera, viewport: EpicMapGeometry.Viewport) {
+        switch phase {
+        case let .active(point):
+            panZoom.pointer = point
+            guard case let .agent(_, _, id) = layout.hit(at: point, camera: camera, viewport: viewport),
+                  let id, let session = sessions[id] else { hoverDescription = ""; return }
+            let state = AgentMapStyle.name(session.status.state)
+            hoverDescription = session.title + " · " + state
+        case .ended: panZoom.pointer = nil; hoverDescription = ""
+        }
+    }
+
+    private func handleKey(_ press: KeyPress, camera cam: EpicMapGeometry.Camera,
+                           viewport: EpicMapGeometry.Viewport) -> KeyPress.Result {
+        let nav = MapNavigation(map)
+        switch press.key {
+        case .escape: return branch.back() ? .handled : .ignored
+        case .leftArrow, .upArrow:
+            if branch.back() { return .handled }
+            let next = selected.flatMap { press.key == .upArrow ? nav.dispatcher(of: $0) : nav.sibling(of: $0, step: -1) }
+            guard let next else { return .ignored }
+            openTerminal(next)
+        case .rightArrow, .downArrow:
+            if let first = branch.nodes(in: roots).last?.children.first {
+                branch.open(first.id, in: roots)
+            } else if let id = selected.flatMap({ press.key == .downArrow ? nav.children[$0]?.first : nav.sibling(of: $0, step: 1) }) ?? map.sessions.first?.id {
+                openTerminal(id)
+            }
+        case .tab:
+            guard let id = MapAttention.tab(from: selected, in: MapAttention.tabOrder(map), back: press.modifiers.contains(.shift)) else { return .ignored }
+            openTerminal(id)
+        case .return:
+            guard let id = branch.nodes(in: roots).last?.sessionID ?? selected ?? map.sessions.first?.id else { return .ignored }
+            openTerminal(id)
+        case "0": camera = nil
+        case "+", "=", "-":
+            camera = cam.zoomed(to: min(3, max(0.12, cam.zoom * (press.key == "-" ? 0.8 : 1.25))),
+                around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY))
+        default: return .ignored
+        }
+        return .handled
+    }
+
+    private func title(_ node: EpicMapGeometry.Node) -> String {
+        if let ticket = taskMap.tickets[node.id] { return ticket.issue.title }
+        if node.id.hasPrefix("chain:"), let chain = model.chains.chains.first(where: { "chain:" + $0.slug == node.id }) {
+            return chain.name
+        }
+        if let chain = map.chains.first(where: { "chain:" + $0.slug == node.id }) { return chain.name }
+        return node.sessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
+    }
+
+    private func ticket(_ node: EpicMapGeometry.Node) -> WorkspaceTicketKey? {
+        if let ticket = taskMap.tickets[node.id] { return ticket.key }
+        guard let id = node.sessionID, let meta = model.sessions.first(where: { $0.id == id }),
+              let chain = model.chain(forSession: id),
+              let ticket = chain.members.first(where: { $0.kind == .session && $0.ref == id })?.ticket ?? chain.epic
+        else { return nil }
+        return WorkspaceTicketKey(project: meta.cwd, ticket: ticket)
+    }
+
+    private func taskStatus(_ node: EpicMapGeometry.Node) -> String {
+        if let issue = taskMap.tickets[node.id]?.issue {
+            if issue.blocked { return "Blocked" }
+            return BeadsColumn.of(issue).title
+        }
+        return node.sessionID.flatMap { sessions[$0] }.map { AgentMapStyle.name($0.status.state) } ?? "Task branch"
+    }
+
+    private func openTicket(_ key: WorkspaceTicketKey) {
+        model.openBeads(project: key.project)
+        model.beadsBoard.ticket = key.ticket
+    }
+
+    private func branchCard(_ node: EpicMapGeometry.Node, size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button { _ = branch.back() } label: { Image(systemName: "chevron.left") }.help("Back (Esc or Left Arrow)")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button("Map") { branch = EpicMapBranch() }
+                        ForEach(branch.nodes(in: roots), id: \.id) { ancestor in
+                            Text("/").foregroundStyle(WorkspaceTheme.secondary)
+                            Button(title(ancestor)) { branch.returnTo(ancestor.id) }
+                        }
+                    }.fixedSize()
+                }
+                WorkspaceIconButton(label: "Close branch", systemImage: "xmark") { branch = EpicMapBranch() }
+            }
+            Text(title(node)).font(.system(size: 14, weight: .semibold))
+            Text("\(node.children.count) child tasks").foregroundStyle(WorkspaceTheme.secondary)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(node.children, id: \.id) { child in
+                        Button { branch.open(child.id, in: roots) } label: {
+                            HStack(spacing: 8) {
+                                if let session = child.sessionID.flatMap({ sessions[$0] }) {
+                                    Image(systemName: session.status.state == .done ? "checkmark.circle" : "circle.fill")
+                                        .foregroundStyle(AgentMapStyle.color(session.status.state))
+                                    Text(title(child)).lineLimit(2)
+                                    Spacer(minLength: 4)
+                                    Text(child.children.isEmpty ? taskStatus(child) : "\(child.children.count) tasks ›")
+                                        .foregroundStyle(WorkspaceTheme.secondary)
+                                } else {
+                                    Text(title(child)); Spacer()
+                                    Text(child.children.isEmpty ? taskStatus(child) : "\(child.children.count) tasks ›")
+                                        .foregroundStyle(WorkspaceTheme.secondary)
+                                }
+                            }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 5))
+                        }.buttonStyle(.plain)
+                    }
+                    if node.children.isEmpty {
+                        Text(taskStatus(node)).foregroundStyle(WorkspaceTheme.secondary)
+                    }
+                }
+            }.frame(height: node.children.isEmpty ? 24 : min(CGFloat(node.children.count) * 42, max(40, min(260, size.height - 190))))
+            Divider()
+            HStack {
+                if let key = ticket(node) {
+                    Button("\(key.ticket) ↗") { openTicket(key) }.help("Open ticket in Beads")
+                    let links = WorkspaceAssociations.links(for: key, book: model.chains,
+                        sessions: model.sessions, results: model.attentionItems ?? [])
+                    if !links.resultIDs.isEmpty {
+                        Text("\(links.resultIDs.count) outputs linked").foregroundStyle(WorkspaceTheme.secondary)
+                    }
+                }
+                if let id = node.sessionID {
+                    Button("Open session ↗") { openTerminal(id) }
+                }
+                Spacer(minLength: 0)
+                Text("Esc Back").foregroundStyle(WorkspaceTheme.secondary)
+            }
+        }
+        .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.text)
+        .buttonStyle(.plain).padding(12)
+        .background(WorkspaceTheme.panel, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(WorkspaceTheme.border))
+    }
+
+    private func draw(_ ctx: inout GraphicsContext, layout: EpicMapGeometry.Layout, camera cam: EpicMapGeometry.Camera) {
+        func label(_ text: String, in rect: CGRect, size: Double = 11, color: Color = WorkspaceTheme.text) {
+            let r = cam.screen(rect)
+            let resolved = ctx.resolve(Text(text).font(.system(size: size * cam.zoom)).foregroundColor(color))
+            var clipped = ctx
+            clipped.clip(to: Path(r))
+            clipped.draw(resolved, in: r)
+        }
+        let tasks = taskMap.tickets
+        let bySession = sessions
+        let byEpic = Dictionary(epics.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let byRoot = Dictionary(roots.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for cluster in layout.clusters {
+            guard let epic = byEpic[cluster.id], let root = byRoot[cluster.id] else { continue }
+            label(title(root), in: cluster.title, size: 12)
+            var ids = Set<String>()
+            func collect(_ node: EpicMapGeometry.Node) {
+                if let id = node.sessionID { ids.insert(id) }
+                node.children.forEach(collect)
+            }
+            epic.lead.map(collect); epic.agents.forEach(collect)
+            let rows = ids.compactMap { bySession[$0] }
+            let done = rows.filter { $0.status.state == .done }.count
+            let working = rows.filter { $0.status.state == .working || $0.status.state == .starting }.count
+            var taskIDs = Set<String>()
+            func collectTasks(_ node: EpicMapGeometry.Node) {
+                if tasks[node.id] != nil { taskIDs.insert(node.id) }
+                node.children.forEach(collectTasks)
+            }
+            epic.agents.forEach(collectTasks)
+            let completed = taskIDs.filter { tasks[$0]?.issue.isClosed == true }.count
+            let progress = taskIDs.isEmpty ? (done, rows.count) : (completed, taskIDs.count)
+            label("\(MapProjects.name(cluster.project)) · \(progress.0)/\(progress.1) done", in:
+                    CGRect(x: cluster.title.minX, y: cluster.title.minY + 33, width: cluster.title.width, height: 16),
+                  size: 10, color: WorkspaceTheme.secondary)
+            let track = cam.screen(CGRect(x: cluster.title.minX, y: cluster.title.maxY + 4, width: cluster.title.width, height: 2))
+            ctx.fill(Path(track), with: .color(WorkspaceTheme.border))
+            ctx.fill(Path(CGRect(x: track.minX, y: track.minY, width: track.width * Double(progress.0) / Double(max(1, progress.1)), height: track.height)), with: .color(WorkspaceTheme.inProgress))
+            for agent in cluster.agents {
+                let r = cam.screen(agent.frame)
+                if let s = agent.node.sessionID.flatMap({ bySession[$0] }) {
+                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
+                                   at: CGPoint(x: r.midX, y: r.midY), diameter: r.width)
+                    if s.id == selected { ctx.stroke(Path(ellipseIn: r.insetBy(dx: -3, dy: -3)), with: .color(WorkspaceTheme.focus), lineWidth: 1.5) }
+                } else {
+                    ctx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)
+                    label(tasks[agent.node.id] == nil ? "O" : "◇", in: agent.frame.insetBy(dx: 9, dy: 7))
+                }
+                if let disclosure = agent.disclosure {
+                    label("\(agent.node.children.count) ›", in: disclosure, size: 10, color: WorkspaceTheme.accent)
+                }
+            }
+            if let overflow = cluster.overflow { label("+\(cluster.overflowCount)", in: overflow, size: 12) }
+            let detail = taskIDs.isEmpty ? "\(working) running · \(rows.count) sessions"
+                : "\(taskIDs.count) tasks · \(working) running"
+            label(detail, in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
+        }
+    }
+
+    private func chrome(_ layout: EpicMapGeometry.Layout, cam: EpicMapGeometry.Camera,
+                        viewport: EpicMapGeometry.Viewport) -> some View {
+        HStack(spacing: 10) {
+            Text("\(epics.count) groups · \(map.sessions.count) sessions").lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+            Button("−") { camera = cam.zoomed(to: max(0.12, cam.zoom / 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
+            Text("\(Int(cam.zoom * 100))%").monospacedDigit()
+            Button("+") { camera = cam.zoomed(to: min(3, cam.zoom * 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
+            Button("Fit") { camera = nil }
+        }
+        .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).buttonStyle(.plain)
+        .padding(12).background(WorkspaceTheme.canvas)
+    }
+}

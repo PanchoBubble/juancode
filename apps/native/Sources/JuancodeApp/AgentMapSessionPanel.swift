@@ -23,7 +23,7 @@ import JuancodeWire
 enum AgentMapPanelWidth: CaseIterable {
     /// Typing goes to the pty; the map keeps 740, or the owner drags the divider to any width.
     case work
-    /// Full width, with the sibling list and minimap in place of the map.
+    /// Full terminal width, available through the existing keyboard shortcut.
     case focus
 
     static let peekWidth = 521.0
@@ -169,16 +169,19 @@ struct AgentMapSessionPanel: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if width == .focus {
-                siblingColumn.frame(width: 280)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-            }
             VStack(spacing: 0) {
                 header
                 tabs
                 content.padding(.horizontal, 16).padding(.bottom, 8)
                     .overlay(alignment: .bottomTrailing) { if let meta { HandoffStatusCard(meta: meta) } }
-                footer
+                ViewThatFits(in: .horizontal) {
+                    footer
+                    HStack {
+                        Button("Open session ↗") { model.selectSidebarSession(session.id); model.focusTerminal() }
+                        Spacer(minLength: 4)
+                        Text("⌘. Map · ⌘\\ Width").foregroundStyle(AgentMapStyle.labelDim)
+                    }.font(.system(size: 10)).padding(12)
+                }
             }
         }
         .background(AgentMapStyle.canvas)
@@ -241,14 +244,19 @@ struct AgentMapSessionPanel: View {
                     Text(session.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                         .lineLimit(1)
                     Text(facts).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
+                    if let meta, let chain = model.chain(forSession: session.id),
+                       let ticket = chain.members.first(where: { $0.kind == .session && $0.ref == session.id })?.ticket ?? chain.epic {
+                        Button("\(ticket) ↗") {
+                            model.openBeads(project: meta.cwd)
+                            model.beadsBoard.ticket = ticket
+                        }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent)
+                    }
                     if !crumb.isEmpty {
                         Text(crumb.joined(separator: " › ")).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                             .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
-                contextBar.frame(width: 140)
-                widthPicker
                 Button(action: tuck) {
                     Text("Tuck ›").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
                         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -260,7 +268,6 @@ struct AgentMapSessionPanel: View {
                     .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
                     .help("Close the panel (⌘W)")
             }
-            if unchained { soloNote }
         }
         .padding(16)
     }
@@ -330,22 +337,6 @@ struct AgentMapSessionPanel: View {
 
     private static func k(_ n: Int) -> String { n >= 1000 ? "\(n / 1000)k" : "\(n)" }
 
-    private var widthPicker: some View {
-        HStack(spacing: 2) {
-            ForEach(AgentMapPanelWidth.allCases, id: \.self) { w in
-                Button { width = w } label: {
-                    Text(w.name).font(.system(size: 11, weight: w == width ? .semibold : .regular))
-                        .foregroundStyle(w == width ? AgentMapStyle.label : AgentMapStyle.labelDim)
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(w == width ? Color.white.opacity(0.12) : .clear))
-                }
-                .buttonStyle(.plain).clickCursor()
-            }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 7).stroke(AgentMapStyle.groundEdge))
-    }
-
     // MARK: Tabs
 
     private var tabs: some View {
@@ -369,7 +360,7 @@ struct AgentMapSessionPanel: View {
             if tab == .terminal, !poppedOut, model.liveSession(session.id) != nil {
                 HStack(spacing: 5) {
                     Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
-                    Text("live · your typing goes to this terminal").font(.system(size: 11))
+                    Text("Live").font(.system(size: 11))
                         .foregroundStyle(AgentMapStyle.labelDim)
                 }
             }
@@ -496,53 +487,6 @@ struct AgentMapSessionPanel: View {
             .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
         }
         .padding(.horizontal, 16).padding(.bottom, 12)
-    }
-
-    // MARK: Focus: siblings and minimap
-
-    private var siblingColumn: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Button(action: backToMap) {
-                    Text("‹ Map").font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
-                }
-                .buttonStyle(.plain).clickCursor()
-                Spacer()
-                Text("⌘.").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-            }
-            .padding(.bottom, 12)
-            Text(siblingsTitle.uppercased()).font(.system(size: 9, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim)
-                .padding(.bottom, 6)
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(siblings) { s in
-                        Button { select(s.id) } label: {
-                            HStack(spacing: 8) {
-                                Canvas { ctx, size in
-                                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
-                                                   at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 16)
-                                }
-                                .frame(width: 20, height: 20)
-                                Text(s.title).font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-                                Spacer()
-                                if let pct = model.sessions.first(where: { $0.id == s.id })?.usage?.contextPercent {
-                                    Text("\(pct)%").font(.system(size: 10).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
-                                }
-                            }
-                            .padding(.horizontal, 8).frame(height: 30).contentShape(Rectangle())
-                            .background(RoundedRectangle(cornerRadius: 6).fill(s.id == session.id ? Color.white.opacity(0.1) : .clear))
-                        }
-                        .buttonStyle(.plain).clickCursor()
-                    }
-                }
-            }
-            Text("The map stays one key away. Selection and camera are where you left them.")
-                .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).padding(.top, 8)
-            Spacer(minLength: 8)
-            if let minimap { minimap.frame(maxWidth: .infinity) }
-        }
-        .padding(16)
-        .overlay(alignment: .trailing) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
     }
 }
 

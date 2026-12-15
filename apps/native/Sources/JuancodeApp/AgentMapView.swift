@@ -2,15 +2,9 @@ import SwiftUI
 import JuancodeCore
 import JuancodeClient
 
-// Agents at work (juancode-l4im.4): every agent session as a pebble on one charcoal
-// canvas, placed by the φ rule (`PebbleLayout`) from the map model (`AgentMap`).
-// Design: designs/pebbles-v2-fable.fig, frames 'Overview', 'States and motion' and
-// 'Solo session'; constants in docs/design/agents-at-work/README.md.
-//
-// Everything on the map is drawn in one Canvas from world coordinates through
-// `AgentMapCamera`, so a few hundred sessions cost a few hundred path fills, not views.
-// `AgentMapScene` keeps each pebble's world centre and diameter: hit-testing is a
-// lookup through `camera.toWorld`.
+// The workspace renders DenseAgentMap through EpicMapGeometry. The older scene helpers
+// below remain available to panel navigation, history and other design-canvas callers;
+// they no longer paint the primary workspace map.
 
 /// A sidebar click the open map follows (juancode-l4im.12): a session row selects its pebble, a
 /// chain card (by slug) flies to the chain and fades the rest. Neither changes zoom or seats.
@@ -89,7 +83,7 @@ enum AgentMapStyle {
     static func color(_ s: MapState) -> Color {
         switch s {
         case .working: Color(red: 0.9098, green: 0.7608, blue: 0.3294)  // #E8C254
-        case .starting: Color(red: 0.32, green: 0.78, blue: 0.71)
+        case .starting: WorkspaceTheme.inProgress
         case .needsYou: Color(red: 0.9412, green: 0.5882, blue: 0.3686)  // #F0965E
         case .stalled: Color(red: 0.65, green: 0.55, blue: 0.91)
         case .failed: Color(red: 0.90, green: 0.44, blue: 0.48)
@@ -902,6 +896,7 @@ struct AgentMapView: View {
     @State private var latest = Latest()
     // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
     @State private var selected: String?
+    @State private var epicBranch = EpicMapBranch()
     private var hovered: String? {
         get { model.agentMapHoveredSession }
         nonmutating set { model.hoverOnAgentMap(newValue) }
@@ -1059,15 +1054,9 @@ struct AgentMapView: View {
             }
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - tw
-            let sw = pebble == nil && model.savedOutput == nil ? 0 : tab == nil ? panelWidth.width(in: total, free: panelFreeWidth)
+            let sw = pebble == nil && model.savedOutput == nil ? 0
                 : panelWidth.width(in: total, free: panelFreeWidth, beside: tw)
             let pw = tw + sw
-            // Only a picked PR is read here (its chip and watch link are on the map); the PRs
-            // panel lists the rest in its own part, so a PRs refresh leaves the canvas alone.
-            let selectedPrRow = selectedPr.flatMap { id in prRows(scene: world, nav: nav).first { $0.id == id } }
-            let watch = selectedPrRow.flatMap { r in
-                r.watcher.flatMap { w in r.tracked.map { (session: w, prKey: $0.id) } }
-            }
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let cam = camera ?? cache.automaticFit(in: mapSize, insets: Self.insets)
             let scene = cache.compacted()
@@ -1083,14 +1072,11 @@ struct AgentMapView: View {
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
             let panelHeight = max(0, outer.size.height)
             ZStack(alignment: .topTrailing) {
-                if pw < total {
+                if total > 0 {
                     ZStack {
-                        overlays(f, selectedPrRow: selectedPrRow, covered: design != nil,
-                                 canvas(f, watch: watch, covered: design != nil).focusable().focused($focused).focusEffectDisabled()
-                            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .delete, .tab, Self.backTab,
-                                               "=", "+", "-", "0", "l"]) {
-                                key($0, f)
-                            })
+                        DenseAgentMap(map: shown, projects: attribution, selected: $selected,
+                                      openTerminal: openTerminal, branch: $epicBranch)
+                            .background { compactMapRequests(f) }
                         // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                         if let design {
                             DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
@@ -1100,6 +1086,8 @@ struct AgentMapView: View {
                     .frame(width: mapSize.width, height: outer.size.height)
                     .clipped()
                     .frame(width: outer.size.width, height: outer.size.height, alignment: .topLeading)
+                    .allowsHitTesting(pw < total)
+                    .accessibilityHidden(pw >= total)
                     .transition(.opacity)
                     .zIndex(0)
                 }
@@ -1222,7 +1210,9 @@ struct AgentMapView: View {
             // Esc steps back: from a travelled-to request to the old view, then off the
             // selection, then off the map.
             .onExitCommand {
-                if historyHollow != nil {
+                if epicBranch.back() {
+                    // Back through the approved nested branch before leaving the map.
+                } else if historyHollow != nil {
                     historyHollow = nil
                 } else if let back = travelledFrom {
                     fly(to: back, from: f.cam, in: f.size)
@@ -1266,11 +1256,6 @@ struct AgentMapView: View {
         .onChange(of: selected, initial: true) { _, _ in
             model.agentMapSelection = selectedSession.map { Set([$0.id] + $0.predecessors) } ?? []
         }
-        .onAppear {
-            if selected == nil, let id = model.agentMapLastSession ?? model.selection {
-                selected = model.sessionOnAgentMap(id)?.id
-            }
-        }
         .onChange(of: panel ?? (model.designs.shown != nil ? .designs : nil), initial: true) { _, tab in
             model.agentMapActivePanel = tab
         }
@@ -1297,6 +1282,27 @@ struct AgentMapView: View {
         // a sidebar pick or a design project change never re-runs the map (juancode-m3mt.17).
         .background { MapPartHost(key: followSidebarProject) { watchers }.equatable() }
         .environment(\.colorScheme, .dark)
+    }
+
+    /// Requests remain owned by the map shell, independent of which geometry it renders.
+    private func compactMapRequests(_ f: Frame) -> some View {
+        Color.clear
+            .onChange(of: model.agentMapFocusRequest, initial: true) { _, id in
+                guard let id else { return }
+                model.agentMapFocusRequest = nil
+                openTerminal(id)
+            }
+            .onChange(of: panel, initial: true) { _, p in model.agentMapAssistantOpen = p == .assistant }
+            .onChange(of: model.agentMapCommand, initial: true) { _, command in
+                guard let command else { return }
+                model.agentMapCommand = nil
+                run(command, f)
+            }
+            .onChange(of: model.agentMapSidebarRequest, initial: true) { _, pick in
+                guard let pick else { return }
+                model.agentMapSidebarRequest = nil
+                follow(pick, f)
+            }
     }
 
     private var watchers: some View {
