@@ -56,7 +56,12 @@ import {
 import { dispatch, DispatchConflictError } from "./dispatch.ts";
 import { DISPATCH_PROVIDERS, isDispatchProvider } from "./dispatch-model.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
-import { getDispatchStatus, listDispatchStatuses, parseSessionStates } from "./dispatch-status.ts";
+import {
+  getDispatchStatus,
+  listDispatchStatuses,
+  listWorkspaceDispatchStatuses,
+  parseSessionStates,
+} from "./dispatch-status.ts";
 import { waitForDispatch } from "./dispatch-wait.ts";
 import { listChatSessions, removeChatSession } from "./chat-store.ts";
 import {
@@ -1407,6 +1412,12 @@ app.get("/api/session-notifications/:subscriber", async (req: Request, res: Resp
 // `?trigger=1` narrows it to the ones a cron schedule or GitHub label started.
 app.get("/api/dispatches", async (req: Request, res: Response) => {
   try {
+    if (req.query.scope === "workspace") {
+      const statuses = await listWorkspaceDispatchStatuses();
+      res.setHeader("X-Juancode-Dispatch-Scope", "workspace");
+      res.json(statuses);
+      return;
+    }
     const limit = Number(req.query.limit);
     const all = await listDispatchStatuses(Number.isInteger(limit) && limit > 0 ? limit : 50);
     res.json(req.query.trigger === "1" ? all.filter((d) => d.request?.trigger) : all);

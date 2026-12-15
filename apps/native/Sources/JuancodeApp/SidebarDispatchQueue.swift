@@ -8,12 +8,14 @@ import JuancodeCore
 
     func statuses() async throws -> [WorkspaceDispatchStatus] {
         var url = URLComponents(url: base.appendingPathComponent("api/dispatches"), resolvingAgainstBaseURL: false)!
-        url.queryItems = [URLQueryItem(name: "limit", value: "200")]
+        url.queryItems = [URLQueryItem(name: "scope", value: "workspace")]
         var request = URLRequest(url: url.url!)
         request.timeoutInterval = 8
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+              response.value(forHTTPHeaderField: "X-Juancode-Dispatch-Scope") == "workspace"
+        else { throw URLError(.badServerResponse) }
         return try JSONDecoder().decode([WorkspaceDispatchStatus].self, from: data)
     }
 }
@@ -75,7 +77,7 @@ struct SidebarQueuedTickets: View {
                 inspected = pending
                 opened = true
             } label: {
-                Text("\(pending.count) queued · recent ›")
+                Text("\(pending.count) queued ›")
                     .font(.system(size: 10))
                     .foregroundStyle(WorkspaceTheme.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -84,11 +86,10 @@ struct SidebarQueuedTickets: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Show queued tickets in chain \(chain)")
-            .help("Pending tickets among the latest 200 dispatch requests")
+            .help("Pending tickets from durable dispatch receipts")
             .popover(isPresented: $opened) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Recent queued tickets").font(.headline)
-                    Text("Latest 200 dispatch requests").font(.caption).foregroundStyle(.secondary)
+                    Text("Queued tickets").font(.headline)
                     if queue.unavailable { Text("Queue unavailable. Retry when connected.").foregroundStyle(.secondary) }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -106,7 +107,7 @@ struct SidebarQueuedTickets: View {
                                         case .failed(let error): Text(error).foregroundStyle(.red)
                                         case .started: Text("Started · session not available yet").foregroundStyle(.secondary)
                                         }
-                                    } else { Text("No longer available in recent dispatches").foregroundStyle(.secondary) }
+                                    } else { Text("Dispatch receipt unavailable").foregroundStyle(.secondary) }
                                 }
                             }
                         }

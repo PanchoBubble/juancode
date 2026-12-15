@@ -372,7 +372,7 @@ struct DenseAgentMap: View {
             let queued = root.id.hasPrefix("chain:")
                 ? SidebarDispatchQueue.shared.rows(chain: String(root.id.dropFirst(6)), model: model)
                     .filter { $0.state == .queued }.count : 0
-            label(queued > 0 ? "\(working) running · \(queued) queued (recent)" : detail,
+            label(queued > 0 ? "\(working) running · \(queued) queued" : detail,
                   in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
         }
     }

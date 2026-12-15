@@ -15,6 +15,7 @@
 import { getDispatch, listDispatches, type DispatchRecord } from "./dispatch-registry.ts";
 import { readDispatchResults, type DispatchResultRecord } from "./dispatch-results.ts";
 import { sessionsSnapshot } from "./oracle.ts";
+import { readWorkspaceDispatchRequests } from "./dispatch-queue.ts";
 
 /** The slice of a native SessionMeta the status answer carries. */
 export interface DispatchSessionState {
@@ -132,11 +133,19 @@ export async function getDispatchStatus(
   fetchSessions: SessionsFetcher = sessionsSnapshot,
 ): Promise<DispatchStatus> {
   const [request, results, sessions] = await Promise.all([
-    getDispatch(dispatchId),
+    getDispatch(dispatchId).then(
+      async (recent) =>
+        recent ??
+        (await readWorkspaceDispatchRequests()).find((row) => row.dispatchId === dispatchId) ??
+        null,
+    ),
     readDispatchResults(),
     fetchSessionStates(fetchSessions),
   ]);
-  const result = latestResultsById(results).get(dispatchId) ?? null;
+  const result =
+    latestResultsById(
+      request ? results.filter((row) => row.project === request.project) : results,
+    ).get(dispatchId) ?? null;
   const sessionId = result?.sessionId ?? request?.sessionId ?? null;
   return { dispatchId, request, result, session: matchSession(sessions, dispatchId, sessionId) };
 }
@@ -147,14 +156,31 @@ export async function listDispatchStatuses(
   limit = 50,
   fetchSessions: SessionsFetcher = sessionsSnapshot,
 ): Promise<DispatchStatus[]> {
+  return mergeDispatchStatuses(listDispatches(limit), fetchSessions);
+}
+
+/** Exhaustive workspace queue plus retained assigned/failed receipts. */
+export async function listWorkspaceDispatchStatuses(
+  fetchSessions: SessionsFetcher = sessionsSnapshot,
+): Promise<DispatchStatus[]> {
+  return mergeDispatchStatuses(readWorkspaceDispatchRequests(), fetchSessions);
+}
+
+async function mergeDispatchStatuses(
+  requestsPromise: Promise<DispatchRecord[]>,
+  fetchSessions: SessionsFetcher,
+): Promise<DispatchStatus[]> {
   const [requests, results, sessions] = await Promise.all([
-    listDispatches(limit),
+    requestsPromise,
     readDispatchResults(),
     fetchSessionStates(fetchSessions),
   ]);
-  const byId = latestResultsById(results);
+  const byId = new Map<string, DispatchResultRecord>();
+  for (const result of results) {
+    if (result.dispatchId) byId.set(JSON.stringify([result.project, result.dispatchId]), result);
+  }
   return requests.map((request) => {
-    const result = byId.get(request.dispatchId) ?? null;
+    const result = byId.get(JSON.stringify([request.project, request.dispatchId])) ?? null;
     const sessionId = result?.sessionId ?? request.sessionId;
     return {
       dispatchId: request.dispatchId,
