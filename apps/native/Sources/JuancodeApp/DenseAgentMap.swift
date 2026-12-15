@@ -6,6 +6,8 @@ import JuancodeWire
 /// activity changes update the marks without changing seats or the drilldown path.
 struct DenseAgentMap: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     let map: AgentMap
     let projects: [String: String]
     @Binding var selected: String?
@@ -118,6 +120,8 @@ struct DenseAgentMap: View {
                                                                   y: start.y + value.translation.height))
                     }.onEnded { _ in dragOrigin = nil })
                     .onContinuousHover { phase in hover(phase, layout: layout, camera: cam, viewport: viewport) }
+                runningAgents(layout, camera: cam, bounds: CGRect(origin: .zero, size: proxy.size))
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 if let node = branch.nodes(in: roots).last {
                     let anchor = layout.anchors[node.id]
                         ?? layout.clusters.first(where: { $0.id == node.id })?.agents.first?.frame ?? .zero
@@ -339,8 +343,12 @@ struct DenseAgentMap: View {
                         Button { branch.open(child.id, in: roots) } label: {
                             HStack(spacing: 8) {
                                 if let session = child.sessionID.flatMap({ sessions[$0] }) {
-                                    Image(systemName: session.status.state == .done ? "checkmark.circle" : "circle.fill")
-                                        .foregroundStyle(AgentMapStyle.color(session.status.state))
+                                    if session.status.state.isRunning {
+                                        WorkingSpinner(color: AgentMapStyle.color(session.status.state))
+                                    } else {
+                                        Image(systemName: session.status.state == .done ? "checkmark.circle" : "circle.fill")
+                                            .foregroundStyle(AgentMapStyle.color(session.status.state))
+                                    }
                                     Text(title(child)).lineLimit(2)
                                     Spacer(minLength: 4)
                                     Text(child.children.isEmpty ? taskStatus(child) : "\(child.children.count) tasks ›")
@@ -387,6 +395,32 @@ struct DenseAgentMap: View {
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(WorkspaceTheme.border))
     }
 
+    // Keep layout, labels and inactive agents off the animation clock.
+    @ViewBuilder private func runningAgents(_ layout: EpicMapGeometry.Layout, camera: EpicMapGeometry.Camera,
+                                           bounds: CGRect) -> some View {
+        let byID = sessions
+        let visible = layout.clusters.flatMap(\.agents).compactMap { agent -> (MapSession, CGRect)? in
+            guard let id = agent.node.sessionID, let session = byID[id], session.status.state.isRunning else { return nil }
+            let rect = camera.screen(agent.frame)
+            return bounds.intersects(rect) ? (session, rect) : nil
+        }
+        if !visible.isEmpty {
+            let paused = reduceMotion || scenePhase != .active
+            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { tick in
+                let time = paused ? nil : tick.date.timeIntervalSinceReferenceDate
+                Canvas { context, _ in
+                    let marks = PebbleArt.resolveMarks(context)
+                    for (session, rect) in visible {
+                        let phase = Double(abs(session.seatKey.hashValue % 1000)) / 1000
+                        PebbleArt.draw(&context, status: session.status, provider: session.provider,
+                            at: CGPoint(x: rect.midX, y: rect.midY), diameter: rect.width,
+                            time: time, phase: phase, marks: marks)
+                    }
+                }
+            }
+        }
+    }
+
     private func draw(_ ctx: inout GraphicsContext, layout: EpicMapGeometry.Layout, camera cam: EpicMapGeometry.Camera) {
         func label(_ text: String, in rect: CGRect, size: Double = 11, color: Color = WorkspaceTheme.text) {
             let r = cam.screen(rect)
@@ -410,7 +444,7 @@ struct DenseAgentMap: View {
             epic.lead.map(collect); epic.agents.forEach(collect)
             let rows = ids.compactMap { bySession[$0] }
             let done = rows.filter { $0.status.state == .done }.count
-            let working = rows.filter { $0.status.state == .working || $0.status.state == .starting }.count
+            let working = rows.filter { $0.status.state.isRunning }.count
             var taskIDs = Set<String>()
             func collectTasks(_ node: EpicMapGeometry.Node) {
                 if tasks[node.id] != nil { taskIDs.insert(node.id) }
@@ -428,8 +462,10 @@ struct DenseAgentMap: View {
             for agent in cluster.agents {
                 let r = cam.screen(agent.frame)
                 if let s = agent.node.sessionID.flatMap({ bySession[$0] }) {
-                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
-                                   at: CGPoint(x: r.midX, y: r.midY), diameter: r.width)
+                    if !s.status.state.isRunning {
+                        PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
+                                       at: CGPoint(x: r.midX, y: r.midY), diameter: r.width)
+                    }
                     if s.id == selected { ctx.stroke(Path(ellipseIn: r.insetBy(dx: -3, dy: -3)), with: .color(WorkspaceTheme.focus), lineWidth: 1.5) }
                 } else {
                     ctx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)

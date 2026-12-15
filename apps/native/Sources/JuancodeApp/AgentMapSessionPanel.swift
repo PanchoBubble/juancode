@@ -352,8 +352,13 @@ struct AgentMapSessionPanel: View {
             Spacer()
             if tab == .terminal, !poppedOut, model.liveSession(session.id) != nil {
                 HStack(spacing: 5) {
-                    Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
-                    Text("Live").font(.system(size: 11))
+                    let state = session.status.state
+                    if state.isRunning {
+                        WorkingSpinner(color: AgentMapStyle.color(state))
+                    } else {
+                        Circle().fill(AgentMapStyle.color(.done)).frame(width: 6, height: 6)
+                    }
+                    Text(state.isRunning ? AgentMapStyle.name(state) : "Live").font(.system(size: 11))
                         .foregroundStyle(AgentMapStyle.labelDim)
                 }
             }

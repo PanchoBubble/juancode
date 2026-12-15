@@ -2,6 +2,10 @@ import AppKit
 import JuancodeCore
 import SwiftUI
 
+extension MapState {
+    var isRunning: Bool { self == .working || self == .starting }
+}
+
 // v3 pebbles (designs/agents-at-work-v3-fable.fig, 'Provider + State Pebbles'): the session's
 // own provider mark in warm off-white over a state-tinted dark core, with a ring whose FORM
 // and colour both say the state (so it survives monochrome), and a bottom-right state badge.
@@ -36,6 +40,9 @@ import SwiftUI
                        lineWidth: max(0.8, d * 0.025))
         }
         if d < markTier {
+            if state.isRunning, let p = cycle(haloPeriod) {
+                ctx.fill(circle(r * (1 + 0.6 * p)), with: .color(color.opacity(0.5 * (1 - p))))
+            }
             dot(&ctx, status, at: c, radius: r)
             return
         }
