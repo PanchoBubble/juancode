@@ -129,8 +129,9 @@ Finish line:
 - `git config user.name` must be "JuanOne". Stage ONLY your files by explicit path
   (the tree is live-edited by other sessions). In the commit body (not code
   comments) reference <ID>; no `Co-Authored-By` trailer.
-- `git pull --rebase` && `git push` (ships to main, no PR unless asked); confirm
-  `git status` is up to date.
+- `git fetch origin && git rebase origin/main && git push origin HEAD:main` (ships
+  to main, no PR unless asked; the worktree branch has no upstream, so a bare
+  `git pull`/`git push` fails); confirm `git log origin/main -1` is your commit.
 - `sh -c 'bd close <ID> --reason "<summary incl. commit sha>" 2>&1 </dev/null'`.
 - Follow-ups: `sh -c 'bd create "..." --description="..." -t <type> -p <n> --deps discovered-from:<ID> --json </dev/null'`.
 
