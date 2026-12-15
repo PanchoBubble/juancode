@@ -129,6 +129,11 @@ export class SessionNotifications {
       this.db.exec("ALTER TABLE subscriptions ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'");
     if (!columns.some((c) => c.name === "response_includes"))
       this.db.exec("ALTER TABLE subscriptions ADD COLUMN response_includes TEXT");
+    // Older reconnect snapshots left terminal dispatches subscribed indefinitely.
+    // Retire only the watch. Pending final notifications must survive for retry.
+    this.db.exec(
+      "DELETE FROM subscriptions WHERE target_type = 'dispatch' AND last_state IN ('exited','failed')",
+    );
     this.guard();
   }
   /** Subscribers with a dispatch still out (a finished child retires its row) or a
@@ -408,9 +413,8 @@ export class SessionNotifications {
           this.db
             .prepare("UPDATE subscriptions SET source_session_id = ? WHERE id = ?")
             .run(event.sessionId, row.id);
-        // An explicit session watch ends with its target; the exit itself still notifies.
-        const ended =
-          row.targetType === "session" && (event.state === "exited" || event.state === "failed");
+        // Terminal snapshots retire both types of watch even when no alert is due.
+        const ended = event.state === "exited" || event.state === "failed";
         if (row.lastState === event.state) {
           if (ended) this.advance(row, event, true);
           continue;
@@ -428,9 +432,8 @@ export class SessionNotifications {
           ended ||
           (row.targetType === "dispatch" &&
             actionable &&
-            (event.state === "exited" ||
-              event.state === "failed" ||
-              (event.state === "idle" && resultFinishes(await read()))));
+            event.state === "idle" &&
+            resultFinishes(await read()));
         if (
           !actionable ||
           !row.states.includes(event.state) ||

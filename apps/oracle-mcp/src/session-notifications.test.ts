@@ -99,6 +99,15 @@ describe("durable session notifications", () => {
     expect(deliver).toHaveBeenCalledTimes(2);
   });
 
+  it("retires a dispatch on a terminal snapshot even if a later exit event repeats it", async () => {
+    const { store, deliver } = make();
+    await store.subscribe({ subscriber: "parent", targetType: "dispatch", targetId: "dispatch-1" });
+    await store.publish(event("exited", false));
+    await store.publish(event("exited"));
+    expect(await store.list()).toEqual([]);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it("drops a watch left on an already exited target at the reconnect snapshot", async () => {
     const { store, deliver } = make();
     await store.subscribe({ subscriber: "p", targetType: "session", targetId: "child" });
@@ -337,7 +346,19 @@ describe("durable session notifications", () => {
       expect(pending.delivered).toBe(false);
       await first.store.close();
       stores.splice(stores.indexOf(first.store), 1);
+      if (state !== "idle") {
+        // Older versions kept a terminal dispatch watch after a silent snapshot.
+        const db = new DatabaseSync(path);
+        try {
+          db.prepare(
+            "INSERT INTO subscriptions (id, subscriber, target_type, target_id, source_session_id, states, last_state) VALUES (?, 'parent', 'dispatch', 'dispatch-1', 'child', '[]', ?)",
+          ).run(pending.subscriptionId, state);
+        } finally {
+          db.close();
+        }
+      }
       const second = make(path);
+      expect(await second.store.list()).toEqual([]);
       await second.store.retry();
       await second.store.publish(event("busy"));
       await second.store.publish(event("idle"));

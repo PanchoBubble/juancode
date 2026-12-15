@@ -5,8 +5,8 @@
 //       is still not_sent (recovers missed daemon deliveries without double-delivering),
 //   (b) one or more subscribed child sessions exited or settled idle without a delivered
 //       notification, or
-//   (c) the orchestrator has been idle past the loop heartbeat threshold while open
-//       subscriptions or active chain children remain.
+//   (c) the orchestrator has been idle past the loop heartbeat threshold while an unfinished
+//       dispatch has a live target or a chain member is busy or waiting for input.
 // Never interrupts a busy/waiting session or types over a human draft, and deduplicates
 // wake-ups per state fingerprint so an unchanged idle chain is never nagged.
 
@@ -216,6 +216,7 @@ export class LoopWakeupCron {
     activeChains: Chain[],
     orchId: string,
     sessionById: Map<string, LoopWakeupSession>,
+    dispatchTargets: Set<string>,
   ): LoopWakeupSession[] {
     const seen = new Set<string>();
     const out: LoopWakeupSession[] = [];
@@ -223,7 +224,12 @@ export class LoopWakeupCron {
       if (id === orchId || seen.has(id)) return;
       seen.add(id);
       const s = sessionById.get(id);
-      if (isRunningLive(s)) out.push(s);
+      if (!isRunningLive(s)) return;
+      // A finished CLI stays running for history. Only a live dispatch gives
+      // an idle member work to report (e.g. a question or an intermediate turn).
+      const activity = this.deps.activity(id);
+      if (dispatchTargets.has(id) || activity === "busy" || activity === "waiting_input")
+        out.push(s);
     };
     for (const m of chain.members) {
       if (m.kind === "session") consider(m.ref);
@@ -353,6 +359,8 @@ export class LoopWakeupCron {
         const missed: MissedChild[] = [];
         const missedIds = new Set<string>();
 
+        const heartbeatSubs: SessionSubscription[] = [];
+        const dispatchTargets = new Set<string>();
         for (const sub of orchSubs) {
           const child =
             sub.targetType === "session"
@@ -363,6 +371,12 @@ export class LoopWakeupCron {
                     (!sub.sourceSessionId && s.dispatchId === sub.targetId),
                 );
           if (!child) continue;
+          // Watches and queued dispatches still receive events. They do not by
+          // themselves justify repeatedly waking an idle parent.
+          if (isRunningLive(child) && sub.targetType === "dispatch") {
+            dispatchTargets.add(child.id);
+            heartbeatSubs.push(sub);
+          }
 
           let childState: "exited" | "idle" | "waiting_input" | null = null;
           if (child.status === "exited" && !child.dormant) {
@@ -441,9 +455,16 @@ export class LoopWakeupCron {
           this.lastMissedFingerprint.delete(orchId);
         }
 
-        // (c) Heartbeat while idle past wakeIntervalMs with open subscriptions or active children.
-        const activeChildren = this.activeChainChildren(chain, activeChains, orchId, sessionById);
-        if (orchSubs.length === 0 && activeChildren.length === 0) {
+        // (c) Keep heartbeat eligibility separate from missed-notification recovery.
+        const activeChildren = this.activeChainChildren(
+          chain,
+          activeChains,
+          orchId,
+          sessionById,
+          dispatchTargets,
+        );
+        if (heartbeatSubs.length === 0 && activeChildren.length === 0) {
+          this.idleSince.delete(orchId);
           this.lastHeartbeatFingerprint.delete(orchId);
           continue;
         }
@@ -458,7 +479,7 @@ export class LoopWakeupCron {
         const idleFor = now - idleStart;
         if (idleFor < this.wakeIntervalMs) continue;
 
-        const subSig = orchSubs
+        const subSig = heartbeatSubs
           .map((s) => `${s.id}:${s.sourceSessionId ?? s.targetId}:${s.lastState ?? "none"}`)
           .sort()
           .join(",");
@@ -477,7 +498,7 @@ export class LoopWakeupCron {
             formatHeartbeatWakeup(
               chain,
               idleMinutes,
-              orchSubs.length,
+              heartbeatSubs.length,
               activeChildren.map((c) => ({
                 id: c.id,
                 title: c.title,

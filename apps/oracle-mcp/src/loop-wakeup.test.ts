@@ -348,6 +348,58 @@ describe("LoopWakeupCron", () => {
     expect(h.deliver.mock.calls[0]![1]).toContain("h-1");
   });
 
+  it("stops after dispatch retirement even if idle terminals and a session watch stay open", async () => {
+    const h = makeHarness({ subscriptions: [sub()] });
+    await h.cron.tick();
+    h.state.now += 4 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+
+    h.state.activities.set("child-1", "idle");
+    h.state.subscriptions = [
+      sub({ targetType: "session", targetId: "child-1", lastState: "idle" }),
+    ];
+    h.state.sessions[0]!.updatedAt = h.state.now;
+    h.state.now += 5 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+    h.state.subscriptions = [];
+    h.state.now += 5 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not heartbeat for missing or exited targets, but still recovers a missed exit", async () => {
+    const h = makeHarness({
+      sessions: [session("orch"), session("child-1", { status: "exited" })],
+      subscriptions: [sub(), sub({ id: "lost", targetId: "gone", sourceSessionId: null })],
+    });
+    await h.cron.tick();
+    expect(h.deliver.mock.calls[0]?.[1]).toContain("child updates");
+    h.state.now += 5 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps unfinished idle dispatches and busy nested work visible without listing idle peers", async () => {
+    const h = makeHarness({ subscriptions: [sub({ lastState: "idle" })] });
+    h.state.activities.set("child-1", "idle");
+    h.state.sessions[0]!.updatedAt = h.state.now;
+    h.state.chains.push(
+      chain("nested", [{ ref: "peer" }, { ref: "worker" }], { parent: "loop-1" }),
+    );
+    h.state.sessions.push(session("peer"), session("worker"));
+    h.state.activities.set("peer", "idle");
+    h.state.activities.set("worker", "busy");
+    await h.cron.tick();
+    h.state.now += 5 * MIN;
+    await h.cron.tick();
+    const message = h.deliver.mock.calls[0]?.[1];
+    expect(message).toContain("child-1");
+    expect(message).toContain("worker");
+    expect(message).not.toContain("peer");
+  });
+
   it("sends one heartbeat after the wake interval while children remain active, deduplicates unchanged state, and stops when no active children remain", async () => {
     const h = makeHarness({
       subscriptions: [sub({ lastState: "busy" })],
