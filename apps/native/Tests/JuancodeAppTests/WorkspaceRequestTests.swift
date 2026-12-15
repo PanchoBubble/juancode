@@ -22,7 +22,8 @@ private actor WorkspaceTransportFixture {
         let defaults = try #require(UserDefaults(suiteName: "WorkspaceRequestTests-\(UUID())"))
         let fixture = WorkspaceTransportFixture()
         let input = WorkspaceRequestInput(project: "/tmp/original project", text: "Continue test-1", provider: .codex,
-                                          model: "custom-model", worktree: true)
+                                          model: "custom-model", worktree: true,
+                                          checkout: WorkspaceCheckout(mode: .new, branch: "feature/explicit", base: "release"))
         let model = WorkspaceRequestModel(defaults: defaults, token: { "fixture" }, transport: { try await fixture.send($0) })
         await model.submit(input)
         #expect(model.pending == input)
@@ -45,6 +46,41 @@ private actor WorkspaceTransportFixture {
             #expect(call.url?.lastPathComponent == input.requestId)
             #expect(URLComponents(url: call.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == input.project)
         }
+    }
+
+    @MainActor @Test func checkoutChoicesSurviveEntrySurfaceSwitchesAndResetWithProject() {
+        let entry = WorkspaceEntryModel()
+        entry.open(.launcher, project: "/tmp/project")
+        entry.branch = "feature/exact"; entry.base = "release"
+        entry.open(.quick, project: "/tmp/project")
+        #expect(entry.checkout == WorkspaceCheckout(mode: .new, branch: "feature/exact", base: "release"))
+        entry.checkoutMode = .existing; entry.existingCheckout = "/tmp/existing"
+        entry.open(.launcher, project: "/tmp/project")
+        #expect(entry.checkout == WorkspaceCheckout(mode: .existing, path: "/tmp/existing"))
+        entry.open(.quick, project: "/tmp/another-project")
+        #expect(entry.checkout == WorkspaceCheckout(mode: .new))
+        #expect(entry.existingCheckout == nil)
+    }
+
+    @MainActor @Test func queuedRequestRetainsCheckoutUntilNativeSessionConfirmation() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "WorkspaceRequestTests-\(UUID())"))
+        let input = WorkspaceRequestInput(project: "/tmp/project", text: "new work", provider: .codex, worktree: false,
+            checkout: WorkspaceCheckout(mode: .existing, path: "/tmp/existing"))
+        let transport: WorkspaceRequestModel.Transport = { request in
+            let json = request.httpMethod == "POST"
+                ? #"{"ok":true,"result":{"ticket":"test-1","sessionId":null,"action":"dispatched"}}"#
+                : #"{"state":"done","value":{"ticket":"test-1","sessionId":"confirmed","action":"dispatched"}}"#
+            return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let model = WorkspaceRequestModel(defaults: defaults, token: { "fixture" }, transport: transport)
+        await model.submit(input)
+        #expect(model.pending == input)
+        #expect(model.result == nil)
+        let reopened = WorkspaceRequestModel(defaults: defaults, token: { "fixture" }, transport: transport)
+        #expect(reopened.pending?.checkout == input.checkout)
+        await reopened.checkReceipt()
+        #expect(reopened.pending == nil)
+        #expect(reopened.takeResult()?.sessionId == "confirmed")
     }
 
     @MainActor @Test func missingReceiptNeverPermitsReplacement() async throws {

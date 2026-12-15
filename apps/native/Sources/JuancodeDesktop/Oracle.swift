@@ -29,6 +29,7 @@ public struct OracleDispatch: Codable, Sendable, Equatable {
     public var provider: String?
     /// Isolate the dispatched agent in a fresh git worktree off `project`.
     public var worktree: Bool?
+    public var checkout: WorkspaceCheckout?
     /// Model override passed to the provider CLI, e.g. "opus", "sonnet", or a full
     /// model id; absent = provider default.
     public var model: String?
@@ -47,11 +48,12 @@ public struct OracleDispatch: Codable, Sendable, Equatable {
 
     public init(project: String, prompt: String, provider: String? = nil,
                 worktree: Bool? = nil, model: String? = nil, dispatchId: String? = nil,
-                fromSessionId: String? = nil, role: String? = nil, ticket: String? = nil) {
+                fromSessionId: String? = nil, role: String? = nil, ticket: String? = nil, checkout: WorkspaceCheckout? = nil) {
         self.project = project
         self.prompt = prompt
         self.provider = provider
         self.worktree = worktree
+        self.checkout = checkout
         self.model = model
         self.dispatchId = dispatchId
         self.fromSessionId = fromSessionId

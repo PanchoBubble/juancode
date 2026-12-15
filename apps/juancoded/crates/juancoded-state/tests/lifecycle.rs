@@ -22,6 +22,7 @@ fn request(cwd: &str) -> CreateRequest {
         isolate_worktree: false,
         worktree_name: None,
         checkout_branch: None,
+        workspace_checkout: None,
         dispatch_id: None,
         owner: 1,
     }
@@ -398,6 +399,8 @@ fn seed_repo(harness: &Harness, name: &str) -> std::path::PathBuf {
             // commits with a key this process does not have (juancode gate fix).
             .arg("-c")
             .arg("commit.gpgsign=false")
+            .arg("-c")
+            .arg("core.hooksPath=/dev/null")
             .args(args)
             .current_dir(&repo)
             .env("GIT_AUTHOR_NAME", "test")
@@ -633,4 +636,201 @@ async fn a_turn_that_ends_outside_a_worktree_carries_no_rollup() {
             break;
         }
     }
+}
+
+/// The child itself reports its cwd and HEAD: checking only session metadata would
+/// miss a create that recorded the choice but still forked in the project root.
+#[tokio::test]
+async fn workspace_checkout_reaches_real_child_and_survives_restart_without_duplicate_tree() {
+    use juancoded_core::worktree::WorkspaceCheckout;
+    let scratch = Harness::new("workspace-checkout");
+    let repo = seed_repo(&scratch, "repo");
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "later",
+        ],
+    );
+    let root_head = git(&repo, &["rev-parse", "HEAD"]);
+    let capture = scratch.dir.join("child-cwd");
+    let script = format!(
+        "pwd > '{}'; git rev-parse HEAD >> '{}'",
+        capture.display(),
+        capture.display()
+    );
+    let store = scratch.dir.join("explicit.db");
+    let entries =
+        juancoded_state::test_entries_at(store.to_str().unwrap(), "/bin/sh", &["-c", &script]);
+    let (loader, _, sessions) = juancoded_state::boot_with(&entries).unwrap();
+    let mut req = request(repo.to_str().unwrap());
+    req.dispatch_id = Some("explicit-checkout-dispatch".into());
+    req.workspace_checkout = Some(WorkspaceCheckout::New {
+        branch: Some("feature/exact".into()),
+        base: Some(base.clone()),
+    });
+    let mut events = sessions.subscribe();
+    let meta = sessions.create(req.clone()).unwrap();
+    wait_for_exit(&mut events, &meta.id).await;
+    let output = std::fs::read_to_string(&capture).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(output.lines().next().unwrap()).unwrap(),
+        std::fs::canonicalize(&meta.cwd).unwrap()
+    );
+    assert_eq!(output.lines().nth(1), Some(base.as_str()));
+    assert_eq!(
+        git(
+            std::path::Path::new(&meta.cwd),
+            &["branch", "--show-current"]
+        ),
+        "feature/exact"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), root_head);
+    drop(loader);
+    let (loader, _, sessions) = juancoded_state::boot_with(&entries).unwrap();
+    assert_eq!(sessions.meta(&meta.id).unwrap().cwd, meta.cwd);
+    assert!(
+        sessions.create(req).is_err(),
+        "same dispatch must not create another tree after restart"
+    );
+    assert_eq!(
+        git(&repo, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|s| s.starts_with("worktree "))
+            .count(),
+        2
+    );
+    let existing = scratch.dir.join("existing-checkout");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "existing-checkout",
+            existing.to_str().unwrap(),
+            &base,
+        ],
+    );
+    let mut borrowed_slot = request(repo.to_str().unwrap());
+    borrowed_slot.workspace_checkout = Some(WorkspaceCheckout::Existing {
+        path: meta.cwd.clone(),
+        branch: Some("feature/exact".into()),
+    });
+    assert!(sessions
+        .create(borrowed_slot)
+        .unwrap_err()
+        .to_string()
+        .contains("managed pool slot"));
+    assert_eq!(
+        git(
+            std::path::Path::new(&meta.cwd),
+            &["branch", "--show-current"]
+        ),
+        "feature/exact"
+    );
+    for (choice, expected, head) in [
+        (
+            WorkspaceCheckout::Existing {
+                path: existing.to_str().unwrap().to_owned(),
+                branch: Some("existing-checkout".into()),
+            },
+            existing.to_str().unwrap().to_owned(),
+            base,
+        ),
+        (
+            WorkspaceCheckout::Current {
+                branch: Some("main".into()),
+            },
+            repo.to_str().unwrap().to_owned(),
+            root_head,
+        ),
+    ] {
+        let mut selected = request(repo.to_str().unwrap());
+        selected.workspace_checkout = Some(choice);
+        let mut events = sessions.subscribe();
+        let child = sessions.create(selected).unwrap();
+        wait_for_exit(&mut events, &child.id).await;
+        assert!(child.worktree_path.is_none());
+        let output = std::fs::read_to_string(&capture).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(output.lines().next().unwrap()).unwrap(),
+            std::fs::canonicalize(expected).unwrap()
+        );
+        assert_eq!(output.lines().nth(1), Some(head.as_str()));
+    }
+    drop(loader);
+}
+
+#[tokio::test]
+async fn workspace_existing_checkout_never_switches_or_owns_the_users_tree() {
+    use juancoded_core::worktree::WorkspaceCheckout;
+    let harness = Harness::new("workspace-existing");
+    let repo = seed_repo(&harness, "repo");
+    let other = seed_repo(&harness, "other");
+    let tree = harness.dir.join("existing");
+    assert!(std::process::Command::new("git")
+        .args(["worktree", "add", "-b", "existing", tree.to_str().unwrap()])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let mut req = request(repo.to_str().unwrap());
+    req.isolate_worktree = true; // explicit choice overrides the legacy flag
+    req.workspace_checkout = Some(WorkspaceCheckout::Existing {
+        path: tree.to_str().unwrap().into(),
+        branch: Some("existing".into()),
+    });
+    let meta = harness.sessions.create(req.clone()).unwrap();
+    assert_eq!(meta.cwd, tree.to_str().unwrap());
+    assert!(
+        meta.worktree_path.is_none(),
+        "existing checkout must not enter deletion/reclaim ownership"
+    );
+    for choice in [
+        WorkspaceCheckout::Existing {
+            path: other.to_str().unwrap().into(),
+            branch: None,
+        },
+        WorkspaceCheckout::Existing {
+            path: tree.to_str().unwrap().into(),
+            branch: Some("changed".into()),
+        },
+        WorkspaceCheckout::New {
+            branch: Some("main".into()),
+            base: None,
+        },
+        WorkspaceCheckout::New {
+            branch: Some("missing-base".into()),
+            base: Some("missing-base".into()),
+        },
+    ] {
+        req.workspace_checkout = Some(choice);
+        assert!(harness.sessions.create(req.clone()).is_err());
+    }
+    assert_eq!(harness.sessions.ids().len(), 1);
+    assert!(tree.exists());
 }

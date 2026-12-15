@@ -998,6 +998,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 1,
             })

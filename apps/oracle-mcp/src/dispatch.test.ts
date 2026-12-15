@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -99,6 +100,75 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
     expect(retry.dispatchId).toBe(a.dispatchId);
     expect(mailboxLines()).toHaveLength(2);
   });
+
+  function checkoutRepo() {
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+        cwd: dir,
+        encoding: "utf8",
+      }).trim();
+    git("init", "-b", "main");
+    git(
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "base",
+    );
+    return { git, base: git("rev-parse", "HEAD") };
+  }
+
+  it("carries exact checkout choices on WS and preserves the original project in the registry", async () => {
+    const { base } = checkoutRepo();
+    capabilities = ["workspaceCheckout"];
+    await startServer((msg, sock) => {
+      if (msg.type === "create")
+        sock.send(JSON.stringify({ type: "created", session: { id: "explicit" } }));
+    });
+    const checkout = { mode: "new" as const, branch: "feature/exact", base };
+    const out = await dispatch({
+      project: dir,
+      prompt: "explicit choice",
+      provider: "codex",
+      model: "custom",
+      checkout,
+    });
+    expect(received[0]).toMatchObject({
+      cwd: dir,
+      provider: "codex",
+      model: "custom",
+      workspaceCheckout: checkout,
+    });
+    expect(await getDispatch(out.dispatchId)).toMatchObject({ project: dir, checkout });
+    expect(mailboxLines()).toHaveLength(0);
+  }, 20_000);
+
+  it("persists explicit checkout in the mailbox and deduplicates an offline retry", async () => {
+    const { base } = checkoutRepo();
+    const checkout = { mode: "new" as const, branch: "feature/queued", base };
+    const input = { project: dir, prompt: "queued choice", checkout, idempotencyKey: "explicit" };
+    const out = await dispatch(input, 100);
+    expect(mailboxLines()[0]).toMatchObject({ project: dir, checkout, dispatchId: out.dispatchId });
+    expect((await dispatch(input, 100)).dispatchId).toBe(out.dispatchId);
+    expect(mailboxLines()).toHaveLength(1);
+  }, 20_000);
+
+  it("rejects an old daemon before sending an explicit checkout or queuing a fallback", async () => {
+    checkoutRepo();
+    await startServer(() => {
+      throw new Error("must not send create");
+    });
+    await expect(
+      dispatch({ project: dir, prompt: "explicit choice", checkout: { mode: "current" } }, 1000),
+    ).rejects.toThrow(/does not support explicit/);
+    expect(received).toHaveLength(0);
+    expect(mailboxLines()).toHaveLength(0);
+  }, 20_000);
 
   it("returns the real sessionId when the app acks the create", async () => {
     await startServer((msg, sock) => {

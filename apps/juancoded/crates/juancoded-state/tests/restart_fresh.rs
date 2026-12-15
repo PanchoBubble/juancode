@@ -126,6 +126,7 @@ async fn the_session_a_revive_gives_up_on_is_the_one_a_restart_serves() {
             isolate_worktree: false,
             worktree_name: None,
             checkout_branch: None,
+            workspace_checkout: None,
             dispatch_id: None,
             owner: 1,
         })

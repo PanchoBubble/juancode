@@ -1,3 +1,4 @@
+import type { WorkspaceCheckout } from "./workspace-checkout.ts";
 // Durable sidecar-side record of every dispatch this process created: the
 // original args, the immediate outcome, and — when the dispatch originated from a
 // Telegram chat — which chat asked for it. The native app owns the *result* truth
@@ -48,6 +49,7 @@ export interface DispatchRecord {
   model?: string | null;
   modelSelection?: ModelSelection;
   worktree: boolean;
+  checkout?: WorkspaceCheckout;
   /** The Telegram chat the dispatch originated from, or null (MCP/console). */
   telegramChatId: number | null;
   /** Set when a trigger (cron schedule / GitHub label) started this dispatch

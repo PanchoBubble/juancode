@@ -477,6 +477,9 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                 backend: "rust",
                 detail: "the daemon cuts its own tree, and no frame can tell it about one it did not cut")
         }
+        if let checkout = opts.workspaceCheckout {
+            frame["workspaceCheckout"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(checkout))
+        }
         if pinsModel, let model = opts.model, !model.isEmpty { frame["model"] = model }
         return frame
     }
@@ -499,6 +502,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                        dispatchId: String?, initialInput: String?,
                        fromSessionId: String? = nil, role: String? = nil, ticket: String?,
                        onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        if opts.workspaceCheckout != nil, !info.has("workspaceCheckout") {
+            throw CoreOperationUnsupported(operation: "Selecting a workspace checkout", backend: "rust",
+                detail: "upgrade the daemon to support workspaceCheckout")
+        }
         let pinsModel = supports(.spawnModel)
         if opts.model != nil, !pinsModel {
             // The pin is dropped rather than faked: a core that does not advertise

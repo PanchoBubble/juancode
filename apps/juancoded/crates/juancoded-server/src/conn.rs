@@ -1342,6 +1342,7 @@ fn handle_client_message(
             preset,
             isolate_worktree,
             worktree_name,
+            workspace_checkout,
             // Older clients still send their yes to a question this core no longer
             // asks: a reclaim parks the old session rather than deleting it.
             reclaim_slot: _,
@@ -1374,6 +1375,7 @@ fn handle_client_message(
                 isolate_worktree: isolate_worktree.unwrap_or(false),
                 worktree_name: worktree_name.filter(|n| !n.is_empty()),
                 checkout_branch: None,
+                workspace_checkout,
                 dispatch_id,
                 owner: client,
             };
@@ -3104,6 +3106,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 1,
             })
@@ -3288,6 +3291,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 1,
             })
@@ -3493,6 +3497,7 @@ mod tests {
                     isolate_worktree: false,
                     worktree_name: None,
                     checkout_branch: None,
+                    workspace_checkout: None,
                     dispatch_id: None,
                     owner: 1,
                 })
@@ -3959,6 +3964,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 1,
             })
@@ -5132,6 +5138,7 @@ mod tests {
                 preset: None,
                 isolate_worktree: None,
                 worktree_name: None,
+                workspace_checkout: None,
                 reclaim_slot: None,
                 dispatch_id: None,
                 from_session_id: None,
@@ -5234,6 +5241,7 @@ mod tests {
                 preset: None,
                 isolate_worktree: None,
                 worktree_name: None,
+                workspace_checkout: None,
                 reclaim_slot: None,
                 dispatch_id: None,
                 from_session_id: from,
@@ -5310,6 +5318,7 @@ mod tests {
             preset: None,
             isolate_worktree: None,
             worktree_name: None,
+            workspace_checkout: None,
             reclaim_slot: None,
             dispatch_id: None,
             from_session_id: from,
@@ -5441,6 +5450,7 @@ mod tests {
                     preset: None,
                     isolate_worktree: None,
                     worktree_name: None,
+                    workspace_checkout: None,
                     reclaim_slot: None,
                     dispatch_id: Some(uuid::Uuid::new_v4().to_string()),
                     from_session_id: from,
@@ -5713,6 +5723,7 @@ mod tests {
             isolate_worktree: isolate,
             worktree_name: isolate.then(|| "zzwl1".to_string()),
             checkout_branch: None,
+            workspace_checkout: None,
             dispatch_id: None,
             owner: 99,
         };
@@ -5842,6 +5853,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 99,
             })

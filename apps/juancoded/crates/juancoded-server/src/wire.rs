@@ -274,6 +274,7 @@ pub const CAPABILITIES: &[&str] = &[
     // `setChainEpic` (juancode-hd99.8): an orchestrator links the epic it created to
     // its own chain after a goal-based start.
     "chainEpicSet",
+    "workspaceCheckout",
 ];
 
 /// One queued occurrence on the wire.
@@ -348,6 +349,7 @@ pub enum ClientMessage {
         /// `<stem>-b`, … so one question's parallel answers are one family on disk and
         /// in `git branch`. Ignored without `isolate_worktree`.
         worktree_name: Option<String>,
+        workspace_checkout: Option<juancoded_core::worktree::WorkspaceCheckout>,
         /// Yes to `worktreeReclaimConfirm`: take the repo's oldest slot even though
         /// its session was updated today, deleting that session.
         reclaim_slot: Option<bool>,
@@ -1041,6 +1043,8 @@ struct RawClient {
     isolate_worktree: Option<bool>,
     #[serde(rename = "worktreeName", default)]
     worktree_name: Option<String>,
+    #[serde(rename = "workspaceCheckout", default)]
+    workspace_checkout: Option<juancoded_core::worktree::WorkspaceCheckout>,
     name: Option<String>,
     #[serde(rename = "reclaimSlot", default)]
     reclaim_slot: Option<bool>,
@@ -1224,6 +1228,7 @@ impl ClientMessage {
                 preset: raw.preset,
                 isolate_worktree: raw.isolate_worktree,
                 worktree_name: raw.worktree_name,
+                workspace_checkout: raw.workspace_checkout,
                 reclaim_slot: raw.reclaim_slot,
                 dispatch_id: raw.dispatch_id,
                 from_session_id: raw.from_session_id.filter(|s| !s.is_empty()),
@@ -2458,6 +2463,7 @@ mod tests {
                 preset: None,
                 isolate_worktree: None,
                 worktree_name: None,
+                workspace_checkout: None,
                 reclaim_slot: None,
                 dispatch_id: None,
                 from_session_id: None,
@@ -2534,6 +2540,15 @@ mod tests {
     /// a client that cuts its own and sends it as `cwd` leaves this core's row
     /// without a `worktree_path`, and its delete-reap reads nothing else
     /// (juancode-asnn).
+    #[test]
+    fn create_decodes_explicit_checkout_and_rejects_inapplicable_fields() {
+        let msg = ClientMessage::decode(r#"{"type":"create","provider":"codex","cwd":"/original","workspaceCheckout":{"mode":"new","branch":"feature/exact","base":"release"}}"#).unwrap();
+        assert!(matches!(msg, ClientMessage::Create {
+            workspace_checkout: Some(juancoded_core::worktree::WorkspaceCheckout::New { branch: Some(branch), base: Some(base) }), ..
+        } if branch == "feature/exact" && base == "release"));
+        assert!(ClientMessage::decode(r#"{"type":"create","provider":"codex","cwd":"/original","workspaceCheckout":{"mode":"current","base":"ignored"}}"#).is_err());
+    }
+
     #[test]
     fn create_decodes_the_worktree_name() {
         let msg = ClientMessage::decode(
@@ -2907,6 +2922,7 @@ mod tests {
                     "chainEpic",
                     "chainWorkspace",
                     "chainEpicSet",
+                    "workspaceCheckout",
                 ]
                 .contains(advertised),
                 "unimplemented capability advertised: {advertised}"

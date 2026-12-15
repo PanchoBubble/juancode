@@ -26,6 +26,7 @@ import { codexChatStream } from "./chat-codex.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { workspaceCheckoutSchema } from "./workspace-checkout.ts";
 import {
   appendAsk,
   createIssue,
@@ -230,6 +231,7 @@ function buildServer(): McpServer {
           .describe(
             "Task difficulty: simple for bounded chores, standard for ordinary coding, complex for architecture or risky changes. Inferred from prompt when omitted.",
           ),
+        checkout: workspaceCheckoutSchema.optional(),
         worktree: z
           .boolean()
           .optional()
@@ -1199,6 +1201,7 @@ app.post("/api/dispatch", async (req: Request, res: Response) => {
       subscribe,
       model,
       complexity,
+      checkout,
       role,
     } = req.body ?? {};
     if (typeof project !== "string" || typeof prompt !== "string" || !project || !prompt) {
@@ -1206,6 +1209,7 @@ app.post("/api/dispatch", async (req: Request, res: Response) => {
       return;
     }
     if (
+      (checkout !== undefined && !workspaceCheckoutSchema.safeParse(checkout).success) ||
       (model !== undefined && (typeof model !== "string" || !model.trim())) ||
       (complexity !== undefined && !["simple", "standard", "complex"].includes(complexity)) ||
       (provider !== undefined && !isDispatchProvider(provider)) ||
@@ -1224,6 +1228,7 @@ app.post("/api/dispatch", async (req: Request, res: Response) => {
       prompt,
       provider,
       worktree: worktree === true,
+      checkout: checkout === undefined ? undefined : workspaceCheckoutSchema.parse(checkout),
       // The originating Telegram chat, when the caller (the headless Oracle mid-
       // Telegram-turn) knows it — lifecycle pings then route back to that chat.
       telegramChatId: typeof telegramChatId === "number" ? telegramChatId : null,

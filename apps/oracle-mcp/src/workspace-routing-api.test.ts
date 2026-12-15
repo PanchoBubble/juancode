@@ -2,7 +2,13 @@ import express from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ submit: vi.fn(), reply: vi.fn(), read: vi.fn(), get: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  submit: vi.fn(),
+  reply: vi.fn(),
+  read: vi.fn(),
+  get: vi.fn(),
+  status: vi.fn(),
+}));
 vi.mock("./workspace-routing.ts", () => ({
   workspaceRouter: () => ({ submit: mocks.submit }),
   workspaceJournal: () => ({ read: mocks.read }),
@@ -10,6 +16,7 @@ vi.mock("./workspace-routing.ts", () => ({
 vi.mock("./workspace-decisions.ts", () => ({
   workspaceDecisions: () => ({ reply: mocks.reply, get: mocks.get }),
 }));
+vi.mock("./dispatch-status.ts", () => ({ getDispatchStatus: mocks.status }));
 import { registerWorkspaceRoutes } from "./workspace-routing-api.ts";
 let server: Server | undefined;
 afterEach(async () => {
@@ -39,6 +46,7 @@ describe("workspace caller API", () => {
       project: "/fixture",
       text: "Continue recovery",
       task: "fixture-ab.1",
+      checkout: { mode: "new", branch: "feature/exact", base: "release" },
     };
     mocks.submit.mockResolvedValue({
       action: "resumed",
@@ -53,6 +61,25 @@ describe("workspace caller API", () => {
     expect(invalid.status).toBe(400);
     expect(mocks.submit).toHaveBeenCalledTimes(1);
   });
+  it("reads a queued native confirmation without resubmitting or changing checkout receipts", async () => {
+    const base = await endpoint();
+    mocks.read.mockReturnValue({
+      state: "done",
+      value: {
+        action: "dispatched",
+        ticket: "fixture-ab",
+        sessionId: null,
+        dispatch: { dispatchId: "queued" },
+      },
+    });
+    mocks.status.mockResolvedValue({ result: { sessionId: "native-session" } });
+    const response = await fetch(base + "/api/workspace/requests/entry?project=/fixture");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ value: { sessionId: "native-session" } });
+    expect(mocks.status).toHaveBeenCalledWith("queued");
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
   it("surfaces uncertain delivery and ownership refusals to inbox callers", async () => {
     const base = await endpoint();
     mocks.reply.mockRejectedValue(new Error("Submission uncertain; do not replay"));

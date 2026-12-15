@@ -23,10 +23,12 @@ public struct SpawnOptions: Sendable, Equatable {
     /// One name, one flag per provider — see `Preset` for why each provider takes
     /// a different half of it.
     public var preset: Preset?
-    public init(skipPermissions: Bool = false, model: String? = nil, preset: Preset? = nil) {
+    public var workspaceCheckout: WorkspaceCheckout?
+    public init(skipPermissions: Bool = false, model: String? = nil, preset: Preset? = nil, workspaceCheckout: WorkspaceCheckout? = nil) {
         self.skipPermissions = skipPermissions
         self.model = model
         self.preset = preset
+        self.workspaceCheckout = workspaceCheckout
     }
 }
 

@@ -13,8 +13,16 @@ final class WorkspaceEntryModel {
     var text = ""
     var provider: ProviderId = .codex
     var agentModel: String?
-    var newWorktree = true
     var branch = ""
+    var base = ""
+    var checkoutMode: WorkspaceCheckout.Mode = .new
+    var checkout: WorkspaceCheckout {
+        let branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        return WorkspaceCheckout(mode: checkoutMode, path: checkoutMode == .existing ? existingCheckout : nil,
+            branch: checkoutMode == .new && !branch.isEmpty ? branch : nil,
+            base: checkoutMode == .new && !base.isEmpty ? base : nil)
+    }
     var routing = false
     var creating = false
     var started = false
@@ -26,10 +34,15 @@ final class WorkspaceEntryModel {
     func open(_ surface: Surface, project: String? = nil) {
         guard !creating else { return }
         if self.surface == nil { previousResponder = NSApp.keyWindow?.firstResponder }
+        let retainCheckout = self.project == project && (self.surface != nil || !text.isEmpty)
         self.project = project
         started = false
-        existingCheckout = nil
-        branch = ""
+        if !retainCheckout {
+            existingCheckout = nil
+            branch = ""
+            base = ""
+            checkoutMode = .new
+        }
         query = ""
         self.surface = surface
         focusToken &+= 1
@@ -47,7 +60,7 @@ struct WorkspaceEntryHost: View {
             if entry.surface == .launcher {
                 WorkspaceTheme.canvas.opacity(0.65).ignoresSafeArea()
                     .onTapGesture { close() }
-                WorkspaceLauncherView(close: close, start: start)
+                WorkspaceLauncherView(close: close, start: entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? start : submit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entry.surface == .quick {
                 WorkspaceQuickInput(close: close, submit: submit)
@@ -76,13 +89,14 @@ struct WorkspaceEntryHost: View {
         }
         entry.started = true
         entry.creating = true
-        let cwd = entry.newWorktree ? project : (entry.existingCheckout ?? project)
+        let cwd = project
+        let checkout = entry.checkout
         let provider = entry.provider, agentModel = entry.agentModel
-        let isolate = entry.newWorktree, name = entry.branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isolate = entry.checkoutMode == .new, name = entry.branch.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             let session = await model.create(provider: provider, cwd: cwd,
                 skipPermissions: true, isolateWorktree: isolate, select: true,
-                model: agentModel, worktreeName: name.isEmpty ? nil : name)
+                model: agentModel, worktreeName: name.isEmpty ? nil : name, checkout: checkout)
             entry.creating = false
             entry.started = false
             if session != nil { entry.surface = nil; model.focusTerminal() }
@@ -93,15 +107,15 @@ struct WorkspaceEntryHost: View {
         guard !entry.creating, !entry.routing, !entry.requests.busy, !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         entry.routing = true
         let input = WorkspaceRequestInput(project: entry.project ?? OraclePaths.controlDir,
-            text: entry.text, provider: entry.provider, model: entry.agentModel, worktree: entry.newWorktree)
+            text: entry.text, provider: entry.provider, model: entry.agentModel, worktree: entry.checkoutMode == .new, checkout: entry.checkout)
         Task {
             defer { entry.routing = false }
             if entry.requests.pending != nil { await entry.requests.checkReceipt() }
             else { await entry.requests.submit(input) }
-            if let result = entry.requests.takeResult() {
+            if let result = entry.requests.takeResult(), let sessionId = result.sessionId {
                 entry.text = ""
                 entry.surface = nil
-                model.selectSidebarSession(result.sessionId)
+                model.selectSidebarSession(sessionId)
                 model.focusTerminal()
             }
         }
@@ -173,11 +187,12 @@ private struct WorkspaceLauncherView: View {
                 }
                 .onChange(of: entry.provider) { _, _ in entry.agentModel = nil }
                 if let project = entry.project {
-                    Picker("Worktree", selection: $entry.newWorktree) {
-                        Text("New worktree").tag(true)
-                        Text("Current").tag(false)
+                    Picker("Worktree", selection: $entry.checkoutMode) {
+                        Text("New worktree").tag(WorkspaceCheckout.Mode.new)
+                        Text("Current").tag(WorkspaceCheckout.Mode.current)
+                        Text("Existing…").tag(WorkspaceCheckout.Mode.existing)
                     }.pickerStyle(.segmented)
-                    if !entry.newWorktree {
+                    if entry.checkoutMode == .existing {
                         Picker("Checkout", selection: $entry.existingCheckout) {
                             Text("Current · \(project)").tag(String?.none)
                             ForEach(model.worktreeGroups.filter { $0.main.path == project }.flatMap(\.children), id: \.path) { tree in
@@ -185,10 +200,12 @@ private struct WorkspaceLauncherView: View {
                             }
                         }
                     }
-                    if entry.newWorktree {
+                    if entry.checkoutMode == .new {
                         TextField("Branch · automatic", text: $entry.branch)
                             .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
-                            .help("Name for the native CLI's new worktree branch")
+                            .help("Exact name of the new branch")
+                        TextField("Base · repository default", text: $entry.base)
+                            .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
                     } else {
                         Text(model.folderGitState(project)?.branch ?? "Current checkout")
                             .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
@@ -203,8 +220,8 @@ private struct WorkspaceLauncherView: View {
                         .buttonStyle(WorkspaceButtonStyle(role: .quiet))
                 } else {
                     Button("Reset defaults") {
-                        entry.provider = .codex; entry.agentModel = nil; entry.newWorktree = true; entry.branch = ""
-                        entry.existingCheckout = nil
+                        entry.provider = .codex; entry.agentModel = nil; entry.branch = ""
+                        entry.existingCheckout = nil; entry.base = ""; entry.checkoutMode = .new
                     }.buttonStyle(WorkspaceButtonStyle(role: .quiet))
                 }
                 Spacer()
@@ -212,7 +229,7 @@ private struct WorkspaceLauncherView: View {
                 Button(entry.project == nil ? "Start Oracle" : "Start session", action: start)
                     .buttonStyle(WorkspaceButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(entry.creating || entry.requests.pending != nil || entry.requests.busy)
+                    .disabled(entry.creating || entry.requests.pending != nil || entry.requests.busy || (entry.checkoutMode == .existing && entry.existingCheckout == nil))
             }
         }
         .padding(22).frame(width: 480)
@@ -223,7 +240,10 @@ private struct WorkspaceLauncherView: View {
         .onAppear { focused = true; model.loadWorktrees() }
         .onChange(of: entry.focusToken) { _, _ in focused = true }
         .onChange(of: model.showingJumpPalette) { _, showing in if showing { focused = false } }
-        .onChange(of: entry.project) { _, project in if let project { model.loadFolderGitState(project) } }
+        .onChange(of: entry.project) { _, project in
+            entry.existingCheckout = nil; entry.branch = ""; entry.base = ""
+            if let project { model.loadFolderGitState(project) }
+        }
         .onKeyPress(.downArrow) { moveProject(1); return .handled }
         .onKeyPress(.upArrow) { moveProject(-1); return .handled }
     }
@@ -276,6 +296,8 @@ private struct WorkspaceQuickInput: View {
                 .textFieldStyle(.plain).padding(10).workspaceField(isFocused: focused)
                 .focused($focused).onSubmit(submit)
                 .disabled(entry.requests.pending != nil || entry.requests.busy)
+            Button("Provider and worktree…") { entry.surface = .launcher }
+                .buttonStyle(WorkspaceButtonStyle(role: .quiet))
             WorkspaceRequestReceipt()
         }
         .padding(4).frame(width: 370)
@@ -297,10 +319,10 @@ private struct WorkspaceRequestReceipt: View {
             Button("Check request receipt") {
                 Task {
                     await requests.checkReceipt()
-                    if let result = requests.takeResult() {
+                    if let result = requests.takeResult(), let sessionId = result.sessionId {
                         model.workspaceEntry.text = ""
                         model.workspaceEntry.surface = nil
-                        model.selectSidebarSession(result.sessionId)
+                        model.selectSidebarSession(sessionId)
                         model.focusTerminal()
                     }
                 }

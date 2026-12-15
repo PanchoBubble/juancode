@@ -6,6 +6,10 @@ import { workspaceRouter, workspaceJournal } from "./workspace-routing.ts";
 import { workspaceDecisions } from "./workspace-decisions.ts";
 import { ok, tool } from "./tool-result.ts";
 
+import { getDispatchStatus } from "./dispatch-status.ts";
+import type { WorkspaceRoute } from "./workspace-routing.ts";
+import { workspaceCheckoutSchema } from "./workspace-checkout.ts";
+
 const requestSchema = z
   .object({
     requestId: z.string().trim().min(1),
@@ -17,6 +21,7 @@ const requestSchema = z
     provider: z.enum(["claude", "codex", "opencode"]).optional(),
     model: z.string().trim().min(1).optional(),
     worktree: z.boolean().optional(),
+    checkout: workspaceCheckoutSchema.optional(),
   })
   .strict();
 const replySchema = z
@@ -74,7 +79,7 @@ export function registerWorkspaceRoutes(app: Express): void {
     await workspaceDecisions().reply(input);
     return { recorded: true };
   });
-  app.get("/api/workspace/requests/:id", (req, res) => {
+  app.get("/api/workspace/requests/:id", async (req, res) => {
     if (typeof req.query.project !== "string" || !isAbsolute(req.query.project)) {
       res.status(400).json({ error: "absolute project required" });
       return;
@@ -83,6 +88,15 @@ export function registerWorkspaceRoutes(app: Express): void {
       const receipt = workspaceJournal().read(
         `request:${resolve(req.query.project)}:${req.params.id}`,
       );
+      // A queued create gets its session ID later from the native mailbox result.
+      // Reading that confirmation never resubmits the original request.
+      const value = receipt?.state === "done" ? (receipt.value as WorkspaceRoute) : undefined;
+      if (value?.dispatch?.dispatchId && !value.sessionId) {
+        const status = await getDispatchStatus(value.dispatch.dispatchId);
+        const sessionId =
+          status.session?.id ?? status.result?.sessionId ?? status.request?.sessionId;
+        if (sessionId) receipt!.value = { ...value, sessionId };
+      }
       const key = `request:${resolve(req.query.project)}:${req.params.id}`;
       const steps = Object.fromEntries(
         ["plan", "ticket", "dispatch", "resume"].map((step) => [

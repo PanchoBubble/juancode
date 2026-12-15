@@ -43,7 +43,7 @@ public enum ClientMessage: Sendable {
     case create(provider: String, cwd: String, cols: Int?, rows: Int?,
                 initialInput: String?, skipPermissions: Bool?, isolateWorktree: Bool?,
                 worktreeName: String?, reclaimSlot: Bool?, model: String?, preset: String?,
-                dispatchId: String?)
+                dispatchId: String?, workspaceCheckout: WorkspaceCheckout? = nil)
     case attach(sessionId: String, cols: Int, rows: Int)
     case reactivate(sessionId: String, cols: Int, rows: Int)
     /// Restart an exited session as a brand-new CLI conversation under the same
@@ -197,7 +197,7 @@ public enum ClientMessage: Sendable {
 extension ClientMessage: Decodable {
     private enum K: String, CodingKey {
         case type, provider, cwd, cols, rows, initialInput, skipPermissions, isolateWorktree
-        case worktreeName, reclaimSlot
+        case worktreeName, reclaimSlot, workspaceCheckout
         case sessionId, data, file, line, requestId, cliSessionId, startMs, seq, model, preset
         // Oracle dispatch over WS (juancode-2kz.1).
         case dispatchId
@@ -232,7 +232,8 @@ extension ClientMessage: Decodable {
                 reclaimSlot: try c.decodeIfPresent(Bool.self, forKey: .reclaimSlot),
                 model: try c.decodeIfPresent(String.self, forKey: .model),
                 preset: try c.decodeIfPresent(String.self, forKey: .preset),
-                dispatchId: try c.decodeIfPresent(String.self, forKey: .dispatchId)
+                dispatchId: try c.decodeIfPresent(String.self, forKey: .dispatchId),
+                workspaceCheckout: try c.decodeIfPresent(WorkspaceCheckout.self, forKey: .workspaceCheckout)
             )
         case "attach":
             self = .attach(sessionId: try c.decode(String.self, forKey: .sessionId),
@@ -719,5 +720,17 @@ extension ServerMessage: Encodable {
     public func jsonString() -> String {
         guard let data = try? JSONEncoder().encode(self) else { return "{}" }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Shared by launcher, durable requests, mailbox and daemon create.
+public struct WorkspaceCheckout: Codable, Equatable, Sendable {
+    public enum Mode: String, Codable, Sendable { case current, existing, new }
+    public var mode: Mode
+    public var path: String?
+    public var branch: String?
+    public var base: String?
+    public init(mode: Mode, path: String? = nil, branch: String? = nil, base: String? = nil) {
+        self.mode = mode; self.path = path; self.branch = branch; self.base = base
     }
 }

@@ -295,6 +295,19 @@ final class RustCoreClientTests: XCTestCase {
     /// daemon's row carried no `worktreePath` — and the delete-reap, which reads
     /// exactly that field, removed nothing. 60 worktrees were still on disk for rows
     /// in that shape when this was fixed (juancode-asnn).
+    func testExplicitCheckoutKeepsOriginalProjectAndExactBranchBaseOnCreate() throws {
+        for checkout in [WorkspaceCheckout(mode: .current),
+                         WorkspaceCheckout(mode: .existing, path: "/repo-tree", branch: "feature/existing"),
+                         WorkspaceCheckout(mode: .new, branch: "feature/exact", base: "release")] {
+            let frame = try RustCoreClient.createFrame(provider: .codex, cwd: "/original-project", cols: 80, rows: 24,
+                opts: SpawnOptions(model: "custom", workspaceCheckout: checkout), worktree: nil, pinsModel: true)
+            XCTAssertEqual(frame["cwd"] as? String, "/original-project")
+            XCTAssertEqual(frame["model"] as? String, "custom")
+            let data = try JSONSerialization.data(withJSONObject: frame["workspaceCheckout"]!)
+            XCTAssertEqual(try JSONDecoder().decode(WorkspaceCheckout.self, from: data), checkout)
+        }
+    }
+
     func testAnIsolatedCreateAsksTheDaemonToCutTheTree() throws {
         let frame = try RustCoreClient.createFrame(
             provider: .claude, cwd: "/repo", cols: 80, rows: 24,

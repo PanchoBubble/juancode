@@ -175,6 +175,7 @@ pub struct CreateRequest {
     /// instead of cutting `juancode/<name>` (a tracked PR's head branch). The slot is
     /// recorded like any other, so deleting the session gives it back.
     pub checkout_branch: Option<String>,
+    pub workspace_checkout: Option<worktree::WorkspaceCheckout>,
     pub dispatch_id: Option<String>,
     /// The connection that will drive this session's grid. It claims ownership up
     /// front: the client that spawned a session at a size owns that size.
@@ -1002,16 +1003,48 @@ impl SessionRegistry {
         // told why. The alternative the Swift core also rejects is spawning in the
         // shared checkout and reporting success, which is the same frame a real
         // isolated start sends (juancode-yiho).
-        let worktree = if req.isolate_worktree {
+        let selected_cwd = req
+            .workspace_checkout
+            .as_ref()
+            .map(|s| s.directory(&req.cwd))
+            .transpose()
+            .map_err(|e| StateError::Worktree(e.0))?;
+        if selected_cwd.as_deref().is_some_and(worktree::pool::is_slot)
+            && !matches!(
+                req.workspace_checkout,
+                Some(worktree::WorkspaceCheckout::New { .. })
+            )
+        {
+            return Err(StateError::Worktree(
+                "Checkout is a managed pool slot; resume its owning session or choose another existing checkout".into(),
+            ));
+        }
+        let isolate = match &req.workspace_checkout {
+            Some(worktree::WorkspaceCheckout::New { .. }) => true,
+            Some(_) => false,
+            None => req.isolate_worktree,
+        };
+        let worktree = if isolate {
             // Named after the session unless the client named it, so a stray tree in
             // `<repo>-worktrees` can be traced back to the row that made it.
             let name = req
                 .worktree_name
                 .clone()
                 .unwrap_or_else(|| id.chars().take(8).collect::<String>());
-            let made = self.with_pool(|pool| match &req.checkout_branch {
-                Some(branch) => worktree::pool::checkout_timed(&req.cwd, branch, pool),
-                None => worktree::pool::create_timed(&req.cwd, &name, pool),
+            let made = self.with_pool(|pool| match &req.workspace_checkout {
+                Some(worktree::WorkspaceCheckout::New { branch, base }) => {
+                    worktree::pool::create_selected_timed(
+                        &req.cwd,
+                        &name,
+                        branch.as_deref(),
+                        base.as_deref(),
+                        pool,
+                    )
+                }
+                _ => match &req.checkout_branch {
+                    Some(branch) => worktree::pool::checkout_timed(&req.cwd, branch, pool),
+                    None => worktree::pool::create_timed(&req.cwd, &name, pool),
+                },
             })?;
             Some((made, name))
         } else {
@@ -1023,7 +1056,7 @@ impl SessionRegistry {
         let cwd = worktree
             .as_ref()
             .map(|(w, _)| w.path.clone())
-            .unwrap_or_else(|| req.cwd.clone());
+            .unwrap_or_else(|| selected_cwd.unwrap_or_else(|| req.cwd.clone()));
         let spec = Providers::spec(req.provider);
         let opts = SpawnOptions {
             skip_permissions: req.skip_permissions,
@@ -3027,7 +3060,10 @@ mod draft_tests {
         );
         assert!(leaves_draft(b"\x7f\x1b[D", true), "editing keeps the draft");
         assert!(
-            !leaves_draft(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b]10;rgb:ffff/ffff/ffff\x07", false),
+            !leaves_draft(
+                b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b]10;rgb:ffff/ffff/ffff\x07",
+                false
+            ),
             "a terminal's color reply types nothing"
         );
     }

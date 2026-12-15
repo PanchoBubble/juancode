@@ -287,6 +287,7 @@ impl TrackedPrs {
                 .is_some()
                 .then(|| format!("pr-{}", req.number)),
             checkout_branch,
+            workspace_checkout: None,
             dispatch_id: None,
             owner: req.owner,
         };
@@ -1238,6 +1239,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 1,
             })
@@ -1289,6 +1291,7 @@ mod tests {
                 isolate_worktree: false,
                 worktree_name: None,
                 checkout_branch: None,
+                workspace_checkout: None,
                 dispatch_id: None,
                 owner: 1,
             })

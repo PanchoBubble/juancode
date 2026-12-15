@@ -443,3 +443,183 @@ describe("orchestrated decisions", () => {
     expect(effect).not.toHaveBeenCalled();
   });
 });
+
+describe("explicit checkout routing with disposable repositories", () => {
+  async function repository() {
+    const { execFileSync } = await import("node:child_process");
+    const dir = journal().directory;
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+    git("init", "-b", "main");
+    git(
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "base",
+    );
+    const base = git("rev-parse", "HEAD");
+    git(
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "later",
+    );
+    const tree = join(dir, "existing");
+    git("worktree", "add", "-b", "existing", tree);
+    return { dir, git, base, tree };
+  }
+  it("preserves original project, exact new branch, pinned base and provider across restart and changed-key conflicts", async () => {
+    const repo = await repository();
+    const f = routing();
+    repo.git("branch", "release", repo.base);
+    const input: WorkspaceRequest = {
+      ...request,
+      project: repo.dir,
+      provider: "codex",
+      model: "custom",
+      checkout: { mode: "new", branch: "feature/explicit", base: "release" },
+    };
+    const result = await f.router.submit(input);
+    expect(f.deps.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project: repo.dir,
+        provider: "codex",
+        model: "custom",
+        checkout: { ...input.checkout, base: repo.base },
+        worktree: true,
+      }),
+    );
+    repo.git("update-ref", "refs/heads/release", "HEAD");
+    expect(await f.restart().submit(input)).toEqual(result);
+    await expect(f.restart().submit({ ...input, checkout: { mode: "current" } })).rejects.toThrow(
+      /different input/,
+    );
+    expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+    expect(repo.git("branch", "--show-current")).toBe("main");
+    expect(repo.git("worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+  }, 20_000);
+  it("preserves an existing checkout and original project ownership for a later resume", async () => {
+    const repo = await repository();
+    const f = routing();
+    const input: WorkspaceRequest = {
+      ...request,
+      project: repo.dir,
+      checkout: { mode: "existing", path: repo.tree, branch: "existing" },
+    };
+    await f.router.submit(input);
+    f.deps.sessions = async () => [session("new", repo.tree)];
+    f.deps.chains = () => [
+      {
+        ...chain(false),
+        members: [{ kind: "session", ref: "new", ticket: "test-ab.1", addedAt: 1 }],
+      },
+    ];
+    expect(
+      await f.restart().submit({ ...input, requestId: "resume-key", task: "test-ab.1" }),
+    ).toMatchObject({ action: "resumed", sessionId: "new" });
+    expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+    expect(f.deps.deliver).toHaveBeenCalledTimes(1);
+    expect(repo.git("branch", "--show-current")).toBe("main");
+  }, 20_000);
+  it("rejects cross-project trees, missing bases, branch collisions and stale branch expectations before creating work", async () => {
+    const repo = await repository(),
+      other = await repository();
+    for (const checkout of [
+      { mode: "existing" as const, path: other.tree },
+      { mode: "new" as const, base: "missing-base" },
+      { mode: "new" as const, branch: "main" },
+      { mode: "current" as const, branch: "wrong" },
+    ]) {
+      const f = routing();
+      await expect(f.router.submit({ ...request, project: repo.dir, checkout })).rejects.toThrow();
+      expect(f.deps.create).not.toHaveBeenCalled();
+      expect(f.deps.dispatch).not.toHaveBeenCalled();
+    }
+  }, 20_000);
+  it("surfaces checkout and provider conflicts rather than delivering to a different task owner", async () => {
+    const repo = await repository();
+    for (const options of [
+      { checkout: { mode: "existing" as const, path: repo.tree } },
+      { checkout: { mode: "new" as const } },
+      { provider: "claude" as const },
+      { model: "another-model" },
+    ]) {
+      const f = routing({ sessions: async () => [session("child", repo.dir)] });
+      await expect(
+        f.router.submit({ ...request, project: repo.dir, task: "test-ab.1", ...options }),
+      ).rejects.toThrow(/conflicts/);
+      expect(f.deps.deliver).not.toHaveBeenCalled();
+      expect(f.deps.dispatch).not.toHaveBeenCalled();
+    }
+  }, 20_000);
+  it("retains original project identity for queued launches after restart without the bounded dispatch registry", async () => {
+    const repo = await repository();
+    const f = routing({
+      dispatch: vi.fn(async () => ({
+        dispatchId: "queued-original",
+        state: "queued" as const,
+        started: false,
+        queued: true,
+        willStart: true,
+        duplicateOf: null,
+        sessionId: null,
+        ticket: "test-new",
+        queuedReason: "unreachable" as const,
+        advice: "",
+        message: "",
+      })),
+    });
+    const input: WorkspaceRequest = {
+      ...request,
+      project: repo.dir,
+      checkout: { mode: "existing", path: repo.tree },
+    };
+    await f.router.submit(input);
+    f.deps.sessions = async () => [
+      { ...session("queued-native", repo.tree), dispatchId: "queued-original" },
+    ];
+    f.deps.chains = () => [
+      {
+        ...chain(false),
+        members: [{ kind: "session", ref: "queued-native", ticket: "test-ab.1", addedAt: 1 }],
+      },
+    ];
+    expect(
+      await f.restart().submit({ ...input, requestId: "resume-queued", task: "test-ab.1" }),
+    ).toMatchObject({ action: "resumed", sessionId: "queued-native" });
+    expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+  }, 20_000);
+
+  it("holds uncertain dispatch with its original checkout after restart", async () => {
+    const repo = await repository();
+    const f = routing({
+      dispatch: vi.fn(async () => {
+        throw new Error("lost acknowledgement");
+      }),
+    });
+    const input: WorkspaceRequest = {
+      ...request,
+      project: repo.dir,
+      checkout: { mode: "existing", path: repo.tree },
+    };
+    await expect(f.router.submit(input)).rejects.toThrow(/lost acknowledgement/);
+    await expect(f.restart().submit(input)).rejects.toBeInstanceOf(SubmissionUncertain);
+    expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+  }, 20_000);
+});

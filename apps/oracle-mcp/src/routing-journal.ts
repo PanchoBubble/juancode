@@ -6,6 +6,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -25,6 +26,33 @@ export class SubmissionUncertain extends Error {
  * expire these records: a delayed retry must not create more work. */
 export class RoutingJournal {
   constructor(readonly directory: string) {}
+
+  /** Confirmed workspace dispatches retain original project identity even when
+   * the session's cwd is an existing or newly managed worktree. */
+  sessionProjects(): ReadonlyMap<string, string> {
+    const projects = new Map<string, string>();
+    if (!existsSync(this.directory)) return projects;
+    for (const file of readdirSync(this.directory).filter((f) => f.endsWith(".json"))) {
+      const row = JSON.parse(readFileSync(join(this.directory, file), "utf8"));
+      if (row.state !== "done") continue;
+      const input = JSON.parse(row.input);
+      const request = input.input ?? input;
+      if (typeof request.requestId !== "string" || typeof request.project !== "string") continue;
+      const dispatchId = row.value?.dispatchId ?? row.value?.dispatch?.dispatchId;
+      const keys = [
+        typeof row.value?.sessionId === "string" ? row.value.sessionId : undefined,
+        typeof dispatchId === "string" ? `dispatch:${dispatchId}` : undefined,
+      ];
+      for (const key of keys) {
+        if (!key) continue;
+        const previous = projects.get(key);
+        if (previous && previous !== request.project)
+          throw new Error("Session has conflicting original project receipts");
+        projects.set(key, request.project);
+      }
+    }
+    return projects;
+  }
 
   private path(key: string): string {
     return join(this.directory, createHash("sha256").update(key).digest("hex") + ".json");

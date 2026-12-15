@@ -28,6 +28,58 @@ use crate::pr::BranchWorktree;
 
 pub mod pool;
 
+/// An explicit checkout choice. `cwd` remains the original project on create.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceCheckout {
+    Current {
+        branch: Option<String>,
+    },
+    Existing {
+        path: String,
+        branch: Option<String>,
+    },
+    New {
+        branch: Option<String>,
+        base: Option<String>,
+    },
+}
+
+impl WorkspaceCheckout {
+    /// Inspect only: selecting an existing tree must never switch its branch.
+    pub fn directory(&self, project: &str) -> Result<String, WorktreeError> {
+        let (path, branch) = match self {
+            Self::Current { branch } => (project, branch),
+            Self::Existing { path, branch } => (path.as_str(), branch),
+            Self::New { .. } => return Ok(project.to_owned()),
+        };
+        let common = |cwd: &str| -> Option<PathBuf> {
+            let dir = git(cwd, &["rev-parse", "--git-common-dir"])?;
+            std::fs::canonicalize(Path::new(cwd).join(dir.trim())).ok()
+        };
+        if !Path::new(path).is_absolute()
+            || common(project).is_none()
+            || common(project) != common(path)
+        {
+            return Err(WorktreeError(
+                "Checkout does not belong to the selected project".into(),
+            ));
+        }
+        if let Some(branch) = branch {
+            if git(path, &["symbolic-ref", "--short", "HEAD"])
+                .as_deref()
+                .map(str::trim)
+                != Some(branch.as_str())
+            {
+                return Err(WorktreeError(
+                    "Checkout branch changed; inspect before starting".into(),
+                ));
+            }
+        }
+        Ok(path.to_owned())
+    }
+}
+
 /// A worktree this core made, and the branch checked out in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedWorktree {

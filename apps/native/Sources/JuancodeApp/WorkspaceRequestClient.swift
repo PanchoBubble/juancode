@@ -9,11 +9,12 @@ struct WorkspaceRequestInput: Codable, Equatable, Sendable {
     var provider: ProviderId
     var model: String?
     var worktree: Bool
+    var checkout: WorkspaceCheckout? = nil
 }
 
 struct WorkspaceRequestResult: Codable, Equatable, Sendable {
     var ticket: String
-    var sessionId: String
+    var sessionId: String?
     var action: String
 }
 
@@ -66,6 +67,10 @@ final class WorkspaceRequestModel {
                 message = reply.error ?? "Request requires receipt inspection."
                 return
             }
+            guard value.sessionId != nil else {
+                message = "Request queued. Check its receipt for the started session."
+                return
+            }
             complete(value)
         } catch {
             message = pending == nil ? error.localizedDescription : "Delivery uncertain. Check receipt before starting more work."
@@ -88,7 +93,7 @@ final class WorkspaceRequestModel {
                 return
             }
             let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-            if receipt.state == "done", let value = receipt.value { complete(value) }
+            if receipt.state == "done", let value = receipt.value, value.sessionId != nil { complete(value) }
             else { message = "Request remains unresolved. Check receipt again later." }
         } catch { message = "Receipt unavailable. Original request retained." }
     }

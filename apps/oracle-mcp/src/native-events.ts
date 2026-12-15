@@ -1,3 +1,4 @@
+import type { WorkspaceCheckout } from "./workspace-checkout.ts";
 // Saved result association snapshot: ticket, epic, chainParent, chainMembers (optional on older records).
 // Native-backend session-event listener for the Oracle sidecar. Owns the single
 // long-lived WebSocket client to the native app's embedded server and re-emits
@@ -1526,4 +1527,12 @@ function parseChanges(raw: unknown): SessionChanges | null {
     return null;
   }
   return { files, additions, deletions };
+}
+
+// Additive create contract in WireProtocol.swift. Older daemons must be rejected
+// before sending an explicit choice; they would otherwise ignore it.
+export interface WorkspaceCheckoutCreate {
+  type: "create";
+  cwd: string;
+  workspaceCheckout?: WorkspaceCheckout;
 }

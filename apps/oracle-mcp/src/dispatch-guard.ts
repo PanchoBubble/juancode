@@ -1,3 +1,4 @@
+import type { WorkspaceCheckout } from "./workspace-checkout.ts";
 // Two posts of the same work must not become two agent sessions (juancode-nwrb).
 //
 // The way it went wrong: `/api/dispatch` answered
@@ -66,6 +67,7 @@ export interface FingerprintInput {
   model?: string | null;
   complexity?: string;
   worktree?: boolean;
+  checkout?: WorkspaceCheckout;
   /** A caller-supplied key. When set it replaces the content hash outright, so a
    *  caller can retry with an edited prompt and still be deduped. */
   idempotencyKey?: string | null;
@@ -93,6 +95,7 @@ export function requestFingerprint(req: FingerprintInput): string {
         req.prompt,
         req.model?.trim() || "auto",
         req.complexity ?? "auto",
+        ...(req.checkout ? [JSON.stringify(req.checkout)] : []),
       ].join("\u0000"),
     )
     .digest("hex");

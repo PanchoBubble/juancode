@@ -326,7 +326,7 @@ pub fn create_timed(
         )));
     }
     let branch = format!("juancode/{name}");
-    take_slot(repo_cwd, Target::New(&branch), pool)
+    take_slot(repo_cwd, Target::New(&branch), pool, None)
 }
 
 /// A slot checked out on `branch`, which already exists: a parked session coming
@@ -349,13 +349,59 @@ pub fn checkout_timed(
             })
         },
     };
-    take_slot(repo_cwd, Target::Existing(branch), &pool)
+    take_slot(repo_cwd, Target::Existing(branch), &pool, None)
+}
+
+/// Explicit branch/base uses the same managed slots and cleanup as ordinary isolation.
+pub fn create_selected_timed(
+    repo_cwd: &str,
+    name: &str,
+    branch: Option<&str>,
+    base: Option<&str>,
+    pool: &Pool<'_>,
+) -> Result<(CreatedWorktree, CreateStages), WorktreeError> {
+    let automatic = format!("juancode/{name}");
+    let branch = branch.unwrap_or(&automatic);
+    let valid = std::process::Command::new("git")
+        .args(["check-ref-format", "--branch", branch])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == branch);
+    if !valid || branch.starts_with('-') {
+        return Err(WorktreeError("Invalid new branch name".into()));
+    }
+    if git(
+        repo_cwd,
+        &["show-ref", "--verify", &format!("refs/heads/{branch}")],
+    )
+    .is_some()
+    {
+        return Err(WorktreeError("Requested new branch already exists".into()));
+    }
+    let base = match base {
+        Some(base) => Some(
+            git(
+                repo_cwd,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{base}^{{commit}}"),
+                ],
+            )
+            .ok_or_else(|| WorktreeError("Requested base does not exist".into()))?
+            .trim()
+            .to_owned(),
+        ),
+        None => None,
+    };
+    take_slot(repo_cwd, Target::New(branch), pool, base.as_deref())
 }
 
 fn take_slot(
     repo_cwd: &str,
     target: Target<'_>,
     pool: &Pool<'_>,
+    explicit_base: Option<&str>,
 ) -> Result<(CreatedWorktree, CreateStages), WorktreeError> {
     let mut stages = CreateStages::default();
     let step = std::time::Instant::now();
@@ -367,7 +413,9 @@ fn take_slot(
     let _ = std::fs::create_dir_all(&worktrees_dir);
 
     let step = std::time::Instant::now();
-    let base = base_ref(repo_cwd);
+    let base = explicit_base
+        .map(str::to_owned)
+        .or_else(|| base_ref(repo_cwd));
     stages.base_ref_ms = step.elapsed().as_secs_f64() * 1000.0;
 
     let step = std::time::Instant::now();

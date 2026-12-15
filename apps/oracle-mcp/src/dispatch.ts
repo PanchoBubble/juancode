@@ -52,6 +52,8 @@ import {
   ticketIdsInPrompt,
 } from "./dispatch-guard.ts";
 
+import { inspectCheckout, type WorkspaceCheckout } from "./workspace-checkout.ts";
+
 export interface DispatchRequest {
   /** Absolute path of the target project / work dir. */
   project: string;
@@ -62,6 +64,7 @@ export interface DispatchRequest {
   complexity?: TaskComplexity;
   /** Isolate the agent in a fresh git worktree off `project`. */
   worktree?: boolean;
+  checkout?: WorkspaceCheckout;
   /** The Telegram chat the dispatch originated from, when it did. Recorded in the
    *  dispatch registry so lifecycle events (needs input / finished) route back to
    *  that chat; never sent to the native app. */
@@ -181,6 +184,7 @@ export async function appendDispatch(opts: DispatchRequest, dispatchId: string):
       provider: opts.provider ?? "claude",
       ...(opts.model ? { model: opts.model } : {}),
       worktree: opts.worktree ?? false,
+      ...(opts.checkout ? { checkout: opts.checkout } : {}),
       dispatchId,
       ...(opts.fromSessionId ? { fromSessionId: opts.fromSessionId } : {}),
       ...(opts.role ? { role: opts.role } : {}),
@@ -262,8 +266,13 @@ export function wsCreate(
     // Without a handshake to wait for the create goes out on open, as it always has.
     // With one it waits for this socket's `serverInfo`; the ack timeout above still
     // bounds a core that never greets.
-    const sendCreate = (capabilities: string[] | null) =>
-      sock.send(JSON.stringify(frame(capabilities)));
+    const sendCreate = (capabilities: string[] | null) => {
+      try {
+        sock.send(JSON.stringify(frame(capabilities)));
+      } catch (e) {
+        settle({ kind: "rejected", message: e instanceof Error ? e.message : String(e) });
+      }
+    };
     let sent = false;
     sock.on("open", () => {
       connected = true;
@@ -311,6 +320,9 @@ function dispatchCreateFrame(
   capabilities: string[] | null,
   resolvedTicket: string | null,
 ): Record<string, unknown> {
+  if (opts.checkout && !capabilities?.includes("workspaceCheckout")) {
+    throw new Error("Daemon does not support explicit workspace checkout; upgrade before retrying");
+  }
   const inherit = !!opts.fromSessionId && !!capabilities?.includes("chainInherit");
   const epic = carriesEpic(opts) && !!capabilities?.includes("chainEpic");
   const ticket = workTicket(opts, resolvedTicket);
@@ -326,6 +338,7 @@ function dispatchCreateFrame(
     initialInput: dispatchPrompt(opts),
     skipPermissions: true,
     isolateWorktree: opts.worktree ?? false,
+    ...(opts.checkout ? { workspaceCheckout: opts.checkout } : {}),
     dispatchId,
     ...(inherit ? { fromSessionId: opts.fromSessionId } : {}),
     ...(opts.role ? { role: opts.role } : {}),
@@ -448,7 +461,7 @@ async function runDispatch(
     const earlier =
       findDuplicate(statuses, fingerprint, at) ??
       (opts.idempotencyKey ? findDuplicate(statuses, legacyRequestFingerprint(opts), at) : null) ??
-      (!opts.model && !opts.complexity
+      (!opts.model && !opts.complexity && !opts.checkout
         ? findDuplicate(
             statuses.filter((s) => !s.request?.modelSelection),
             legacyRequestFingerprint(opts),
@@ -517,6 +530,8 @@ async function runDispatch(
     }
   }
 
+  if (opts.checkout)
+    opts = { ...opts, checkout: await inspectCheckout(opts.project, opts.checkout) };
   const modelSelection = selectDispatchModel(opts);
   opts = { ...opts, provider: modelSelection.provider, model: modelSelection.model ?? undefined };
   const dispatchId = randomUUID();
@@ -533,7 +548,7 @@ async function runDispatch(
   const followUpAdvice = subscription ? subscriptionAdvice(subscription.id) : POLL_ADVICE;
   const reply = await wsCreate(
     (capabilities) => dispatchCreateFrame(opts, dispatchId, capabilities, ticket),
-    !!opts.fromSessionId || carriesEpic(opts),
+    !!opts.fromSessionId || carriesEpic(opts) || !!opts.checkout,
     timeoutMs,
   );
   // Every outcome lands in the durable dispatch registry (args + origin chat), so
@@ -553,6 +568,7 @@ async function runDispatch(
       model: modelSelection.model,
       modelSelection,
       worktree: opts.worktree ?? false,
+      ...(opts.checkout ? { checkout: opts.checkout } : {}),
       telegramChatId: opts.telegramChatId ?? null,
       trigger: opts.trigger ?? null,
       ticket,
