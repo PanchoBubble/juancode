@@ -439,13 +439,15 @@ async function runDispatch(
     // One read of the merged registry/results/sessions view answers both guards.
     // Unreachable app ⇒ no live sessions, so the guards degrade to the durable
     // records rather than throwing into a dispatch.
-    const statuses = await listDispatchStatuses(GUARD_LOOKBACK, deps.fetchSessions).catch(
+    const allStatuses = await listDispatchStatuses(GUARD_LOOKBACK, deps.fetchSessions).catch(
       (): DispatchStatus[] => [],
     );
+    const statuses = allStatuses.filter((s) => s.request?.project === opts.project);
     const at = now();
 
     const earlier =
       findDuplicate(statuses, fingerprint, at) ??
+      (opts.idempotencyKey ? findDuplicate(statuses, legacyRequestFingerprint(opts), at) : null) ??
       (!opts.model && !opts.complexity
         ? findDuplicate(
             statuses.filter((s) => !s.request?.modelSelection),

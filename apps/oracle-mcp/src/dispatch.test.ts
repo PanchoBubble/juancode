@@ -82,6 +82,24 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
       .map((l) => JSON.parse(l) as Record<string, unknown>);
   };
 
+  it("scopes simultaneous retry keys and ticket conflicts to their selected projects", async () => {
+    const deps: DispatchDeps = { fetchSessions: async () => [] };
+    const base = {
+      prompt: "Work on ticket fixture-ab.1",
+      ticket: "fixture-ab.1",
+      idempotencyKey: "same-entry",
+    };
+    const [a, b] = await Promise.all([
+      dispatch({ ...base, project: "/fixture/a" }, 100, deps),
+      dispatch({ ...base, project: "/fixture/b" }, 100, deps),
+    ]);
+    expect(a.dispatchId).not.toBe(b.dispatchId);
+    expect(mailboxLines()).toHaveLength(2);
+    const retry = await dispatch({ ...base, project: "/fixture/a" }, 100, deps);
+    expect(retry.dispatchId).toBe(a.dispatchId);
+    expect(mailboxLines()).toHaveLength(2);
+  });
+
   it("returns the real sessionId when the app acks the create", async () => {
     await startServer((msg, sock) => {
       if (msg.type !== "create") return;
@@ -184,7 +202,11 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
       fromSessionId: "parent-1",
     });
     const [line] = mailboxLines();
-    expect(line).toMatchObject({ role: "tester", ticket: "juancode-irrp", fromSessionId: "parent-1" });
+    expect(line).toMatchObject({
+      role: "tester",
+      ticket: "juancode-irrp",
+      fromSessionId: "parent-1",
+    });
     expect(line!.prompt).toBe(`check it\n\n${rolePrompt("tester")}\n\n${RESULT_CONTRACT}`);
   });
 
@@ -275,7 +297,12 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
     });
     const loop = { project: "/abs/repo", prompt: "drive it", role: "orchestrator" as const };
     await dispatch({ ...loop, ticket: "juancode-gxoe" });
-    await dispatch({ project: "/abs/repo", prompt: "work it", role: "implementer", ticket: "juancode-x1" });
+    await dispatch({
+      project: "/abs/repo",
+      prompt: "work it",
+      role: "implementer",
+      ticket: "juancode-x1",
+    });
     capabilities = ["chains"];
     await dispatch({ ...loop, prompt: "older core", ticket: "juancode-y2" });
 

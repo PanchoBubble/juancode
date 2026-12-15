@@ -285,6 +285,19 @@ impl Chains {
         if state.is_some() && current.state == HandoffState::Closed {
             return Err("handoff-closed");
         }
+        // Persist the delivery reservation atomically with the answer, before a
+        // closed handoff can be broadcast to recovery workers. A crash after this
+        // point is uncertain submission, never permission to type the answer again.
+        let delivery = if state == Some(HandoffState::Closed)
+            && current.delivery == HandoffDelivery::NotSent
+            && current
+                .answer_recipient()
+                .is_some_and(|id| self.sessions.is_running(id))
+        {
+            Some(HandoffDelivery::Submitting)
+        } else {
+            delivery
+        };
         match self
             .store
             .update_handoff(id, state, reason, delivery, now_ms())
@@ -1315,6 +1328,47 @@ mod tests {
 
     fn state(chains: &Chains, slug: &str) -> ChainState {
         chains.list().iter().find(|c| c.slug == slug).unwrap().state
+    }
+
+    #[tokio::test]
+    async fn closing_a_live_question_reserves_submission_before_publication() {
+        let (handles, chains) = engine();
+        let owner = spawn(&handles);
+        chains.create("answer").unwrap();
+        let h = Handoff {
+            id: "question".into(),
+            chain_slug: "answer".into(),
+            source: HandoffOwner::Session(owner.clone()),
+            target: HandoffOwner::Human,
+            beads_issue: None,
+            summary: "Keep partial lines?".into(),
+            created_at: 0,
+            updated_at: 0,
+            state: HandoffState::Pending,
+            closure_reason: None,
+            predecessor_id: None,
+            successor_id: None,
+            evidence_ref: None,
+            delivery: HandoffDelivery::NotSent,
+        };
+        chains.create_handoff(h).unwrap();
+        let closed = chains.close_handoff("question", "Keep").unwrap().unwrap();
+        assert_eq!(closed.delivery, HandoffDelivery::Submitting);
+        let recovered = Chains::new(Arc::clone(&handles.sessions), Arc::clone(&chains.store));
+        assert_eq!(
+            recovered.handoffs().unwrap()[0].delivery,
+            HandoffDelivery::Submitting
+        );
+        assert!(recovered
+            .close_handoff("question", "Keep")
+            .unwrap()
+            .is_none());
+        recovered.mark_handoff_delivered("question").unwrap();
+        assert_eq!(
+            recovered.handoffs().unwrap()[0].delivery,
+            HandoffDelivery::Sent
+        );
+        handles.sessions.kill(&owner).unwrap();
     }
 
     #[tokio::test]

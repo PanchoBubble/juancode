@@ -122,6 +122,7 @@ impl ChainStore for SqliteStore {
                 evidence_ref: r.get(14)?,
                 delivery: match delivery.as_str() {
                     "not_sent" => HandoffDelivery::NotSent,
+                    "submitting" => HandoffDelivery::Submitting,
                     "sent" => HandoffDelivery::Sent,
                     _ => return Err(rusqlite::Error::InvalidQuery),
                 },
@@ -407,6 +408,7 @@ fn state_str(state: HandoffState) -> &'static str {
 fn delivery_str(delivery: HandoffDelivery) -> &'static str {
     match delivery {
         HandoffDelivery::NotSent => "not_sent",
+        HandoffDelivery::Submitting => "submitting",
         HandoffDelivery::Sent => "sent",
     }
 }
@@ -459,6 +461,33 @@ mod tests {
             evidence_ref: Some("commit:abc".into()),
             delivery: HandoffDelivery::NotSent,
         }
+    }
+
+    #[test]
+    fn uncertain_answer_submission_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("juancoded-uncertain-{}", uuid_like()));
+        let path = dir.join("juancoded-rust.db");
+        {
+            let store = SqliteStore::open(&path).unwrap();
+            store.create_chain("a", 1).unwrap();
+            store.create_handoff(&handoff("q", None)).unwrap();
+            store
+                .update_handoff(
+                    "q",
+                    Some(HandoffState::Closed),
+                    Some("Keep"),
+                    Some(HandoffDelivery::Submitting),
+                    2,
+                )
+                .unwrap();
+        }
+        {
+            let store = SqliteStore::open(&path).unwrap();
+            let saved = store.handoffs().unwrap().remove(0);
+            assert_eq!(saved.delivery, HandoffDelivery::Submitting);
+            assert_eq!(saved.closure_reason.as_deref(), Some("Keep"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -555,7 +584,10 @@ mod tests {
         assert_eq!(chains[0].members[1].kind, ChainMemberKind::Session);
         assert!(!chains[0].members[1].done);
         assert_eq!(chains[0].members[1].role.as_deref(), Some("tester"));
-        assert_eq!(chains[0].members[1].ticket.as_deref(), Some("juancode-irrp"));
+        assert_eq!(
+            chains[0].members[1].ticket.as_deref(),
+            Some("juancode-irrp")
+        );
         assert_eq!(chains[0].members[0].role, None);
         assert_eq!(chains[0].members[0].ticket, None);
         assert_eq!(chains[1].state, ChainState::Inactive);

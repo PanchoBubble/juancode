@@ -775,6 +775,11 @@ describe("applyHandoffFrame", () => {
       ["h1", "closed", "yes", "not_sent"],
       ["h2", "pending", undefined, "sent"],
     ]);
+    const uncertain = applyHandoffFrame(book, {
+      type: "handoff",
+      handoff: { ...record("h1", "closed"), delivery: "submitting" },
+    });
+    expect(uncertain?.find((h) => h.id === "h1")?.delivery).toBe("submitting");
     expect(applyHandoffFrame(book, { type: "chains", chains: [] })).toBeNull();
   });
 });

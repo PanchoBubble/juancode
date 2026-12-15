@@ -129,6 +129,7 @@ import { notifierFor, registerNotifyOwnerTool } from "./assistant-notify-tool.ts
 import { ownerQuietNow } from "./assistant-notifications.ts";
 import { dispatchCheckRunner, registerScheduleTools } from "./assistant-schedule-tools.ts";
 import { askHuman } from "./chain-ask.ts";
+import { registerWorkspaceRoutes, registerWorkspaceTools } from "./workspace-routing-api.ts";
 import { ackHandoff, closeChainHandoff, handOff } from "./chain-handoff.ts";
 import { isRole, ROLES } from "./roles.ts";
 import { registerChainTools } from "./chain-tools.ts";
@@ -392,9 +393,9 @@ function buildServer(): McpServer {
   server.registerTool(
     "chain_ask",
     {
-      title: "Ask the human a question",
+      title: "Route a decision to its owner",
       description:
-        'Ask the human a decision question from inside a chain: records a pending handoff to the human in your chain and pings their phone (Telegram) once. Use it when you are blocked on a choice only they can make, then stop and wait; their answer arrives as your next input. Refuses, changing nothing, when your session is not in a chain; then end your reply with a "Questions for you:" heading and a numbered list instead, which the human\'s Needs you list picks up.',
+        "Ask the nearest orchestrator first; only unresolved decisions reach the human, with context. With no orchestrator, route directly to the human. Retain requestId on retries. Use escalationOf to escalate a decision addressed to you. Stop and wait for the answer. Refuses outside a chain.",
       inputSchema: {
         sessionId: z
           .string()
@@ -419,6 +420,8 @@ function buildServer(): McpServer {
           ),
         recommended: z.string().trim().min(1).describe("The default you would pick"),
         blocked: z.string().trim().min(1).describe("What stays blocked until they answer"),
+        requestId: z.string().trim().min(1).optional(),
+        escalationOf: z.string().trim().min(1).optional(),
       },
     },
     tool(async (args) => ok(await askHuman(args))),
@@ -762,6 +765,7 @@ function buildServer(): McpServer {
   );
 
   registerChainTools(server);
+  registerWorkspaceTools(server);
   registerAttentionTools(server);
   registerDesignTools(server, (n) => notifierFor(assistantService).notify(n));
   registerMemoryTools(server, assistantService);
@@ -825,6 +829,7 @@ app.use(remoteAuth(pairingToken));
 registerAssistantRoutes(app, assistantService, pairingToken, undefined, trustGate);
 app.use(express.json());
 registerDesignRoutes(app);
+registerWorkspaceRoutes(app);
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.once(signal, () => {
     void assistantService.stop().finally(() => {
@@ -983,6 +988,8 @@ app.post("/api/chain/ask", async (req: Request, res: Response) => {
       options,
       recommended: str(b.recommended),
       blocked: str(b.blocked),
+      requestId: str(b.requestId) || undefined,
+      escalationOf: str(b.escalationOf) || undefined,
     });
     res.json({ ok: true, message });
   } catch (e) {

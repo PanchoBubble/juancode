@@ -32,6 +32,30 @@ function deps(over: Partial<AskDeps> = {}) {
 }
 
 describe("askHuman", () => {
+  it("publishes structured choices to the orchestrated decision API", async () => {
+    const routed: unknown[] = [];
+    const { d, handoffs, pings } = deps({
+      route: async (input) => {
+        routed.push(input);
+        return { id: "decision", target: "orchestrator" };
+      },
+    });
+    expect(await askHuman({ ...INPUT, requestId: "retry-key" }, d)).toContain("orchestrator");
+    expect(routed).toEqual([
+      expect.objectContaining({
+        sessionId: "s1",
+        requestId: "retry-key",
+        details: {
+          question: INPUT.question,
+          options: INPUT.options,
+          recommended: INPUT.recommended,
+          blocked: INPUT.blocked,
+        },
+      }),
+    ]);
+    expect(handoffs).toHaveLength(0);
+    expect(pings).toHaveLength(0);
+  });
   it("creates one pending human handoff and pings once", async () => {
     const { d, handoffs, pings } = deps();
     await askHuman(INPUT, d);

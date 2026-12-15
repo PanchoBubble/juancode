@@ -11,6 +11,8 @@
 // wake-ups per state fingerprint so an unchanged idle chain is never nagged.
 
 import type { PromptDelivery } from "./dispatch-status.ts";
+import { join } from "node:path";
+import { RoutingJournal } from "./routing-journal.ts";
 import {
   chains,
   handoffs,
@@ -20,11 +22,8 @@ import {
   type Handoff,
   type HandoffResult,
 } from "./native-events.ts";
-import {
-  deliverSessionNotification,
-  hasQueuedMessages,
-} from "./notification-delivery.ts";
-import { sessionsSnapshot } from "./oracle.ts";
+import { deliverSessionNotification, hasQueuedMessages } from "./notification-delivery.ts";
+import { oracleDir, sessionsSnapshot } from "./oracle.ts";
 import type {
   SessionNotification,
   SessionNotifications,
@@ -60,6 +59,8 @@ export interface LoopWakeupDeps {
   activity: (sessionId: string) => LiveActivity | undefined;
   deliver: (sessionId: string, text: string) => Promise<void>;
   markHandoffDelivered: (handoffId: string) => Promise<HandoffResult>;
+  /** Durable reservation for answer recovery; unknown submissions never replay. */
+  answerJournal?: RoutingJournal;
   retryNotifications?: () => Promise<void>;
   /** True when a human currently has an unsubmitted draft in the session's input box. */
   hasDraft?: (sessionId: string) => boolean | Promise<boolean>;
@@ -88,9 +89,7 @@ export function isAnswerableHumanHandoff(handoff: Handoff): boolean {
   const isUpdate =
     header.startsWith(prefix) &&
     !header.slice(prefix.length).startsWith("waiting_input) for ") &&
-    header.endsWith(
-      ", which is no longer running (exited or asleep), so no agent received it:",
-    );
+    header.endsWith(", which is no longer running (exited or asleep), so no agent received it:");
   return !isUpdate;
 }
 
@@ -209,9 +208,7 @@ export class LoopWakeupCron {
     const sessionMembers = chain.members.filter((m) => m.kind === "session");
     const explicit = sessionMembers.filter((m) => m.role === "orchestrator").map((m) => m.ref);
     if (explicit.length > 0) return explicit;
-    return sessionMembers
-      .filter((m) => subs.some((s) => s.subscriber === m.ref))
-      .map((m) => m.ref);
+    return sessionMembers.filter((m) => subs.some((s) => s.subscriber === m.ref)).map((m) => m.ref);
   }
 
   private activeChainChildren(
@@ -274,7 +271,7 @@ export class LoopWakeupCron {
           h.chainSlug !== chain.slug ||
           h.state !== "closed" ||
           !h.closureReason?.trim() ||
-          h.delivery === "sent" ||
+          (h.delivery !== undefined && h.delivery !== "not_sent") ||
           this.deliveredHandoffs.has(h.id) ||
           !isAnswerableHumanHandoff(h)
         ) {
@@ -298,7 +295,20 @@ export class LoopWakeupCron {
         if (!(await this.canDeliverNow(asker))) continue;
         for (const h of list) {
           try {
-            await this.deps.deliver(asker, formatHandoffAnswer(h));
+            const deliver = async () => {
+              await this.deps.deliver(asker, formatHandoffAnswer(h));
+              return true;
+            };
+            if (this.deps.answerJournal) {
+              await this.deps.answerJournal.run(
+                `handoff-answer:${h.id}`,
+                {
+                  sessionId: asker,
+                  answer: h.closureReason,
+                },
+                deliver,
+              );
+            } else await deliver();
           } catch (e) {
             console.warn(`loop wakeup: failed to deliver handoff ${h.id} to ${asker}:`, e);
             break;
@@ -511,6 +521,7 @@ export function startLoopWakeupCron(
       activity: sessionActivity,
       deliver: deliverSessionNotification,
       markHandoffDelivered,
+      answerJournal: new RoutingJournal(join(oracleDir(), "handoff-answer-delivery")),
       retryNotifications: () => notifications.retry(),
       hasPendingQueue: hasQueuedMessages,
       now: Date.now,

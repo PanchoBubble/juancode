@@ -63,11 +63,13 @@ public enum ChainHandoffState: String, Codable, Sendable {
 
 public enum ChainHandoffDelivery: String, Codable, Sendable {
     case notSent = "not_sent"
+    case submitting
     case sent
 
     public var title: String {
         switch self {
         case .notSent: return "Not sent"
+        case .submitting: return "Submission uncertain"
         case .sent: return "Sent"
         }
     }

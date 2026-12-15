@@ -11,8 +11,9 @@
 // grow without bound.
 
 import type { ModelSelection } from "./dispatch-model.ts";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { oracleDir } from "./oracle.ts";
 
 /** What started a dispatch nobody typed: a cron schedule or a GitHub label
@@ -102,8 +103,8 @@ function isDispatchRecord(v: unknown): v is DispatchRecord {
   );
 }
 
-async function readRegistry(): Promise<DispatchRecord[]> {
-  const raw = await readFile(registryFile(), "utf8").catch(() => "");
+async function readRegistry(file = registryFile()): Promise<DispatchRecord[]> {
+  const raw = await readFile(file, "utf8").catch(() => "");
   if (!raw.trim()) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -113,16 +114,35 @@ async function readRegistry(): Promise<DispatchRecord[]> {
   }
 }
 
-async function writeRegistry(records: DispatchRecord[]): Promise<void> {
-  await mkdir(oracleDir(), { recursive: true });
-  await writeFile(registryFile(), JSON.stringify(records, null, 2), "utf8");
+async function writeRegistry(file: string, records: DispatchRecord[]): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const temp = `${file}.${randomUUID()}`;
+  try {
+    await writeFile(temp, JSON.stringify(records, null, 2), { encoding: "utf8", mode: 0o600 });
+    await rename(temp, file);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
+
+const writes = new Map<string, Promise<void>>();
 
 /** Append one dispatch record, dropping the oldest past the cap. */
 export async function recordDispatch(record: DispatchRecord): Promise<void> {
-  const all = await readRegistry();
-  all.push(record);
-  await writeRegistry(all.slice(-DISPATCH_REGISTRY_CAP));
+  const file = registryFile();
+  const run = (writes.get(file) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      const all = await readRegistry(file);
+      all.push(record);
+      await writeRegistry(file, all.slice(-DISPATCH_REGISTRY_CAP));
+    });
+  writes.set(file, run);
+  try {
+    await run;
+  } finally {
+    if (writes.get(file) === run) writes.delete(file);
+  }
 }
 
 /** The record for a dispatch id, or null when this sidecar never saw it. */

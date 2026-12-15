@@ -52,6 +52,13 @@ describe("dispatch-registry", () => {
     expect(await dispatchOriginChat("d-tg")).toBe(555);
   });
 
+  it("retains every concurrent dispatch receipt so retries cannot lose their guard", async () => {
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => recordDispatch(record({ dispatchId: `parallel-${i}` }))),
+    );
+    expect(new Set((await listDispatches(50)).map((r) => r.dispatchId)).size).toBe(20);
+  });
+
   it("returns null for unknown ids and dispatches without a Telegram origin", async () => {
     await recordDispatch(record({ dispatchId: "d-mcp", telegramChatId: null }));
     expect(await getDispatch("d-nope")).toBeNull();

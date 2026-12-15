@@ -1637,7 +1637,11 @@ describe("approval prompts across a sidecar restart", () => {
       gateEvents.once("event", (ev) => resolve(ev)),
     );
     const command = `git push origin main # ${"x".repeat(5000)}`;
-    void gate1.preToolUse({ tool_name: "Bash", tool_input: { command } });
+    // The simulated dead process still has a timer in this test worker. Drain
+    // its abandoned call before deleting the fixture; it may reject after close.
+    const abandoned = gate1
+      .preToolUse({ tool_name: "Bash", tool_input: { command } })
+      .catch(() => {});
     const ev = (await pending) as Extract<GateEvent, { type: "pending" }>;
     await notifyGateEvent(ev, deps, new Map(), store);
     gate1.close(); // the sidecar dies with the prompt still on the phone
@@ -1663,6 +1667,7 @@ describe("approval prompts across a sidecar restart", () => {
     const details = vi.mocked(deps.send).mock.calls.at(-1)![1];
     expect(details).toContain("git push origin main");
     expect(details.length).toBeLessThanOrEqual(4096);
+    await abandoned;
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -1685,7 +1690,9 @@ describe("approval prompts across a sidecar restart", () => {
     const pending = new Promise<GateEvent>((resolve) =>
       gateEvents.once("event", (ev) => resolve(ev)),
     );
-    void gate1.preToolUse({ tool_name: "Bash", tool_input: { command: "git push" } });
+    const abandoned = gate1
+      .preToolUse({ tool_name: "Bash", tool_input: { command: "git push" } })
+      .catch(() => {});
     await notifyGateEvent(await pending, deps, new Map(), store);
     gate1.close();
     new TrustGate(path, noRules).close(); // restart: expired
@@ -1698,6 +1705,7 @@ describe("approval prompts across a sidecar restart", () => {
     await reconcileApprovalPrompts(deps, store);
     expect(edits).toEqual([expect.stringContaining("⌛ Expired")]);
     expect(store.all()).toEqual([]);
+    await abandoned;
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });

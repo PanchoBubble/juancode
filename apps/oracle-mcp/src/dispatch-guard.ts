@@ -83,7 +83,7 @@ export function legacyRequestFingerprint(req: FingerprintInput): string {
 }
 
 export function requestFingerprint(req: FingerprintInput): string {
-  if (req.idempotencyKey) return `key:${req.idempotencyKey}`;
+  if (req.idempotencyKey) return `key:${JSON.stringify([req.project, req.idempotencyKey])}`;
   const digest = createHash("sha256")
     .update(
       [

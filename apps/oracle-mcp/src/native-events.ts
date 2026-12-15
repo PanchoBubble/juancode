@@ -1116,7 +1116,7 @@ export interface Handoff {
   state: "pending" | "acknowledged" | "closed";
   closureReason?: string;
   evidenceRef?: string;
-  delivery?: "not_sent" | "sent";
+  delivery?: "not_sent" | "submitting" | "sent";
 }
 
 /** The handoff history as the endpoint last sent it, or null before it has (or on a
@@ -1172,7 +1172,8 @@ function parseHandoff(raw: unknown): Handoff | null {
     ...(typeof r.beadsIssue === "string" ? { beadsIssue: r.beadsIssue } : {}),
     ...(typeof r.closureReason === "string" ? { closureReason: r.closureReason } : {}),
     ...(typeof r.evidenceRef === "string" ? { evidenceRef: r.evidenceRef } : {}),
-    delivery: r.delivery === "sent" ? "sent" : "not_sent",
+    delivery:
+      r.delivery === "sent" ? "sent" : r.delivery === "submitting" ? "submitting" : "not_sent",
   };
 }
 

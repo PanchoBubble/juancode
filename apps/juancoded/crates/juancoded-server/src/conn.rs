@@ -2672,7 +2672,7 @@ fn handle_client_message(
             // Mark delivery=sent once queued to a running asker; if the asker is not
             // running yet, delivery stays not_sent so the loop wake-up cron can recover.
             if let (Ok(Some(closed)), Some(queue)) = (&outcome, queue) {
-                if closed.delivery != HandoffDelivery::Sent {
+                if closed.delivery == HandoffDelivery::Submitting {
                     if let Some(asker) = closed.answer_recipient() {
                         if sessions.is_running(asker) {
                             queue.enqueue(asker, Content::text(reason.clone()), "handoff");

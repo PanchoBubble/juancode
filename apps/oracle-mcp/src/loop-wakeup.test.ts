@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RoutingJournal } from "./routing-journal.ts";
 import { describe, expect, it, vi } from "vitest";
 import type { Chain, Handoff } from "./native-events.ts";
 import type { SessionNotification, SessionSubscription } from "./session-notifications.ts";
@@ -132,6 +136,41 @@ function makeHarness(
 }
 
 describe("LoopWakeupCron", () => {
+  it("never recovers a daemon delivery whose submission is uncertain", async () => {
+    const h = makeHarness({ handoffs: [{ ...askHandoff(), delivery: "submitting" }] });
+    await h.cron.tick();
+    expect(h.deliver).not.toHaveBeenCalled();
+    expect(h.markHandoffDelivered).not.toHaveBeenCalled();
+  });
+
+  it("holds a lost queue ack across sidecar restart instead of replaying an answer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "handoff-recovery-test-"));
+    try {
+      const deliver = vi.fn(async () => {
+        throw new Error("accepted but ack lost");
+      });
+      const first = makeHarness({ handoffs: [askHandoff()] }, 4 * MIN, {
+        deliver,
+        answerJournal: new RoutingJournal(dir),
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await first.cron.tick();
+        const second = makeHarness({ handoffs: [askHandoff()] }, 4 * MIN, {
+          deliver,
+          answerJournal: new RoutingJournal(dir),
+        });
+        await second.cron.tick();
+        expect(deliver).toHaveBeenCalledTimes(1);
+        expect(second.markHandoffDelivered).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("redelivers closed undelivered chain_ask handoffs once and marks them sent", async () => {
     const h = makeHarness({ handoffs: [askHandoff()] });
 
@@ -152,18 +191,14 @@ describe("LoopWakeupCron", () => {
 
   it("retries closed handoff delivery on the next tick after a transient deliver error", async () => {
     let failOnce = true;
-    const h = makeHarness(
-      { handoffs: [askHandoff()] },
-      4 * MIN,
-      {
-        deliver: vi.fn(async () => {
-          if (failOnce) {
-            failOnce = false;
-            throw new Error("socket down");
-          }
-        }),
-      },
-    );
+    const h = makeHarness({ handoffs: [askHandoff()] }, 4 * MIN, {
+      deliver: vi.fn(async () => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("socket down");
+        }
+      }),
+    });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await h.cron.tick();

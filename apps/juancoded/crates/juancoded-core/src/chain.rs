@@ -82,6 +82,9 @@ pub enum HandoffState {
 pub enum HandoffDelivery {
     #[default]
     NotSent,
+    /// Reserved before touching the session queue. After a crash this means
+    /// submission is uncertain, so recovery must not replay the answer.
+    Submitting,
     Sent,
 }
 

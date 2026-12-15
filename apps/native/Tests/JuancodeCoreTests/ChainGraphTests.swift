@@ -226,6 +226,9 @@ import Testing
         #expect(h.target == .session("s1"))
         #expect(h.state == .acknowledged && h.delivery == .sent && h.isOpen)
         #expect(h.successorId == "h2" && h.predecessorId == nil)
+        let uncertain = try JSONDecoder().decode(ChainHandoff.self, from: Data(json.replacingOccurrences(of: #""delivery":"sent""#, with: #""delivery":"submitting""#).utf8))
+        #expect(uncertain.delivery == .submitting)
+
         // The daemon defaults its stamped fields; so does the reader.
         let bare = try JSONDecoder().decode(ChainHandoff.self, from: Data(#"""
         {"id":"h","chainSlug":"c","source":{"kind":"human"},"target":{"kind":"human"},"summary":""}

@@ -182,6 +182,8 @@ public enum ClientMessage: Sendable {
     /// Close a handoff with `closureReason`, answered by a `handoffResult`. Closing a
     /// question to the human (chain_ask) with the answer queues it to the asker, once
     /// (juancode-8oa5.2).
+    /// Delivery is reserved as `submitting` before queueing; only `not_sent` may
+    /// be recovered. Mirrors native-events.ts Handoff.delivery.
     case closeHandoff(handoffId: String, closureReason: String, requestId: String?)
     /// A well-formed message whose `type` this server doesn't implement — e.g. a
     /// newer client feature, or a TS-only message the embedded server doesn't

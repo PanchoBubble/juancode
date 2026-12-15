@@ -113,7 +113,9 @@ describe("requestFingerprint", () => {
     const a = requestFingerprint({ project: "/repo", prompt: "one", idempotencyKey: "k" });
     const b = requestFingerprint({ project: "/repo", prompt: "two", idempotencyKey: "k" });
     expect(a).toBe(b);
-    expect(a).toBe("key:k");
+    expect(a).not.toBe(
+      requestFingerprint({ project: "/other", prompt: "one", idempotencyKey: "k" }),
+    );
   });
 
   it("recomputes a record's fingerprint when it predates the field", () => {

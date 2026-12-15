@@ -113,7 +113,7 @@ async function readyIn(cwd: string): Promise<Set<string>> {
   return new Set(Array.isArray(raw) ? raw.map((r) => String(asRecord(r).id ?? "")) : []);
 }
 
-async function listIssuesIn(cwd: string): Promise<OracleIssue[]> {
+export async function listIssuesIn(cwd: string): Promise<OracleIssue[]> {
   const [rows, ready] = await Promise.all([bdJson(["list", "--limit", "0"], cwd), readyIn(cwd)]);
   return toIssues(rows, ready);
 }
@@ -307,14 +307,17 @@ export async function createIssue(opts: {
   description?: string;
   type?: string;
   priority?: number;
+  cwd?: string;
+  parent?: string;
 }): Promise<{ id: string | null; raw: unknown }> {
-  const args = ["create", opts.title];
+  const args = ["create", `--title=${opts.title}`];
   if (opts.description) args.push(`--description=${opts.description}`);
   args.push("-t", opts.type ?? "task");
   args.push("-p", String(opts.priority ?? 2));
   args.push("--json");
+  if (opts.parent) args.push(`--parent=${opts.parent}`);
 
-  const res = await runBdRaw(args);
+  const res = await runBdRaw(args, opts.cwd);
   if (res.code !== 0) {
     throw new Error(res.stderr.trim() || `bd create exited ${res.code}`);
   }

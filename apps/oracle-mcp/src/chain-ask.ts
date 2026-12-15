@@ -14,6 +14,7 @@ import {
   type HandoffResult,
 } from "./native-events.ts";
 import { notifyOracleText } from "./telegram.ts";
+import { workspaceDecisions, type DecisionRequest } from "./workspace-decisions.ts";
 
 export interface AskInput {
   /** The asking session's own id; inferred only for an unambiguous busy Oracle. */
@@ -22,6 +23,8 @@ export interface AskInput {
   options: string[];
   recommended: string;
   blocked: string;
+  requestId?: string;
+  escalationOf?: string;
 }
 
 export interface AskDeps {
@@ -36,6 +39,7 @@ export interface AskDeps {
     handoffId: string,
   ) => Promise<{ chatIds: number[]; routed?: "held" | "dropped" }>;
   newId: () => string;
+  route?: (input: DecisionRequest) => Promise<{ id: string; target: string }>;
 }
 
 export const defaultAskDeps: AskDeps = {
@@ -57,6 +61,7 @@ export const defaultAskDeps: AskDeps = {
       handoffId,
     ),
   newId: randomUUID,
+  route: (input) => workspaceDecisions().ask(input),
 };
 
 /** The question as the human reads it, in the handoff summary and on the phone. */
@@ -72,15 +77,30 @@ export function askText(a: AskInput): string {
   ].join("\n");
 }
 
-/** Record the question and ping the human once. Throws, having changed nothing, when
- *  the caller is not a session in a chain; a failed ping is reported, not thrown, since
- *  the pending handoff is already the durable record. */
+/** Route to the nearest orchestrator, or directly to the human without one.
+ * Durable receipts prevent retries from recording or delivering a second question.
+ * Outside a chain the call refuses before writing anything. */
 export async function askHuman(input: AskInput, deps: AskDeps = defaultAskDeps): Promise<string> {
   const asker = await deps.origin(input.sessionId);
   if (!asker) {
     throw new Error("Supply your session id; the caller could not be identified unambiguously.");
   }
   const text = askText(input);
+  if (deps.route) {
+    const decision = await deps.route({
+      sessionId: asker,
+      text,
+      requestId: input.requestId,
+      escalationOf: input.escalationOf,
+      details: {
+        question: input.question,
+        options: input.options,
+        recommended: input.recommended,
+        blocked: input.blocked,
+      },
+    });
+    return `Decision ${decision.id} recorded for ${decision.target === "human" ? "the human" : `orchestrator ${decision.target}`}. Stop and wait; the answer arrives as your next input.`;
+  }
   const { id, chainSlug, sent, held } = await handToHuman(asker, text, deps.newId(), deps);
   const ping = held
     ? "Telegram ping held while the human is at the Mac or in quiet hours; it goes out if still unanswered"
