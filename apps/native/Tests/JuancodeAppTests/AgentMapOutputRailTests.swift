@@ -28,6 +28,7 @@ import JuancodeCore
         let oracle = OracleModel(app: app)
         await oracle.assistant.selectFixture(true)
         let host = NSHostingView(rootView: AgentMapView().environment(app).environment(oracle))
+        app.hostWindow = window
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
@@ -37,6 +38,7 @@ import JuancodeCore
         #expect(app.agentMapTerminalHost == meta.id)
         let terminal = try #require(terminal(in: host))
         #expect(app.assistantQuestions.map(\.id) == [question.id])
+        #expect(WorkspaceNeedsYou(app, project: nil).count == 1)
         let output = try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: [
             "id": "retained-rail-output", "sessionId": meta.id, "kind": "completion", "createdAt": 1,
             "updatedAt": 1, "acknowledged": false, "resolved": true,
@@ -95,8 +97,10 @@ import JuancodeCore
             #expect(self.terminal(in: host) === terminal)
             try capture(host, "desktop-\(command)")
         }
+        #expect(window.makeFirstResponder(terminal.terminal))
         app.agentMap(.brief)
         await Nap.ms(650)
+        #expect(window.firstResponder !== terminal.terminal)
         #expect(app.agentMapActivePanel == .assistant)
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,

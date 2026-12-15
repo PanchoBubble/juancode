@@ -49,6 +49,7 @@ struct DenseAgentMap: View {
     @State private var ticketDetail: WorkspaceTicketKey?
     @State private var branchCardSize = CGSize(width: 380, height: 220)
     @Binding var branch: EpicMapBranch
+    var clearSelection: () -> Void = {}
     @State private var panZoom = ChainGraphPanZoom()
     @FocusState private var focused: Bool
 
@@ -100,7 +101,9 @@ struct DenseAgentMap: View {
                             // The epic lead and its synthetic root share a seat; open its workers.
                             branch.open(node == epics.first(where: { $0.id == epic })?.lead?.id ? epic : node, in: roots)
                         case let .epic(id), let .overflow(id): branch.open(id, in: roots)
-                        case nil: branch = EpicMapBranch()
+                        case nil:
+                            branch = EpicMapBranch()
+                            clearSelection()
                         }
                     }
                     .gesture(DragGesture(minimumDistance: 4).onChanged { value in

@@ -2,6 +2,24 @@ import SwiftUI
 import JuancodeCore
 import JuancodeWire
 
+struct WorkspaceNeedsYou {
+    let questions: [ChainHandoff]
+    let sessions: [MapSession]
+    var count: Int { questions.count + sessions.count }
+
+    @MainActor init(_ model: AppModel, project: String?) {
+        let map = MapProjects.showing(model.agentMap, groups: model.mapStore.groups, project: project)
+        questions = model.assistantQuestions.filter { q in
+            guard q.target == .human else { return false }
+            guard let project else { return true }
+            guard let source = model.sessions.first(where: { $0.id == q.source.sessionId }) else { return false }
+            return model.repoRoot(forSession: source) == project || source.cwd == project
+        }
+        let asking = Set(questions.compactMap { $0.source.sessionId })
+        sessions = MapAttention.requests(map).filter { !asking.contains($0.id) }
+    }
+}
+
 /// The approved output inbox and decision rail. Inputs are durable daemon snapshots;
 /// no terminal scraping or completion generation happens in this presentation.
 struct WorkspaceOutputRail: View {
@@ -29,13 +47,6 @@ struct WorkspaceOutputRail: View {
     }
     private var rows: [AttentionItem] { results.filter { isUnread($0) != read } }
     private var currentPage: Int { min(max(0, page), max(0, (rows.count - 1) / 3)) }
-    private var questions: [ChainHandoff] {
-        model.assistantQuestions.filter { q in
-            guard q.target == .human else { return false }
-            return project == nil || model.sessions.first { $0.id == q.source.sessionId }?.cwd == project
-        }
-    }
-
     private var recentAnswers: [ChainHandoff] {
         Array(model.chainHandoffs.handoffs.filter { q in
             q.state == .closed && replies.receipts[q.id] != nil && q.target == .human
@@ -44,6 +55,7 @@ struct WorkspaceOutputRail: View {
     }
 
     var body: some View {
+        let needs = WorkspaceNeedsYou(model, project: project)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Output inbox").font(.system(size: 13, weight: .semibold))
@@ -79,11 +91,21 @@ struct WorkspaceOutputRail: View {
                 if let error = reads.error { Text(error).foregroundStyle(WorkspaceTheme.error) }
                 HStack {
                     Text("Needs you").font(.system(size: 13, weight: .semibold))
-                    WorkspaceBadge(text: "\(questions.count)", accessibilityLabel: "\(questions.count) pending decisions", color: WorkspaceTheme.attention)
+                    WorkspaceBadge(text: "\(needs.count)", accessibilityLabel: "\(needs.count) pending decisions", color: WorkspaceTheme.attention)
                 }.padding(.top, 12)
-                ForEach(questions) { question in decisionRow(question) }
+                ForEach(needs.questions) { question in decisionRow(question) }
+                ForEach(needs.sessions) { session in
+                    Button { openSession(session.id) } label: {
+                        HStack {
+                            ProviderIcon(provider: session.provider)
+                            Text(session.title).fontWeight(.semibold).lineLimit(2)
+                            Spacer()
+                            Image(systemName: "terminal")
+                        }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+                    }.buttonStyle(.plain).help("Open terminal for \(session.title)")
+                }
                 ForEach(recentAnswers) { question in decisionRow(question) }
-                if questions.isEmpty && recentAnswers.isEmpty { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
+                if needs.count == 0 && recentAnswers.isEmpty { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
                 Divider()
                 Toggle("All projects", isOn: $allProjects).toggleStyle(.checkbox)
                     .disabled(model.agentMapProject == nil)

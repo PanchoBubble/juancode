@@ -39,10 +39,15 @@ import Observation
         let app = AppModel(core: core)
         app.agentMapProject = nil
         app.sessions = [meta]
+        app.activities[meta.id] = .waitingInput
+        app.mapStore.rebuild()
+        #expect(WorkspaceNeedsYou(app, project: nil).sessions.map(\.id) == [meta.id])
+        #expect(WorkspaceNeedsYou(app, project: "/elsewhere").count == 0)
         app.activities[meta.id] = .busy
         app.mapStore.rebuild()
         let mapped = try #require(app.mapStore.map.unchained.first { $0.id == meta.id })
         #expect(mapped.status.state == .working)
+        #expect(WorkspaceNeedsYou(app, project: nil).count == 0)
         app.selection = meta.id
         app.openAgentMap()
         let (window, host) = self.window(AgentMapView().environment(app), size: CGSize(width: 1000, height: 680))

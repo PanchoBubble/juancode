@@ -127,7 +127,7 @@ private actor WorkspaceTransportFixture {
         override var acceptsFirstResponder: Bool { true }
     }
 
-    @Test func actualWindowKeysOpenPaletteAndEscapeRestoresResponderWithoutClosingUnderlyingTickets() throws {
+    @Test func actualWindowKeysOpenPaletteAndEscapeRestoresResponderWithoutClosingUnderlyingTickets() async throws {
         _ = NSApplication.shared
         let app = AppModel(core: FakeOracleCore([]))
         let oracle = OracleModel(app: app)
@@ -157,8 +157,23 @@ private actor WorkspaceTransportFixture {
         #expect(app.showingBeads)
         #expect(window.firstResponder === terminal)
         #expect(app.workspaceEntry.text == "keep this draft")
+        let overlay = NSHostingView(rootView: WorkspaceEntryHost().environment(app).environment(oracle))
+        overlay.frame = terminal.bounds
+        terminal.addSubview(overlay)
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
         try key(45, "N", [.command, .shift])
         #expect(app.workspaceEntry.surface == .launcher)
         #expect(app.workspaceEntry.project == nil)
+        await Nap.ms(150)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("project", replacementRange: editor.selectedRange())
+        #expect(app.workspaceEntry.query == "project")
+        #expect(window.makeFirstResponder(terminal))
+        try key(45, "N", [.command, .shift])
+        await Nap.ms(150)
+        #expect(window.firstResponder is NSTextView)
+        #expect(app.workspaceEntry.query == "project")
     }
 }

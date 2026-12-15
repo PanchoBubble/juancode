@@ -126,7 +126,7 @@ private struct WorkspaceLauncherView: View {
     @Environment(AppModel.self) private var model
     let close: () -> Void
     let start: () -> Void
-    @FocusState private var focused: Bool
+    @State private var focused = false
     @State private var showOptions = false
     private var entry: WorkspaceEntryModel { model.workspaceEntry }
     private var projects: [String] {
@@ -150,9 +150,10 @@ private struct WorkspaceLauncherView: View {
                 Text("⇧⌘N").foregroundStyle(WorkspaceTheme.secondary)
                 WorkspaceIconButton(label: "Close new session", systemImage: "xmark", action: close)
             }
-            TextField("Search projects…", text: $entry.query)
-                .textFieldStyle(.plain).padding(10).workspaceField(isFocused: focused).focused($focused)
-                .onSubmit { selectFirstOrStart() }
+            PickerPromptField(text: $entry.query, placeholder: "Search projects…", focusToken: entry.focusToken,
+                              onSubmit: selectFirstOrStart, onCancel: close, onMove: moveProject,
+                              projectSearchFocus: $focused)
+                .frame(height: 17).padding(10).workspaceField(isFocused: focused)
             if entry.query.isEmpty {
                 if let project = entry.project {
                     projectRow(project, title: (project as NSString).lastPathComponent, subtitle: project)
@@ -237,9 +238,7 @@ private struct WorkspaceLauncherView: View {
         .background(WorkspaceTheme.panel, in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(WorkspaceTheme.border) }
         .onExitCommand(perform: close)
-        .onAppear { focused = true; model.loadWorktrees() }
-        .onChange(of: entry.focusToken) { _, _ in focused = true }
-        .onChange(of: model.showingJumpPalette) { _, showing in if showing { focused = false } }
+        .onAppear { model.loadWorktrees() }
         .onChange(of: entry.project) { _, project in
             entry.existingCheckout = nil; entry.branch = ""; entry.base = ""
             if let project { model.loadFolderGitState(project) }

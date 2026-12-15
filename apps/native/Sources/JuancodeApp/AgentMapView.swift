@@ -953,6 +953,7 @@ struct AgentMapView: View {
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     @State private var briefOpen = false
+    @AppStorage("workspace.outputs.allProjects") private var allOutputProjects = true
     @State private var compactInboxOpen = false
     @FocusState private var inboxToggleFocused: Bool
     // The PRs panel (juancode-l4im.9).
@@ -1091,7 +1092,7 @@ struct AgentMapView: View {
                         Button {
                             compactInboxOpen.toggle()
                         } label: {
-                            Label("Outputs \(model.savedResults.filter { $0.isUnreadResult }.count) · Needs you \(model.assistantQuestions.filter { $0.target == .human }.count)",
+                            Label("Outputs \(model.savedResults.filter { $0.isUnreadResult }.count) · Needs you \(WorkspaceNeedsYou(model, project: allOutputProjects ? nil : project).count)",
                                   systemImage: "sidebar.right")
                         }
                         .buttonStyle(WorkspaceButtonStyle(role: compactInboxOpen ? .selected : .quiet))
@@ -1107,7 +1108,11 @@ struct AgentMapView: View {
                     if total > 0 {
                         ZStack {
                             DenseAgentMap(map: shown, projects: attribution, selected: $selected,
-                                          openTerminal: openTerminal, branch: $epicBranch)
+                                          openTerminal: openTerminal, branch: $epicBranch) {
+                                model.savedOutputId = nil
+                                if panel == .assistant { closePanel() }
+                                tuckSelected()
+                            }
                                 .background { compactMapRequests(f) }
                             // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                             if let design {
@@ -1134,9 +1139,6 @@ struct AgentMapView: View {
                         }
                         .equatable()
                         .id(pebble.id)
-                        .opacity(replacesCanvas ? 0 : 1)
-                        .allowsHitTesting(!coveringTerminal)
-                        .accessibilityHidden(coveringTerminal)
                         .transition(.identity)
                             .frame(width: sw, height: panelHeight)
                             .overlay(alignment: .leading) {
@@ -1150,6 +1152,9 @@ struct AgentMapView: View {
                                                  min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
                                     .offset(x: -7)
                             }
+                            .opacity(replacesCanvas ? 0 : 1)
+                            .allowsHitTesting(!coveringTerminal)
+                            .accessibilityHidden(coveringTerminal)
                             .offset(x: -terminalInset)
                             .transition(.move(edge: .trailing))
                             .zIndex(1)
@@ -1224,7 +1229,16 @@ struct AgentMapView: View {
                     inboxToggleFocused = open
                     if !open && tab == nil { model.focusTerminal() }
                 }
-                .onChange(of: panel) { _, _ in compactInboxOpen = false }
+                .onChange(of: panel) { _, tab in
+                    compactInboxOpen = false
+                    if tab == .assistant {
+                        model.savedOutputId = nil
+                        // The covered PTY stays mounted, but must relinquish the keyboard.
+                        if let window = model.hostWindow, window.firstResponder is JuancodeTerminalResponder {
+                            window.makeFirstResponder(nil)
+                        }
+                    }
+                }
                 .animation(panelAnimation, value: panelMotion)
                 .task(id: panelMotion) {
                     let shouldDefer = panelResizeSettling
@@ -1594,12 +1608,7 @@ struct AgentMapView: View {
             hooks: AssistantMapHooks(
                 scopeNote: AgentMapAssistantPanel.note(scope, nav: nav),
                 sessions: nav.titles.map { (id: $0.key, title: $0.value) },
-                select: { id in
-                    let f = current
-                    guard let p = f.byId[id] else { return }
-                    selected = id
-                    if f.size.width > 0 { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
-                }),
+                select: openTerminal),
             tabs: tabs(.assistant),
             map: f.map, groups: f.groups, nav: nav,
             questions: $questionStore,
@@ -1670,9 +1679,17 @@ struct AgentMapView: View {
     /// The session panel at work width on `id`'s terminal, in place of the PRs panel.
     private func openTerminal(_ id: String) {
         if model.openClosedResult(sessionId: id) { return }
+        showTerminalPanel(id)
+    }
+
+    /// An explicit Terminal request also shows a stopped session without reviving it.
+    private func showTerminalPanel(_ id: String) {
         model.savedOutputId = nil
         panel = nil
         model.designs.shown = nil
+        sessionTabOf = id
+        sessionTab = .terminal
+        if selected == id { model.refocusMapSession(id) }
         selected = id
         panelWidth = .work
     }
@@ -2530,10 +2547,9 @@ struct AgentMapView: View {
         case let .ticket(key): ticketDetail = key
         case let .terminal(sessionId):
             // A successor stands for its lineage, as everywhere on the map.
-            guard let id = f.map.sessions.first(where: { $0.id == sessionId || $0.predecessors.contains(sessionId) })?.id,
-                  let p = f.byId[id] else { return }
-            openTerminal(id)
-            if !f.onScreen(id) { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
+            guard let id = model.sessionOnAgentMap(sessionId)?.id else { return }
+            showTerminalPanel(id)
+            if let p = f.byId[id], !f.onScreen(id) { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
             // map (juancode-l4im.24 draws it as one canvas); with none yet, the tab lists docs to pick.
