@@ -10,7 +10,7 @@ enum MapPanelTab: CaseIterable, Hashable {
     case prs, designs, assistant, tickets
 }
 
-/// The tab strip every right panel opens with: the panels, then esc and close.
+/// Feature heading and close action. Navigation belongs to the shared workspace toolbar.
 struct AgentMapPanelTabs: View {
     let active: MapPanelTab
     let prs: Int
@@ -20,46 +20,24 @@ struct AgentMapPanelTabs: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(MapPanelTab.allCases, id: \.self) { t in
-                        let on = t == active
-                        let badge = t == .designs && unseenDesigns > 0
-                        Button { pick(t) } label: {
-                            HStack(spacing: 5) {
-                                if badge {
-                                    Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                                }
-                                Text(Self.title(t, prs: prs, unseenDesigns: unseenDesigns))
-                                    .font(.system(size: 12, weight: on || badge ? .semibold : .regular))
-                                    .lineLimit(1).fixedSize()
-                                    .foregroundStyle(badge && !on ? Color.accentColor : (on ? AgentMapStyle.label : AgentMapStyle.labelDim))
-                            }
-                            .padding(.horizontal, 11).frame(height: 26)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(badge && !on ? Color.accentColor.opacity(0.12) : Color.white.opacity(on ? 0.1 : 0)))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(badge && !on ? Color.accentColor.opacity(0.35) : Color.white.opacity(on ? 0.12 : 0)))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).clickCursor()
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }
-            }
-            HStack(spacing: 4) {
-                Text("esc").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim).fixedSize()
-                MapCloseButton(action: close).foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                    .help("Close the panel (Esc)").accessibilityLabel("Close the panel")
-            }
+            Text(Self.title(active, prs: prs, unseenDesigns: unseenDesigns))
+                .font(WorkspaceTheme.Typography.heading)
+                .foregroundStyle(WorkspaceTheme.text)
+            Spacer(minLength: 8)
+            Text("esc").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
+            MapCloseButton(action: close).foregroundStyle(WorkspaceTheme.secondary).clickCursor()
+                .help("Close the panel (Esc)").accessibilityLabel("Close the panel")
         }
         .padding(.horizontal, 12).frame(height: 52)
-        .overlay(alignment: .bottom) { Rectangle().fill(AgentMapStyle.groundEdge).frame(height: 1) }
+        .background(WorkspaceTheme.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(WorkspaceTheme.border).frame(height: 1) }
     }
 
     static func title(_ t: MapPanelTab, prs: Int, unseenDesigns: Int = 0) -> String {
         switch t {
         case .prs: "PRs \(prs)"
         case .designs: unseenDesigns > 0 ? "Designs \(unseenDesigns)" : "Designs"
-        case .assistant: "Assistant"
+        case .assistant: "Oracle"
         case .tickets: "Tickets"
         }
     }

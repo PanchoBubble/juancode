@@ -5,6 +5,7 @@ import JuancodeWire
 /// Both destinations reuse the durable output and decision presentation.
 struct WorkspaceAssistantChrome<Content: View>: View {
     let openSession: (String) -> Void
+    var showsInbox = true
     @ViewBuilder var content: () -> Content
     @State private var inbox = false
 
@@ -12,13 +13,13 @@ struct WorkspaceAssistantChrome<Content: View>: View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    if geometry.size.width < 850 {
+                    if showsInbox && geometry.size.width < 850 {
                         Button("Output inbox · Needs you") { inbox = true }
                             .buttonStyle(WorkspaceButtonStyle()).padding(8)
                     }
                     content()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if geometry.size.width >= 850 {
+                if showsInbox && geometry.size.width >= 850 {
                     Divider()
                     WorkspaceOutputRail(openSession: openSession).frame(width: 276)
                 }
@@ -35,17 +36,20 @@ struct WorkspaceAssistantChrome<Content: View>: View {
 }
 
 struct WorkspaceAssistantDestination: View {
+    var showsInbox = true
+    var close: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     var body: some View {
-        WorkspaceAssistantChrome(openSession: model.revealSession) {
-            BriefChatView(assistant: oracle.assistant)
+        WorkspaceAssistantChrome(openSession: model.revealSession, showsInbox: showsInbox) {
+            BriefChatView(assistant: oracle.assistant, close: close)
         }
     }
 }
 
 struct WorkspaceOracleView: View {
     let openSession: (String) -> Void
+    var showsInbox = true
     var mapHooks: AssistantMapHooks? = nil
     var initialSessionId: String?
     var readTranscript: ((String) async -> [AssistantChatView.ChatMessage]?)?
@@ -56,8 +60,9 @@ struct WorkspaceOracleView: View {
     @State private var tab = Tab.chat
 
     init(openSession: @escaping (String) -> Void, mapHooks: AssistantMapHooks? = nil, initialSessionId: String? = nil, tab: Tab = .chat,
-         readTranscript: ((String) async -> [AssistantChatView.ChatMessage]?)? = nil) {
+         readTranscript: ((String) async -> [AssistantChatView.ChatMessage]?)? = nil, showsInbox: Bool = true) {
         self.openSession = openSession
+        self.showsInbox = showsInbox
         self.mapHooks = mapHooks
         self.initialSessionId = initialSessionId
         self.readTranscript = readTranscript
@@ -77,7 +82,7 @@ struct WorkspaceOracleView: View {
     }
 
     var body: some View {
-        WorkspaceAssistantChrome(openSession: openSession) {
+        WorkspaceAssistantChrome(openSession: openSession, showsInbox: showsInbox) {
             VStack(spacing: 0) {
                 header
                 Divider()

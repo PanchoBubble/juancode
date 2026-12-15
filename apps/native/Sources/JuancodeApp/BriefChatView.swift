@@ -7,6 +7,7 @@ import JuancodeCore
 /// notification feed (everything the notify router routes toward Telegram), chips and a composer.
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
+    var close: (() -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @FocusState private var composerFocused: Bool
@@ -108,7 +109,7 @@ struct BriefChatView: View {
             }
         }
         .onAppear { composerFocused = true }
-        .onExitCommand { model.showingBrief = false }
+        .onExitCommand { if let close { close() } else { model.showingBrief = false } }
         .assistantItemSheet(assistant)
     }
 

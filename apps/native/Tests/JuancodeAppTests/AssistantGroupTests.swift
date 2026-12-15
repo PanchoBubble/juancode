@@ -246,7 +246,20 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     }
 
 
-    init(_ initial: [SessionMeta], liveIds: Set<String> = []) {
+    let chainBook: ChainBook
+    let handoffBook: ChainHandoffBook
+    func subscribeChains(_ listener: @escaping @Sendable (ChainBook) -> Void) -> @Sendable () -> Void {
+        listener(chainBook)
+        return {}
+    }
+    func subscribeHandoffs(_ listener: @escaping @Sendable (ChainHandoffBook) -> Void) -> @Sendable () -> Void {
+        listener(handoffBook)
+        return {}
+    }
+
+    init(_ initial: [SessionMeta], liveIds: Set<String> = [], chains: [Chain] = [], handoffs: [ChainHandoff] = []) {
+        self.chainBook = ChainBook(chains)
+        self.handoffBook = ChainHandoffBook(handoffs)
         self.metas = OSAllocatedUnfairLock(initialState: initial)
         self.live = OSAllocatedUnfairLock(initialState: [:])
         let killLog = self.liveKillIds

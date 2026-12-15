@@ -6,6 +6,14 @@ import SwiftUI
 
 enum MapTicketScope: Hashable {
     case all, epic(String), project(String), scopedEpic(WorkspaceTicketKey)
+
+    static func selection(chain: Chain?, sessions: [SessionMeta]) -> MapTicketScope {
+        guard let chain, let epic = chain.epic else { return .all }
+        let owners = chain.members.filter { $0.kind == .session && $0.role == "orchestrator" }
+        let projects = Set(owners.compactMap { owner in sessions.first { $0.id == owner.ref }?.cwd })
+        guard projects.count == 1, let project = projects.first else { return .epic(epic) }
+        return .scopedEpic(WorkspaceTicketKey(project: project, ticket: epic))
+    }
 }
 
 struct AgentMapTicketsPanel: View {

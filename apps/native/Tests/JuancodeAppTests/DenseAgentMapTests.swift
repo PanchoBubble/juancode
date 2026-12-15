@@ -37,6 +37,7 @@ import Observation
                                cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
         let core = FakeOracleCore([meta], liveIds: [meta.id])
         let app = AppModel(core: core)
+        app.agentMapProject = nil
         app.sessions = [meta]
         app.activities[meta.id] = .busy
         app.mapStore.rebuild()

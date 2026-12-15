@@ -12,7 +12,10 @@ import JuancodeCore
         let meta = SessionMeta(id: "compact-rail-live", provider: .codex, cwd: "/tmp", title: "Reconnect PTY",
             status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
             skipPermissions: false, worktreePath: nil, usage: nil)
-        let core = FakeOracleCore([meta], liveIds: [meta.id])
+        let chain = Chain(slug: "rail-chain", members: [.init(kind: .session, ref: meta.id, role: "orchestrator")])
+        let question = ChainHandoff(id: "pending-rail-decision", chainSlug: chain.slug,
+            source: .session(meta.id), target: .human, summary: "Keep incomplete lines?")
+        let core = FakeOracleCore([meta], liveIds: [meta.id], chains: [chain], handoffs: [question])
         let app = AppModel(core: core)
         app.sessions = [meta]
         app.activities[meta.id] = .busy
@@ -22,15 +25,28 @@ import JuancodeCore
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 540, height: 540),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AgentMapView().environment(app).environment(OracleModel(app: app)))
+        let oracle = OracleModel(app: app)
+        await oracle.assistant.selectFixture(true)
+        let host = NSHostingView(rootView: AgentMapView().environment(app).environment(oracle))
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
-        await Nap.ms(350)
+        await Nap.ms(650)
         app.agentMap(.terminal(meta.id))
         await Nap.ms(250)
         #expect(app.agentMapTerminalHost == meta.id)
         let terminal = try #require(terminal(in: host))
+        #expect(app.assistantQuestions.map(\.id) == [question.id])
+        let output = try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: [
+            "id": "retained-rail-output", "sessionId": meta.id, "kind": "completion", "createdAt": 1,
+            "updatedAt": 1, "acknowledged": false, "resolved": true,
+            "result": ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)),
+                "role": "orchestrator", "messages": [], "output": "Retained output"] as [String: Any]
+        ]))
+        core.attentionListener.withLock { $0 }?([output])
+        await Nap.ms(30)
+        OutputInboxStore.shared.stage([output])
+        defer { OutputInboxStore.shared.undo() }
         try capture(host, "compact-terminal")
         #expect(window.makeFirstResponder(terminal.terminal))
         let shortcut = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
@@ -49,10 +65,14 @@ import JuancodeCore
         app.agentMap(.needsYou)
         await Nap.ms(100)
         #expect(app.agentMapTerminalHost == meta.id)
+        #expect(OutputInboxStore.shared.transaction?.contains(output) == true)
+        OutputInboxStore.shared.undo()
+        #expect(core.acknowledgedAttention.withLock { $0 }.isEmpty)
         try capture(host, "compact-inbox")
-        for command in [AgentMapCommand.prs, .tickets, .assistant] {
+        for command in [AgentMapCommand.prs, .tickets, .brief, .assistant] {
             app.agentMap(command)
-            await Nap.ms(350)
+            await Nap.ms(650)
+            #expect(app.assistantQuestions.map(\.id) == [question.id])
             #expect(app.agentMapTerminalHost == meta.id)
             #expect(self.terminal(in: host) === terminal)
             try capture(host, "compact-\(command)")
@@ -64,9 +84,27 @@ import JuancodeCore
         #expect(app.agentMapTerminalHost == meta.id)
         try capture(host, "desktop-prs")
         app.agentMap(.tickets)
-        await Nap.ms(350)
+        await Nap.ms(650)
         #expect(app.agentMapTerminalHost == meta.id)
         try capture(host, "desktop-tickets")
+        for command in [AgentMapCommand.brief, .assistant, .designs, .prs, .tickets] {
+            app.agentMap(command)
+            await Nap.ms(650)
+            #expect(app.assistantQuestions.map(\.id) == [question.id])
+            #expect(app.agentMapTerminalHost == meta.id)
+            #expect(self.terminal(in: host) === terminal)
+            try capture(host, "desktop-\(command)")
+        }
+        app.agentMap(.brief)
+        await Nap.ms(650)
+        #expect(app.agentMapActivePanel == .assistant)
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        window.sendEvent(escape)
+        await Nap.ms(650)
+        #expect(app.agentMapActivePanel == nil)
+        #expect(self.terminal(in: host) === terminal)
         window.setContentSize(CGSize(width: 540, height: 540))
         await Nap.ms(400)
         #expect(app.agentMapTerminalHost == meta.id)

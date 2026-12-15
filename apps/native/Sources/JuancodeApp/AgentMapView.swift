@@ -952,6 +952,7 @@ struct AgentMapView: View {
     @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
+    @State private var briefOpen = false
     @State private var compactInboxOpen = false
     @FocusState private var inboxToggleFocused: Bool
     // The PRs panel (juancode-l4im.9).
@@ -973,6 +974,7 @@ struct AgentMapView: View {
     // The Tickets tab (juancode-l4im.45): its scope, the picked ticket and the pebbles on it.
     @State private var ticketScope: MapTicketScope?
     @State private var pickedTicket: String?
+    @State private var ticketDetail: WorkspaceTicketKey?
     @State private var ticketFocus: Set<String>?
     // In-place question card drafts and measured height (reconciled by question ID).
     @State private var questionStore = AgentMapQuestionStore()
@@ -1048,23 +1050,26 @@ struct AgentMapView: View {
             let tab = panel ?? (design != nil ? .designs : nil)
             let total = outer.size.width
             let compact = total < 1080
-            let beside = compact || tab == .prs || tab == .tickets
-            let pebble = tab != nil && !beside ? nil : selectedSession
+            let pebble = selectedSession
             let railWidth = min(276.0, total)
             let toolRoom = compact ? total : max(0, total - railWidth)
             let toolWidth: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
+            case .tickets: toolRoom
+            case .designs: min(320, toolRoom)
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
-            case .some: min(AgentMapPanelWidth.peekWidth, max(0, toolRoom - (!compact && pebble != nil ? AgentMapPanelWidth.minFree : 0)))
             case nil: 0
             }
             let tw = compact ? 0 : railWidth + toolWidth
-            let coveringTerminal = compact && (compactInboxOpen || tab != nil)
+            let replacesCanvas = tab == .tickets || tab == .designs || tab == .assistant
+            let coveringTerminal = (compact && (compactInboxOpen || tab != nil)) || replacesCanvas
+            // Tools that replace the canvas retain the existing terminal underneath.
+            let terminalInset = replacesCanvas && !compact ? railWidth : tw
             // What the session panel may take: the whole window, or what the side panel leaves.
-            let room = total - tw
+            let room = total - terminalInset
             let sw = pebble == nil && model.savedOutput == nil ? 0
-                : panelWidth.width(in: total, free: panelFreeWidth, beside: tw)
-            let pw = tw + sw
+                : panelWidth.width(in: total, free: panelFreeWidth, beside: terminalInset)
+            let pw = tw + (replacesCanvas ? 0 : sw)
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let cam = camera ?? cache.automaticFit(in: mapSize, insets: Self.insets)
             let scene = cache.compacted()
@@ -1129,6 +1134,7 @@ struct AgentMapView: View {
                         }
                         .equatable()
                         .id(pebble.id)
+                        .opacity(replacesCanvas ? 0 : 1)
                         .allowsHitTesting(!coveringTerminal)
                         .accessibilityHidden(coveringTerminal)
                         .transition(.identity)
@@ -1144,7 +1150,7 @@ struct AgentMapView: View {
                                                  min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
                                     .offset(x: -7)
                             }
-                            .offset(x: -tw)
+                            .offset(x: -terminalInset)
                             .transition(.move(edge: .trailing))
                             .zIndex(1)
                     }
@@ -1152,7 +1158,7 @@ struct AgentMapView: View {
                         MapPartHost(key: RightPanelKey(tab: tab, map: map, groups: groups, selected: selected,
                                                        prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
                                                        designsAll: designsAll, designPin: designPin,
-                                                       ticketScope: ticketScope, pickedTicket: pickedTicket)) {
+                                                       ticketScope: ticketScope, pickedTicket: pickedTicket, briefOpen: briefOpen)) {
                             rightPanel(tab)
                         }
                         .equatable()
@@ -1288,6 +1294,9 @@ struct AgentMapView: View {
                 }
             }
         }
+        .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
+            if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
+        }
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
         // Archived or removed sessions leave the edge.
         .onChange(of: Set(nav.titles.keys)) { _, ids in tucks.reconcile(liveIds: ids) }
@@ -1346,7 +1355,7 @@ struct AgentMapView: View {
                 model.agentMapFocusRequest = nil
                 openTerminal(id)
             }
-            .onChange(of: panel, initial: true) { _, p in model.agentMapAssistantOpen = p == .assistant }
+            .onChange(of: panel == .assistant && !briefOpen, initial: true) { _, open in model.agentMapAssistantOpen = open }
             .onChange(of: model.agentMapCommand, initial: true) { _, command in
                 guard let command else { return }
                 model.agentMapCommand = nil
@@ -1391,6 +1400,7 @@ struct AgentMapView: View {
         var designPin: String?
         var ticketScope: MapTicketScope?
         var pickedTicket: String?
+        var briefOpen: Bool
     }
 
     /// Everything the session panel takes from the map's state; the camera only in Focus, for its minimap.
@@ -1441,7 +1451,17 @@ struct AgentMapView: View {
         let f = current
         switch tab {
         case .prs: prsPanel(prRows(scene: f.world, nav: f.nav), nav: f.nav)
-        case .assistant: assistantPanel(f)
+        case .assistant:
+            if briefOpen {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Assistant").font(WorkspaceTheme.Typography.heading)
+                        Spacer()
+                        MapCloseButton(action: closePanel)
+                    }.padding(12)
+                    WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
+                }.background(WorkspaceTheme.panel)
+            } else { assistantPanel(f) }
         case .designs: designsPanel(f)
         case .tickets: ticketsPanel(f)
         }
@@ -1496,13 +1516,18 @@ struct AgentMapView: View {
         let projects = model.agentMapProject.map { [$0] } ?? counts.keys.sorted { (counts[$0]!, $1) > (counts[$1]!, $0) }
         return AgentMapTicketsPanel(
             tabs: tabs(.tickets), map: f.map, epic: epic, projects: projects,
-            scope: $ticketScope, picked: $pickedTicket,
+            scope: Binding(get: { ticketScope ?? selectedEpicScope }, set: { ticketScope = $0 }), picked: $pickedTicket,
             pick: { ids in
                 let f = current
                 let on = ids.filter { f.byId[$0] != nil }
                 ticketFocus = on.isEmpty ? nil : Set(on)
                 if let first = on.first { travel(first, f) }
             })
+    }
+
+    /// Scope the selected chain by its orchestrator's original project, never by a bare ID.
+    private var selectedEpicScope: MapTicketScope {
+        MapTicketScope.selection(chain: selected.flatMap { model.chain(of: .session, ref: $0) }, sessions: model.sessions)
     }
 
     /// The PRs panel (juancode-l4im.9): Review opens the existing diff review over the map,
@@ -2021,7 +2046,7 @@ struct AgentMapView: View {
             model.agentMapFocusRequest = nil
             travel(id, f)
         }
-        .onChange(of: panel, initial: true) { _, p in model.agentMapAssistantOpen = p == .assistant }
+        .onChange(of: panel == .assistant && !briefOpen, initial: true) { _, open in model.agentMapAssistantOpen = open }
         .onChange(of: model.agentMapCommand, initial: true) { _, c in
             guard let c else { return }
             model.agentMapCommand = nil
@@ -2495,10 +2520,14 @@ struct AgentMapView: View {
             guard !asks.isEmpty else { return }
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
         case .prs: toggle(.prs)
-        case .assistant: toggle(.assistant)
-        case .showAssistant: panel = .assistant
+        case .assistant:
+            if briefOpen { briefOpen = false; panel = .assistant }
+            else { toggle(.assistant) }
+        case .brief: briefOpen = true; panel = .assistant
+        case .showAssistant: briefOpen = false; panel = .assistant
         case let .compose(addTask): compose(addTask: addTask)
         case .tickets: toggle(.tickets)
+        case let .ticket(key): ticketDetail = key
         case let .terminal(sessionId):
             // A successor stands for its lineage, as everywhere on the map.
             guard let id = f.map.sessions.first(where: { $0.id == sessionId || $0.predecessors.contains(sessionId) })?.id,
@@ -3249,7 +3278,8 @@ struct HiddenAsk: Equatable {
 }
 
 enum AgentMapCommand: Equatable {
-    case find, needsYou, prs, designs, tickets, assistant
+    case find, needsYou, prs, designs, tickets, assistant, brief
+    case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
     case go(MapFind.Hit)
     /// Opens the Assistant tab without toggling it shut (⌃Space and the sidebar's Assistant rows).

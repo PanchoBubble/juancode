@@ -247,9 +247,10 @@ struct AssistantGroup: View {
     /// The pinned Assistant row (juancode-i2hv.11, juancode-la7e): always first; opens the brief chat.
     private var briefRow: some View {
         let assistant = oracle.assistant
-        let selected = model.showingBrief
+        let selected = model.showingBrief || (model.showingAgentMap && model.agentMapActivePanel == .assistant && !model.agentMapAssistantOpen)
         return Button {
-            model.showingBrief = true
+            if model.showingAgentMap { model.agentMap(.brief) }
+            else { model.showingBrief = true }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "sun.max")

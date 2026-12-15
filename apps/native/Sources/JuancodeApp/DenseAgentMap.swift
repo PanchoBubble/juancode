@@ -46,6 +46,7 @@ struct DenseAgentMap: View {
     @State private var camera: EpicMapGeometry.Camera?
     @State private var dragOrigin: CGPoint?
     @State private var hoverDescription = ""
+    @State private var ticketDetail: WorkspaceTicketKey?
     @State private var branchCardSize = CGSize(width: 380, height: 220)
     @Binding var branch: EpicMapBranch
     @State private var panZoom = ChainGraphPanZoom()
@@ -153,13 +154,21 @@ struct DenseAgentMap: View {
                 }
             }
             .onChange(of: roots) { _, next in branch.reconcile(in: next) }
+            .onChange(of: proxy.size) { previous, next in
+                // A terminal or full-width tool can leave the mounted map no canvas.
+                // Refit when it becomes visible instead of reusing a zero-width focus.
+                if previous.width <= 0 && next.width > 0 { camera = nil }
+            }
             .onChange(of: selected) { _, id in
                 guard let id else { focused = true; return }
-                guard let rect = layout.sessionAnchors[id] else { return }
+                guard !viewport.rect.isEmpty, let rect = layout.sessionAnchors[id] else { return }
                 if !viewport.rect.contains(cam.screen(CGPoint(x: rect.midX, y: rect.midY))) {
                     camera = cam.focused(on: rect, in: viewport)
                 }
             }
+        }
+        .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
+            if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
         }
         .accessibilityLabel("Epic map")
         .task(id: ticketProjects) {
@@ -241,8 +250,7 @@ struct DenseAgentMap: View {
     }
 
     private func openTicket(_ key: WorkspaceTicketKey) {
-        model.openBeads(project: key.project)
-        model.beadsBoard.ticket = key.ticket
+        ticketDetail = key
     }
 
     private func branchCard(_ node: EpicMapGeometry.Node, size: CGSize) -> some View {
@@ -291,7 +299,7 @@ struct DenseAgentMap: View {
             Divider()
             HStack {
                 if let key = ticket(node) {
-                    Button("\(key.ticket) ↗") { openTicket(key) }.help("Open ticket in Beads")
+                    Button("\(key.ticket) ↗") { openTicket(key) }.help("Open ticket details")
                     let links = WorkspaceAssociations.links(for: key, book: model.chains,
                         sessions: model.sessions, results: model.attentionItems ?? [])
                     if !links.resultIDs.isEmpty {

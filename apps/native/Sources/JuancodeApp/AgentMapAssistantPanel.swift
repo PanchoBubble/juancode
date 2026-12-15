@@ -37,7 +37,7 @@ struct AgentMapAssistantPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             tabs
-            WorkspaceOracleView(openSession: openTerminal, mapHooks: hooks)
+            WorkspaceOracleView(openSession: openTerminal, mapHooks: hooks, showsInbox: false)
         }
     }
 

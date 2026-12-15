@@ -50,7 +50,7 @@ struct AgentMapToolbar: View {
                     Button("Pull requests (⌘P)") { model.agentMap(.prs) }
                     Button("Designs (⌘D)") { model.agentMap(.designs) }
                     Button("Tickets (⌘⇧T)") { model.agentMap(.tickets) }
-                    Button("Assistant (⌘J)") { model.agentMap(.assistant) }
+                    Button("Oracle (⌘J)") { model.agentMap(.assistant) }
                 } label: { Image(systemName: "ellipsis") }
                 .menuIndicator(.hidden).help("Map panels")
             } else {
@@ -61,7 +61,7 @@ struct AgentMapToolbar: View {
                        on: model.agentMapActivePanel == .designs || unseen > 0,
                        tint: unseen > 0 ? .accentColor : .white)
                 action("Tickets", key: "⌘⇧T", command: .tickets, on: model.agentMapActivePanel == .tickets)
-                action("Assistant", key: "⌘J", command: .assistant, on: model.agentMapActivePanel == .assistant)
+                action("Oracle", key: "⌘J", command: .assistant, on: model.agentMapAssistantOpen)
             }
         }
         .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)

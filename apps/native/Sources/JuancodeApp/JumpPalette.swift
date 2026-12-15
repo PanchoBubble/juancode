@@ -323,13 +323,12 @@ struct JumpPaletteView: View {
                 case .designs: model.agentMap(.designs)
                 case .tickets: model.agentMap(.tickets)
                 case .prs: model.agentMap(.prs)
-                case .assistant: model.agentMap(.assistant)
+                case .assistant: model.agentMap(.brief)
                 }
             case .map: model.openAgentMap()
             case let .tool(action): performShortcut(action, model: model, oracle: oracle)
             case let .ticket(project, id):
-                model.openBeads(project: project)
-                model.beadsBoard.ticket = id
+                model.agentMap(.ticket(WorkspaceTicketKey(project: project, ticket: id)))
             case let .design(project, path):
                 model.agentMap(.designs)
                 model.designs.expandedProjects.insert(project)

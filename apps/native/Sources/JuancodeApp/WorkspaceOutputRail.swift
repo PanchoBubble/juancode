@@ -20,6 +20,7 @@ struct WorkspaceOutputRail: View {
     @AppStorage("workspace.outputs.page") private var page = 0
     @AppStorage("workspace.outputs.allProjects") private var allProjects = true
     @State private var replying: ChainHandoff?
+    @State private var ticketDetail: WorkspaceTicketKey?
 
     private var project: String? { allProjects ? nil : model.agentMapProject }
     private var results: [AttentionItem] { OutputInbox.results(model.savedResults, project: project) }
@@ -99,6 +100,9 @@ struct WorkspaceOutputRail: View {
             }
         }
         .onChange(of: project) { _, _ in page = 0 }
+        .sheet(isPresented: Binding(get: { ticketDetail != nil }, set: { if !$0 { ticketDetail = nil } })) {
+            if let ticketDetail { WorkspaceTicketDetail(key: ticketDetail) }
+        }
         .sheet(item: $replying) { question in
             WorkspaceReplyModal(question: question, openSession: openSession)
         }
@@ -158,8 +162,7 @@ struct WorkspaceOutputRail: View {
     private func ticketShortcut(_ ticket: String, project: String) -> some View {
         let title = model.beads(project)?.issues.first { $0.id == ticket }?.title ?? "Open ticket"
         return Button {
-            model.openBeads(project: project)
-            model.beadsBoard.ticket = ticket
+            ticketDetail = WorkspaceTicketKey(project: project, ticket: ticket)
         } label: { Label(title, systemImage: "ticket").lineLimit(2).multilineTextAlignment(.leading) }
             .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).help("\(ticket) · \(project)")
     }
