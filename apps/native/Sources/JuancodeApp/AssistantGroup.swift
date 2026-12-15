@@ -88,7 +88,11 @@ struct AssistantGroup: View {
     @State private var renaming: SessionMeta?
     @State private var renameText = ""
     @State private var confirmingDelete: SessionMeta?
-    private static let recent = 2
+    let maxChatHeight: CGFloat
+    @AppStorage("sidebar.oracleChatHeight") private var savedHeight = 0.0
+    private var chatHeight: CGFloat {
+        min(maxChatHeight, savedHeight > 0 ? savedHeight : (showOlder ? 125 : 75))
+    }
     private static let rowHeight: CGFloat = 24
 
     private static let cardFill = Color(nsColor: .appAdaptive(
@@ -110,6 +114,7 @@ struct AssistantGroup: View {
 
     var body: some View {
         let chats = oracle.orderedChats
+        let live = chats.count { $0.status == .running && !$0.dormant }
         let lineage = AssistantLineage(sessions: model.sessions, chats: Set(chats.map(\.id)))
         // What each chat started, with live counts (juancode-tsoj.8); skipped while no chat dispatched anything.
         let work: [String: AssistantWorkRollup] = lineage.origin.isEmpty ? [:] : {
@@ -124,10 +129,18 @@ struct AssistantGroup: View {
         // Both bands keep the order the chats were dragged into (`orderedChats`).
         let pinned = chats.filter { model.pinnedSessions.contains($0.id) }
         let unpinned = chats.filter { !model.pinnedSessions.contains($0.id) }
-        let recent = pinned + unpinned.prefix(Self.recent)
-        let olderChats = unpinned.dropFirst(Self.recent)
+        let limit = savedHeight > 0 ? max(2, Int(ceil(chatHeight / (Self.rowHeight + 1)))) : 2
+        let recent = pinned + unpinned.prefix(limit)
+        let olderChats = unpinned.dropFirst(limit)
         let older = olderChats.count
         return VStack(alignment: .leading, spacing: 1) {
+            if !collapsed && !chats.isEmpty {
+                DragResizeHandle(axis: .horizontal, value: Binding(get: { chatHeight }, set: { savedHeight = $0 }),
+                                 min: Self.rowHeight, max: maxChatHeight, showsRailGrip: true)
+                    .help("Drag to resize Oracle chats")
+            } else {
+                Divider()
+            }
             briefRow
             HStack(spacing: 6) {
                 Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { collapsed.toggle() } } label: {
@@ -136,7 +149,8 @@ struct AssistantGroup: View {
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(WorkspaceTheme.secondary)
                         Text("Oracle").font(.system(size: 12, weight: .semibold))
-                        WorkspaceBadge(text: "\(chats.count)", accessibilityLabel: "\(chats.count) Oracle conversations")
+                        WorkspaceBadge(text: "\(live)", accessibilityLabel: "\(live) open Oracle chats")
+                            .help("\(live) open · \(chats.count) saved chats")
                         Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
@@ -234,7 +248,7 @@ struct AssistantGroup: View {
                 .font(.system(size: 11))
                 .padding(.horizontal, 8).padding(.vertical, 4)
         }
-        ContainedScroll(maxHeight: (showOlder ? 5 : 3) * (Self.rowHeight + 1)) {
+        ContainedScroll(maxHeight: chatHeight) {
             VStack(alignment: .leading, spacing: 1) {
                 ForEach(shown, id: \.id) { chat in
                     row(chat, asks: asks[chat.id] ?? 0, kids: lineage.descendants(of: chat.id), work: work[chat.id])

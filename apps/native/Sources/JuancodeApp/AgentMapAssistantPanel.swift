@@ -20,8 +20,6 @@ struct AgentMapAssistantPanel: View {
     let chips: [(scope: MapAssistantScope, title: String)]
     @Binding var scope: MapAssistantScope
     let hooks: AssistantMapHooks
-    /// The right panel's tab strip (juancode-l4im.41).
-    let tabs: AgentMapPanelTabs
     /// The map as built, its top-level groups and navigation, for the work card and scope.
     let map: AgentMap
     let groups: [MapProjects.Group]
@@ -35,10 +33,7 @@ struct AgentMapAssistantPanel: View {
     static let needsYou = AgentMapStyle.color(.needsYou)
 
     var body: some View {
-        VStack(spacing: 0) {
-            tabs
-            WorkspaceOracleView(openSession: openTerminal, mapHooks: hooks, showsInbox: false)
-        }
+        WorkspaceOracleView(openSession: openTerminal, mapHooks: hooks, showsInbox: false)
     }
 
     /// Working (#E8C254) and Needs you (#F0965E) counts; nothing when both are zero.

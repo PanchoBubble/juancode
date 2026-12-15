@@ -1606,7 +1606,6 @@ struct AgentMapView: View {
                 scopeNote: AgentMapAssistantPanel.note(scope, nav: nav),
                 sessions: nav.titles.map { (id: $0.key, title: $0.value) },
                 select: openTerminal),
-            tabs: tabs(.assistant),
             map: f.map, groups: f.groups, nav: nav,
             questions: $questionStore,
             openTerminal: { openTerminal($0) })
