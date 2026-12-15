@@ -1276,12 +1276,9 @@ struct AgentMapView: View {
         }
         .onDisappear {
             model.agentMapSelection = []
-            model.agentMapAssistantSession = nil
             model.agentMapActivePanel = nil
             model.agentMapHoveredSession = nil
         }
-        // ⌘N clones the Assistant's scoped session (juancode-m3mt.44).
-        .onChange(of: panel == .assistant ? selected : nil, initial: true) { _, id in model.agentMapAssistantSession = id }
         // A hovered or selected session's tool comes from the pushed rows; one bounded read
         // only when nothing was pushed for it (or the core does not push).
         .task(id: actionKey) { await readAction(actionKey) }

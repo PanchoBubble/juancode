@@ -2386,7 +2386,7 @@ final class AppModel {
 
     /// ⌘N: start the selected session's agent again in its project, no picker.
     /// Nothing selected → the New Session sheet. `from` clones that session instead
-    /// (the map's open terminal or assistant, `mapNewSessionSource`).
+    /// (the map's open terminal, `mapNewSession`).
     func cloneSelectedSession(from id: String? = nil) {
         guard let t = newSessionTarget(sessionId: id) else { showingNewSession = true; return }
         createInFolder(provider: t.provider, cwd: t.cwd, isolateWorktree: t.isolateWorktree)
@@ -6647,12 +6647,13 @@ final class AppModel {
     /// on its grid.
     var agentMapTerminalHost: String?
 
-    /// The session the open Assistant panel is scoped to (view state mirrored by AgentMapView).
-    var agentMapAssistantSession: String?
-
-    /// The session map ⌘N clones: the open side terminal's, else the open Assistant's
-    /// scoped session. Nil → the work composer (juancode-m3mt.44).
-    var mapNewSessionSource: String? { agentMapTerminalHost ?? agentMapAssistantSession }
+    /// What ⌘N does on the map: from the Assistant panel a new Assistant chat, from the open
+    /// side terminal a clone of its session, else the work composer (juancode-m3mt.44).
+    enum MapNewSession: Equatable { case assistantChat, clone(String), composer }
+    var mapNewSession: MapNewSession {
+        if agentMapActivePanel == .assistant { return .assistantChat }
+        return agentMapTerminalHost.map { .clone($0) } ?? .composer
+    }
 
     /// The open session panel's ⌘[ ⌘] ⌘↑ ⌘\ (juancode-l4im.20), tagged with its session.
     /// The window key monitor asks it first: a focused terminal swallows ⌘-keys before any
