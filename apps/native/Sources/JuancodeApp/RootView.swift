@@ -2885,7 +2885,7 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let pair = model.sessionPair(for: meta.id),
                    let partner = model.sessions.first(where: { $0.id == pair.partner(of: meta.id) }) {
-                    Label("Split · " + partner.title, systemImage: pair.axis == .sideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                    Label("Split · " + partner.title, systemImage: "rectangle.split.2x1")
                         .font(.system(size: 10))
                         .foregroundStyle(Color.accentColor)
                         .lineLimit(1)
@@ -2986,6 +2986,9 @@ struct SidebarView: View {
         if model.isExternal(meta.id) {
             Button("Resume in juancode") { model.importExternalSession(meta.id) }
         } else {
+            if model.splitTarget(for: meta.id) != nil {
+                Button("Open in Split") { model.openInSplit(meta.id) }
+            }
             Button("Rename…") { beginRename(meta) }
             if meta.kind == .agent {
                 Button("Session Alerts…") { managingSessionAlerts = meta }
@@ -4255,14 +4258,11 @@ struct SessionContainer: View {
     /// pane so opening one never reflows the agent's grid.
     private var sessionToolbar: some View {
         HStack(spacing: 8) {
-            if let pair {
-                SessionPairStrip(pair: pair, active: meta.id,
-                                 title: { id in model.sessions.first(where: { $0.id == id })?.title ?? id },
-                                 onSelect: { model.activatePairedPane($0); model.focusTerminal() },
-                                 onFlip: { model.flipSessionSplit(meta.id) },
-                                 onSwap: { model.swapSessionSplit(meta.id) },
-                                 onClose: { model.closeSessionSplit(keeping: meta.id) })
-                    .frame(minWidth: 160, idealWidth: 360, maxWidth: 420)
+            if pair != nil {
+                Button { model.swapSessionSplit(meta.id) } label: {
+                    Label("Swap panes", systemImage: "arrow.left.arrow.right")
+                }
+                Button("One pane") { model.closeSessionSplit(keeping: meta.id) }
             } else if model.editorTabs.tabs(for: meta.id).count > 1 {
                 SessionTabStrip(agent: meta.provider.rawValue.capitalized,
                                 tabs: model.editorTabs.tabs(for: meta.id),
@@ -4291,19 +4291,30 @@ struct SessionContainer: View {
                 .clickCursor()
             }
             Divider().frame(height: 16)
-            // View toggles, then actions.
-            HStack(spacing: 2) {
-                // The editor (⌘2 / ⌘⇧E) and the bottom terminal (⌃T) keep their shortcuts;
-                // their buttons left the titlebar at the owner's ask.
-                if meta.kind != .editor { splitButton }
+            if meta.kind != .editor, pair == nil {
+                splitButton.buttonStyle(TitlebarIconStyle())
+                if TerminalBackend.shared.useGhostty, !model.isExternal(meta.id) {
+                    Menu {
+                        ForEach(model.sessions, id: \.id) { other in
+                            if other.id != meta.id, other.kind != .editor, !model.isExternal(other.id) {
+                                Button(other.title) { model.openInSplit(other.id) }
+                            }
+                        }
+                    } label: {
+                        Label("Compare two sessions", systemImage: "rectangle.split.2x1")
+                    }
+                    .help("Compare two sessions side by side")
+                }
+                Divider().frame(height: 16)
             }
-            .buttonStyle(TitlebarIconStyle())
-            Divider().frame(height: 16)
             HStack(spacing: 2) {
                 Menu {
                     Button("New Terminal Tab") { model.openSessionTerminal(meta.id) }
-                    Button("New Terminal Side by Side") { model.openSessionTerminal(meta.id, split: .sideBySide) }
-                    Button("New Terminal Stacked") { model.openSessionTerminal(meta.id, split: .stacked) }
+                        .keyboardShortcut("t", modifiers: .command)
+                    if pair == nil {
+                        Button("New Terminal Side by Side") { model.openSessionTerminal(meta.id, split: .sideBySide) }
+                        Button("New Terminal Stacked") { model.openSessionTerminal(meta.id, split: .stacked) }
+                    }
                 } label: {
                     Image(systemName: "plus.rectangle")
                 }
@@ -4327,6 +4338,20 @@ struct SessionContainer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let pair {
+                GeometryReader { geo in
+                    if let layout = pairFrames(geo.size) {
+                        HStack(spacing: layout.divider.width) {
+                            SessionPairHeader(id: pair.first, side: "Left")
+                                .frame(width: layout.first.width)
+                            SessionPairHeader(id: pair.second, side: "Right")
+                                .frame(width: layout.second.width)
+                        }
+                    }
+                }
+                .frame(height: 86)
+                .padding(.horizontal, 10)
+            }
             GeometryReader { geo in
             let frames = splitFrames(geo.size)
             let pairFrames = pairFrames(geo.size)
@@ -4373,9 +4398,9 @@ struct SessionContainer: View {
                     // Closing slides it back into place (juancode).
                     // Stacked, the agent already sits above the panel (translating the
                     // top pane would push it out of sight), so only the other layouts move.
-                    .offset(y: model.bottomTerminalShown && (pair?.axis ?? splitAxis) != .stacked ? -CGFloat(bottomHeight) : 0)
-                    .opacity(agentShown ? 1 : 0)
-                    .allowsHitTesting(agentShown)
+                    .offset(y: model.bottomTerminalShown && splitAxis != .stacked ? -CGFloat(bottomHeight) : 0)
+                    .opacity(pair != nil || agentShown ? 1 : 0)
+                    .allowsHitTesting(pair != nil || agentShown)
                     .padding(.leading, agentRect.minX)
                     .padding(.top, agentRect.minY)
 
@@ -4388,7 +4413,7 @@ struct SessionContainer: View {
                     .padding(.leading, tabFrame(.editor, frames: frames).minX)
                     .padding(.top, tabFrame(.editor, frames: frames).minY)
 
-                sessionShellPanes(frames: frames)
+                sessionShellPanes(frames: frames, pairFrames: pairFrames)
 
                 // Where a file opened from the Diff rail flies to. A stand-in rather than
                 // the panes themselves, which are empty until the first editor opens.
@@ -4404,8 +4429,8 @@ struct SessionContainer: View {
                 if let axis = splitAxis {
                     splitDivider(axis: axis, frames: frames, size: geo.size)
                 }
-                if let pair, let pairFrames {
-                    pairDivider(pair: pair, frames: pairFrames, size: geo.size)
+                if let pairFrames {
+                    pairDivider(frames: pairFrames, size: geo.size)
                 }
                 // Where a session dragged in from the sidebar would land.
                 if let zone = dropZone {
@@ -4570,7 +4595,8 @@ struct SessionContainer: View {
                     let isPartner = partnerSession != nil && entry.session === partnerSession
                     // The map's session panel or a popped-out window hosting this session hides it
                     // here (juancode-l4im.7, juancode-l4im.25).
-                    let visible = ((entry.session === current && agentShown) || isPartner)
+                    let visible = ((entry.session === current && agentShown)
+                                    || (isPartner && model.editorTabs.isShown(.agent, for: entry.sessionId)))
                         && model.sessionPopOuts.owner(of: entry.sessionId, mapPanelHost: model.agentMapTerminalHost) == .pool
                     let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
                     // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
@@ -4594,11 +4620,16 @@ struct SessionContainer: View {
                             .allowsHitTesting(visible)
                     }
                 }
-                if current == nil { nonLivePane(meta).frame(width: size.width, height: size.height) }
+                if current == nil, agentShown { nonLivePane(meta).frame(width: size.width, height: size.height) }
                 if current != nil, agentShown, model.sessionPopOuts.poppedOut.contains(meta.id) {
                     PoppedOutPlaceholder(sessionId: meta.id).frame(width: size.width, height: size.height)
                 }
-                if let partnerId, partnerSession == nil, let partner,
+                if let partnerId, let partner, model.editorTabs.isShown(.agent, for: partnerId),
+                   model.sessionPopOuts.poppedOut.contains(partnerId) {
+                    PoppedOutPlaceholder(sessionId: partnerId)
+                        .frame(width: partner.width, height: partner.height)
+                        .offset(x: partner.minX, y: partner.minY)
+                } else if let partnerId, partnerSession == nil, let partner, model.editorTabs.isShown(.agent, for: partnerId),
                    let partnerMeta = model.sessions.first(where: { $0.id == partnerId }) {
                     nonLivePane(partnerMeta)
                         .frame(width: partner.width, height: partner.height)
@@ -4631,7 +4662,7 @@ struct SessionContainer: View {
     /// The session pair this pane shows, if any (juancode-8rk). A pair shows two
     /// agents, so while there is one the editor's tab and split stand aside.
     private var pair: SessionPair? { model.sessionPair(for: meta.id) }
-    private var agentShown: Bool { pair != nil || model.editorTabs.isShown(.agent, for: meta.id) }
+    private var agentShown: Bool { model.editorTabs.isShown(.agent, for: meta.id) }
     /// An assistant chat draws its messages over this pane and keeps the keyboard in its
     /// composer, so the pane mounting or revealing underneath must not take it.
     private var chatCoversPane: Bool { model.isOracleSession(meta.id) && !oracle.showTerminal }
@@ -4640,42 +4671,27 @@ struct SessionContainer: View {
 
     private func pairFrames(_ size: CGSize) -> SessionPairFrames? {
         pair.map {
-            SessionPairFrames.layout(size: size, axis: $0.axis, fraction: $0.fraction,
+            SessionPairFrames.layout(size: size, fraction: $0.fraction,
                                      bottomInset: model.bottomTerminalShown ? CGFloat(bottomHeight) : 0)
         }
     }
 
     /// The bar between a pair's panes; commits once on release, like `splitDivider`.
-    private func pairDivider(pair: SessionPair, frames: SessionPairFrames, size: CGSize) -> some View {
-        let axis = pair.axis
-        let inset = model.bottomTerminalShown ? CGFloat(bottomHeight) : 0
-        let span = axis == .sideBySide ? size.width : size.height - inset
-        let usable = Double(max(0, span - SessionSplitFrames.gap))
+    private func pairDivider(frames: SessionPairFrames, size: CGSize) -> some View {
+        let usable = Double(max(0, size.width - SessionSplitFrames.gap))
         let extent = Binding<Double>(
-            get: { Double(axis == .sideBySide ? frames.first.width : frames.first.height) },
+            get: { Double(frames.first.width) },
             set: { value in
+                guard usable > 0 else { return }
                 LayoutTransitionGate.shared.begin()
-                model.setSessionPairFraction(SessionPairFrames.fraction(forFirstExtent: value, axis: axis,
-                                                                        size: size, bottomInset: inset),
-                                             for: meta.id)
+                model.setSessionPairFraction(value / usable, for: meta.id)
             })
         let range = SessionPaneLayout.fractionRange
-        let handle = DragResizeHandle(axis: axis == .sideBySide ? .vertical : .horizontal,
-                                      value: extent,
-                                      min: usable * range.lowerBound, max: usable * range.upperBound,
-                                      invert: false, previewOnly: true)
-        let hit: CGFloat = 14
-        return Group {
-            if axis == .sideBySide {
-                handle
-                    .frame(height: frames.divider.height)
-                    .padding(.leading, frames.divider.midX - hit / 2)
-            } else {
-                handle
-                    .frame(width: frames.divider.width)
-                    .padding(.top, frames.divider.midY - hit / 2)
-            }
-        }
+        return DragResizeHandle(axis: .vertical, value: extent,
+                                min: usable * range.lowerBound, max: usable * range.upperBound,
+                                invert: false, previewOnly: true)
+            .frame(height: frames.divider.height)
+            .padding(.leading, frames.divider.midX - 7)
     }
 
     private func tabFrame(_ tab: SessionPaneTab, frames: SessionSplitFrames) -> CGRect {
@@ -4690,17 +4706,27 @@ struct SessionContainer: View {
         return rect
     }
 
-    private func sessionShellPanes(frames: SessionSplitFrames) -> some View {
+    private func sessionShellPanes(frames: SessionSplitFrames, pairFrames: SessionPairFrames?) -> some View {
         ForEach(model.sessionTerminalPanes, id: \.pty.id) { pane in
             let tab = SessionPaneTab.terminal(pane.pty.id)
-            let visible = pair == nil && pane.sessionId == meta.id && model.editorTabs.isShown(tab, for: meta.id)
-            let rect = tabFrame(tab, frames: frames)
+            let member = pair?.contains(pane.sessionId) ?? (pane.sessionId == meta.id)
+            let visible = member && model.editorTabs.isShown(tab, for: pane.sessionId)
+            let rect = pairFrames.map { layout in
+                var r = pane.sessionId == pair?.first ? layout.first : layout.second
+                r.size.height = layout.divider.height
+                return r
+            } ?? tabFrame(tab, frames: frames)
             Group {
                 if TerminalBackend.shared.useGhostty {
                     GhosttyEphemeral(pty: pane.pty, hidden: !visible,
                                      focusToken: model.sessionTerminalFocusTokens[pane.pty.id] ?? 0,
                                      isEditor: false,
-                                     onFocused: { if visible { model.editorTabs.select(tab, for: meta.id) } }, onExit: {})
+                                     onFocused: {
+                                         if visible {
+                                             model.activatePairedPane(pane.sessionId)
+                                             model.editorTabs.select(tab, for: pane.sessionId)
+                                         }
+                                     }, onExit: {})
                 } else {
                     SwiftTermEphemeral(pty: pane.pty, hidden: !visible,
                                        focusToken: model.sessionTerminalFocusTokens[pane.pty.id] ?? 0,
@@ -4915,66 +4941,84 @@ private struct SessionTabStrip: View {
     }
 }
 
-/// A session pair's header (juancode-8rk): the two sessions in pane order, the
-/// selected one emphasised, plus flip / swap and a close that keeps the selected one.
-private struct SessionPairStrip: View {
-    let pair: SessionPair
-    let active: String
-    let title: (String) -> String
-    let onSelect: (String) -> Void
-    let onFlip: () -> Void
-    let onSwap: () -> Void
-    let onClose: () -> Void
+private struct SessionPairHeader: View {
+    @Environment(AppModel.self) private var model
+    let id: String
+    let side: String
+    @State private var notes = false
 
     var body: some View {
-        HStack(spacing: 2) {
-            member(pair.first)
-            Button(action: onSwap) {
-                Image(systemName: pair.axis == .sideBySide ? "arrow.left.arrow.right" : "arrow.up.arrow.down")
-                    .font(.system(size: 9, weight: .semibold))
+        if let session = model.sessions.first(where: { $0.id == id }) {
+            let selected = model.selection == id
+            let provider = session.provider.rawValue.capitalized
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Button {
+                        model.activatePairedPane(id)
+                        model.focusTerminal()
+                    } label: {
+                        HStack {
+                            Text(side.uppercased()).foregroundStyle(Color.accentColor)
+                            Text(session.title).fontWeight(.semibold)
+                            Spacer(minLength: 0)
+                            Text(selected ? "Input here" : "Focus").foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }
+                    Button {
+                        model.sessionPopOuts.popOut(id) {
+                            SessionPopOuts.window(for: id, title: session.title, model: model)
+                        }
+                    } label: {
+                        ViewThatFits {
+                            Label("Pop out", systemImage: "arrow.up.forward.square")
+                            Image(systemName: "arrow.up.forward.square")
+                        }
+                    }
+                    .disabled(model.liveSession(id) == nil)
+                    .help("Pop out the agent terminal")
+                    .accessibilityLabel("Pop out " + session.title)
+                }
+                Text(session.status.rawValue.capitalized + " · " + (session.effectiveCwd as NSString).abbreviatingWithTildeInPath)
+                    .foregroundStyle(.secondary).truncationMode(.middle)
+                HStack(spacing: 4) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            tab(.agent, provider)
+                            if let chain = model.chain(forSession: id) {
+                                Button("Notes") { notes = true }
+                                    .popover(isPresented: $notes) {
+                                        ChainNotesPanel(chain: chain).frame(width: 380, height: 400)
+                                    }
+                            }
+                            ForEach(Array(model.editorTabs.terminalIds(for: id).enumerated()), id: \.element) { index, shell in
+                                tab(.terminal(shell), "Shell \(index + 1)")
+                                Button { model.closeSessionTerminal(shell, for: id) } label: {
+                                    Image(systemName: "xmark").font(.caption2)
+                                }.help("Close terminal and stop its shell")
+                            }
+                        }
+                    }
+                    Button { model.openSessionTerminal(id) } label: {
+                        Label("Terminal", systemImage: "plus")
+                    }.foregroundStyle(Color.accentColor).help("New shell in this checkout")
+                }.frame(height: 26)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Swap the two panes")
-            .clickCursor()
-            member(pair.second)
-            Divider().frame(height: 12).padding(.horizontal, 4)
-            Button(action: onFlip) {
-                Image(systemName: pair.axis == .sideBySide ? "rectangle.split.1x2" : "rectangle.split.2x1")
-                    .font(.system(size: 10))
+            .lineLimit(1).font(.system(size: 11)).buttonStyle(.plain)
+            .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.appSurface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(selected ? Color.accentColor : Color.appHairline(0.15))
+                    .allowsHitTesting(false)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help(pair.axis == .sideBySide ? "Stack the two sessions" : "Put the two sessions side by side")
-            .clickCursor()
-            Button(action: onClose) {
-                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .help("Back to one pane, keeping \"\(title(active))\"")
-            .clickCursor()
         }
-        .padding(2)
-        .background(Color.appHairline(0.06), in: RoundedRectangle(cornerRadius: 7))
     }
 
-    private func member(_ id: String) -> some View {
-        let selected = id == active
-        return Button { onSelect(id) } label: {
-            Text(title(id))
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 180)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(selected ? Color.appHairline(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .foregroundStyle(selected ? .primary : .secondary)
-        .help(selected ? "Has the keyboard" : "Give \"\(title(id))\" the keyboard")
-        .clickCursor()
+    private func tab(_ item: SessionPaneTab, _ title: String) -> some View {
+        let active = model.editorTabs.activeTab(for: id) == item
+        return Button(title) { model.showSessionTab(item, for: id) }
+            .padding(4)
+            .background(active ? Color.appHairline(0.14) : .clear, in: RoundedRectangle(cornerRadius: 4))
     }
 }
 

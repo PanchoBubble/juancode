@@ -239,6 +239,9 @@ struct DenseAgentMap: View {
 
     @ViewBuilder private func sessionActions(_ s: MapSession, _ meta: SessionMeta) -> some View {
         Text(s.title)
+        if model.splitTarget(for: s.id) != nil {
+            Button("Open in Split") { model.openInSplit(s.id) }
+        }
         Button("Open Terminal") { model.agentMap(.terminal(s.id)) }
         if TerminalBackend.shared.useGhostty, model.liveSession(s.id) != nil,
            !model.sessionPopOuts.poppedOut.contains(s.id) {

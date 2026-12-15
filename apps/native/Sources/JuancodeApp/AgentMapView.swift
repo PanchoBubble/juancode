@@ -1979,6 +1979,9 @@ struct AgentMapView: View {
             }
         })
         .contextMenu {
+            if let id = hovered, model.splitTarget(for: id) != nil {
+                Button("Open in Split") { model.openInSplit(id) }
+            }
             if let slug = hoveredChain, model.chains.active.contains(where: { $0.slug == slug }) {
                 if let id = hovered {
                     Button("New Child Session…") { model.openMapComposer(.startInChain(session: id, sibling: false)) }

@@ -190,6 +190,9 @@ struct AgentMapTuckedHandle: View {
 
     @ViewBuilder private func menu(_ s: MapSession) -> some View {
         Button("Resume") { resume(s.id) }
+        if model.splitTarget(for: s.id) != nil {
+            Button("Open in Split") { model.openInSplit(s.id) }
+        }
         if TerminalBackend.shared.useGhostty, model.liveSession(s.id) != nil,
            !model.sessionPopOuts.poppedOut.contains(s.id) {
             Button("Pop Out") {

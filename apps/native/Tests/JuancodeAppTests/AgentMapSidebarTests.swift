@@ -5,6 +5,36 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite struct AgentMapSidebarTests {
+    @Test func splitUsesVisibleMapSessionAndRoutesFocusToEachPanesOwnShell() {
+        guard TerminalBackend.shared.useGhostty else { return }
+        let sessions = ["left", "right", "covered"].map { id in
+            SessionMeta(id: id, provider: .codex, cwd: "/repo", title: id,
+                status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+                skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        let app = AppModel(core: FakeOracleCore(sessions))
+        app.sessions = sessions
+        app.selection = "covered"
+        app.showingAgentMap = true
+        app.agentMapTerminalHost = "left"
+        app.openInSplit("right")
+        #expect(app.selection == "left")
+        #expect(app.sessionPair(for: "left")?.second == "right")
+        app.editorTabs.openedTerminal("a", for: "left")
+        app.editorTabs.openedTerminal("b", for: "right")
+        app.showSessionTab(.terminal("b"), for: "right")
+        #expect(app.selection == "right")
+        #expect(app.sessionTerminalFocusTokens["b"] == 1)
+        app.activatePairedPane("left")
+        app.focusTerminal()
+        #expect(app.sessionTerminalFocusTokens["a"] == 1)
+        #expect(app.sessionTerminalFocusTokens["b"] == 1)
+        app.closeSessionTerminal("a", for: "left")
+        #expect(app.sessionPair(for: "left")?.second == "right")
+        #expect(app.editorTabs.activeTab(for: "left") == .agent)
+        #expect(app.editorTabs.activeTab(for: "right") == .terminal("b"))
+    }
+
     @Test func editorTargetsMountedWorktreeAndNeverTheCoveredSelection() {
         let session = SessionMeta(id: "visible", provider: .codex, cwd: "/repo", title: "Work",
             status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,

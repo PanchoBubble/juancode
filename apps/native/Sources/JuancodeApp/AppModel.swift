@@ -1450,7 +1450,7 @@ final class AppModel {
         // The chat's raw terminal sits hidden under its messages: focusing it would
         // take the keyboard from the composer (⌘N on a chat, oracle-yb1).
         if let selection, focusAssistantChat?(selection) == true { return }
-        if let selection, sessionPairs.pair(for: selection) == nil {
+        if let selection {
             switch editorTabs.activeTab(for: selection) {
             case .editor: editorFocusToken &+= 1; return
             case .terminal(let id): sessionTerminalFocusTokens[id, default: 0] &+= 1; return
@@ -1600,7 +1600,7 @@ final class AppModel {
         for id in [target, dropped] where editorTabs.splitAxis(for: id) != nil {
             editorTabs.unsplit(for: id, keeping: .agent)
         }
-        editorTabs.select(.agent, for: target)
+        if editorTabs.activeTab(for: target) == .editor { editorTabs.select(.agent, for: target) }
         editorTabs.select(.agent, for: dropped)
         sessionPairs.split(target, with: dropped, zone: zone)
         if selection != target { selection = target }
@@ -1621,11 +1621,21 @@ final class AppModel {
         focusTerminal()
     }
 
-    /// Flip a pair between side by side and stacked.
-    func flipSessionSplit(_ id: String) {
-        guard let pair = sessionPairs.pair(for: id) else { return }
-        LayoutTransitionGate.shared.begin()
-        sessionPairs.setAxis(pair.axis.flipped, for: id)
+    func splitTarget(for id: String) -> String? {
+        guard TerminalBackend.shared.useGhostty,
+              let target = (showingAgentMap ? agentMapTerminalHost : nil) ?? selection,
+              target != id, sessionPair(for: target)?.contains(id) != true,
+              [target, id].allSatisfy({ candidate in
+                  !isExternal(candidate) && sessions.contains { $0.id == candidate && $0.kind != .editor }
+              }) else { return nil }
+        return target
+    }
+
+    func openInSplit(_ id: String) {
+        guard let target = splitTarget(for: id) else { return }
+        let zone: SessionDropZone = sessionPair(for: target)?.second == target ? .leading : .trailing
+        selectSidebarSession(target)
+        splitSession(target, with: id, zone: zone)
     }
 
     /// Swap a pair's two panes.
@@ -2604,7 +2614,8 @@ final class AppModel {
         do {
             let pty = try core.openTerminalPty(cwd: parent.effectiveCwd, cols: 80, rows: 24)
             let previous = editorTabs.activeTab(for: sessionId)
-            leaveSessionPairForEditor(sessionId)
+            if split != nil { leaveSessionPairForEditor(sessionId) }
+            else { activatePairedPane(sessionId) }
             sessionTerminalPtys[pty.id] = pty
             editorTabs.openedTerminal(pty.id, for: sessionId)
             if let split {
@@ -2646,7 +2657,8 @@ final class AppModel {
     /// Bring `tab` to the front of `sessionId`'s pane and give it the keyboard.
     func showSessionTab(_ tab: SessionPaneTab, for sessionId: String) {
         guard editorTabs.select(tab, for: sessionId) else { return }
-        if tab != .agent { leaveSessionPairForEditor(sessionId) }
+        if tab == .editor { leaveSessionPairForEditor(sessionId) }
+        else { activatePairedPane(sessionId) }
         switch tab {
         case .agent: focusTerminal()
         case .editor: editorFocusToken &+= 1
