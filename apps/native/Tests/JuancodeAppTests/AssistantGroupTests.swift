@@ -343,7 +343,11 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     func dequeueMessage(_ sessionId: String, messageId: String) -> Bool { false }
     func subscribeQueue(_ sessionId: String,
                         _ listener: @escaping MessageQueue.Listener) -> @Sendable () -> Void { {} }
-    func openEditorPty(cwd: String, file: String, line: Int?, cols: Int, rows: Int) throws -> EphemeralPty { throw Refused() }
+    let editorRoots = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func openEditorPty(cwd: String, file: String, line: Int?, cols: Int, rows: Int) throws -> EphemeralPty {
+        editorRoots.withLock { $0.append(cwd) }
+        throw Refused()
+    }
     func openTerminalPty(cwd: String, cols: Int, rows: Int) throws -> EphemeralPty { throw Refused() }
     func trackedPrs() async -> [TrackedPr] { [] }
     func trackPr(_ pr: PullRequest, cwd: String, cols: Int, rows: Int,

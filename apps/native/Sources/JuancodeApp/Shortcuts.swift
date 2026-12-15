@@ -204,6 +204,7 @@ struct FixedShortcut {
     let title: String
 
     static let all: [FixedShortcut] = [
+        FixedShortcut(binding: KeyBinding(key: "e", command: true), title: "Open Editor in Terminal (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "e", control: true), title: "Open Editor (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "1", command: true), title: "Agent Tab (built-in)"),
         FixedShortcut(binding: KeyBinding(key: "2", command: true), title: "Editor Tab (built-in)"),
@@ -436,7 +437,9 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .recalcGeometry: model.resyncTerminalGeometry()
     case .toggleTerminal: model.toggleBottomTerminal()
     case .openEditor:
-        if model.panelNavigation.target != .sessions || !model.panelNavigation.performAction("editor") {
+        if model.showingAgentMap {
+            if let id = model.agentMapTerminalHost { model.openEditorOverlay(id, file: ".") }
+        } else if model.panelNavigation.target != .sessions || !model.panelNavigation.performAction("editor") {
             model.openEditorForSelection()
         }
     case .splitEditor:

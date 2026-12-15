@@ -5,6 +5,23 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite struct AgentMapSidebarTests {
+    @Test func editorTargetsMountedWorktreeAndNeverTheCoveredSelection() {
+        let session = SessionMeta(id: "visible", provider: .codex, cwd: "/repo", title: "Work",
+            status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+            skipPermissions: false, worktreePath: "/checkout", usage: nil)
+        let core = FakeOracleCore([session], liveIds: [session.id])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        app.selection = "covered"
+        app.showingAgentMap = true
+        performShortcut(.openEditor, model: app, oracle: oracle)
+        #expect(core.editorRoots.withLock { $0 }.isEmpty)
+        app.agentMapTerminalHost = session.id
+        performShortcut(.openEditor, model: app, oracle: oracle)
+        #expect(core.editorRoots.withLock { $0 } == ["/checkout"])
+        #expect(app.selection == "covered")
+    }
+
     @Test func reselectingTheMountedMapSessionRefocusesOnlyItsTerminal() {
         _ = NSApplication.shared
         let app = AppModel(core: FakeOracleCore([]))

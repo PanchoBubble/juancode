@@ -473,6 +473,10 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
             performShortcut(action, model: model, oracle: oracle)
             return true
         }
+        if mods == .command, event.charactersIgnoringModifiers == "e", !inEditor {
+            performShortcut(.openEditor, model: model, oracle: oracle)
+            return true
+        }
         // The selected session's in-place tabs: ⌘1 agent, ⌘2 editor, ⌃Tab flips.
         // Only once it has an editor, so without one the keys stay the pty's, and
         // never under the GitHub overlay, which owns ⌘1-3 for its own tabs.

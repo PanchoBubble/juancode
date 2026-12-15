@@ -5669,7 +5669,8 @@ final class AppModel {
     /// check fails (a status note is set on failure). Mirrors the web `openEditor`
     /// handshake — the native overlay renders the returned pty directly (no WS hop).
     func openEditor(_ id: String, file: String, cols: Int, rows: Int) -> EphemeralPty? {
-        guard let cwd = gitCwd(of: id) else {
+        let root = file == "." ? (liveSession(id)?.meta ?? core.session(id))?.effectiveCwd : gitCwd(of: id)
+        guard let cwd = root else {
             gitNoteBySession[id] = GitNote(ok: false, text: "No working directory for this session.")
             return nil
         }
@@ -5695,6 +5696,8 @@ final class AppModel {
         guard editing == nil else { return }
         if let pty = openEditor(sessionId, file: file, cols: 80, rows: 24) {
             editing = EditorTarget(sessionId: sessionId, file: file, pty: pty)
+        } else if showingAgentMap {
+            errorMessage = gitNoteBySession[sessionId]?.text
         }
     }
 
@@ -5704,6 +5707,7 @@ final class AppModel {
         guard let target = editing, target.id == id else { return }
         editing = nil
         loadChanges(target.sessionId)
+        refocusMapSession(target.sessionId)
     }
 
     // MARK: - Bottom terminal panel (per-workdir)
