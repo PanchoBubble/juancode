@@ -226,6 +226,11 @@ struct AgentMapSessionPanel: View {
 
     private var header: some View {
         return VStack(alignment: .leading, spacing: 10) {
+            if let cwd = meta?.cwd, !cwd.isEmpty {
+                Text((cwd as NSString).abbreviatingWithTildeInPath)
+                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(AgentMapStyle.labelDim)
+                    .lineLimit(1).truncationMode(.middle).help(cwd)
+            }
             HStack(alignment: .center, spacing: 10) {
                 Canvas { ctx, size in
                     PebbleArt.draw(&ctx, status: session.status, provider: session.provider, at: CGPoint(x: size.width / 2, y: size.height / 2),
