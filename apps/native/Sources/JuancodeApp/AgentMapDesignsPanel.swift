@@ -13,6 +13,7 @@ struct AgentMapDesignsPanel: View {
     let showOnMap: (String) -> Void
     @Environment(AppModel.self) private var model
     @State private var collapsed: Set<String> = []
+    @State private var search = ""
 
     private var store: DesignsStore { model.designs }
 
@@ -25,7 +26,17 @@ struct AgentMapDesignsPanel: View {
         let mineUnseen = store.seenState.unseenCount(in: mine)
         let allCount = scoped.values.reduce(0) { $0 + $1.count }
         let all = allProjects ?? (mineCount == 0 || (mineUnseen == 0 && store.seenState.unseenCount(in: scoped) > 0))
-        let docs = all ? scoped : mine
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let docs = (all ? scoped : mine).mapValues { docs in
+            docs.filter { doc in
+                query.isEmpty || doc.path.localizedCaseInsensitiveContains(query)
+                    || doc.name.localizedCaseInsensitiveContains(query)
+                    || (store.pages[doc.path] ?? []).contains { page in
+                        page.name.localizedCaseInsensitiveContains(query)
+                            || page.frames.contains { $0.name.localizedCaseInsensitiveContains(query) }
+                    }
+            }
+        }.filter { !$0.value.isEmpty }
         VStack(alignment: .leading, spacing: 0) {
             tabs
             HStack(spacing: 6) {
@@ -40,38 +51,47 @@ struct AgentMapDesignsPanel: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if let error = store.error {
-                        note("Designs unavailable: \(error)")
-                    } else if !store.loaded {
-                        WorkspaceProgress(value: nil, label: "Loading designs").padding(8)
-                    } else if docs.isEmpty {
-                        note(all ? "No design docs. Put .fig files under <project>/designs/."
-                                 : "No session on this map has edited a design yet.")
+            TextField("Search designs, pages and states", text: $search)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search designs, pages and states")
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            VSplitView {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if let error = store.error {
+                            note("Designs unavailable: \(error)")
+                        } else if !store.loaded {
+                            WorkspaceProgress(value: nil, label: "Loading designs").padding(8)
+                        } else if docs.isEmpty {
+                            note(!query.isEmpty ? "No matching designs." : all ? "No design docs. Put .fig files under <project>/designs/."
+                                     : "No session on this map has edited a design yet.")
+                        }
+                        ForEach(projects(docs), id: \.self) { project in projectSection(project, docs[project] ?? []) }
                     }
-                    ForEach(projects(docs), id: \.self) { project in projectSection(project, docs[project] ?? []) }
+                    .padding(.horizontal, 10).padding(.bottom, 10)
                 }
-                .padding(.horizontal, 10).padding(.bottom, 10)
+                .frame(minHeight: 80, idealHeight: store.shown == nil ? nil : 150, maxHeight: .infinity)
+                if let shown = store.shown {
+                    ScrollView { states(shown) }
+                        .frame(minHeight: 100, idealHeight: 190, maxHeight: .infinity)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            Text("DESIGN CHAT").font(.system(size: 10, weight: .semibold)).kerning(0.6)
+                                .foregroundStyle(WorkspaceTheme.secondary)
+                            if let s = store.doc(shown.path)?.sessionId.flatMap({ onMap[$0]?.title }) {
+                                Text("with \(s)").font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.top, 12)
+                        DesignChatPanel(shown: shown, selected: $pin, mapStyle: true)
+                        Text("click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
+                            .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+                            .padding(.horizontal, 16).padding(.bottom, 10)
+                    }
+                    .frame(minHeight: 160, maxHeight: .infinity)
+                }
             }
-            .frame(maxHeight: store.shown == nil ? .infinity : 150)
-            if let shown = store.shown {
-                Rectangle().fill(WorkspaceTheme.border).frame(height: 1)
-                states(shown)
-                Rectangle().fill(WorkspaceTheme.border).frame(height: 1)
-                HStack(spacing: 6) {
-                    Text("DESIGN CHAT").font(.system(size: 10, weight: .semibold)).kerning(0.6)
-                        .foregroundStyle(WorkspaceTheme.secondary)
-                    if let s = store.doc(shown.path)?.sessionId.flatMap({ onMap[$0]?.title }) {
-                        Text("with \(s)").font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.secondary)
-                    }
-                }
-                .padding(.horizontal, 16).padding(.top, 12)
-                DesignChatPanel(shown: shown, selected: $pin, mapStyle: true)
-                Text("click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
-                    .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
-                    .padding(.horizontal, 16).padding(.bottom, 10)
-            } else {
+            if store.shown == nil {
                 Text("pick a doc: it opens over the map, which stays where you left it")
                     .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
                     .padding(.horizontal, 16).padding(.bottom, 10)
@@ -104,7 +124,7 @@ struct AgentMapDesignsPanel: View {
     }
 
     @ViewBuilder private func projectSection(_ project: String, _ docs: [DesignDoc]) -> some View {
-        let open = !collapsed.contains(project)
+        let open = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !collapsed.contains(project)
         let unseenInProject = docs.count { store.unseen($0) }
         Button {
             if open { collapsed.insert(project) } else { collapsed.remove(project) }
