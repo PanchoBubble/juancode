@@ -949,7 +949,10 @@ struct AgentMapView: View {
             width: $panelWidth,
             tab: Binding(get: { sessionTabOf == s.id ? sessionTab : .terminal },
                          set: { sessionTab = $0; sessionTabOf = s.id }),
-            select: { selected = $0 },
+            select: {
+                model.noteLivePaneVisible($0)
+                selected = $0
+            },
             backToMap: {
                 focused = true
             },
@@ -987,6 +990,7 @@ struct AgentMapView: View {
         model.designs.shown = nil
         sessionTabOf = id
         sessionTab = .terminal
+        model.noteLivePaneVisible(id)
         if selected == id { model.refocusMapSession(id) }
         selected = id
         panelWidth = .work
@@ -1007,6 +1011,7 @@ struct AgentMapView: View {
         if selected != nil, selected != id { tuckSelected() }
         // The Assistant and Designs take the session panel's place; make room for it.
         if panel == .assistant || panel == .designs || (panel == nil && model.designs.shown != nil) { closePanel() }
+        model.noteLivePaneVisible(id)
         selected = id
         panelWidth = remembered.width
         sessionTab = remembered.tab

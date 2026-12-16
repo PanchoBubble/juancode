@@ -4547,6 +4547,9 @@ struct SessionContainer: View {
         .onChange(of: pair.flatMap { $0.partner(of: meta.id) }.flatMap { model.liveSession($0) }.map(ObjectIdentifier.init)) { _, _ in
             model.noteLivePaneVisible(meta.id)
         }
+        .onChange(of: model.livePanes.entries.map(\.id)) { _, _ in
+            GhosttySurfacePool.forModel(model).pruneUnused()
+        }
         // Covered (the map, GitHub, a design…), its terminals still sit in AppKit's drag
         // routing: a file dropped on the cover must not type into them (juancode-l4im.49).
         .environment(\.terminalDropsAllowed, chromeShown)
@@ -4624,6 +4627,10 @@ struct SessionContainer: View {
                     let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
                     // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
                     if let session = entry.live {
+                        let poolKey = GhosttySurfacePool.Key(
+                            session: entry.session,
+                            refresh: entry.refresh &+ model.mapStore.terminalRefresh[entry.sessionId, default: 0]
+                        )
                         GhosttyLive(session: session,
                                     remembersSize: pair == nil,
                                     focusToken: model.terminalFocusToken,
@@ -4636,7 +4643,10 @@ struct SessionContainer: View {
                                         if isPartner { model.activatePairedPane(entry.sessionId) }
                                         else if visible { model.editorTabs.select(.agent, for: meta.id) }
                                     },
-                                    onOpenRef: { model.openTerminalRef($0) })
+                                    onOpenRef: { model.openTerminalRef($0) },
+                                    pool: GhosttySurfacePool.forModel(model),
+                                    poolKey: poolKey)
+                            .id(poolKey)
                             .frame(width: rect.width, height: rect.height)
                             .offset(x: rect.minX, y: rect.minY)
                             .opacity(visible ? 1 : 0)

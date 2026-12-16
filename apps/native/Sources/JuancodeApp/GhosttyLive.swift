@@ -140,16 +140,414 @@ struct GhosttyLive: View {
     /// grid steady like `inLiveResize` so animated transitions never spam PTY SIGWINCH,
     /// then applies the settled bounds once when cleared.
     var deferResize: Bool = false
+    /// Shared surface pool for reparenting one live Ghostty surface across the workspace
+    /// pane, map session panel, and pop-out window without rebuilding Metal surfaces.
+    var pool: GhosttySurfacePool? = nil
+    var poolKey: GhosttySurfacePool.Key? = nil
+    /// Emit an `os_signpost` interval around opening/revealing this surface until first draw.
+    var signpostOpen: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
-            GhosttyRepresentable(session: session, targetSize: proxy.size,
-                                 remembersSize: remembersSize, focusToken: focusToken,
-                                 resyncToken: resyncToken,
-                                 autoFocusOnAppear: autoFocusOnAppear,
-                                 hidden: hidden, passive: passive, topHitInset: topHitInset,
-                                 onFocused: onFocused, onGrid: onGrid, onOpenRef: onOpenRef,
-                                 deferResize: deferResize)
+            if let pool, let poolKey {
+                GhosttyPooledRepresentable(
+                    pool: pool, poolKey: poolKey, session: session, targetSize: proxy.size,
+                    remembersSize: remembersSize, focusToken: focusToken, resyncToken: resyncToken,
+                    autoFocusOnAppear: autoFocusOnAppear, hidden: hidden, passive: passive,
+                    topHitInset: topHitInset, onFocused: onFocused, onGrid: onGrid,
+                    onOpenRef: onOpenRef, deferResize: deferResize, signpostOpen: signpostOpen
+                )
+            } else {
+                GhosttyRepresentable(session: session, targetSize: proxy.size,
+                                     remembersSize: remembersSize, focusToken: focusToken,
+                                     resyncToken: resyncToken,
+                                     autoFocusOnAppear: autoFocusOnAppear,
+                                     hidden: hidden, passive: passive, topHitInset: topHitInset,
+                                     onFocused: onFocused, onGrid: onGrid, onOpenRef: onOpenRef,
+                                     deferResize: deferResize)
+            }
+        }
+    }
+}
+
+/// Lightweight slot NSView used by `GhosttyPooledRepresentable`. When this slot is the
+/// active owner of a pooled session, it hosts the shared `GhosttyHostView` as its sole
+/// subview; when another surface (workspace pane, map panel, pop-out window) takes
+/// ownership, the same `GhosttyHostView` reparents there without rebuilding its surface.
+final class GhosttySlotView: NSView {
+    private(set) weak var hosted: GhosttyHostView?
+    private var openSignpost: OSSignpostIntervalState?
+    private var openSignpostWork: DispatchWorkItem?
+    private static let mapPanelSignposter = OSSignposter(subsystem: "com.juancode.perf", category: "map-panel")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func mount(_ host: GhosttyHostView) {
+        hosted = host
+        if host.superview !== self {
+            host.autoresizingMask = []
+            host.translatesAutoresizingMaskIntoConstraints = true
+            if !host.layoutFrozen, bounds.width > 1, bounds.height > 1 {
+                host.frame = bounds
+            }
+            addSubview(host)
+        }
+        if !host.layoutFrozen, bounds.width > 1, bounds.height > 1, host.frame != bounds {
+            host.frame = bounds
+        }
+    }
+
+    func detach(_ host: GhosttyHostView) {
+        if hosted === host { hosted = nil }
+        if host.superview === self { host.removeFromSuperview() }
+        endOpenSignpost()
+    }
+
+    func beginOpenSignpost() {
+        endOpenSignpost()
+        openSignpost = Self.mapPanelSignposter.beginInterval("panel.openToFirstFrame")
+    }
+
+    func finishOpenSignpostAfterFirstDraw() {
+        guard openSignpost != nil else { return }
+        openSignpostWork?.cancel()
+        // TerminalSurfaceCoordinator schedules its render tick FIFO on DispatchQueue.main,
+        // so a work item enqueued after reveal runs immediately after the first frame draws.
+        let work = DispatchWorkItem { [weak self] in
+            self?.endOpenSignpost()
+        }
+        openSignpostWork = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    func endOpenSignpost() {
+        openSignpostWork?.cancel()
+        openSignpostWork = nil
+        if let state = openSignpost {
+            openSignpost = nil
+            Self.mapPanelSignposter.endInterval("panel.openToFirstFrame", state)
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let host = hosted, host.superview === self, !host.isHidden else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncHostedFrame()
+    }
+
+    override func layout() {
+        super.layout()
+        syncHostedFrame()
+    }
+
+    private func syncHostedFrame() {
+        guard let host = hosted, host.superview === self, !host.layoutFrozen else { return }
+        if bounds.width > 1, bounds.height > 1, host.frame != bounds {
+            host.frame = bounds
+        }
+    }
+}
+
+/// Process-local pool of mounted `GhosttyHostView` + `Coordinator` instances scoped per
+/// `AppModel` and aligned with `AppModel.livePanes` (cap 5). Allows the workspace pane,
+/// Agents-at-work map session panel, and pop-out windows to reparent the one live Ghostty
+/// Metal surface instead of creating a duplicate surface on every map panel open.
+@MainActor
+final class GhosttySurfacePool {
+    struct Key: Hashable {
+        let session: ObjectIdentifier
+        let refresh: Int
+
+        init(session: AnyObject, refresh: Int) {
+            self.session = ObjectIdentifier(session)
+            self.refresh = refresh
+        }
+    }
+
+    final class Entry {
+        let key: Key
+        let sessionId: String
+        let host: GhosttyHostView
+        let coordinator: GhosttyLive.Coordinator
+        weak var ownerSlot: GhosttySlotView?
+
+        init(key: Key, sessionId: String, host: GhosttyHostView, coordinator: GhosttyLive.Coordinator) {
+            self.key = key
+            self.sessionId = sessionId
+            self.host = host
+            self.coordinator = coordinator
+        }
+    }
+
+    private static let pools = NSMapTable<AppModel, GhosttySurfacePool>.weakToStrongObjects()
+
+    static func forModel(_ model: AppModel) -> GhosttySurfacePool {
+        if let existing = pools.object(forKey: model) { return existing }
+        let created = GhosttySurfacePool(model: model)
+        pools.setObject(created, forKey: model)
+        return created
+    }
+
+    static func key(for session: any LiveSession, sessionId: String, in model: AppModel) -> Key {
+        let poolRefresh = model.livePanes.entries.first { $0.sessionId == sessionId }?.refresh
+            ?? model.terminalRefreshToken
+        let mapRefresh = model.mapStore.terminalRefresh[sessionId, default: 0]
+        return Key(session: session as AnyObject, refresh: poolRefresh &+ mapRefresh)
+    }
+
+    private weak var model: AppModel?
+    private var entries: [Key: Entry] = [:]
+    private(set) var createCount = 0
+    private(set) var reuseCount = 0
+
+    var liveSurfaceCount: Int { entries.count }
+
+    private init(model: AppModel) {
+        self.model = model
+    }
+
+    func entry(for key: Key) -> Entry? { entries[key] }
+
+    func acquire(
+        key: Key,
+        session: any LiveSession,
+        targetSize: CGSize,
+        remembersSize: Bool,
+        focusToken: Int,
+        resyncToken: Int,
+        autoFocusOnAppear: Bool,
+        passive: Bool,
+        onFocused: (() -> Void)?,
+        onGrid: ((Int, Int) -> Void)?,
+        onOpenRef: ((String) -> Bool)?
+    ) -> (entry: Entry, created: Bool) {
+        if let existing = entries[key] {
+            reuseCount += 1
+            pruneUnused(preserving: key)
+            return (existing, false)
+        }
+        let coordinator = GhosttyLive.Coordinator(session: session, remembersSize: remembersSize)
+        coordinator.onGrid = onGrid
+        coordinator.onOpenRef = onOpenRef
+        coordinator.lastFocusToken = focusToken
+        coordinator.lastResyncToken = resyncToken
+        let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
+        coordinator.attach(to: tv)
+        let host = GhosttyHostView(terminal: tv)
+        host.agentSessionID = session.id
+        host.focusOnAppear = autoFocusOnAppear && !passive
+        host.onTerminalFocused = onFocused
+        host.onDrop = { [session] text in session.write(text) }
+        let entry = Entry(key: key, sessionId: session.id, host: host, coordinator: coordinator)
+        entries[key] = entry
+        createCount += 1
+        pruneUnused(preserving: key)
+        return (entry, true)
+    }
+
+    func release(slot: GhosttySlotView, key: Key) {
+        if let entry = entries[key], entry.ownerSlot === slot {
+            entry.host.cancelGateSettle()
+            _ = entry.coordinator.setHidden(true, host: entry.host)
+            slot.detach(entry.host)
+            entry.ownerSlot = nil
+            if !isRetained(key) {
+                removeAndTeardown(key)
+            }
+        }
+        pruneUnused()
+    }
+
+    func pruneUnused(preserving keep: Key? = nil) {
+        guard let model else { return }
+        let valid = validKeys(for: model)
+        let stale = entries.keys.filter { key in
+            key != keep && !valid.contains(key) && entries[key]?.ownerSlot == nil
+        }
+        for key in stale {
+            removeAndTeardown(key)
+        }
+    }
+
+    private func isRetained(_ key: Key) -> Bool {
+        guard let model else { return false }
+        return validKeys(for: model).contains(key)
+    }
+
+    private func validKeys(for model: AppModel) -> Set<Key> {
+        var keys = Set<Key>()
+        keys.reserveCapacity(model.livePanes.entries.count)
+        for entry in model.livePanes.entries {
+            let refresh = entry.refresh &+ model.mapStore.terminalRefresh[entry.sessionId, default: 0]
+            keys.insert(Key(session: entry.session, refresh: refresh))
+        }
+        return keys
+    }
+
+    private func removeAndTeardown(_ key: Key) {
+        guard let entry = entries.removeValue(forKey: key) else { return }
+        entry.ownerSlot?.detach(entry.host)
+        entry.ownerSlot = nil
+        entry.host.cancelGateSettle()
+        entry.host.removeFromSuperview()
+        entry.coordinator.detach()
+    }
+}
+
+struct GhosttyPooledRepresentable: NSViewRepresentable {
+    final class SlotState {
+        var pool: GhosttySurfacePool
+        var key: GhosttySurfacePool.Key
+        init(pool: GhosttySurfacePool, key: GhosttySurfacePool.Key) {
+            self.pool = pool
+            self.key = key
+        }
+    }
+
+    let pool: GhosttySurfacePool
+    let poolKey: GhosttySurfacePool.Key
+    let session: any LiveSession
+    var targetSize: CGSize
+    var remembersSize: Bool
+    var focusToken: Int = 0
+    var resyncToken: Int = 0
+    var autoFocusOnAppear: Bool = true
+    var hidden: Bool = false
+    var passive: Bool = false
+    var topHitInset: CGFloat = 0
+    var onFocused: (() -> Void)? = nil
+    var onGrid: ((Int, Int) -> Void)? = nil
+    var onOpenRef: ((String) -> Bool)? = nil
+    var deferResize: Bool = false
+    var signpostOpen: Bool = false
+
+    func makeCoordinator() -> SlotState { SlotState(pool: pool, key: poolKey) }
+
+    func makeNSView(context: Context) -> GhosttySlotView {
+        let slot = GhosttySlotView(frame: CGRect(origin: .zero, size: targetSize))
+        sync(slot: slot, context: context)
+        return slot
+    }
+
+    func updateNSView(_ nsView: GhosttySlotView, context: Context) {
+        if context.coordinator.key != poolKey || context.coordinator.pool !== pool {
+            context.coordinator.pool.release(slot: nsView, key: context.coordinator.key)
+            context.coordinator.pool = pool
+            context.coordinator.key = poolKey
+        }
+        sync(slot: nsView, context: context)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: GhosttySlotView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? nsView.frame.width,
+               height: proposal.height ?? nsView.frame.height)
+    }
+
+    static func dismantleNSView(_ nsView: GhosttySlotView, coordinator: SlotState) {
+        nsView.endOpenSignpost()
+        coordinator.pool.release(slot: nsView, key: coordinator.key)
+    }
+
+    private func sync(slot: GhosttySlotView, context: Context) {
+        let dropsAllowed = context.environment.terminalDropsAllowed
+        if hidden {
+            // Only the slot currently owning the entry hides it; another slot that
+            // has already claimed the surface (e.g. map panel over workspace) stays live.
+            if let entry = pool.entry(for: poolKey), entry.ownerSlot === slot {
+                entry.host.dropsAllowed = dropsAllowed
+                entry.coordinator.remembersSize = remembersSize
+                entry.coordinator.onGrid = onGrid
+                entry.coordinator.onOpenRef = onOpenRef
+                entry.host.topHitInset = topHitInset
+                entry.host.onTerminalFocused = onFocused
+                entry.host.resizeDeferred = deferResize
+                _ = entry.coordinator.setHidden(true, host: entry.host)
+                entry.coordinator.lastFocusToken = focusToken
+                entry.coordinator.lastResyncToken = resyncToken
+            }
+            return
+        }
+
+        let (entry, created) = pool.acquire(
+            key: poolKey,
+            session: session,
+            targetSize: targetSize,
+            remembersSize: remembersSize,
+            focusToken: focusToken,
+            resyncToken: resyncToken,
+            autoFocusOnAppear: autoFocusOnAppear,
+            passive: passive,
+            onFocused: onFocused,
+            onGrid: onGrid,
+            onOpenRef: onOpenRef
+        )
+
+        let didTakeOver = entry.ownerSlot !== slot
+        if didTakeOver {
+            entry.ownerSlot?.detach(entry.host)
+            entry.ownerSlot = slot
+            // Sync token baselines to this slot so reparenting between workspace and
+            // map panel never replays a stale focus or forceResync token.
+            entry.coordinator.lastFocusToken = focusToken
+            entry.coordinator.lastResyncToken = resyncToken
+            slot.mount(entry.host)
+            if signpostOpen {
+                slot.beginOpenSignpost()
+            }
+        }
+
+        entry.host.dropsAllowed = dropsAllowed
+        entry.coordinator.remembersSize = remembersSize
+        entry.coordinator.onGrid = onGrid
+        entry.coordinator.onOpenRef = onOpenRef
+        entry.host.topHitInset = topHitInset
+        entry.host.onTerminalFocused = onFocused
+        entry.host.resizeDeferred = deferResize
+
+        // Wait until SwiftUI gives non-zero bounds before revealing a frozen pooled
+        // surface so completeReveal() runs once at the real size.
+        if entry.host.layoutFrozen, (targetSize.width <= 1 || targetSize.height <= 1) {
+            return
+        }
+
+        if targetSize.width > 1, targetSize.height > 1 {
+            let targetFrame = NSRect(origin: .zero, size: targetSize)
+            if entry.host.frame != targetFrame {
+                entry.host.frame = targetFrame
+            }
+        }
+
+        let revealed = entry.coordinator.setHidden(false, host: entry.host)
+        entry.host.applySize(targetSize, force: revealed || didTakeOver)
+        if revealed {
+            entry.coordinator.completeReveal()
+            if autoFocusOnAppear && !passive { entry.host.focusTerminal() }
+        } else if didTakeOver && !created {
+            if autoFocusOnAppear && !passive { entry.host.focusTerminal() }
+        }
+        if signpostOpen && (didTakeOver || revealed) {
+            slot.finishOpenSignpostAfterFirstDraw()
+        }
+
+        if focusToken != entry.coordinator.lastFocusToken {
+            entry.coordinator.lastFocusToken = focusToken
+            if !passive {
+                session.reclaimGrid()
+                entry.host.focusTerminal()
+            }
+        }
+        if resyncToken != entry.coordinator.lastResyncToken {
+            entry.coordinator.lastResyncToken = resyncToken
+            entry.coordinator.forceResync()
         }
     }
 }
@@ -323,7 +721,7 @@ final class GhosttyHostView: NSView {
 
     func focusTerminal() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
+            guard let self, !self.isHidden, let window = self.window else { return }
             window.makeFirstResponder(self.terminal)
         }
     }
@@ -803,7 +1201,10 @@ struct GhosttyRepresentable: NSViewRepresentable {
             // is intact, skip the redundant `resizeLocal` wire frame and delayed repaint.
             revealing = false
             resizeWork?.cancel(); resizeWork = nil
-            if view?.window?.isKeyWindow == true { session.reclaimGrid() }
+            if view?.window?.isKeyWindow == true
+                || (view?.window == nil && NSApp?.isActive == true && NSApp?.keyWindow != nil) {
+                session.reclaimGrid()
+            }
             let applied = session.appliedGrid()
             let gridMatches = !session.isGridDenied
                 && lastSurfaceGrid.map { g in applied.map { $0.cols == g.cols && $0.rows == g.rows } ?? false } ?? false

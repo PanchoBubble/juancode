@@ -185,6 +185,7 @@ struct AgentMapSessionPanel: View {
         }
         .onAppear {
             model.attachRunningMapSession(session.id)
+            model.noteLivePaneVisible(session.id)
             model.agentMapPanelKeys = (session.id, handle)
             if tab == .terminal, !model.suppressTerminalAutoFocus { focusTerminal &+= 1 }
         }
@@ -499,7 +500,13 @@ private struct AgentMapTerminal: View {
                 .overlay(alignment: .top) {
                     if model.showingFindBar { TerminalFindBar(sessionId: sessionId) }
                 }
-                .onAppear { model.agentMapTerminalHost = sessionId }
+                .onAppear {
+                    model.noteLivePaneVisible(sessionId)
+                    model.agentMapTerminalHost = sessionId
+                }
+                .onChange(of: ObjectIdentifier(session)) { _, _ in
+                    model.noteLivePaneVisible(sessionId)
+                }
                 .onDisappear {
                     if model.agentMapTerminalHost == sessionId { model.agentMapTerminalHost = nil }
                     model.showingFindBar = false
@@ -572,7 +579,7 @@ private struct AgentMapTranscript: View {
     }
 }
 
-/// Rebuild + replay, then the existing geometry resync; never restarts the CLI.
+/// Rebuild + replay on explicit refresh, otherwise reuses the pooled Ghostty surface.
 struct MapLiveTerminal: View {
     @Environment(AppModel.self) private var model
     let session: any LiveSession
@@ -581,19 +588,31 @@ struct MapLiveTerminal: View {
     var autoFocusOnAppear: Bool = true
     var deferResize: Bool = false
     @State private var resync = 0
+    @State private var refreshResyncTask: Task<Void, Never>?
 
     var body: some View {
         let refresh = model.mapStore.terminalRefresh[sessionId, default: 0]
+        let pool = GhosttySurfacePool.forModel(model)
+        let poolKey = GhosttySurfacePool.key(for: session, sessionId: sessionId, in: model)
         GhosttyLive(session: session, remembersSize: false, focusToken: focusToken,
                     resyncToken: model.terminalResyncToken &+ resync,
                     autoFocusOnAppear: autoFocusOnAppear,
-                    onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize)
-            .id(TerminalIdentity(session: session, refresh: refresh))
-            .task(id: refresh) {
-                guard refresh > 0 else { return }
-                // Let the replacement surface attach and replay before requesting a redraw.
-                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
-                resync &+= 1
+                    onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize,
+                    pool: pool, poolKey: poolKey, signpostOpen: true)
+            .id(poolKey)
+            .onChange(of: refresh) { _, newRefresh in
+                guard newRefresh > 0 else { return }
+                refreshResyncTask?.cancel()
+                refreshResyncTask = Task { @MainActor in
+                    // Let the replacement surface attach and replay before requesting a redraw.
+                    await Nap.ms(600)
+                    guard !Task.isCancelled else { return }
+                    resync &+= 1
+                }
+            }
+            .onDisappear {
+                refreshResyncTask?.cancel()
+                refreshResyncTask = nil
             }
     }
 }
