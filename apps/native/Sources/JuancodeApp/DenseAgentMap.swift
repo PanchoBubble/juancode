@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import JuancodeCore
 import JuancodeWire
@@ -6,8 +7,6 @@ import JuancodeWire
 /// activity changes prioritize running sessions without changing ancestry or the drilldown path.
 struct DenseAgentMap: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     let map: AgentMap
     let projects: [String: String]
     @Binding var selected: String?
@@ -29,19 +28,39 @@ struct DenseAgentMap: View {
         var detail: String
         var chainSlug: String?
     }
-    final class Latest {
-        var layout: EpicMapGeometry.Layout?
-        var tasks = EpicMapTasks(epics: [])
-        var sessions: [String: MapSession] = [:]
-        var titles: [String: String] = [:]
-        var ticketStatuses: [String: String] = [:]
-        var roots: [EpicMapGeometry.Node] = []
-        var byEpic: [String: EpicMapGeometry.Epic] = [:]
-        var byRoot: [String: EpicMapGeometry.Node] = [:]
-        var clusterMeta: [String: ClusterMeta] = [:]
-        private var taskInput: TaskInput?
-        func resolveTasks(_ input: TaskInput) {
-            guard input != taskInput else { return }
+    @MainActor @Observable final class Latest {
+        @ObservationIgnored var layout: EpicMapGeometry.Layout?
+        @ObservationIgnored var tasks = EpicMapTasks(epics: [])
+        @ObservationIgnored var sessions: [String: MapSession] = [:]
+        @ObservationIgnored var titles: [String: String] = [:]
+        @ObservationIgnored var ticketStatuses: [String: String] = [:]
+        @ObservationIgnored var roots: [EpicMapGeometry.Node] = []
+        @ObservationIgnored var byEpic: [String: EpicMapGeometry.Epic] = [:]
+        @ObservationIgnored var byRoot: [String: EpicMapGeometry.Node] = [:]
+        @ObservationIgnored var clusterMeta: [String: ClusterMeta] = [:]
+        @ObservationIgnored var queuedCounts: [String: Int] = [:]
+        @ObservationIgnored var runningSessionIDs: Set<String> = []
+        @ObservationIgnored var viewport = EpicMapGeometry.Viewport(size: .zero)
+        @ObservationIgnored private(set) var isSynced = false
+        /// Bumped atomically when derived task/queue snapshots change; body reads only this.
+        private(set) var revision = 0
+        /// Tracked project directories for the beads refresh loop.
+        private(set) var ticketProjects: [String] = []
+
+        @ObservationIgnored private var taskInput: TaskInput?
+        @ObservationIgnored private var tasksRevision = 0
+        @ObservationIgnored private var resolvedTasksRevision = -1
+        @ObservationIgnored private var epics: [EpicMapGeometry.Epic] = []
+        @ObservationIgnored private var columns = 0
+        @ObservationIgnored private var layoutRunningSessionIDs: Set<String> = []
+        @ObservationIgnored private var cachedEpicsMap: AgentMap?
+        @ObservationIgnored private var cachedEpicsProjects: [String: String]?
+        @ObservationIgnored private var cachedEpics: [EpicMapGeometry.Epic] = []
+        @ObservationIgnored private var cachedMapSessionIDs: Set<String> = []
+
+        @discardableResult
+        func resolveTasks(_ input: TaskInput) -> Bool {
+            guard input != taskInput else { return false }
             let tasks = EpicMapTasks(epics: input.epics, issues: input.issues, book: input.book,
                 sessions: input.sessions, results: input.results, map: input.map)
             let sessions = Dictionary(input.map.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -110,7 +129,51 @@ struct DenseAgentMap: View {
             self.byRoot = byRoot
             self.clusterMeta = meta
             taskInput = input
+            tasksRevision += 1
+            revision += 1
+            return true
         }
+
+        @discardableResult
+        func syncTasks(map: AgentMap, projects: [String: String], model: AppModel) -> Bool {
+            if cachedEpicsMap != map || cachedEpicsProjects != projects {
+                cachedEpics = EpicMapGeometry.epics(from: map, projects: projects)
+                cachedMapSessionIDs = Set(map.sessions.map(\.id))
+                runningSessionIDs = Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id))
+                cachedEpicsMap = map
+                cachedEpicsProjects = projects
+            }
+            let nextProjects = Set(model.sessions.filter { cachedMapSessionIDs.contains($0.id) }.map(\.cwd)).sorted()
+            if nextProjects != ticketProjects { ticketProjects = nextProjects }
+            let issues = Dictionary(uniqueKeysWithValues: nextProjects.compactMap { cwd in
+                model.beads(cwd).map { (cwd, $0.issues) }
+            })
+            let wasSynced = isSynced
+            isSynced = true
+            let changed = resolveTasks(TaskInput(
+                epics: cachedEpics,
+                issues: issues,
+                book: model.chains,
+                sessions: model.sessions,
+                results: model.attentionItems ?? [],
+                map: map
+            ))
+            if !changed && !wasSynced { revision += 1 }
+            return changed
+        }
+
+        @discardableResult
+        func syncQueuedCounts(book: ChainBook, sessions: [SessionMeta]) -> Bool {
+            let next = Dictionary(
+                grouping: SidebarDispatchQueue.shared.rows(book: book, sessions: sessions).filter { $0.state == .queued },
+                by: \.chain
+            ).mapValues(\.count)
+            guard next != queuedCounts else { return false }
+            queuedCounts = next
+            revision += 1
+            return true
+        }
+
         func title(_ node: EpicMapGeometry.Node) -> String {
             titles[node.id] ?? node.sessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
         }
@@ -118,84 +181,130 @@ struct DenseAgentMap: View {
             if let status = ticketStatuses[node.id] { return status }
             return node.sessionID.flatMap { sessions[$0] }.map { AgentMapStyle.name($0.status.state) } ?? "Task branch"
         }
-        var viewport = EpicMapGeometry.Viewport(size: .zero)
-        private var epics: [EpicMapGeometry.Epic] = []
-        private var columns = 0
-        private var runningSessionIDs: Set<String> = []
 
         func resolve(_ input: [EpicMapGeometry.Epic], in viewport: EpicMapGeometry.Viewport,
                      runningSessionIDs: Set<String>) -> EpicMapGeometry.Layout {
             let count = max(1, Int(max(0, viewport.rect.width - 32) / EpicMapGeometry.columnWidth))
-            if layout == nil || input != epics || count != columns || runningSessionIDs != self.runningSessionIDs {
+            if layout == nil || input != epics || count != columns || runningSessionIDs != layoutRunningSessionIDs {
                 layout = EpicMapGeometry.layout(input, in: viewport, runningSessionIDs: runningSessionIDs)
                 epics = input; columns = count
-                self.runningSessionIDs = runningSessionIDs
+                layoutRunningSessionIDs = runningSessionIDs
+            }
+            self.viewport = viewport
+            return layout!
+        }
+
+        func resolveLayout(in viewport: EpicMapGeometry.Viewport) -> EpicMapGeometry.Layout {
+            let count = max(1, Int(max(0, viewport.rect.width - 32) / EpicMapGeometry.columnWidth))
+            if layout == nil || resolvedTasksRevision != tasksRevision || count != columns
+                || runningSessionIDs != layoutRunningSessionIDs {
+                layout = EpicMapGeometry.layout(tasks.epics, in: viewport, runningSessionIDs: runningSessionIDs)
+                epics = tasks.epics; columns = count
+                layoutRunningSessionIDs = runningSessionIDs
+                resolvedTasksRevision = tasksRevision
             }
             self.viewport = viewport
             return layout!
         }
     }
+
+    /// Reference box for camera and drag state; observed only by the Canvas, running-agents,
+    /// branch-card offset, and chrome zoom label so pan/zoom never re-run DenseAgentMap.body.
+    @MainActor @Observable final class CameraState {
+        private(set) var camera: EpicMapGeometry.Camera?
+        /// Zoom override for chrome display; unchanged during pan so pan does not re-run chrome.
+        private(set) var customZoom: Double?
+        @ObservationIgnored var dragTranslation = CGSize.zero
+        @ObservationIgnored weak var latest: Latest?
+
+        func attach(_ latest: Latest) {
+            if self.latest !== latest { self.latest = latest }
+        }
+
+        func effective(layout: EpicMapGeometry.Layout, viewport: EpicMapGeometry.Viewport) -> EpicMapGeometry.Camera {
+            camera.map { layout.constrained($0, in: viewport) } ?? layout.fit(in: viewport)
+        }
+
+        var active: EpicMapGeometry.Camera {
+            guard let latest, let layout = latest.layout else { return .init() }
+            return effective(layout: layout, viewport: latest.viewport)
+        }
+
+        func set(_ next: EpicMapGeometry.Camera) {
+            guard let latest, let layout = latest.layout,
+                  !layout.bounds.isEmpty, !latest.viewport.rect.isEmpty else { return }
+            let bounded = layout.constrained(next, in: latest.viewport)
+            if bounded != (camera ?? layout.fit(in: latest.viewport)) {
+                camera = bounded
+                if customZoom != bounded.zoom { customZoom = bounded.zoom }
+            }
+        }
+
+        func fit() {
+            if camera != nil { camera = nil }
+            if customZoom != nil { customZoom = nil }
+        }
+
+        func pan(byX dx: CGFloat, y dy: CGFloat) {
+            let base = active
+            set(.init(zoom: base.zoom, pan: CGPoint(x: base.pan.x + dx, y: base.pan.y + dy)))
+        }
+
+        func zoom(by factor: Double, around point: CGPoint? = nil) {
+            guard let latest else { return }
+            let base = active
+            let anchor = point ?? CGPoint(x: latest.viewport.rect.midX, y: latest.viewport.rect.midY)
+            set(base.zoomed(to: min(3, max(0.12, base.zoom * factor)), around: anchor))
+        }
+
+        func focus(on rect: CGRect, in viewport: EpicMapGeometry.Viewport) {
+            set(active.focused(on: rect, in: viewport))
+        }
+
+        func handleViewportResize(previous: CGSize, next: CGSize) {
+            guard let latest, let layout = latest.layout else { return }
+            // A terminal or full-width tool can leave the mounted map no canvas.
+            // Refit when it becomes visible instead of reusing a zero-width focus.
+            if previous.width <= 0 && next.width > 0 {
+                fit()
+            } else if let current = camera, !latest.viewport.rect.isEmpty {
+                let bounded = layout.constrained(current, in: latest.viewport)
+                if bounded != current {
+                    camera = bounded
+                    if customZoom != bounded.zoom { customZoom = bounded.zoom }
+                }
+            }
+        }
+    }
+
     @State private var latest = Latest()
-    @State private var camera: EpicMapGeometry.Camera?
-    @State private var dragTranslation = CGSize.zero
+    @State private var cameraState = CameraState()
     /// A pebble's Hand Off… / Delete… awaiting the same confirmation the sidebar asks.
     @State private var handingOff: MapSession?
     @State private var deleting: SessionMeta?
-    @State private var hoveredSessionID: String?
     @State private var killing: SessionMeta?
     @State private var ticketDetail: WorkspaceTicketKey?
-    @State private var branchCardSize = CGSize(width: 380, height: 220)
     @Binding var branch: EpicMapBranch
     var clearSelection: () -> Void = {}
     @State private var panZoom = ChainGraphPanZoom()
     @FocusState private var focused: Bool
 
-    private var activeCamera: EpicMapGeometry.Camera {
-        get {
-            guard let layout = latest.layout else { return .init() }
-            return camera.map { layout.constrained($0, in: latest.viewport) } ?? layout.fit(in: latest.viewport)
-        }
-        nonmutating set {
-            guard let layout = latest.layout, !layout.bounds.isEmpty, !latest.viewport.rect.isEmpty else { return }
-            let bounded = layout.constrained(newValue, in: latest.viewport)
-            if bounded != (camera ?? layout.fit(in: latest.viewport)) { camera = bounded }
-        }
-    }
-
-    private func pan(byX dx: CGFloat, y dy: CGFloat) {
-        let base = activeCamera
-        activeCamera = .init(zoom: base.zoom, pan: CGPoint(x: base.pan.x + dx, y: base.pan.y + dy))
-    }
-
-    private var ticketProjects: [String] {
-        let ids = Set(map.sessions.map(\.id))
-        return Set(model.sessions.filter { ids.contains($0.id) }.map(\.cwd)).sorted()
-    }
     private var taskMap: EpicMapTasks { latest.tasks }
-    private func refreshTasks() {
-        latest.resolveTasks(TaskInput(epics: EpicMapGeometry.epics(from: map, projects: projects),
-            issues: Dictionary(uniqueKeysWithValues: ticketProjects.compactMap { cwd in model.beads(cwd).map { (cwd, $0.issues) } }),
-            book: model.chains, sessions: model.sessions, results: model.attentionItems ?? [], map: map))
-    }
     private var epics: [EpicMapGeometry.Epic] { taskMap.epics }
     private var roots: [EpicMapGeometry.Node] { latest.roots }
     private var sessions: [String: MapSession] { latest.sessions }
 
     var body: some View {
         let _ = PerfMonitor.record(.mapBody)
-        let queuedCounts = Dictionary(grouping: SidebarDispatchQueue.shared.rows(book: model.chains, sessions: model.sessions)
-            .filter { $0.state == .queued }, by: \.chain).mapValues(\.count)
+        let _ = cameraState.attach(latest)
+        let revision = latest.revision
         GeometryReader { proxy in
-            let _ = refreshTasks()
             let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
-            let layout = latest.resolve(epics, in: viewport,
-                runningSessionIDs: Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id)))
-            let cam = activeCamera
+            let layout = latest.resolveLayout(in: viewport)
+            let fitZoom = layout.fit(in: viewport).zoom
             ZStack(alignment: .topLeading) {
-                Canvas { context, size in
-                    Self.draw(&context, size: size, layout: layout, camera: cam, latest: latest,
-                              selected: selected, queuedCounts: queuedCounts)
-                }
+                MapCanvasView(latest: latest, cameraState: cameraState, selected: selected,
+                              revision: revision, viewport: viewport)
                     .accessibilityRepresentation {
                         VStack {
                             ForEach(map.sessions) { session in
@@ -204,90 +313,74 @@ struct DenseAgentMap: View {
                             ForEach(roots, id: \.id) { root in
                                 Button(title(root)) { branch.open(root.id, in: roots) }
                             }
-
                         }
                     }
-                    .help(hoveredSessionID.flatMap { sessions[$0] }.map { $0.title + " · " + AgentMapStyle.name($0.status.state) } ?? "")
-                    .contextMenu { sessionMenu(hoveredSessionID) }
-                    .contentShape(Rectangle())
-                    .onTapGesture { point in
-                        focused = true
-                        switch layout.hit(at: point, camera: cam, viewport: viewport) {
-                        case let .agent(_, node, session):
-                            if let session { openTerminal(session) }
-                            else { branch.open(node, in: roots) }
-                        case let .disclosure(epic, node):
-                            // The epic lead and its synthetic root share a seat; open its workers.
-                            branch.open(node == epics.first(where: { $0.id == epic })?.lead?.id ? epic : node, in: roots)
-                        case let .epic(id), let .overflow(id): branch.open(id, in: roots)
-                        case nil:
-                            branch = EpicMapBranch()
-                            clearSelection()
-                        }
-                    }
-                    .gesture(DragGesture(minimumDistance: 4).onChanged { value in
-                        pan(byX: value.translation.width - dragTranslation.width,
-                            y: value.translation.height - dragTranslation.height)
-                        dragTranslation = value.translation
-                    }.onEnded { _ in dragTranslation = .zero })
-                    .onContinuousHover { phase in hover(phase, layout: layout, camera: cam, viewport: viewport) }
-                runningAgents(layout, camera: cam, bounds: CGRect(origin: .zero, size: proxy.size))
+                MapRunningAgentsView(latest: latest, cameraState: cameraState,
+                                     revision: revision, viewport: viewport, size: proxy.size)
                     .allowsHitTesting(false).accessibilityHidden(true)
+                MapInteractionOverlay(latest: latest, cameraState: cameraState, panZoom: panZoom,
+                                      revision: revision, onTap: handleTap, menu: sessionMenu)
                 if let node = branch.nodes(in: roots).last {
                     let anchor = layout.anchors[node.id]
                         ?? layout.clusters.first(where: { $0.id == node.id })?.agents.first?.frame ?? .zero
-                    let at = cam.screen(anchor)
-                    branchCard(node, size: proxy.size)
-                        .onHover { if $0 { panZoom.pointer = nil } }
-                        .frame(width: min(380, max(0, proxy.size.width - 24)))
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { branchCardSize = $0 }
-                        .offset(x: min(max(12, at.minX), max(12, proxy.size.width - branchCardSize.width - 12)),
-                                y: min(max(12, at.maxY + 8), max(12, proxy.size.height - branchCardSize.height - 48)))
+                    MapBranchCardOverlay(anchor: anchor, size: proxy.size, latest: latest,
+                                         cameraState: cameraState, viewport: viewport) {
+                        branchCard(node, size: proxy.size)
+                            .onHover { if $0 { panZoom.pointer = nil } }
+                    }
                 }
             }
             .background(WorkspaceTheme.canvas)
-            .overlay(alignment: .bottom) { chrome(layout, cam: cam, viewport: viewport) }
+            .background {
+                MapModelSync(map: map, projects: projects, latest: latest) { next in
+                    branch.reconcile(in: next)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                MapChromeView(groupCount: epics.count, sessionCount: map.sessions.count,
+                              fitZoom: fitZoom, cameraState: cameraState)
+            }
             .overlay {
-                if epics.isEmpty { Text("No agent sessions in this scope").foregroundStyle(WorkspaceTheme.secondary) }
+                if latest.isSynced && epics.isEmpty {
+                    Text("No agent sessions in this scope").foregroundStyle(WorkspaceTheme.secondary)
+                }
             }
             .clipped()
             .focusable().focused($focused).focusEffectDisabled()
             .onKeyPress(keys: [.escape, .leftArrow, .rightArrow, .upArrow, .downArrow, .tab, .return, "+", "=", "-", "0"]) {
-                handleKey($0, camera: cam, viewport: viewport)
+                handleKey($0)
             }
             .onAppear {
                 focused = true
-                panZoom.install(pan: { pan(byX: $0, y: $1) }, zoomBy: { factor, point in
-                    let base = activeCamera
-                    activeCamera = base.zoomed(to: min(3, max(0.12, base.zoom * factor)),
-                                         around: point ?? CGPoint(x: latest.viewport.rect.midX, y: latest.viewport.rect.midY))
-                })
+                panZoom.install(
+                    pan: { [cameraState] dx, dy in cameraState.pan(byX: dx, y: dy) },
+                    zoomBy: { [cameraState] factor, point in cameraState.zoom(by: factor, around: point) }
+                )
             }
             .onDisappear {
                 panZoom.remove()
-                dragTranslation = .zero
+                cameraState.dragTranslation = .zero
             }
             .onChange(of: model.agentMapFocusScope) { _, scope in
                 if case let .chains(slugs) = scope, let slug = slugs.sorted().first {
                     let id = "chain:" + slug
-                    branch.open(id, in: roots)
-                    if let frame = layout.clusters.first(where: { $0.id == id })?.frame {
-                        activeCamera = cam.focused(on: frame, in: viewport)
+                    branch.open(id, in: latest.roots)
+                    if let layout = latest.layout,
+                       let frame = layout.clusters.first(where: { $0.id == id })?.frame {
+                        cameraState.focus(on: frame, in: latest.viewport)
                     }
                 }
             }
-            .onChange(of: roots) { _, next in branch.reconcile(in: next) }
             .onChange(of: proxy.size) { previous, next in
-                // A terminal or full-width tool can leave the mounted map no canvas.
-                // Refit when it becomes visible instead of reusing a zero-width focus.
-                if previous.width <= 0 && next.width > 0 { camera = nil }
-                else if camera != nil && !viewport.rect.isEmpty { camera = cam }
+                cameraState.handleViewportResize(previous: previous, next: next)
             }
             .onChange(of: selected) { _, id in
                 guard let id else { focused = true; return }
-                guard !viewport.rect.isEmpty, let rect = layout.sessionAnchors[id] else { return }
+                let viewport = latest.viewport
+                guard !viewport.rect.isEmpty, let rect = latest.layout?.sessionAnchors[id] else { return }
+                let cam = cameraState.active
                 if !viewport.rect.contains(cam.screen(CGPoint(x: rect.midX, y: rect.midY))) {
-                    activeCamera = cam.focused(on: rect, in: viewport)
+                    cameraState.focus(on: rect, in: viewport)
                 }
             }
         }
@@ -322,23 +415,23 @@ struct DenseAgentMap: View {
             Text("Stops the running agent. Session history and the worktree are kept.")
         }
         .accessibilityLabel("Epic map")
-        .task(id: ticketProjects) {
-            while !Task.isCancelled {
-                for cwd in ticketProjects { model.loadBeads(cwd) }
-                await Nap.duration(.seconds(15))
-            }
-        }
     }
 
-    private func hover(_ phase: HoverPhase, layout: EpicMapGeometry.Layout,
-                       camera: EpicMapGeometry.Camera, viewport: EpicMapGeometry.Viewport) {
-        switch phase {
-        case let .active(point):
-            panZoom.pointer = point
-            if case let .agent(_, _, id) = layout.hit(at: point, camera: camera, viewport: viewport) {
-                hoveredSessionID = id
-            } else { hoveredSessionID = nil }
-        case .ended: panZoom.pointer = nil; hoveredSessionID = nil
+    private func handleTap(at point: CGPoint) {
+        focused = true
+        guard let layout = latest.layout else { return }
+        let cam = cameraState.active
+        switch layout.hit(at: point, camera: cam, viewport: latest.viewport) {
+        case let .agent(_, node, session):
+            if let session { openTerminal(session) }
+            else { branch.open(node, in: latest.roots) }
+        case let .disclosure(epic, node):
+            // The epic lead and its synthetic root share a seat; open its workers.
+            branch.open(node == latest.byEpic[epic]?.lead?.id ? epic : node, in: latest.roots)
+        case let .epic(id), let .overflow(id): branch.open(id, in: latest.roots)
+        case nil:
+            branch = EpicMapBranch()
+            clearSelection()
         }
     }
 
@@ -374,8 +467,7 @@ struct DenseAgentMap: View {
         Button("Delete Session…", role: .destructive) { deleting = meta }
     }
 
-    private func handleKey(_ press: KeyPress, camera cam: EpicMapGeometry.Camera,
-                           viewport: EpicMapGeometry.Viewport) -> KeyPress.Result {
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         let nav = MapNavigation(map)
         switch press.key {
         case .escape: return branch.back() ? .handled : .ignored
@@ -385,8 +477,8 @@ struct DenseAgentMap: View {
             guard let next else { return .ignored }
             browseTerminal(next)
         case .rightArrow, .downArrow:
-            if let first = branch.nodes(in: roots).last?.children.first {
-                branch.open(first.id, in: roots)
+            if let first = branch.nodes(in: latest.roots).last?.children.first {
+                branch.open(first.id, in: latest.roots)
             } else if let id = selected.flatMap({ press.key == .downArrow ? nav.children[$0]?.first : nav.sibling(of: $0, step: 1) }) ?? map.sessions.first?.id {
                 browseTerminal(id)
             }
@@ -394,12 +486,11 @@ struct DenseAgentMap: View {
             guard let id = MapAttention.tab(from: selected, in: MapAttention.tabOrder(map), back: press.modifiers.contains(.shift)) else { return .ignored }
             browseTerminal(id)
         case .return:
-            guard let id = branch.nodes(in: roots).last?.sessionID ?? selected ?? map.sessions.first?.id else { return .ignored }
+            guard let id = branch.nodes(in: latest.roots).last?.sessionID ?? selected ?? map.sessions.first?.id else { return .ignored }
             openTerminal(id)
-        case "0": camera = nil
+        case "0": cameraState.fit()
         case "+", "=", "-":
-            activeCamera = cam.zoomed(to: min(3, max(0.12, cam.zoom * (press.key == "-" ? 0.8 : 1.25))),
-                around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY))
+            cameraState.zoom(by: press.key == "-" ? 0.8 : 1.25)
         default: return .ignored
         }
         return .handled
@@ -501,34 +592,6 @@ struct DenseAgentMap: View {
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(WorkspaceTheme.border))
     }
 
-    // Keep layout, labels and inactive agents off the animation clock.
-    @ViewBuilder private func runningAgents(_ layout: EpicMapGeometry.Layout, camera: EpicMapGeometry.Camera,
-                                           bounds: CGRect) -> some View {
-        let byID = sessions
-        let visible = layout.clusters.flatMap(\.agents).compactMap { agent -> (MapSession, CGRect)? in
-            guard let id = agent.node.sessionID, let session = byID[id], session.status.state.isRunning else { return nil }
-            let rect = camera.screen(agent.frame)
-            return bounds.intersects(rect) ? (session, rect) : nil
-        }
-        if !visible.isEmpty {
-            let paused = reduceMotion || scenePhase != .active
-            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { tick in
-                let time = paused ? nil : tick.date.timeIntervalSinceReferenceDate
-                Canvas { context, _ in
-                    let perf = PerfMonitor.begin(.mapLayerDraw)
-                    defer { PerfMonitor.end(.mapLayerDraw, perf) }
-                    let marks = PebbleArt.resolveMarks(context)
-                    for (session, rect) in visible {
-                        let phase = Double(abs(session.seatKey.hashValue % 1000)) / 1000
-                        PebbleArt.draw(&context, status: session.status, provider: session.provider,
-                            at: CGPoint(x: rect.midX, y: rect.midY), diameter: rect.width,
-                            time: time, phase: phase, marks: marks)
-                    }
-                }
-            }
-        }
-    }
-
     @discardableResult
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, layout: EpicMapGeometry.Layout,
                      camera cam: EpicMapGeometry.Camera, latest: Latest, selected: String?,
@@ -590,16 +653,202 @@ struct DenseAgentMap: View {
         }
         return drawn
     }
+}
 
-    private func chrome(_ layout: EpicMapGeometry.Layout, cam: EpicMapGeometry.Camera,
-                        viewport: EpicMapGeometry.Viewport) -> some View {
+/// Observes model inputs outside DenseAgentMap.body and writes derived snapshots into Latest.
+private struct MapModelSync: View {
+    @Environment(AppModel.self) private var model
+    let map: AgentMap
+    let projects: [String: String]
+    let latest: DenseAgentMap.Latest
+    let onRootsChange: ([EpicMapGeometry.Node]) -> Void
+
+    var body: some View {
+        let projectsToPoll = latest.ticketProjects
+        Color.clear
+            .onChange(of: map, initial: true) { _, _ in syncTasks() }
+            .onChange(of: projects) { _, _ in syncTasks() }
+            .onChange(of: model.chains) { _, _ in syncTasks(); syncQueuedCounts() }
+            .onChange(of: model.sessions) { _, _ in syncTasks(); syncQueuedCounts() }
+            .onChange(of: model.beadsByCwd) { _, _ in syncTasks() }
+            .onChange(of: model.attentionItems) { _, _ in syncTasks() }
+            .onChange(of: SidebarDispatchQueue.shared.statuses, initial: true) { _, _ in syncQueuedCounts() }
+            .task(id: projectsToPoll) {
+                while !Task.isCancelled {
+                    for cwd in projectsToPoll { model.loadBeads(cwd) }
+                    await Nap.duration(.seconds(15))
+                }
+            }
+    }
+
+    private func syncTasks() {
+        let prevRoots = latest.roots
+        let changed = latest.syncTasks(map: map, projects: projects, model: model)
+        if changed && latest.roots != prevRoots {
+            onRootsChange(latest.roots)
+        }
+    }
+
+    private func syncQueuedCounts() {
+        latest.syncQueuedCounts(book: model.chains, sessions: model.sessions)
+    }
+}
+
+/// Draws the static map Canvas; observes CameraState so pan/zoom redraw only this view.
+private struct MapCanvasView: View {
+    let latest: DenseAgentMap.Latest
+    let cameraState: DenseAgentMap.CameraState
+    let selected: String?
+    let revision: Int
+    let viewport: EpicMapGeometry.Viewport
+
+    var body: some View {
+        let _ = revision
+        let layout = latest.layout ?? latest.resolveLayout(in: viewport)
+        let cam = cameraState.effective(layout: layout, viewport: viewport)
+        let queuedCounts = latest.queuedCounts
+        Canvas { context, size in
+            DenseAgentMap.draw(&context, size: size, layout: layout, camera: cam,
+                               latest: latest, selected: selected, queuedCounts: queuedCounts)
+        }
+    }
+}
+
+/// Keeps layout, labels and inactive agents off the 24fps animation clock.
+private struct MapRunningAgentsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    let latest: DenseAgentMap.Latest
+    let cameraState: DenseAgentMap.CameraState
+    let revision: Int
+    let viewport: EpicMapGeometry.Viewport
+    let size: CGSize
+
+    var body: some View {
+        let _ = revision
+        if !latest.runningSessionIDs.isEmpty, let layout = latest.layout {
+            let cam = cameraState.effective(layout: layout, viewport: viewport)
+            let bounds = CGRect(origin: .zero, size: size)
+            let byID = latest.sessions
+            let visible: [(MapSession, CGRect)] = layout.clusters.flatMap { cluster -> [(MapSession, CGRect)] in
+                guard bounds.intersects(cam.screen(cluster.frame)) else { return [] }
+                return cluster.agents.compactMap { agent in
+                    guard let id = agent.node.sessionID, let session = byID[id], session.status.state.isRunning else { return nil }
+                    let rect = cam.screen(agent.frame)
+                    return bounds.intersects(rect) ? (session, rect) : nil
+                }
+            }
+            if !visible.isEmpty {
+                let paused = reduceMotion || scenePhase != .active
+                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { tick in
+                    let time = paused ? nil : tick.date.timeIntervalSinceReferenceDate
+                    Canvas { context, _ in
+                        let perf = PerfMonitor.begin(.mapLayerDraw)
+                        defer { PerfMonitor.end(.mapLayerDraw, perf) }
+                        let marks = PebbleArt.resolveMarks(context)
+                        for (session, rect) in visible {
+                            let phase = Double(abs(session.seatKey.hashValue % 1000)) / 1000
+                            PebbleArt.draw(&context, status: session.status, provider: session.provider,
+                                at: CGPoint(x: rect.midX, y: rect.midY), diameter: rect.width,
+                                time: time, phase: phase, marks: marks)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Owns hoveredSessionID so pointer movement updates only .help and .contextMenu without
+/// re-running DenseAgentMap.body or redrawing the Canvas.
+struct MapInteractionOverlay<MenuContent: View>: View {
+    let latest: DenseAgentMap.Latest
+    let cameraState: DenseAgentMap.CameraState
+    let panZoom: ChainGraphPanZoom
+    let revision: Int
+    let onTap: (CGPoint) -> Void
+    @ViewBuilder let menu: (String?) -> MenuContent
+    @State private var hoveredSessionID: String?
+
+    var body: some View {
+        let _ = revision
+        let helpText = Self.helpText(for: hoveredSessionID, sessions: latest.sessions)
+        Color.clear
+            .contentShape(Rectangle())
+            .help(helpText)
+            .contextMenu { menu(hoveredSessionID) }
+            .onTapGesture { point in onTap(point) }
+            .gesture(DragGesture(minimumDistance: 4).onChanged { value in
+                cameraState.pan(byX: value.translation.width - cameraState.dragTranslation.width,
+                                y: value.translation.height - cameraState.dragTranslation.height)
+                cameraState.dragTranslation = value.translation
+            }.onEnded { _ in cameraState.dragTranslation = .zero })
+            .onContinuousHover { phase in
+                let next = Self.hoveredSession(for: phase, latest: latest,
+                                               camera: cameraState.active, panZoom: panZoom)
+                if hoveredSessionID != next { hoveredSessionID = next }
+            }
+    }
+
+    static func hoveredSession(for phase: HoverPhase, latest: DenseAgentMap.Latest,
+                               camera: EpicMapGeometry.Camera, panZoom: ChainGraphPanZoom) -> String? {
+        switch phase {
+        case let .active(point):
+            panZoom.pointer = point
+            guard let layout = latest.layout else { return nil }
+            if case let .agent(_, _, id) = layout.hit(at: point, camera: camera, viewport: latest.viewport) {
+                return id
+            }
+            return nil
+        case .ended:
+            panZoom.pointer = nil
+            return nil
+        }
+    }
+
+    static func helpText(for sessionID: String?, sessions: [String: MapSession]) -> String {
+        sessionID.flatMap { sessions[$0] }
+            .map { $0.title + " · " + AgentMapStyle.name($0.status.state) } ?? ""
+    }
+}
+
+/// Positions an open branch drilldown card against the live camera without re-running DenseAgentMap.body.
+private struct MapBranchCardOverlay<Card: View>: View {
+    let anchor: CGRect
+    let size: CGSize
+    let latest: DenseAgentMap.Latest
+    let cameraState: DenseAgentMap.CameraState
+    let viewport: EpicMapGeometry.Viewport
+    @ViewBuilder let card: () -> Card
+    @State private var cardSize = CGSize(width: 380, height: 220)
+
+    var body: some View {
+        let cam = latest.layout.map { cameraState.effective(layout: $0, viewport: viewport) } ?? .init()
+        let at = cam.screen(anchor)
+        card()
+            .frame(width: min(380, max(0, size.width - 24)))
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { cardSize = $0 }
+            .offset(x: min(max(12, at.minX), max(12, size.width - cardSize.width - 12)),
+                    y: min(max(12, at.maxY + 8), max(12, size.height - cardSize.height - 48)))
+    }
+}
+
+/// Bottom zoom/count chrome; observes only customZoom so panning does not re-run it.
+private struct MapChromeView: View {
+    let groupCount: Int
+    let sessionCount: Int
+    let fitZoom: Double
+    let cameraState: DenseAgentMap.CameraState
+
+    var body: some View {
+        let zoom = cameraState.customZoom ?? fitZoom
         HStack(spacing: 10) {
-            Text("\(epics.count) groups · \(map.sessions.count) sessions").lineLimit(1).minimumScaleFactor(0.7)
+            Text("\(groupCount) groups · \(sessionCount) sessions").lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
-            Button("−") { activeCamera = cam.zoomed(to: max(0.12, cam.zoom / 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
-            Text("\(Int(cam.zoom * 100))%").monospacedDigit()
-            Button("+") { activeCamera = cam.zoomed(to: min(3, cam.zoom * 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
-            Button("Fit") { camera = nil }
+            Button("−") { cameraState.zoom(by: 1 / 1.25) }
+            Text("\(Int(zoom * 100))%").monospacedDigit()
+            Button("+") { cameraState.zoom(by: 1.25) }
+            Button("Fit") { cameraState.fit() }
         }
         .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).buttonStyle(.plain)
         .padding(12).background(WorkspaceTheme.canvas)

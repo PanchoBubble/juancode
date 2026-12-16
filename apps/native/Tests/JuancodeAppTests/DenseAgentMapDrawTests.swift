@@ -16,10 +16,11 @@ import JuancodeWire
     let map: AgentMap
     let projects: [String: String]
     let state: DenseMapDrawProbeState
+    var browseTerminal: (String) -> Void = { _ in }
     var body: some View {
         DenseAgentMap(map: map, projects: projects,
                       selected: Binding(get: { state.selected }, set: { state.selected = $0 }),
-                      openTerminal: { _ in }, browseTerminal: { _ in },
+                      openTerminal: { _ in }, browseTerminal: browseTerminal,
                       branch: Binding(get: { state.branch }, set: { state.branch = $0 }))
     }
 }
@@ -221,6 +222,218 @@ import JuancodeWire
         state.selected = "solo1"
         await Nap.ms(1150)
 
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] > 0)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] > 0)
+    }
+
+    @Test func cameraStatePanAndZoomStayClampedWithinBounds() {
+        let fixture = Self.ownerSizedFixture()
+        let latest = DenseAgentMap.Latest()
+        latest.resolveTasks(.init(
+            epics: EpicMapGeometry.epics(from: fixture.map, projects: fixture.projects),
+            issues: [:], book: ChainBook(fixture.chains),
+            sessions: fixture.metas, results: [], map: fixture.map
+        ))
+        let viewport = EpicMapGeometry.Viewport(size: CGSize(width: 960, height: 680), trailing: 0, top: 16, bottom: 48)
+        let layout = latest.resolveLayout(in: viewport)
+        let cam = DenseAgentMap.CameraState()
+        cam.attach(latest)
+
+        #expect(cam.camera == nil)
+        #expect(cam.customZoom == nil)
+        #expect(cam.active == layout.fit(in: viewport))
+
+        // Zoom in so panning has room, then verify customZoom stays stable across pans.
+        cam.zoom(by: 2.0)
+        let zoomed = cam.active
+        #expect(zoomed.zoom > layout.fit(in: viewport).zoom)
+        #expect(cam.customZoom == zoomed.zoom)
+
+        cam.pan(byX: 40, y: 20)
+        let panned = cam.active
+        #expect(panned == layout.constrained(.init(zoom: zoomed.zoom, pan: CGPoint(x: zoomed.pan.x + 40, y: zoomed.pan.y + 20)), in: viewport))
+        #expect(cam.customZoom == zoomed.zoom)
+
+        // Extreme pan must clamp to layout.constrained (37fb7680 behaviour).
+        cam.pan(byX: 1_000_000, y: 1_000_000)
+        let clampedPos = cam.active
+        #expect(clampedPos == layout.constrained(clampedPos, in: viewport))
+        #expect(clampedPos.pan.x < 10_000 && clampedPos.pan.y < 10_000)
+
+        cam.pan(byX: -1_000_000, y: -1_000_000)
+        let clampedNeg = cam.active
+        #expect(clampedNeg == layout.constrained(clampedNeg, in: viewport))
+
+        // 0 -> >0 resize refits; normal resize re-clamps.
+        cam.handleViewportResize(previous: .zero, next: CGSize(width: 960, height: 680))
+        #expect(cam.camera == nil)
+        #expect(cam.customZoom == nil)
+
+        cam.zoom(by: 1.5)
+        #expect(cam.camera != nil)
+        cam.fit()
+        #expect(cam.camera == nil)
+        #expect(cam.customZoom == nil)
+    }
+
+    @Test func hoverTargetAndTooltipTrackPannedCamera() throws {
+        let map = AgentMapLowZoomTests.map
+        let latest = DenseAgentMap.Latest()
+        latest.resolveTasks(.init(
+            epics: EpicMapGeometry.epics(from: map),
+            issues: [:], book: ChainBook([]),
+            sessions: [], results: [], map: map
+        ))
+        let viewport = EpicMapGeometry.Viewport(size: CGSize(width: 960, height: 680), trailing: 0, top: 16, bottom: 48)
+        let layout = latest.resolveLayout(in: viewport)
+        let cam = DenseAgentMap.CameraState()
+        cam.attach(latest)
+        cam.zoom(by: 1.25)
+        cam.pan(byX: -30, y: -20)
+
+        let targetAgent = try #require(layout.clusters.first?.agents.first(where: { $0.node.sessionID != nil }))
+        let targetID = try #require(targetAgent.node.sessionID)
+        let screenRect = cam.active.screen(targetAgent.frame)
+        let center = CGPoint(x: screenRect.midX, y: screenRect.midY)
+        let panZoom = ChainGraphPanZoom()
+
+        let hit = MapInteractionOverlay<EmptyView>.hoveredSession(
+            for: .active(center), latest: latest, camera: cam.active, panZoom: panZoom
+        )
+        #expect(hit == targetID)
+        #expect(panZoom.pointer == center)
+
+        let session = try #require(latest.sessions[targetID])
+        let help = MapInteractionOverlay<EmptyView>.helpText(for: hit, sessions: latest.sessions)
+        #expect(help == "\(session.title) · \(AgentMapStyle.name(session.status.state))")
+
+        let miss = MapInteractionOverlay<EmptyView>.hoveredSession(
+            for: .active(CGPoint(x: 1, y: 1)), latest: latest, camera: cam.active, panZoom: panZoom
+        )
+        #expect(miss == nil)
+        #expect(MapInteractionOverlay<EmptyView>.helpText(for: miss, sessions: latest.sessions) == "")
+
+        let ended = MapInteractionOverlay<EmptyView>.hoveredSession(
+            for: .ended, latest: latest, camera: cam.active, panZoom: panZoom
+        )
+        #expect(ended == nil)
+        #expect(panZoom.pointer == nil)
+    }
+
+    @Test func latestSyncCachesUnchangedInputsAndQueuedCounts() {
+        let meta = SessionMeta(id: "s1", provider: .claude, cwd: "/work/alpha", title: "Session 1",
+                               status: .exited, exitCode: 0, createdAt: 1, updatedAt: 1,
+                               cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let app = AppModel(core: FakeOracleCore([meta]))
+        app.sessions = [meta]
+        let map = AgentMap(chains: [], unchained: [AgentMapLowZoomTests.session("s1", .idle)], links: [])
+        let latest = DenseAgentMap.Latest()
+
+        #expect(latest.syncTasks(map: map, projects: ["s1": "/work/alpha"], model: app) == true)
+        #expect(latest.isSynced == true)
+        #expect(latest.ticketProjects == ["/work/alpha"])
+        let revAfterSync = latest.revision
+
+        // Repeated sync with identical inputs or unrelated beads must not bump revision.
+        app.beadsByCwd["/work/unrelated"] = BeadsResult(available: true, issues: [], error: nil)
+        #expect(latest.syncTasks(map: map, projects: ["s1": "/work/alpha"], model: app) == false)
+        #expect(latest.revision == revAfterSync)
+
+        // Queued counts deduplicate when unchanged.
+        #expect(latest.syncQueuedCounts(book: app.chains, sessions: app.sessions) == false)
+        #expect(latest.revision == revAfterSync)
+    }
+
+    @Test func keyboardZoomAndIdleWorkingAgentDoNotReRunDenseAgentMapBody() async throws {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+
+        // Part A: keyboard zoom (+, -, 0) on a calm map redraws Canvas without re-running DenseAgentMap.body.
+        let calmMap = AgentMap(
+            chains: [
+                MapChain(slug: "c1", name: "Chain 1", project: "/work/alpha",
+                         roots: [AgentMapLowZoomTests.session("c1", .done, children: [
+                             AgentMapLowZoomTests.session("c1.w1", .idle),
+                             AgentMapLowZoomTests.session("c1.w2", .done),
+                         ], role: "orchestrator")], subchains: []),
+            ],
+            unchained: [AgentMapLowZoomTests.session("solo1", .idle)],
+            links: []
+        )
+        let state = DenseMapDrawProbeState()
+        state.selected = "c1"
+        var browsed: [String] = []
+        let view = DenseMapDrawHost(map: calmMap, projects: [:], state: state, browseTerminal: { browsed.append($0) })
+            .environment(app)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: CGSize(width: 960, height: 680)),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view)
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        await Nap.ms(150)
+
+        func sendKey(_ chars: String, keyCode: UInt16) throws {
+            let ev = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode))
+            window.sendEvent(ev)
+        }
+
+        PerfMonitor.shared.visible = true
+        defer { PerfMonitor.shared.visible = false }
+        try sendKey("+", keyCode: 24)
+        await Nap.ms(80)
+        try sendKey("+", keyCode: 24)
+        await Nap.ms(80)
+        try sendKey("-", keyCode: 27)
+        await Nap.ms(80)
+        try sendKey("0", keyCode: 29)
+        await Nap.ms(1050)
+
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] == 0)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] > 0)
+
+        // Arrow key navigation still works.
+        try sendKey("\u{F701}", keyCode: 125) // downArrow from c1 -> c1.w1
+        await Nap.ms(80)
+        #expect(browsed.last == "c1.w1")
+
+        // Part B: idle with one working agent + unrelated beads update keeps mapBody == 0;
+        // a real model change then re-runs body and redraws Canvas.
+        PerfMonitor.shared.visible = false
+        window.close()
+
+        let workingMap = AgentMap(
+            chains: [],
+            unchained: [
+                AgentMapLowZoomTests.session("worker-live", .working),
+                AgentMapLowZoomTests.session("worker-idle", .idle),
+            ],
+            links: []
+        )
+        let workingState = DenseMapDrawProbeState()
+        workingState.selected = nil
+        let workingView = DenseMapDrawHost(map: workingMap, projects: [:], state: workingState).environment(app)
+        let workingWindow = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: CGSize(width: 960, height: 680)),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        workingWindow.isReleasedWhenClosed = false
+        let workingHost = NSHostingView(rootView: workingView)
+        workingWindow.contentView = workingHost
+        workingWindow.orderBack(nil)
+        workingHost.layoutSubtreeIfNeeded()
+        defer { workingWindow.close() }
+        await Nap.ms(150)
+
+        PerfMonitor.shared.visible = true
+        app.beadsByCwd["/work/unrelated-live"] = BeadsResult(available: true, issues: [], error: nil)
+        await Nap.ms(1150)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] == 0)
+
+        workingState.selected = "worker-live"
+        await Nap.ms(1150)
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] > 0)
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] > 0)
     }
