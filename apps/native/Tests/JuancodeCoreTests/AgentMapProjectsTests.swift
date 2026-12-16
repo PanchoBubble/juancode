@@ -245,20 +245,4 @@ import Testing
         #expect(juancodeSummary?.assistantStartedCount == 2)
         #expect(juancodeSummary?.subtitle == "3 chains · 1 solo · 2 from Assistant")
     }
-
-    @Test func filteringKeepsEverySeatWhereItWas() {
-        let tree = [PebbleNode(id: "relay", children: (1...6).map { PebbleNode(id: "r\($0)") }),
-                    PebbleNode(id: "search", children: [PebbleNode(id: "ix", children: (1...5).map { PebbleNode(id: "x\($0)") })]),
-                    PebbleNode(id: "solo")]
-        let full = PebbleLayout.layout(tree, seats: PebbleSeats())
-        let shown = full.keeping(tree) { $0 == 1 }
-        #expect(Set(shown.pebbles.map(\.id)) == Set(["search", "ix"] + (1...5).map { "x\($0)" }))
-        let at = Dictionary(uniqueKeysWithValues: full.pebbles.map { ($0.id, $0.center) })
-        #expect(shown.pebbles.allSatisfy { at[$0.id] == $0.center })
-        #expect(shown.hollows.allSatisfy { ["search", "ix", PebbleLayout.origin].contains($0.id) })
-        #expect(!shown.grounds.isEmpty && shown.grounds.allSatisfy { ["search", "ix"].contains($0.id) })
-        #expect(shown.seats == full.seats)
-        // All projects is the layout as it was.
-        #expect(full.keeping(tree) { _ in true }.pebbles == full.pebbles)
-    }
 }

@@ -264,23 +264,36 @@ import Testing
         #expect(named.chains.first?.project == "juancode")
     }
 
-    @Test func labelsNeverOverlapEachOtherOrPebbles() {
-        var placer = MapLabelPlacer(obstacles: [CGRect(x: 0, y: 20, width: 40, height: 40)])
-        let size = CGSize(width: 80, height: 14)
-        var placed: [CGRect] = []
-        for _ in 0..<5 { if let r = placer.place(size, at: CGPoint(x: 20, y: 10), ax: 0.5, ay: 1) { placed.append(r) } }
-        #expect(placed.count >= 3)
-        for (i, a) in placed.enumerated() {
-            #expect(!a.intersects(CGRect(x: 0, y: 20, width: 40, height: 40)))
-            for b in placed[(i + 1)...] { #expect(!a.intersects(b)) }
+    @Test func activeRetainsQuietLeadWhenOnlyLooseWorkerIsBusy() {
+        func session(_ id: String, _ state: MapState = .working, children: [MapSession] = []) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, role: id == "lead" ? "orchestrator" : nil,
+                       status: MapStatus(state: state, processGone: false), predecessors: [], children: children,
+                       subchains: [])
         }
-        #expect(MapLabelPlacer.shorter("Sp-masters Luma rate limits").allSatisfy { $0.hasSuffix("…") && $0.count < 27 })
+        var input = AgentMap(chains: [MapChain(slug: "triage", name: "Triage", project: "juancode",
+                                               roots: [session("lead", .idle), session("worker")], subchains: [])],
+                             unchained: [], links: [])
+        let active = AgentMapGeometry.active(input)
+        #expect(active.chains[0].roots.map(\.id) == ["lead", "worker"])
+        input.chains[0].roots = [session("lead", .idle)]
+        #expect(AgentMapGeometry.active(input).chains.isEmpty)
+        #expect(AgentMapGeometry.active(input, keeping: ["lead"]).chains.count == 1)
     }
 
-    @Test func arrivingLabelsFadeInOverTheLastThirdOfATween() {
-        #expect(MapLabelPlacer.arrivalFade(0) == 0)
-        #expect(MapLabelPlacer.arrivalFade(2.0 / 3) == 0)
-        #expect(abs(MapLabelPlacer.arrivalFade(5.0 / 6) - 0.5) < 1e-9)
-        #expect(MapLabelPlacer.arrivalFade(1) == 1)
+    @Test func activeMatchesSidebarAndRetainsExplicitExceptions() {
+        func session(_ id: String, _ state: MapState = .working, children: [MapSession] = []) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, role: id == "lead" ? "orchestrator" : nil,
+                       status: MapStatus(state: state, processGone: false), predecessors: [], children: children,
+                       subchains: [])
+        }
+        var input = AgentMap(chains: [MapChain(slug: "triage", name: "Triage", project: "juancode",
+                                               roots: [session("lead", .idle, children: [session("failure", .failed)])],
+                                               subchains: [])],
+                             unchained: [], links: [])
+        #expect(AgentMapGeometry.active(input).chains.isEmpty)
+        let selected = AgentMapGeometry.active(input, keeping: ["failure"])
+        #expect(selected.chains[0].roots[0].children.map(\.id) == ["failure"])
+        input.chains[0].roots = [session("lead", .failed, children: [session("worker")])]
+        #expect(AgentMapGeometry.active(input).chains[0].roots[0].id == "lead")
     }
 }

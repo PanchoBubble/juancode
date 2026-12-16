@@ -146,8 +146,6 @@ struct AgentMapSessionPanel: View {
     @Binding var width: AgentMapPanelWidth
     /// Owned by the map so a tucked session resumes on the tab it was left on.
     @Binding var tab: Tab
-    /// Focus's minimap; nil elsewhere.
-    let minimap: AnyView?
     let select: (String) -> Void
     /// '‹ Map': hand the keyboard back to the map.
     let backToMap: () -> Void

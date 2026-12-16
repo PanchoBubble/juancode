@@ -2,12 +2,11 @@ import SwiftUI
 import JuancodeCore
 import JuancodeClient
 
-// The workspace renders DenseAgentMap through EpicMapGeometry. The older scene helpers
-// below remain available to panel navigation, history and other design-canvas callers;
-// they no longer paint the primary workspace map.
+// The workspace renders DenseAgentMap through EpicMapGeometry; AgentMapView hosts the map,
+// side panels, tucked-session handles, and toolbar/sidebar command routing.
 
 /// A sidebar click the open map follows (juancode-l4im.12): a session row selects its pebble, a
-/// chain card (by slug) flies to the chain and fades the rest. Neither changes zoom or seats.
+/// chain card (by slug) focuses the chain.
 enum AgentMapSidebarPick: Equatable {
     case session(String)
     case chain(String)
@@ -107,731 +106,26 @@ enum AgentMapStyle {
     }
 }
 
-// MARK: - Scene (model → layout → world geometry)
+// MARK: - Camera (shared with DesignsPanel docCanvas)
 
-/// The map in world coordinates, rebuilt only when the tree's shape changes.
-struct AgentMapScene {
-    struct Pebble {
-        var session: MapSession
-        var center: CGPoint
-        var diameter: Double
-        /// Its number on the map, depth first in dispatch order: the small figure above-left of
-        /// it up close, and "14 · Orchestrator" under a dispatcher (juancode-l4im.40).
-        var number = 0
-        /// It dispatched sessions that sit in its own hollow, which names it.
-        var hasHollow = false
-        /// Its dispatcher's session id, if it was dispatched by another pebble on the map.
-        var parentId: String? = nil
-        /// How much its hollow lets it grow (`MapShelf.fillScale`): live pebbles fill their cell.
-        var fill = 1.0
-        /// In a low-zoom compacted scene (`MapCompaction.layout`), its on-screen diameter over that zoom.
-        var compacted: Double? = nil
-        /// A tween frame's leaver (juancode-m3mt.10): how far through leaving, 0…1.
-        var leaving: Double? = nil
-
-        /// Its size on screen at `cam`: one rule for drawing and hit-testing.
-        func screenDiameter(_ cam: AgentMapCamera) -> Double {
-            compacted.map { $0 * cam.zoom }
-                ?? MapShelf.cellDiameter(base: diameter, fill: fill, zoom: cam.zoom, lead: diameter > PebbleLayout.pebble)
-        }
-        /// A finished session's empty shell: a fixed share of its seat, so it scales with the camera like its
-        /// cell instead of shrinking while zooming in (juancode-m3mt.45).
-        func shellDiameter(_ cam: AgentMapCamera) -> Double { screenDiameter(cam) / PebbleLayout.phi }
-    }
-    struct Label {
-        var text: String
-        var at: CGPoint
-        var project: String? = nil
-    }
-    /// A dispatcher's cell wall, from `OrganicContourCache`: only translated per scene.
-    struct Cell {
-        var id: String
-        var path: Path
-        var wall: OrganicPiece
-        /// The innermost chain its dispatcher belongs to; nil outside every chain.
-        var chain: String? = nil
-        var project: String? = nil
-    }
-
-    /// An organic wall's cubic Béziers placed at its origin.
-    static func wallPath(_ w: OrganicPiece) -> Path {
-        var path = Path()
-        guard let s = w.contour.start else { return path }
-        let o = w.origin
-        func at(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + o.x, y: p.y + o.y) }
-        path.move(to: at(s))
-        for c in w.contour.curves { path.addCurve(to: at(c.to), control1: at(c.control1), control2: at(c.control2)) }
-        path.closeSubpath()
-        return path
-    }
-    struct OriginAnchor: Equatable, Identifiable {
-        var origin: MapAssistantOrigin
-        /// World point the purple Assistant origin pill stands over: above its highest target.
-        var position: CGPoint
-        /// How far above `position` the pill sits, in screen points, so it keeps its distance
-        /// from the rims at any zoom and on a compacted scene alike.
-        var lift: Double = 56
-        /// World positions on the drawn top rims (a chain's ground over its hollow, or a bare
-        /// pebble) of what it spawned, where the dotted tethers land.
-        var targets: [CGPoint]
-        /// Every session id spawned by this origin (for click-to-highlight focus).
-        var sessions: Set<String>
-        /// Number of spawned top-level chains/groups currently shown.
-        var spawnedCount: Int
-
-        var id: String { origin.id }
-
-        /// The pill's centre on screen.
-        func pill(_ cam: AgentMapCamera) -> CGPoint {
-            let p = cam.toScreen(position)
-            return CGPoint(x: p.x, y: p.y - lift)
-        }
-    }
-
-    var pebbles: [Pebble] = []
-    /// Tween frames only: pebbles shrinking out. Drawn faded and nothing else: no label, link,
-    /// tether or hit, which is why they are not in `pebbles`.
-    var leavers: [Pebble] = []
-    /// Project cells and unchained dispatch cells, with walls hugging their members.
-    var cells: [Cell] = []
-    /// Reserved seats nobody sits in, drawn as a small "seat kept" ring (juancode-l4im.18).
-    var kept: [CGPoint] = []
-    /// Grounds as organic wall paths with their world bounds, outermost first; `isChain`
-    /// for a root chain's, `chain` the slug of the chain whose ground it is.
-    /// `project` is its top-level group's, set only while the map shows several (juancode-l4im.60).
-    /// `wall` hit-tests and docks on the SDF (`OrganicPiece.contains`), never on `path`.
-    var grounds: [(path: Path, bounds: CGRect, isChain: Bool, chain: String?, project: String?, wall: OrganicPiece?)] = []
-    /// Project, dispatch and grouped solo labels; chain names are docked `rimTabs`.
-    var labels: [Label] = []
-    /// Chain headers and hollow names docked on their rims (AgentMapSceneChrome.swift).
-    var rimTabs: [RimTab] = []
-    /// Finished-work shelves docked on their hollows' bottom rims.
-    var shelfChips: [ShelfChip] = []
-    /// One frame per project while the map shows several.
-    var territories: [Territory] = []
-    /// Purple Assistant origin pills and their tether targets, in world coordinates.
-    var originAnchors: [OriginAnchor] = []
-    var bounds: CGRect = .zero
-    /// Actual dispatch edges, independent of project-cell packing.
-    var stems: [Stem] = []
-    /// Handoffs, successors and PR watches from the model.
-    var links: [MapLink] = []
-
-    /// The layout's input: the model's tree, keyed by seat so a successor takes its
-    /// predecessor's place. Chains anchor on their lead, with one cell per attributed project.
-    static func tree(_ map: AgentMap, projects: [String: String] = [:]) -> (nodes: [PebbleNode], sessions: [String: MapSession], chains: [String: MapChain]) {
-        AgentMapGeometry.tree(map, projects: projects)
-    }
-
-    init() {}
-
-    /// Every chain's descendant session ids in one pass over `map`, instead of walking the full
-    /// tree per chain.
-    static func chainMemberMap(_ map: AgentMap) -> [String: Set<String>] {
-        var out: [String: Set<String>] = [:]
-        func walkSession(_ s: MapSession) -> Set<String> {
-            var set: Set<String> = [s.id]
-            for child in s.children { set.formUnion(walkSession(child)) }
-            for sub in s.subchains { set.formUnion(walkChain(sub)) }
-            return set
-        }
-        @discardableResult
-        func walkChain(_ c: MapChain) -> Set<String> {
-            var set: Set<String> = []
-            for r in c.roots { set.formUnion(walkSession(r)) }
-            for sub in c.subchains { set.formUnion(walkChain(sub)) }
-            out[c.slug] = set
-            return set
-        }
-        for c in map.chains { walkChain(c) }
-        for s in map.unchained { _ = walkSession(s) }
-        return out
-    }
-
-    /// `numbers`: each session's stored pebble number (`MapSeatStore.numbers`); nil numbers
-    /// them in dispatch order. `attribution`: each session's project (`MapProjects.attribution`),
-    /// empty when the map shows one project and naming it would be clutter.
-    init(map: AgentMap, layout: PebbleLayoutResult, sessions: [String: MapSession], chains: [String: MapChain],
-         numbers: [String: Int]? = nil, attribution: [String: String] = [:],
-         groups: [MapProjects.Group] = [], shelves: [MapShelf.Host: MapShelf] = [:],
-         compacted: [String: Double] = [:], chainMembers: [String: Set<String>]? = nil,
-         leaving: [String: MapSession] = [:]) {
-        // Walls come from the whole frame, leavers included (their weights retract them), and
-        // from the shared contour cache: a cell that only moved is a lookup (juancode-m3mt.36).
-        let organic = OrganicShapes(layout, diameters: compacted)
-        let cellWall = organic.cells.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
-        let groundWall = organic.grounds.mapValues { OrganicContourCache.shared.piece($0.shape, at: $0.origin) }
-        // A cell's chain: the nearest dispatcher up its tree that leads a chain.
-        let parentOf = Dictionary(layout.pebbles.map { ($0.id, $0.parent) }, uniquingKeysWith: { a, _ in a })
-        func chainOf(_ id: String) -> String? {
-            var id = id
-            for _ in 0..<64 {
-                if let c = chains[id] { return c.slug }
-                guard let p = parentOf[id], p != id, p != PebbleLayout.origin else { return nil }
-                id = p
-            }
-            return nil
-        }
-        cells = layout.hollows.compactMap { h in
-            cellWall[h.id].map { Cell(id: h.id, path: Self.wallPath($0), wall: $0, chain: chainOf(h.id), project: sessions[h.id].flatMap { attribution[$0.id] }) }
-        }
-        // A tween frame's leavers draw as bare shapes; the rest of the scene never sees them.
-        var layout = layout
-        var gone: (pebbles: [PebblePlacement], grounds: [PebbleGround]) = ([], [])
-        if layout.pebbles.contains(where: { $0.leaving != nil }) || layout.hollows.contains(where: { $0.leaving != nil })
-            || layout.grounds.contains(where: { $0.leaving != nil }) {
-            gone.pebbles = layout.pebbles.filter { $0.leaving != nil }
-            gone.grounds = layout.grounds.filter { $0.leaving != nil }
-            layout.pebbles.removeAll { $0.leaving != nil }
-            layout.hollows.removeAll { $0.leaving != nil }
-            layout.grounds.removeAll { $0.leaving != nil }
-        }
-        // A group's project: its lead's, or for a chain centred on itself, its first member's.
-        func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
-        let chainGroupBySlug = Dictionary(groups.compactMap { g in g.chainSlug.map { ($0, g) } }, uniquingKeysWith: { a, _ in a })
-        let chainMembers = chainMembers ?? Self.chainMemberMap(map)
-        let dispatchParents = AgentMapGeometry.dispatchParents(map)
-        let topLevel = Set(layout.pebbles.filter { $0.parent == PebbleLayout.origin }.map(\.id))
-        var labels: [Label] = []
-        var box = CGRect.null
-        func grow(_ c: CGPoint, _ r: Double) { box = box.union(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
-
-        var solo: [String: (rect: CGRect, count: Int)] = [:]
-        let numbers = numbers ?? Dictionary(map.sessions.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: { a, _ in a })
-        let withHollow = Set(layout.hollows.filter { $0.visible }.map(\.id))
-        // Each hollow's pebbles (its dispatcher at the centre and its leaves) grow together into the room it has.
-        // Compacted scenes carry explicit per-pebble diameters, so `fill` is never read on them.
-        var fill: [String: Double] = [:]
-        if compacted.isEmpty {
-            let pebbleById = Dictionary(layout.pebbles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            var leavesByParent: [String: [PebblePlacement]] = [:]
-            for p in layout.pebbles where !p.isGroup { leavesByParent[p.parent, default: []].append(p) }
-            for h in layout.hollows where h.visible && h.size > 0 {
-                var members: [PebblePlacement] = []
-                if let center = pebbleById[h.id] { members.append(center) }
-                if let leaves = leavesByParent[h.id] {
-                    for p in leaves where p.id != h.id { members.append(p) }
-                }
-                let k = MapShelf.fillScale(hollow: h.circle, members: members.map { PebbleCircle(center: $0.center, radius: $0.diameter / 2) })
-                for m in members { fill[m.id] = k }
-                fill[h.id] = k
-            }
-        }
-        pebbles.reserveCapacity(layout.pebbles.count)
-        for p in layout.pebbles {
-            guard let s = sessions[p.id] else { continue }  // a chain's own centre is no session
-            let parentId = dispatchParents[p.id].flatMap { sessions[$0]?.id }
-            pebbles.append(Pebble(session: s, center: p.center, diameter: p.diameter, number: numbers[s.id] ?? 0,
-                                  hasHollow: withHollow.contains(p.id), parentId: parentId, fill: fill[p.id] ?? 1,
-                                  compacted: compacted[p.id]))
-            grow(p.center, p.diameter)
-            if p.parent == PebbleLayout.origin, !p.isGroup, chains[p.id] == nil {
-                let key = map.chains.isEmpty ? project(p.id) ?? "" : ""
-                var g = solo[key] ?? (.null, 0)
-                g.rect = g.rect.union(CGRect(x: p.center.x - 21, y: p.center.y - 21, width: 42, height: 42))
-                g.count += 1
-                solo[key] = g
-            }
-        }
-        kept = layout.kept.map(\.center)
-        for h in layout.hollows where h.visible {
-            grow(h.circle.center, h.circle.radius)
-            let c = h.circle.center
-            let wall = cellWall[h.id]
-            // Its finished work docks on its bottom rim: the dispatcher's own and, for a chain's
-            // hollow, the chain's loose members.
-            let hosts = [sessions[h.id].map { MapShelf.Host.session($0.seatKey) }, chains[h.id].map { .chain($0.slug) }]
-                .compactMap { $0 }.filter { shelves[$0] != nil }
-            if !hosts.isEmpty {
-                shelfChips.append(ShelfChip(hosts: Set(hosts), sessions: hosts.flatMap { shelves[$0]!.sessions },
-                                            expanded: hosts.allSatisfy { shelves[$0]!.expanded },
-                                            at: wall.flatMap { $0.dock(x: $0.origin.x, top: false) }
-                                                ?? CGPoint(x: c.x, y: c.y + h.circle.radius)))
-            }
-            // A hollow says whose cell it is on its top rim; a chain's own hollow is named by its header.
-            if let s = sessions[h.id], let owner = attribution[s.id], chainOf(h.id) != nil {
-                let at = wall.map { CGPoint(x: $0.bounds.midX, y: $0.bounds.minY) }
-                    ?? CGPoint(x: c.x, y: c.y - h.circle.radius)
-                labels.append(Label(text: "• " + MapProjects.name(owner),
-                                    at: CGPoint(x: at.x, y: at.y - 8), project: owner))
-            } else if let s = sessions[h.id], chains[h.id] == nil {
-                // An unchained group has no chain header, so its own name says its project.
-                let owner = topLevel.contains(h.id) ? project(h.id) : nil
-                rimTabs.append(RimTab(text: Self.cellName(s) + (owner.map { " · " + MapProjects.name($0) } ?? ""),
-                                      at: wall.flatMap { $0.dock(x: $0.origin.x, top: true) }
-                                          ?? CGPoint(x: c.x, y: c.y - h.circle.radius), kind: .hollow, project: owner))
-            }
-        }
-        // A ground follows its dispatch tree: the hull of each group's hollow with its
-        // dispatcher's, joined. One hull over the whole chain would reach across its neighbours.
-        let hollowById = Dictionary(layout.hollows.map { ($0.id, $0.circle) }, uniquingKeysWith: { a, _ in a })
-        var groupsUnder: [String: [String]] = [:]
-        for p in layout.pebbles where p.isGroup { groupsUnder[p.parent, default: []].append(p.id) }
-        func stems(_ id: String) -> [(String, String)] {
-            (groupsUnder[id] ?? []).flatMap { [(id, $0)] + stems($0) }
-        }
-        var originBuckets: [String: (origin: MapAssistantOrigin, targets: [CGPoint], sessions: Set<String>)] = [:]
-        var originOrder: [String] = []
-        func recordOrigin(_ origin: MapAssistantOrigin, target: CGPoint, members: Set<String>) {
-            if var bucket = originBuckets[origin.id] {
-                bucket.targets.append(target)
-                bucket.sessions.formUnion(members)
-                originBuckets[origin.id] = bucket
-            } else {
-                originOrder.append(origin.id)
-                originBuckets[origin.id] = (origin, [target], members)
-            }
-        }
-        var groundRectById: [String: CGRect] = [:]
-        let groundPadById = Dictionary(layout.grounds.map { ($0.id, $0.pad) }, uniquingKeysWith: { a, _ in a })
-        let state = Dictionary(map.sessions.map { ($0.id, $0.status.state) }, uniquingKeysWith: { a, _ in a })
-        // A ground's top rim right above its lead, on the drawn wall.
-        func groundTop(_ id: String) -> CGPoint? { groundWall[id].flatMap { $0.dock(x: $0.origin.x, top: true) } }
-        for g in layout.grounds {
-            // The chain already surrounds its project cells; a second project ground duplicates it.
-            if chains[g.id] == nil, chainOf(g.id) != nil { continue }
-            let tree = hollowById[g.id].map { [$0] + stems(g.id).compactMap { hollowById[$0.1] } }
-            let wall = groundWall[g.id]
-            // Bounds and territories keep the reservation (hollows grown by the pad); the drawn
-            // wall sits inside.
-            let r = (tree ?? g.hollows).reduce(CGRect.null) { box, c in
-                box.union(CGRect(x: c.center.x - c.radius - g.pad, y: c.center.y - c.radius - g.pad,
-                                 width: 2 * (c.radius + g.pad), height: 2 * (c.radius + g.pad)))
-            }
-            grounds.append((wall.map(Self.wallPath) ?? Path(), wall?.bounds ?? r, g.isChain, chains[g.id]?.slug,
-                            project(g.id), wall))
-            groundRectById[g.id] = r
-            box = box.union(r)
-            if let c = chains[g.id] {
-                // Docked on the ground's top edge right above the chain's own lead (Overview:
-                // names are docked, never floating); a nested chain's tab hangs off its stem.
-                let top = wall.map { CGPoint(x: $0.origin.x, y: $0.bounds.minY - 12) }
-                    ?? groundTop(g.id)
-                    ?? hollowById[g.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - g.pad) }
-                    ?? CGPoint(x: r.midX, y: r.minY)
-                // The chain names the outer outline; its cells carry project labels.
-                let owner = project(g.id)
-                let group = chainGroupBySlug[c.slug]
-                let memberIds = chainMembers[c.slug] ?? []
-                var working = 0, needsYou = 0
-                for id in memberIds {
-                    switch state[id] {
-                    case .working: working += 1
-                    case .needsYou: needsYou += 1
-                    default: break
-                    }
-                }
-                rimTabs.append(RimTab(text: c.name, at: top,
-                                      kind: g.isChain ? .chain : .subchain, project: owner, chain: c.slug,
-                                      working: working, needsYou: needsYou,
-                                      detail: nil,
-                                      rim: hollowById[g.id].map { PebbleCircle(center: $0.center, radius: $0.radius + g.pad) },
-                                      lead: nil,
-                                      provider: (sessions[g.id] ?? c.roots.first)?.provider))
-                // Only onto a drawn hollow's rim: a chain with none has no tether.
-                if let origin = c.origin, withHollow.contains(g.id) {
-                    let members = group.map { Set($0.sessions) } ?? memberIds
-                    recordOrigin(origin, target: groundTop(g.id) ?? top, members: members)
-                }
-            }
-        }
-        func sessionIds(_ s: MapSession) -> Set<String> {
-            var set: Set<String> = [s.id]
-            for child in s.children { set.formUnion(sessionIds(child)) }
-            for sub in s.subchains { set.formUnion(chainMembers[sub.slug] ?? []) }
-            return set
-        }
-        for p in layout.pebbles where p.parent == PebbleLayout.origin && chains[p.id] == nil {
-            guard let s = sessions[p.id], let origin = s.origin else { continue }
-            // Its drawn top rim: its ground over its hollow, else the pebble's own.
-            let pad = groundPadById[p.id] ?? 0
-            let top = withHollow.contains(p.id)
-                ? groundTop(p.id) ?? hollowById[p.id].map { CGPoint(x: $0.center.x, y: $0.center.y - $0.radius - pad) }
-                : CGPoint(x: p.center.x, y: p.center.y - (compacted[p.id] ?? p.diameter) / 2)
-            guard let top else { continue }
-            recordOrigin(origin, target: top, members: sessionIds(s))
-        }
-        var placedAnchors: [OriginAnchor] = []
-        for id in originOrder {
-            guard let bucket = originBuckets[id], !bucket.targets.isEmpty else { continue }
-            let minX = bucket.targets.map(\.x).min() ?? 0
-            let maxX = bucket.targets.map(\.x).max() ?? 0
-            let minY = bucket.targets.map(\.y).min() ?? 0
-            let pos = CGPoint(x: (minX + maxX) / 2, y: minY)
-            var lift: Double = bucket.targets.count > 1 ? 66 : 56
-            // shortcut: pills stack when their world points are close; at a far zoom-out two
-            // further apart can still touch on screen.
-            while placedAnchors.contains(where: { abs($0.position.x - pos.x) < 160 && abs($0.position.y - pos.y) < 30 && $0.lift == lift }) {
-                lift += 34
-            }
-            placedAnchors.append(OriginAnchor(
-                origin: bucket.origin,
-                position: pos,
-                lift: lift,
-                targets: bucket.targets,
-                sessions: bucket.sessions,
-                spawnedCount: bucket.targets.count
-            ))
-        }
-        self.originAnchors = placedAnchors
-        for (_, g) in solo.sorted(by: { $0.key < $1.key }) {
-            labels.append(Label(text: "\(g.count) solo session\(g.count == 1 ? "" : "s")",
-                                at: CGPoint(x: g.rect.midX, y: g.rect.minY - 14)))
-        }
-        self.labels = labels
-        territories = map.chains.isEmpty ? Self.territories(layout: layout, chains: chains, project: project, groundRects: groundRectById,
-                                       groups: groups, statuses: state) : []
-        for t in territories { box = box.union(t.rect) }
-        bounds = box.isNull ? .zero : box.insetBy(dx: -24, dy: -40)
-        self.stems = Self.stems(layout, sessions: sessions, attribution: attribution, walls: cellWall, parents: dispatchParents, diameters: compacted)
-        for stem in self.stems where stem.crossProject {
-            self.labels.append(Label(text: "dispatch", at: CGPoint(x: (stem.from.x + stem.to.x) / 2,
-                                                                   y: (stem.from.y + stem.to.y) / 2 - 12)))
-        }
-        links = map.links
-        for p in gone.pebbles {
-            guard let s = sessions[p.id] ?? leaving[p.id] else { continue }
-            // Its hollow's fill, so it starts the size it was drawn.
-            leavers.append(Pebble(session: s, center: p.center, diameter: p.diameter, fill: fill[p.parent] ?? 1,
-                                  compacted: compacted[p.id], leaving: p.leaving))
-        }
-        grounds.insert(contentsOf: gone.grounds.compactMap { g in
-            groundWall[g.id].map { (Self.wallPath($0), $0.bounds, g.isChain, nil, nil, $0) }
-        }, at: 0)
-    }
-
-    /// Whose cell a hollow is: "lead · Relay recovery", "implementer · Storage"; the title alone
-    /// when the dispatcher has no role.
-    static func cellName(_ s: MapSession) -> String {
-        guard let role = s.role, !role.isEmpty else { return s.title }
-        return "\(role == "orchestrator" ? "lead" : role) · \(s.title)"
-    }
-
-    static func count(_ s: MapSession) -> Int { 1 + s.children.reduce(0) { $0 + count($1) } + s.subchains.reduce(0) { $0 + count($1) } }
-    static func count(_ c: MapChain) -> Int { c.roots.reduce(0) { $0 + count($1) } + c.subchains.reduce(0) { $0 + count($1) } }
-
-}
-
-/// Lays the map out only when its tree changes; activity alone never moves a pebble.
-/// Seats go to and from `MapSeatStore` so every session keeps its place across launches.
-@MainActor
-final class AgentMapLayoutCache {
-    private struct Inputs {
-        var map: AgentMap
-        var layout: PebbleLayoutResult
-        var sessions: [String: MapSession]
-        var chains: [String: MapChain]
-        var numbers: [String: Int]
-        var attribution: [String: String]
-        var groups: [MapProjects.Group]
-        var shelves: [MapShelf.Host: MapShelf]
-        var hollows: [MapCompaction.Hollow]
-        var plan: MapCompaction.Plan
-        var chainMembers: [String: Set<String>]
-    }
-
-    private var tree: [PebbleNode]?
-    private var seats: PebbleSeats?
-    private var layout: PebbleLayoutResult?
-    /// The last scene and the map and filter it came from: hulls and labels are rebuilt only
-    /// when one of them changes, never on a body pass that changed neither (juancode-3rvh.4).
-    private var last: (map: AgentMap, kept: [Int]?, attribution: [String: String], groups: [MapProjects.Group],
-                       shelves: [MapShelf.Host: MapShelf], activeOnly: Bool, scene: AgentMapScene)?
-    private var folded: Set<String> = []
-    /// What the last scene was built from, to rebuild it compacted at another zoom (juancode-tsoj.10).
-    private var inputs: Inputs?
-    private var compactedScene: AgentMapScene?
-    private var tween: Tween?
-    /// The last tween frame, so the layers and overlays drawing one display frame share one build.
-    private var lastFrame: (tween: ObjectIdentifier, at: Date, scene: AgentMapScene)?
-    /// Scenes built (compacted or tween frames), for tests to count cache misses.
-    private(set) var builds = 0
-
-    private typealias Ends = (layout: PebbleLayoutResult, diameters: [String: Double])
-
-    /// A layout change easing in (juancode-8f6n.3): what the canvas draws until it lands. Every
-    /// zoom draws the one `freezeZoom` geometry, so a zoom alone never tweens and a tween survives one.
-    private final class Tween {
-        static let duration: TimeInterval = 0.36
-        /// The old layout, or where a retargeted tween had got to.
-        let from: Ends
-        let to: Inputs
-        let start: Date
-        /// Sessions of the `from` side, so leavers can still draw (juancode-m3mt.10).
-        let leaving: [String: MapSession]
-        /// Seat keys now folded onto a shelf: their leavers travel into its chip.
-        let folded: Set<String>
-        /// Where each label sits on the target, placed once and translated while this runs (juancode-m3mt.13).
-        let labels: MapLabelPlan
-        private lazy var target: Ends = AgentMapLayoutCache.ends(to)
-
-        init(from: Ends, to: Inputs, start: Date, leaving: [String: MapSession], arrived: Set<String>) {
-            self.from = from
-            self.to = to
-            self.start = start
-            self.leaving = leaving
-            folded = Set(to.shelves.values.filter { !$0.expanded }.flatMap { $0.sessions.map(\.seatKey) })
-            labels = MapLabelPlan(start: start, duration: Self.duration, arriving: Set(to.sessions.keys).subtracting(arrived))
-        }
-
-        var end: Date { start.addingTimeInterval(Self.duration) }
-
-        /// 0…1 through the tween (cubic ease-out, as pebble moves had); nil once it has landed.
-        func progress(at now: Date) -> Double? {
-            let p = now.timeIntervalSince(start) / Self.duration
-            guard p < 1 else { return nil }
-            let q = max(0, p)
-            return 1 - (1 - q) * (1 - q) * (1 - q)
-        }
-
-        /// The layout `k` of the way through.
-        func blend(_ k: Double) -> Ends {
-            let e = (from: from, to: target)
-            var d = e.to.diameters.isEmpty ? [:] : e.to.diameters.reduce(into: [String: Double]()) { out, kv in
-                out[kv.key] = e.from.diameters[kv.key].map { $0 * (1 - k) + kv.value * k } ?? kv.value * k
-            }
-            // Leavers shrink from their compacted size, as `interpolated` shrinks their diameter.
-            for (id, v) in e.from.diameters where d[id] == nil { d[id] = v * (1 - k) }
-            let layout = e.to.layout.interpolated(from: e.from.layout, t: k, folded: folded)
-            // Even clear endpoints can cross during a handoff. Trim only the intersecting
-            // discs for this frame instead of pushing their neighbours out of place.
-            let seats = layout.pebbles.filter { d[$0.id] != nil }.sorted { $0.center.x < $1.center.x }
-            let widest = d.values.max() ?? 0
-            for (i, a) in seats.enumerated() {
-                for b in seats[(i + 1)...] {
-                    let dx = b.center.x - a.center.x
-                    if dx >= widest { break }
-                    let distance = hypot(dx, b.center.y - a.center.y)
-                    let span = (d[a.id]! + d[b.id]!) / 2
-                    if distance < span {
-                        d[a.id]! *= distance / span
-                        d[b.id]! *= distance / span
-                    }
-                }
-            }
-            return (layout, d)
-        }
-    }
-
-    /// `i`'s layout as every camera draws it (`compacted`'s geometry).
-    nonisolated private static func ends(_ i: Inputs) -> Ends {
-        MapCompaction.layout(i.layout, plan: i.plan)
-    }
-
-    /// When the running layout tween lands; nil when none runs.
-    func tweenEnd(after now: Date = Date()) -> Date? {
-        guard let tween, tween.progress(at: now) != nil else { return nil }
-        return tween.end
-    }
-
-    /// The running tween's label placement, nil when none runs.
-    func labelPlan(after now: Date) -> MapLabelPlan? {
-        guard let tween, tween.progress(at: now) != nil else { return nil }
-        return tween.labels
-    }
-
-    /// What the canvas draws at `now`, at any zoom: mid-tween the layout eased from the old one,
-    /// else `compacted()`. Only the last tween frame is kept: every layer and overlay drawing
-    /// the same display frame (dates within 4 ms) shares it.
-    func frame(at now: Date) -> AgentMapScene {
-        guard let tween, let i = inputs, let k = tween.progress(at: now) else { return compacted() }
-        let id = ObjectIdentifier(tween)
-        if let f = lastFrame, f.tween == id, abs(f.at.timeIntervalSince(now)) < 0.004 { return f.scene }
-        let perf = PerfMonitor.begin(.mapFrameBuild)
-        defer { PerfMonitor.end(.mapFrameBuild, perf) }
-        builds += 1
-        let e = tween.blend(k)
-        let scene = AgentMapScene(map: i.map, layout: e.layout, sessions: i.sessions, chains: i.chains,
-                                  numbers: i.numbers, attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                                  compacted: e.diameters, chainMembers: i.chainMembers, leaving: tween.leaving)
-        lastFrame = (id, now, scene)
-        return scene
-    }
-
-    /// `keep` admits top-level groups by index (`MapProjects.groups`); nil shows them all.
-    /// Live chains' settled members fold onto their hollows' shelves (`MapShelf`) unless their
-    /// shelf is in `expanded` or they are in `onMap` (the selection).
-    func scene(for full: AgentMap, store: MapSeatStore, keep: ((Int) -> Bool)? = nil,
-               attribution: [String: String] = [:], groups: [MapProjects.Group] = [],
-               expanded: Set<MapShelf.Host> = [], onMap: Set<String> = [], unread: Set<String> = [], activeOnly: Bool = false, animate: Bool = false,
-               now: Date = Date()) -> AgentMapScene {
-        let visibleSessions = onMap.union(unread)
-        let (all, allShelves) = MapShelf.fold(full, expanded: expanded, keep: visibleSessions)
-        let map = activeOnly ? AgentMapGeometry.active(all, keeping: visibleSessions) : all
-        let shelves = activeOnly ? [:] : allShelves
-        let kept = keep.map { (0..<(full.chains.count + full.unchained.count)).filter($0) }
-        if let last, last.kept == kept, last.attribution == attribution, last.groups == groups, last.map == map,
-           last.shelves == shelves, last.activeOnly == activeOnly { return last.scene }
-        let perf = PerfMonitor.begin(.mapSceneBuild)
-        defer { PerfMonitor.end(.mapSceneBuild, perf) }
-        let (nodes, sessions, chains) = AgentMapScene.tree(map, projects: attribution)
-        let drawn = Set(map.sessions.map(\.seatKey))
-        let folded = Set(full.sessions.map(\.seatKey)).subtracting(drawn)
-        if nodes != tree || folded != self.folded || layout == nil {
-            let result = PebbleLayout.layout(nodes, seats: seats ?? Self.pebbleSeats(store.seats), links: map.layoutLinks,
-                                             folded: folded)
-            if result.seats != seats { store.save(Self.mapSeats(result.seats)) }
-            tree = nodes
-            self.folded = folded
-            seats = result.seats
-            layout = result
-        }
-        // Laid out whole, then filtered: a project filter never moves a seat (juancode-l4im.27).
-        var shown = kept.map { kept in
-            layout!.keeping(nodes) { i in
-                let id = nodes[i].id
-                let original = chains[id].flatMap { c in full.chains.firstIndex { $0.slug == c.slug } }
-                    ?? full.unchained.firstIndex { $0.seatKey == id }.map { full.chains.count + $0 }
-                return original.map(kept.contains) ?? false
-            }
-        } ?? layout!
-        if activeOnly { shown.kept = [] }
-        let numbers = store.numbers(for: full.sessions.map(\.id))
-        let chainMembers = AgentMapScene.chainMemberMap(map)
-        let scene = AgentMapScene(map: map, layout: shown, sessions: sessions, chains: chains, numbers: numbers,
-                                  attribution: attribution, groups: groups, shelves: shelves,
-                                  chainMembers: chainMembers)
-        last = (map, kept, attribution, groups, shelves, activeOnly, scene)
-        // Grounds keep off each chain header while packed (`MapCompaction.Hollow.header`).
-        let hollowOf = Dictionary(chains.map { ($0.value.slug, $0.key) }, uniquingKeysWith: { a, _ in a })
-        let headers = Dictionary(scene.rimTabs.compactMap { t in
-            t.kind == .hollow ? nil : t.chain.flatMap { hollowOf[$0] }.map { ($0, AgentMapChrome.headerExtent(t)) }
-        }, uniquingKeysWith: { a, _ in a })
-        func project(_ id: String) -> String? { (sessions[id]?.id ?? chains[id]?.roots.first?.id).flatMap { attribution[$0] } }
-        let soloIds = Set(map.unchained.filter { !$0.isDispatcher }.map(\.seatKey))
-        let hollows = MapCompaction.hollows(from: shown, drawn: Set(sessions.keys), headers: headers,
-                                           project: { !map.chains.isEmpty && soloIds.contains($0) ? nil : project($0) })
-        // Chain grounds already enclose the work. Moving project rectangles afterwards
-        // would displace unrelated chains whenever one repo grows.
-        let sameCompaction = inputs?.hollows == hollows && inputs?.map.chains.isEmpty == map.chains.isEmpty
-        let anchor = map.sessions.first { onMap.contains($0.id) }?.seatKey
-        let plan = sameCompaction ? inputs!.plan : MapCompaction.Plan(hollows: hollows, previous: inputs?.plan,
-                                                                   frameProjects: map.chains.isEmpty, anchor: anchor)
-        let old = inputs
-        defer { if animate, let old, old.layout != shown || !sameCompaction { startTween(from: old, now: now) } }
-        if !animate { tween = nil }
-        inputs = Inputs(map: map, layout: shown, sessions: sessions, chains: chains, numbers: numbers,
-                        attribution: attribution, groups: groups, shelves: shelves,
-                        hollows: hollows, plan: plan, chainMembers: chainMembers)
-        compactedScene = nil
-        lastFrame = nil
-        return scene
-    }
-
-    /// Eases from `old` to the new `inputs`; a tween still running is retargeted from where it is.
-    private func startTween(from old: Inputs, now: Date) {
-        guard let to = inputs else { return }
-        var leaving = old.sessions
-        var from: Ends?
-        if let prev = tween, let k = prev.progress(at: now) {
-            leaving.merge(prev.leaving) { a, _ in a }
-            from = prev.blend(k)
-        }
-        tween = Tween(from: from ?? Self.ends(old), to: to, start: now, leaving: leaving, arrived: Set(old.sessions.keys))
-    }
-
-    /// The last scene as every camera draws it, whatever its `zoom`: its hollows packed and
-    /// spread at `freezeZoom` (`MapCompaction.layout`), so draw, hit-test, docked chrome,
-    /// territories and links all follow the one transform and zooming only magnifies
-    /// (juancode-m3mt.43).
-    func compacted() -> AgentMapScene {
-        guard last != nil else { return AgentMapScene() }
-        if let s = compactedScene { return s }
-        let perf = PerfMonitor.begin(.mapCompactedBuild)
-        defer { PerfMonitor.end(.mapCompactedBuild, perf) }
-        builds += 1
-        let s = build()
-        compactedScene = s
-        return s
-    }
-
-    private func build() -> AgentMapScene {
-        guard let i = inputs else { return last?.scene ?? AgentMapScene() }
-        let c = MapCompaction.layout(i.layout, plan: i.plan)
-        return AgentMapScene(map: i.map, layout: c.layout, sessions: i.sessions, chains: i.chains, numbers: i.numbers,
-                             attribution: i.attribution, groups: i.groups, shelves: i.shelves,
-                             compacted: c.diameters, chainMembers: i.chainMembers)
-    }
-
-    private var lastAutoFit: CameraFlight.AutoFit?
-
-    /// Data changes keep the viewport still; resizing or an explicit Fit reframes it.
-    func automaticFit(in size: CGSize, insets: EdgeInsets, reset: Bool = false) -> AgentMapCamera {
-        let bounds = compacted().bounds
-        if !reset, let last = lastAutoFit, last.size == size, !bounds.isEmpty {
-            return last.camera
-        }
-        let target = fit(in: size, insets: insets)
-        lastAutoFit = bounds.isEmpty ? nil : CameraFlight.AutoFit(camera: target, size: size)
-        return target
-    }
-
-    /// Fit for the compacted map: one world geometry at every zoom, so the plain Fit.
-    func fit(in size: CGSize, insets: EdgeInsets) -> AgentMapCamera {
-        guard inputs != nil else { return AgentMapCamera.fit(last?.scene.bounds ?? .zero, in: size, insets: insets) }
-        return AgentMapCamera.fit(compacted().bounds, in: size, insets: insets)
-    }
-
-    /// Tidy (juancode-l4im.18), only ever from the owner's button: repack the current map and
-    /// replace the stored seats. The caller swaps in a fresh cache, which reads them back.
-    static func tidy(_ map: AgentMap, store: MapSeatStore, projects: [String: String] = [:]) {
-        store.replace(mapSeats(PebbleLayout.tidy(AgentMapScene.tree(map, projects: projects).nodes, links: map.layoutLinks).seats))
-    }
-
-    // The store keeps scope → member → Int (juancode-l4im.3); the engine's seats have three
-    // tables (juancode-l4im.2). Leaf seats use the scope as is, group seats and settled
-    // distances (in hundredths of a point) get their own prefixed scopes.
-    private static let groupScope = "group:", distanceScope = "distance"
-
-    static func mapSeats(_ s: PebbleSeats) -> MapSeats {
-        var out: MapSeats = [:]
-        for (d, m) in s.seats { out[d == PebbleLayout.origin ? MapSeats.origin : d] = m }
-        for (d, m) in s.groupSeats { out[groupScope + d] = m }
-        out[distanceScope] = s.groupDistance.mapValues { Int(($0 * 100).rounded(.up)) }
-        return out
-    }
-
-    static func pebbleSeats(_ m: MapSeats) -> PebbleSeats {
-        var s = PebbleSeats()
-        for (scope, members) in m {
-            if scope == MapSeats.numbers { continue }
-            if scope == distanceScope {
-                s.groupDistance = members.mapValues { Double($0) / 100 }
-            } else if scope.hasPrefix(groupScope) {
-                s.groupSeats[String(scope.dropFirst(groupScope.count))] = members
-            } else {
-                s.seats[scope == MapSeats.origin ? PebbleLayout.origin : scope] = members
-            }
-        }
-        return s
-    }
-}
-
-// MARK: - Camera
-
-/// World → screen: positions scale with zoom; pebbles stop growing past 100%.
+/// World → screen transform used by the Designs doc canvas, its zoom pill and its minimap.
 struct AgentMapCamera: Equatable {
     var zoom: Double = 1
     /// Where the world origin sits on screen.
     var offset: CGPoint = .zero
 
+    private static let phi = (1 + 5.0.squareRoot()) / 2
     /// Zoom steps by √φ: … 62 · 79 · 100 · 127 · 162 % …, down to about 6%; zooming in has no
     /// design cap (juancode-m3mt.2), only the numeric `ceiling`.
-    static let steps: [Double] = (-12...4).map { pow(PebbleLayout.phi, Double($0) / 2) }
+    static let steps: [Double] = (-12...4).map { pow(phi, Double($0) / 2) }
     static let floor = steps.first!
-    /// shortcut: a numeric guard, not a design cap; a lead pebble is meters wide by here. Raise it if anyone hits it.
+    /// shortcut: a numeric guard, not a design cap. Raise it if anyone hits it.
     static let ceiling = 1000.0
-    /// Fit goes below `floor` if that is what frames the whole map.
+    /// Fit goes below `floor` if that is what frames the whole canvas.
     static let fitFloor = 0.01
-    /// Session labels from about 125%.
-    static let labelZoom = 1.25
-    /// "N solo sessions" fades in across 26–32% instead of popping at 30% (T4); it follows the
-    /// user's own zoom, so Reduce Motion keeps it.
-    static func soloLabelOpacity(_ zoom: Double) -> Double { min(max((zoom - 0.26) / 0.06, 0), 1) }
 
     func toScreen(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * zoom + offset.x, y: p.y * zoom + offset.y) }
     func toWorld(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - offset.x) / zoom, y: (p.y - offset.y) / zoom) }
-    var pebbleScale: Double { min(zoom, 1) }
 
     /// The point under `anchor` stays under it. A camera Fit put below `floor` may stay there.
     mutating func setZoom(_ z: Double, around anchor: CGPoint) {
@@ -852,15 +146,10 @@ struct AgentMapCamera: Equatable {
         return AgentMapCamera(zoom: z, offset: CGPoint(x: insets.leading + w / 2 - bounds.midX * z,
                                                        y: insets.top + h / 2 - bounds.midY * z))
     }
-}
 
-// MARK: - View
-
-extension AgentMapCamera {
-    /// The same zoom with `world` at the centre of a view of `size`.
     /// One √φ zoom step in or out around the view's centre; nil past `floor` or `ceiling`.
     func stepped(_ up: Bool, in size: CGSize) -> AgentMapCamera? {
-        let z = up ? Self.steps.first { $0 > zoom * 1.001 } ?? zoom * PebbleLayout.phi.squareRoot()
+        let z = up ? Self.steps.first { $0 > zoom * 1.001 } ?? zoom * Self.phi.squareRoot()
             : Self.steps.last { $0 < zoom / 1.001 }
         guard let z, z <= Self.ceiling else { return nil }
         var next = self
@@ -868,70 +157,38 @@ extension AgentMapCamera {
         return next
     }
 
+    /// The same zoom with `world` at the centre of a view of `size`.
     func centred(on world: CGPoint, in size: CGSize) -> AgentMapCamera {
         AgentMapCamera(zoom: zoom, offset: CGPoint(x: size.width / 2 - world.x * zoom, y: size.height / 2 - world.y * zoom))
     }
 }
 
+// MARK: - View
+
 struct AgentMapView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var cache = AgentMapLayoutCache()
-    /// One-shot transitions: settle, cross-fade, shrink to shell (AgentMapMotion.swift).
-    @State private var motion = PebbleMotion()
-    /// Bumped when the last transition ends, so the timeline pauses again.
-    @State private var motionTick = 0
-    @State private var camera: AgentMapCamera?
-    /// The camera easing toward `camera` after a travel (AgentMapMotion.swift).
-    @State private var flight: CameraFlight?
-    /// What the last body built, read by gestures and by the parts' actions when they fire. Not
-    /// observed: writing it redraws nothing (juancode-m3mt.17).
+
+    /// What the last body built, read by the parts' actions when they fire. Not observed:
+    /// writing it redraws nothing (juancode-m3mt.17).
     private final class Latest {
-        var size: CGSize = .zero
         var containerWidth = 0.0
         var frame: Frame?
     }
-    @State private var dragStart: CGPoint?
-    @State private var pinchStart: AgentMapCamera?
-    @State private var panZoom = ChainGraphPanZoom()
     @State private var latest = Latest()
-    // Selection and navigation (juancode-l4im.6). None of it moves a pebble.
+    // Selection and navigation (juancode-l4im.6).
     @State private var selected: String?
     @State private var epicBranch = EpicMapBranch()
     private var hovered: String? {
         get { model.agentMapHoveredSession }
         nonmutating set { model.hoverOnAgentMap(newValue) }
     }
-    /// The truncated label under the pointer, shown in full (juancode-l4im.48).
-    @State private var hoveredLabel: MapTruncatedLabels.Label?
-    /// The chain under the pointer, for the right-click menu (juancode-l4im.58).
-    @State private var hoveredChain: String?
-    @State private var truncatedLabels = MapTruncatedLabels()
-    /// Where the shelf chips were last drawn, for the tap.
-    @State private var shelfRects = MapShelfRects()
-    /// Finished-work shelves the owner opened: their sessions are back in their seats.
-    @State private var expandedShelves: Set<MapShelf.Host> = []
-    /// The hovered (else selected) session's latest tool, from one bounded read (juancode-l4im.23).
-    /// A state picked in the tally: the others fade to 32%, except Needs you.
-    @State private var spotlight: MapState?
-    @State private var showingMapControls = false
-    /// The camera before a request chip or the sidebar travelled to a session; Esc goes back.
-    @State private var travelledFrom: AgentMapCamera?
-    /// The focus lens (juancode-tsoj.5): a chain, origin or project; everything outside it dims,
-    /// Esc undoes it. Kept on the model so the sidebar outlines the same scope.
+    /// The focus lens (juancode-tsoj.5): a chain, origin or project; Esc undoes it.
+    /// Kept on the model so the sidebar outlines the same scope.
     private var focusScope: MapFocusScope? {
         get { model.agentMapFocusScope }
         nonmutating set { model.agentMapFocusScope = newValue }
     }
-    /// A chain tab or territory pill under the pointer, previewed at half strength.
-    @State private var hoverScope: MapFocusScope?
-    /// An origin pill under the pointer, likewise.
-    @State private var hoverPill: MapFocusScope?
-    /// When the selection and the focus last changed, for their eases (juancode-l4im.59).
-    @State private var selectionStamp: (id: String?, at: Date) = (nil, .distantPast)
-    @State private var focusStamp: (scope: MapFocusScope?, from: MapFocusScope?, at: Date) = (nil, nil, .distantPast)
-    /// The hollow whose History panel is open ("" for the origin), nil when closed (juancode-l4im.8).
-    @State private var historyHollow: String?
     @FocusState private var focused: Bool
     @State private var panelWidth = AgentMapPanelWidth.work
     /// The open session panel's tab, for `sessionTabOf` only, so a resumed session gets its own back.
@@ -941,10 +198,6 @@ struct AgentMapView: View {
     @State private var tucks = AgentMapTucks()
     /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
-    /// The link key strip (juancode-l4im.38); L toggles it.
-    @AppStorage("agentMap.linkKey") private var linkKey = true
-    /// Purple Assistant origin pills and dotted tether threads on the canvas.
-    @AppStorage("agentMap.originTethers.v2") private var showOriginTethers = false
     /// Follow the repo of the session selected in the sidebar.
     @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
@@ -962,63 +215,39 @@ struct AgentMapView: View {
     /// The Assistant panel's dragged width; it opens at 521.
     @State private var assistantWidth = AgentMapPanelWidth.peekWidth
     @State private var assistantScope: MapAssistantScope?
-    // The top bar's Find (juancode-l4im.26) and the design the Designs button reopens.
+    // The design the Designs button reopens.
     @State private var lastDesign: ShownDesignFrame?
-    /// A pebble or chain asked for (Needs you, Find, the sidebar) that the project filter hides:
-    /// the map says so and offers Reveal (juancode-l4im.27).
-    @State private var hiddenAsk: HiddenAsk?
     // The Designs tab (juancode-l4im.42): its scope chip and the chat pin shared with the canvas.
     @State private var designsAll: Bool?
     @State private var designPin: String?
-    // The Tickets tab (juancode-l4im.45): its scope, the picked ticket and the pebbles on it.
+    // The Tickets tab (juancode-l4im.45): its scope and picked ticket.
     @State private var ticketScope: MapTicketScope?
     @State private var pickedTicket: String?
     @State private var ticketDetail: WorkspaceTicketKey?
-    @State private var ticketFocus: Set<String>?
-    // In-place question card drafts and measured height (reconciled by question ID).
+    // Question drafts shared with the Assistant panel (reconciled by question ID).
     @State private var questionStore = AgentMapQuestionStore()
-    @State private var questionCardSize = CGSize(width: 360, height: 320)
     // Last settled panel state + active settle window so an animated resize of an already-open
     // session panel holds PTY resize until the slide finishes.
     @State private var settledPanelMotion: AgentMapPanelMotion?
     @State private var panelResizeSettling = false
-    /// Live pebbles' latest tools for the LIVE NOW strip and the on-map cues (AgentMapLiveActivity.swift).
+    /// Live pebbles' latest tools for tucked-session handles (AgentMapLiveActivity.swift).
     @State private var live = AgentMapLiveActions()
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
 
-    private static let insets = EdgeInsets(top: 4, leading: 24, bottom: 64, trailing: 24)
+    /// Height reserved for bottom map chrome (used by `AgentMapQuestionCard.offset`).
+    nonisolated static let bottomChromeHeight: CGFloat = 146
 
-    /// Where a pebble counts as on screen, above the bottom controls.
-    nonisolated fileprivate static func viewport(_ size: CGSize) -> CGRect {
-        CGRect(x: 12, y: 0, width: max(0, size.width - 24), height: max(0, size.height - 56))
-    }
-
-    /// One render's worth of map: what every helper below reads.
+    /// One render's worth of map: what every panel and command helper below reads.
     private struct Frame {
         var map: AgentMap
-        /// The map as the sidebar's project filter shows it, for the header and the tally (juancode-l4im.52).
+        /// The map as the sidebar's project filter and live-only toggle show it.
         var shown: AgentMap
-        /// Compacted for `cam.zoom` (`AgentMapLayoutCache.compacted`): what is drawn and hit.
-        var scene: AgentMapScene
-        /// The scene in world geometry: seat motion's.
-        var world: AgentMapScene
         var nav: MapNavigation
-        var byId: [String: AgentMapScene.Pebble]
-        var cam: AgentMapCamera
-        var size: CGSize
-        /// Each pebble's project while the map shows several (juancode-l4im.60).
-        var attribution: [String: String] = [:]
-        /// Top-level project & origin groups for accurate picker/header counts.
+        var shownById: [String: MapSession]
+        /// Top-level project & origin groups for picker/panel counts.
         var groups: [MapProjects.Group] = []
-        /// What the focus lens lights (else the hovered preview's), juancode-tsoj.5.
+        /// What the focus lens lights, juancode-tsoj.5.
         var lens: MapFocusResolution?
-
-        func onScreen(_ id: String) -> Bool {
-            byId[id].map { AgentMapView.viewport(size).contains(cam.toScreen($0.center)) } ?? false
-        }
-        func screen(_ id: String) -> (center: CGPoint, radius: Double)? {
-            byId[id].map { (cam.toScreen($0.center), $0.screenDiameter(cam) / 2) }
-        }
     }
 
     var body: some View {
@@ -1032,15 +261,11 @@ struct AgentMapView: View {
         let shown = liveOnly ? AgentMapGeometry.active(filtered, keeping: model.unreadResultSessionIds.union(selected.map { [$0] } ?? [])) : filtered
         // Cell identity must survive project filtering; a cross-project chain still shows both repos.
         let attribution = MapProjects.attribution(groups)
-        let filtering = project != nil || origin != nil
-        let world = cache.scene(for: map, store: model.mapSeats,
-                                keep: filtering ? { groups[$0].matches(project: project, origin: origin) } : nil,
-                                attribution: attribution, groups: groups,
-                                expanded: expandedShelves, onMap: selected.map { [$0] } ?? [], unread: model.unreadResultSessionIds, activeOnly: liveOnly, animate: !reduceMotion)
         let nav = store.nav
         let selectedSession = selected.flatMap { model.sessionOnAgentMap($0) }
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
-        let lens = focusLens ?? (hoverPill ?? hoverScope).map { $0.resolve(in: shown, groups: groups) }
+        let shownById = Dictionary(shown.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let f = Frame(map: map, shown: shown, nav: nav, shownById: shownById, groups: groups, lens: focusLens)
         GeometryReader { outer in
             // Desktop keeps the output inbox beside tools and the selected terminal.
             // Below the room for a terminal, PR panel and inbox (480 + 320 + 276),
@@ -1070,13 +295,7 @@ struct AgentMapView: View {
                 : panelWidth.width(in: total, free: panelFreeWidth, beside: terminalInset)
             let pw = tw + (replacesCanvas ? 0 : sw)
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
-            let cam = camera ?? cache.automaticFit(in: mapSize, insets: Self.insets)
-            let scene = cache.compacted()
-            let byId = Dictionary(scene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let f = Frame(map: map, shown: shown, scene: scene, world: world, nav: nav, byId: byId,
-                          cam: cam, size: mapSize,
-                          attribution: attribution, groups: groups, lens: lens)
-            let _ = { latest.size = mapSize; latest.containerWidth = total; latest.frame = f }()
+            let _ = { latest.containerWidth = total; latest.frame = f }()
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
                                                   tucked: tucks.ids)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
@@ -1127,13 +346,10 @@ struct AgentMapView: View {
                         .zIndex(0)
                     }
                     if let pebble, sw > 0 {
-                        // Focus has no map; its minimap is the only part of the panel that follows the camera.
-                        let focusCamera: AgentMapCamera?? = panelWidth == .focus ? .some(camera) : nil
                         MapPartHost(key: SessionPanelKey(session: pebble, map: map, width: panelWidth,
                                                          tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
-                                                         total: total, height: panelHeight, deferResize: panelResizing,
-                                                         focusCamera: focusCamera)) {
-                            sessionPanel(pebble, total: total, height: panelHeight, deferResize: panelResizing)
+                                                         total: total, height: panelHeight, deferResize: panelResizing)) {
+                            sessionPanel(pebble, deferResize: panelResizing)
                         }
                         .equatable()
                         .id(pebble.id)
@@ -1201,7 +417,7 @@ struct AgentMapView: View {
                             .clipped()
                             .zIndex(2)
                     }
-                    let tucked = tucks.ids.compactMap { byId[$0]?.session }
+                    let tucked = tucks.ids.compactMap { shownById[$0] }
                     if !tucked.isEmpty, pebble == nil, pw < total {
                         // On the map's trailing edge, which is an open side panel's leading seam.
                         AgentMapTuckedHandle(sessions: tucked,
@@ -1250,49 +466,15 @@ struct AgentMapView: View {
                     settledPanelMotion = panelMotion
                     panelResizeSettling = false
                 }
-                // An auto-fitted view eases to its new fit when the layout changes (juancode-m3mt.9).
-                .onChange(of: camera == nil ? CameraFlight.AutoFit(camera: cam, size: mapSize) : nil) { old, new in
-                    let now = Date()
-                    if let next = CameraFlight.fitFlight(from: old, to: new, active: flight, at: now, animate: !reduceMotion,
-                                                         landing: cache.tweenEnd(after: now)) {
-                        flight = next
-                    }
-                }
-                // The map keeps its zoom and position as the panel opens, snaps or closes:
-                // a fitted view is pinned at the width it had; if opening/widening a panel covers
-                // the selected pebble, ease it back into the visible map area.
-                .onChange(of: pw) { old, new in
-                    var baseCam = camera
-                    if baseCam == nil, old < total {
-                        baseCam = cache.automaticFit(in: CGSize(width: total - old, height: outer.size.height), insets: Self.insets)
-                        camera = baseCam
-                    }
-                    let newSize = CGSize(width: max(0, total - new), height: outer.size.height)
-                    let currentTarget = baseCam ?? cache.fit(in: newSize, insets: Self.insets)
-                    guard new > old, new < total, let s = selected,
-                          let p = cache.compacted().pebbles.first(where: { $0.session.id == s }) else { return }
-                    if !Self.viewport(newSize).contains(currentTarget.toScreen(p.center)) {
-                        fly(to: currentTarget.centred(on: p.center, in: newSize), from: currentTarget, in: newSize,
-                            duration: AgentMapPanelMotion.duration, curve: .panelEaseOut)
-                    }
-                }
-                // Esc steps back: from a travelled-to request to the old view, then off the
-                // selection, then off the map.
+                // Esc steps back through active drawers, branch/focus state, selection, then off the map.
                 .onExitCommand {
                     if compactInboxOpen {
                         compactInboxOpen = false
                     } else if epicBranch.back() {
                         // Back through the approved nested branch before leaving the map.
-                    } else if historyHollow != nil {
-                        historyHollow = nil
-                    } else if let back = travelledFrom {
-                        fly(to: back, from: f.cam, in: f.size)
-                        travelledFrom = nil
-                        focusScope = nil
                     } else if focusScope != nil {
                         focusScope = nil
-                    } else if ticketFocus != nil {
-                        ticketFocus = nil
+                    } else if pickedTicket != nil {
                         pickedTicket = nil
                     } else if selectedPr != nil {
                         selectedPr = nil
@@ -1320,7 +502,6 @@ struct AgentMapView: View {
         }
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
         .onChange(of: selected) { _, id in
-            selectionStamp = (id, Date())
             model.agentMapLastSession = id
             // An open session is off the edge, however it was opened.
             if let id {
@@ -1329,7 +510,6 @@ struct AgentMapView: View {
                 model.suppressTerminalAutoFocus = false
             }
         }
-        .onChange(of: focusScope) { old, scope in focusStamp = (scope, old, Date()) }
         // The sidebar outlines the chains the lens lights, not a hover preview.
         .onChange(of: focusLens?.chains, initial: true) { _, chains in
             model.agentMapFocusChains = chains ?? []
@@ -1356,8 +536,7 @@ struct AgentMapView: View {
             for await (id, rows) in stream { live.apply(id, rows) }
             stop()
         }
-        // A design takes over the canvas (juancode-l4im.10): its scrolls must not pan the map beneath.
-        .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } else { panZoom.pointer = nil } }
+        .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         // Model reads that only panels and drafts need, in a part of their own: a new question,
         // a sidebar pick or a design project change never re-runs the map (juancode-m3mt.17).
@@ -1421,7 +600,7 @@ struct AgentMapView: View {
         var briefOpen: Bool
     }
 
-    /// Everything the session panel takes from the map's state; the camera only in Focus, for its minimap.
+    /// Everything the session panel takes from the map's state.
     private struct SessionPanelKey: Equatable, Sendable {
         var session: MapSession
         var map: AgentMap
@@ -1430,15 +609,19 @@ struct AgentMapView: View {
         var total: Double
         var height: Double
         var deferResize: Bool
-        var focusCamera: AgentMapCamera??
     }
 
-    /// The queue the rail's PRs panel shows, each row placed on the map through its watch link.
-    private func prRows(scene: AgentMapScene, nav: MapNavigation) -> [MapPrRow] {
-        let watchers = Dictionary(scene.links.compactMap { l -> (String, String)? in
+    /// PR watch key → watcher session id, derived directly from the map's links.
+    static func prWatchers(in map: AgentMap) -> [String: String] {
+        Dictionary(map.links.compactMap { l -> (String, String)? in
             guard case let .prWatch(key, _) = l.kind else { return nil }
             return (key, l.from)
         }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The queue the rail's PRs panel shows, each row placed on the map through its watch link.
+    private func prRows(map: AgentMap, nav: MapNavigation) -> [MapPrRow] {
+        let watchers = Self.prWatchers(in: map)
         let decisions = model.viewerPrDecisionIDs
         func place(_ r: ViewerPr, cwd: String?, tracked t: TrackedPr?, needsYou: Bool) -> MapPrRow {
             let w = t.flatMap { watchers[$0.id] }
@@ -1468,7 +651,7 @@ struct AgentMapView: View {
         let _ = PerfMonitor.record(.mapRightPanel)
         let f = current
         switch tab {
-        case .prs: prsPanel(prRows(scene: f.world, nav: f.nav), nav: f.nav)
+        case .prs: prsPanel(prRows(map: f.map, nav: f.nav), nav: f.nav)
         case .assistant:
             if briefOpen {
                 VStack(spacing: 0) {
@@ -1486,7 +669,7 @@ struct AgentMapView: View {
     }
 
     /// The frame the last body built. The parts' actions read it when they fire: an equal key
-    /// keeps their old closures, and the camera has moved since (juancode-m3mt.17).
+    /// keeps their old closures (juancode-m3mt.17).
     private var current: Frame { latest.frame! }
 
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
@@ -1538,9 +721,7 @@ struct AgentMapView: View {
             scope: Binding(get: { ticketScope ?? selectedEpicScope }, set: { ticketScope = $0 }), picked: $pickedTicket,
             pick: { ids in
                 let f = current
-                let on = ids.filter { f.byId[$0] != nil }
-                ticketFocus = on.isEmpty ? nil : Set(on)
-                if let first = on.first { travel(first, f) }
+                if let first = ids.first(where: { f.shownById[$0] != nil }) { travel(first, f) }
             })
     }
 
@@ -1577,7 +758,7 @@ struct AgentMapView: View {
             },
             openTerminal: { r in
                 selectedPr = r.id
-                if let w = r.watcher, current.byId[w] != nil {
+                if let w = r.watcher, current.shownById[w] != nil {
                     openTerminal(w)
                 } else if let t = r.tracked {
                     model.openTrackingSession(t)
@@ -1586,8 +767,8 @@ struct AgentMapView: View {
             showOnMap: { r in
                 selectedPr = r.id
                 let f = current
-                guard let w = r.watcher, let p = f.byId[w] else { return }
-                fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
+                guard let w = r.watcher, f.shownById[w] != nil else { return }
+                selected = w
                 focused = true
             },
             track: { text in
@@ -1620,14 +801,11 @@ struct AgentMapView: View {
     }
 
     /// The selected session in the side panel (juancode-l4im.7).
-    private func sessionPanel(_ s: MapSession, total: Double, height: Double, deferResize: Bool) -> some View {
+    private func sessionPanel(_ s: MapSession, deferResize: Bool) -> some View {
         PerfMonitor.record(.mapSessionPanel)
-        let f = current, nav = f.nav, scene = f.world, byId = f.byId
+        let f = current, nav = f.nav
         let parent = nav.dispatcher(of: s.id)
-        let siblings = (nav.children[parent ?? ""] ?? [s.id]).compactMap { byId[$0]?.session }
-        // Focus has no map; its minimap stands for the map as Work shows it.
-        let mapSize = CGSize(width: total - AgentMapPanelWidth.work.width(in: total), height: height)
-        let cam = camera ?? cache.fit(in: mapSize, insets: Self.insets)
+        let siblings = (nav.children[parent ?? ""] ?? [s.id]).compactMap { f.shownById[$0] }
         return AgentMapSessionPanel(
             session: s, crumb: nav.crumb(s.id), dispatcher: parent, unchained: parent == nil && nav.chains[s.id] == nil,
             siblings: siblings,
@@ -1635,9 +813,6 @@ struct AgentMapView: View {
             width: $panelWidth,
             tab: Binding(get: { sessionTabOf == s.id ? sessionTab : .terminal },
                          set: { sessionTab = $0; sessionTabOf = s.id }),
-            minimap: panelWidth == .focus && !scene.pebbles.isEmpty
-                ? AnyView(minimap(scene, cam: cam, size: mapSize))
-                : nil,
             select: { selected = $0 },
             backToMap: {
                 focused = true
@@ -1647,39 +822,21 @@ struct AgentMapView: View {
             deferResize: deferResize)
     }
 
-    /// Travel to a request: remember the view to come back to, centre it, select it.
+    /// Select a requested session on the map (DenseAgentMap centres on `selected` automatically).
     private func travel(_ id: String, _ f: Frame) {
         if model.openClosedResult(sessionId: id) { return }
         model.savedOutputId = nil
-        guard let p = f.byId[id] else {
-            // On a folded shelf: open it, and travel once the next frame has it in its seat.
-            if let chip = f.scene.shelfChips.first(where: { !$0.expanded && $0.sessions.contains { $0.id == id } }) {
-                expandedShelves.formUnion(chip.hosts)
-                model.agentMapFocusRequest = id
-                return
-            }
-            noteHidden(id, title: f.nav.titles[id])
-            return
-        }
+        guard f.shownById[id] != nil else { return }
         if model.designs.shown != nil {
             model.designs.shown = nil
             if panel == .designs { panel = nil }
         }
         if panel == .assistant { panel = nil } // the session replaces the Assistant (juancode-m3mt.8)
         if panelWidth == .focus { panelWidth = .work }
-        if travelledFrom == nil { travelledFrom = f.cam }
-        if f.size.width > 0 {
-            var next = f.cam
-            next.zoom = max(next.zoom, 1)
-            // From 100% the map is its world geometry, not this zoom's compacted one.
-            let at = next.zoom == f.cam.zoom ? p.center : f.world.pebbles.first { $0.session.id == id }?.center ?? p.center
-            fly(to: next.centred(on: at, in: f.size), from: f.cam, in: f.size)
-        }
         selected = id
         focused = true
     }
 
-    /// Keyboard walks keep the selection in view; a click is already in view.
     /// The session panel at work width on `id`'s terminal, in place of the PRs panel.
     private func openTerminal(_ id: String) {
         if model.openMapSession(id) { showTerminalPanel(id) }
@@ -1720,371 +877,13 @@ struct AgentMapView: View {
         hovered = nil
     }
 
-    private func select(_ id: String?, _ f: Frame) {
-        if let id, model.openClosedResult(sessionId: id) { return }
-        model.savedOutputId = nil
-        if let id, selected == id {
-            focused = false
-            model.refocusMapSession(id)
-        }
-        selected = id
-        if let id, !f.onScreen(id), let p = f.byId[id] {
-            fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size)
-        }
-    }
-
-    /// The camera currently drawn on screen (including any active flight).
-    private func activeCamera(at now: Date, target: AgentMapCamera, in size: CGSize) -> AgentMapCamera {
-        guard !reduceMotion, let flight, flight.end > now else { return target }
-        return flight.camera(at: now, to: target, in: size)
-    }
-
-    /// Moves the camera with a smooth cubic ease-out flight starting from the current on-screen
-    /// camera (even mid-flight), or at once under Reduce Motion. Pan and pinch stay direct.
-    private func fly(to next: AgentMapCamera, from currentTarget: AgentMapCamera, in size: CGSize,
-                     duration: TimeInterval = CameraFlight.duration, curve: CameraFlight.Curve = .cubicOut) {
-        flight = CameraFlight.chain(from: flight, currentTarget: currentTarget, to: next,
-                                    in: size, at: Date(), animate: !reduceMotion, duration: duration, curve: curve)
-        camera = next
-    }
-
-    /// Flies smoothly to Fit while keeping `camera == nil` so window resizes keep auto-fitting.
-    private func flyToFit(_ f: Frame) {
-        let target = cache.automaticFit(in: f.size, insets: Self.insets, reset: true)
-        flight = CameraFlight.chain(from: flight, currentTarget: f.cam, to: target,
-                                    in: f.size, at: Date(), animate: !reduceMotion)
-        camera = nil
-    }
-
-    /// ⇧Tab arrives as backtab rather than tab with ⇧.
-    private static let backTab = KeyEquivalent("\u{19}")
-
-    /// Tab walks requests first, then the other pebbles, and leaves the map past either end;
-    /// ← → siblings, ↑ the dispatcher, ↓ its first child, Return opens the session.
-    private func key(_ press: KeyPress, _ f: Frame) -> KeyPress.Result {
-        let key = press.key
-        if key == .tab || key == Self.backTab {
-            let order = MapAttention.tabOrder(f.map).filter { f.byId[$0] != nil }
-            guard let next = MapAttention.tab(from: selected, in: order,
-                                              back: key == Self.backTab || press.modifiers.contains(.shift))
-            else { return .ignored }  // keeps the selection and its panel
-            select(next, f)
-            return .handled
-        }
-        // The zoom pill from the keyboard: = or + in, - out, 0 fits.
-        switch key {
-        case "=", "+", "-":
-            f.cam.stepped(key != "-", in: f.size).map {
-                fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration)
-            }
-            return .handled
-        case "0":
-            flyToFit(f)
-            return .handled
-        case "l":
-            linkKey.toggle()
-            return .handled
-        default: break
-        }
-        if key == .return, selected == nil, let top = tucks.ids.first(where: { f.byId[$0] != nil }) {
-            resume(top)
-            return .handled
-        }
-        guard let s = selected, f.byId[s] != nil else {
-            // Nothing selected: the first request, else the first pebble.
-            select((MapAttention.requests(f.map).first ?? f.scene.pebbles.first?.session)?.id, f)
-            return .handled
-        }
-        switch key {
-        case .return: open(s)
-        case .leftArrow: f.nav.sibling(of: s, step: -1).map { select($0, f) }
-        case .rightArrow: f.nav.sibling(of: s, step: 1).map { select($0, f) }
-        case .upArrow: f.nav.dispatcher(of: s).map { select($0, f) }
-        case .downArrow: f.nav.firstChild(of: s).map { select($0, f) }
-        // ⌫ archives a settled session; the model refuses anything still needing you.
-        case .delete:
-            guard let p = f.byId[s], MapExit.settled(p.session.status) else { return .ignored }
-            model.archiveFromMap(s)
-            selected = nil
-        default: return .ignored
-        }
-        return .handled
-    }
-
-    private func canvas(_ f: Frame, watch: (session: String, prKey: String)?, covered: Bool) -> some View {
-        let cam = f.cam, scene = f.scene
-        let context = Dictionary(model.sessions.compactMap { m in m.usage?.contextFraction.map { (m.id, $0) } },
-                                 uniquingKeysWith: { a, _ in a })
-        _ = motionTick
-        let now = Date()
-        let motionEnds = motion.update(f.world.pebbles, now: now, animate: !reduceMotion)
-        let changes = motion.changes
-        // Seat shifts, new pebbles and hollows ease by tweening the whole layout (juancode-8f6n.3).
-        let tweenEnd = reduceMotion ? nil : cache.tweenEnd(after: now)
-        let recentlyFinished = reduceMotion ? Set<String>() : motion.recentlyFinished(at: now)
-        let flying = reduceMotion ? nil : flight.flatMap { $0.end > now ? $0 : nil }
-        let activeCam = flying?.camera(at: now, to: cam, in: f.size) ?? cam
-        // Only what visibly moves ticks (juancode-3rvh.4): looping pebbles (working, needs you,
-        // starting, stalled) on screen, a failed pebble's entry shake,
-        // pebbles mid-transition, and animated link pulses redraw on the moving layer; the static
-        // field and labels repaint only on a scene, camera or selection change, a flight, a focus
-        // ease, or a pebble position shift. An idle map is completely paused.
-        let visible = CGRect(origin: .zero, size: f.size).insetBy(dx: -80, dy: -80)
-        let shakes = motion.shakes
-        // Focused work is the only motion on screen; Needs you outside it keeps its ripple.
-        let lit = f.lens?.sessions
-        let moving = PebbleMotion.movingLayer(scene.pebbles, reduceMotion: reduceMotion) { p in
-            (lit?.contains(p.session.id) ?? true || p.session.status.state == .needsYou)
-                && visible.contains(activeCam.toScreen(p.center))
-        }.union(changes.keys).union(shakes.keys).union(motion.splits.keys)
-        let landing = reduceMotion ? nil : scene.handoffLanding(after: now)
-        let focus = ticketFocus ?? lit
-        let flowPlan = LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
-                                          recentlyFinished: recentlyFinished, animate: !reduceMotion)
-        let hasVisibleFlow = !reduceMotion && (
-            flowPlan.hasVisibleLoopingFlow(scene: scene, camera: activeCam, visible: visible)
-                || (flying != nil && flowPlan.hasLoopingFlow)
-        )
-        // Eases (juancode-l4im.59): a stamp not yet caught up with its change starts at 0, not snapped.
-        let ease = { (stale: Bool, at: Date) -> Date? in reduceMotion ? nil : stale ? .distantFuture : at }
-        let selectedAt = ease(selectionStamp.id != selected, selectionStamp.at)
-        let focusAt = ticketFocus != nil ? nil : ease(focusStamp.scope != focusScope, focusStamp.at)
-        let focusFrom = (focusStamp.scope != focusScope ? focusStamp.scope : focusStamp.from)
-            .map { $0.resolve(in: f.shown, groups: f.groups) }
-        let highlight = HighlightEase(selectedAt: selectedAt, focusAt: focusAt,
-                                      focusChains: ticketFocus == nil ? f.lens?.chains ?? [] : [],
-                                      fromChains: focusFrom?.chains ?? [], from: focusFrom?.sessions,
-                                      strength: focusScope == nil && ticketFocus == nil ? 0.5 : 1)
-        let selectionEasing = selectedAt.map { $0 > now - HighlightEase.selectDuration } ?? false
-        let focusEasing = focusAt.map { $0 > now - HighlightEase.focusDuration } ?? false
-        let hasMoves = tweenEnd != nil
-        let wake = [motion.nextWake(after: now) ?? motionEnds, landing, flying?.end, tweenEnd,
-                    selectionEasing ? selectionStamp.at + HighlightEase.selectDuration : nil,
-                    focusEasing ? focusStamp.at + HighlightEase.focusDuration : nil].compactMap { $0 }.min()
-        // Slow ambient loops (2.4-3.2 s) read fine at 30 fps; anything travelling snaps back to 60 (juancode-m3mt.28).
-        let brisk = flying != nil || hasMoves || !changes.isEmpty || !shakes.isEmpty || !motion.splits.isEmpty || landing != nil
-        func layer(_ layer: Layer, ticking: Bool, fps: Double = 60) -> some View {
-            TimelineView(.animation(minimumInterval: 1.0 / fps, paused: !ticking)) { timeline in
-                Canvas { ctx, size in
-                    let perf = PerfMonitor.begin(.mapLayerDraw)
-                    defer { PerfMonitor.end(.mapLayerDraw, perf) }
-                    if layer == .ground { PerfMonitor.record(.mapGroundDraw) }
-                    let drawn = flying?.camera(at: timeline.date, to: cam, in: size) ?? cam
-                    let drawnScene = hasMoves ? cache.frame(at: timeline.date) : scene
-                    Self.draw(&ctx, size: size, scene: drawnScene,
-                              camera: drawn, context: context, unread: model.unreadResultSessionIds,
-                              time: ticking ? timeline.date.timeIntervalSinceReferenceDate : nil, selected: selected,
-                              hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, motion: changes, shakes: shakes,
-                              splits: motion.splits, flowPlan: flowPlan, now: timeline.date, truncated: truncatedLabels,
-                              layer: layer, moving: moving, highlight: highlight, reduceMotion: reduceMotion,
-                              showOriginTethers: showOriginTethers, originFocus: f.lens?.origins,
-                              shelfRects: layer == .moving ? nil : shelfRects,
-                              labelPlan: hasMoves ? cache.labelPlan(after: timeline.date) : nil, labelTarget: scene)
-                }
-            }
-        }
-        let fieldTicking = !covered && (flying != nil || focusEasing || hasMoves)
-        // Every input the ground layer draws from; a hover, the spotlight or a flow plan change is not one.
-        let groundKey = GroundKey(cache: ObjectIdentifier(cache), builds: cache.builds, cam: cam, size: f.size,
-                                  flying: flying, ticking: fieldTicking, focusChains: highlight.focusChains,
-                                  fromChains: highlight.fromChains, focusAt: highlight.focusAt,
-                                  strength: highlight.strength, originFocus: f.lens?.origins,
-                                  showOriginTethers: showOriginTethers)
-        return ZStack {
-            MapPartHost(key: groundKey) { layer(.ground, ticking: fieldTicking) }.equatable()
-            layer(.field, ticking: fieldTicking)
-            layer(.moving, ticking: !covered && (!moving.isEmpty || hasVisibleFlow || landing != nil), fps: brisk ? 60 : 30)
-            layer(.top, ticking: !covered && (flying != nil || selectionEasing || focusEasing || hasMoves))
-        }
-        // Re-render once the last one-shot motion ends, so the timeline pauses again.
-        .task(id: wake) {
-            guard let wake else { return }
-            await Nap.ms(max(20, Int(wake.timeIntervalSinceNow * 1000) + 20))
-            if !Task.isCancelled { motionTick &+= 1 }
-        }
-        .accessibilityChildren { pebbleElements(f) }
-        .background(AgentMapStyle.canvas)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 2)
-            .onChanged { v in
-                let start: CGPoint
-                if let dragStart {
-                    start = dragStart
-                } else {
-                    let current = activeCamera(at: Date(), target: cam, in: f.size)
-                    flight = nil
-                    dragStart = current.offset
-                    start = current.offset
-                    if camera == nil { camera = current }
-                }
-                var next = camera ?? cam
-                next.offset = CGPoint(x: start.x + v.translation.width, y: start.y + v.translation.height)
-                camera = next
-            }
-            .onEnded { _ in dragStart = nil })
-        .simultaneousGesture(MagnifyGesture()
-            .onChanged { v in
-                let start: AgentMapCamera
-                if let pinchStart {
-                    start = pinchStart
-                } else {
-                    let current = activeCamera(at: Date(), target: cam, in: f.size)
-                    flight = nil
-                    pinchStart = current
-                    start = current
-                }
-                var next = start
-                next.setZoom(start.zoom * v.magnification, around: v.startLocation)
-                camera = next
-            }
-            .onEnded { _ in pinchStart = nil })
-        .simultaneousGesture(SpatialTapGesture().onEnded { v in
-            focused = true
-            // A shelf chip opens or folds its hollow's finished work.
-            if let chip = shelfRects.hit(v.location) {
-                if chip.expanded { expandedShelves.subtract(chip.hosts) } else { expandedShelves.formUnion(chip.hosts) }
-                return
-            }
-            if let slug = shelfRects.addTask(v.location) {
-                let mine = selected.flatMap { model.chain(of: .session, ref: $0)?.slug == slug ? $0 : nil }
-                model.openMapComposer(.addTask(chain: slug, selected: mine))
-                return
-            }
-            // A chain's rim tab or a project's territory pill toggles its focus; Shift adds a chain.
-            let shift = NSEvent.modifierFlags.contains(.shift)
-            if let pill = shelfRects.scope(v.location) {
-                focusScope = MapFocusScope.next(focusScope, click: pill, shift: shift)
-                return
-            }
-            let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-            let id = Self.hit(v.location, scene: scene, camera: hitCam)?.session.id
-            // Empty canvas tucks an open session rather than closing it.
-            if let id { openTerminal(id) } else { tuckSelected() }
-            // A ground or hollow focuses its chain, as a sidebar chain card does; empty canvas
-            // clears it, a pebble outside the focused chain too (juancode-l4im.59).
-            if let id {
-                if focusScope != nil, f.lens?.sessions.contains(id) != true { focusScope = nil }
-            } else if let c = Self.chainHit(v.location, scene: scene, camera: hitCam) {
-                focusScope = shift ? MapFocusScope.next(focusScope, click: .chains([c]), shift: true) : .chains([c])
-            } else {
-                focusScope = nil
-            }
-        })
-        .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { v in
-            let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-            if Self.hit(v.location, scene: scene, camera: hitCam) != nil {
-                if let selected { open(selected) }
-            } else if Self.chainHit(v.location, scene: scene, camera: hitCam) == nil {
-                // Empty canvas: a new chain or session, in the territory clicked (juancode-tsoj.6).
-                let world = hitCam.toWorld(v.location)
-                compose(addTask: false, territory: AgentMapComposerModel.territory(
-                    at: world, in: scene.territories.map { ($0.project, $0.rect) }) ?? model.agentMapProject)
-            }
-        })
-        .contextMenu {
-            if let id = hovered, model.isLive(id), TerminalBackend.shared.useGhostty {
-                Button("Refresh Terminal") {
-                    showTerminalPanel(id)
-                    model.mapStore.refreshTerminal(id)
-                }
-            }
-            if let id = hovered, model.splitTarget(for: id) != nil {
-                Button("Open in Split") { model.openInSplit(id) }
-            }
-            if let slug = hoveredChain, model.chains.active.contains(where: { $0.slug == slug }) {
-                if let id = hovered {
-                    Button("New Child Session…") { model.openMapComposer(.startInChain(session: id, sibling: false)) }
-                    Button("New Sibling Session…") { model.openMapComposer(.startInChain(session: id, sibling: true)) }
-                } else {
-                    Button("New Session in This Chain") { model.openNewSessionInChain(slug: slug) }
-                }
-                Button("Add Task for the Lead…") {
-                    model.openMapComposer(.addTask(chain: slug, selected: hovered))
-                }
-            }
-        }
-        .onContinuousHover { phase in
-            switch phase {
-            case let .active(p):
-                panZoom.pointer = p
-                let hitCam = activeCamera(at: Date(), target: cam, in: f.size)
-                let h = Self.hit(p, scene: scene, camera: hitCam)?.session.id
-                if h != hovered { hovered = h }
-                let l = h == nil ? truncatedLabels.labels.last { $0.rect.contains(p) } : nil
-                if l != hoveredLabel { hoveredLabel = l }
-                let c = h.flatMap { model.chain(of: .session, ref: $0)?.slug } ?? Self.chainHit(p, scene: scene, camera: hitCam)
-                if c != hoveredChain { hoveredChain = c }
-                let pill = shelfRects.scope(p)
-                if pill != hoverScope { hoverScope = pill }
-            case .ended:
-                panZoom.pointer = nil
-                hoverScope = nil
-                hovered = nil
-                hoveredLabel = nil
-                hoveredChain = nil
-            }
-        }
-        .onAppear {
-            focused = selected == nil
-            panZoom.install(pan: { dx, dy in
-                let size = latest.size
-                let target = camera ?? cache.automaticFit(in: size, insets: Self.insets)
-                var next = activeCamera(at: Date(), target: target, in: size)
-                flight = nil
-                next.offset.x += dx
-                next.offset.y += dy
-                camera = next
-            }, zoomBy: { factor, at in
-                let size = latest.size
-                let target = camera ?? cache.automaticFit(in: size, insets: Self.insets)
-                var next = activeCamera(at: Date(), target: target, in: size)
-                flight = nil
-                next.setZoom(next.zoom * factor, around: at ?? CGPoint(x: size.width / 2, y: size.height / 2))
-                camera = next
-            })
-        }
-        .onDisappear { panZoom.remove() }
-        // The sidebar's Needs you list focuses the map (AppModel.focusAgentMap).
-        .onChange(of: model.agentMapFocusRequest, initial: true) { _, id in
-            guard let id else { return }
-            model.agentMapFocusRequest = nil
-            travel(id, f)
-        }
-        .onChange(of: panel == .assistant && !briefOpen, initial: true) { _, open in model.agentMapAssistantOpen = open }
-        .onChange(of: model.agentMapCommand, initial: true) { _, c in
-            guard let c else { return }
-            model.agentMapCommand = nil
-            run(c, f)
-        }
-        .onChange(of: model.agentMapSidebarRequest, initial: true) { _, pick in
-            guard let pick else { return }
-            model.agentMapSidebarRequest = nil
-            follow(pick, f)
-        }
-        // A new project or origin filter: hidden groups just leave. Only when nothing it shows is in
-        // view does the camera fit what is left (juancode-l4im.27).
-        .onChange(of: model.agentMapProject) { _, _ in
-            hiddenAsk = nil
-            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; focusScope = nil }
-        }
-        .onChange(of: model.agentMapOrigin) { _, _ in
-            hiddenAsk = nil
-            if !f.byId.keys.contains(where: f.onScreen) { flyToFit(f); travelledFrom = nil; focusScope = nil }
-        }
-    }
-
-    /// A sidebar click: the same selection and camera as the map's own, at the zoom it already has.
+    /// A sidebar click: routes selection or focus scope to DenseAgentMap.
     private func follow(_ pick: AgentMapSidebarPick, _ f: Frame) {
         switch pick {
         case let .session(id):
             // The lens stays while the session is inside it, so opening its panel keeps it.
             if f.lens?.sessions.contains(id) != true { focusScope = nil }
-            // Esc comes back only if the camera moves.
-            if f.byId[id] != nil {
-                if travelledFrom == nil, !f.onScreen(id) { travelledFrom = f.cam }
-            } else if !f.map.hidden.contains(where: { $0.id == id }),
-                      !f.scene.shelfChips.contains(where: { $0.sessions.contains { $0.id == id } }) {
-                noteHidden(id, title: f.nav.titles[id])
+            if f.shownById[id] == nil && !f.map.hidden.contains(where: { $0.id == id }) {
                 return
             }
             if panelWidth == .focus { panelWidth = .work }
@@ -2094,380 +893,16 @@ struct AgentMapView: View {
             openTerminal(id)
         case let .chain(slug):
             let ids = MapNavigation.members(ofChain: slug, in: f.map)
-            let box = f.scene.pebbles.filter { ids.contains($0.session.id) }
-                .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
-            guard !box.isNull else {
-                if let first = ids.first { noteHidden(first, title: f.map.chains.first { $0.slug == slug }?.name) }
-                return
-            }
+            guard ids.contains(where: { f.shownById[$0] != nil }) else { return }
             focusScope = MapFocusScope.next(focusScope, click: .chains([slug]), shift: NSEvent.modifierFlags.contains(.shift))
-            guard focusScope != nil else { break }
-            if travelledFrom == nil { travelledFrom = f.cam }
-            fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
         case let .project(root):
             focusScope = MapFocusScope.next(focusScope, click: .project(root))
-            if let scope = focusScope { show(scope.resolve(in: f.shown, groups: f.groups).sessions, f) }
         }
         focused = true
     }
 
-    /// Brings lit work into view when none of it is on screen, without changing the zoom.
-    private func show(_ ids: Set<String>, _ f: Frame) {
-        guard !ids.contains(where: f.onScreen) else { return }
-        let box = f.scene.pebbles.filter { ids.contains($0.session.id) }
-            .reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x, y: $1.center.y, width: 0, height: 0)) }
-        guard !box.isNull else { return }
-        if travelledFrom == nil { travelledFrom = f.cam }
-        fly(to: f.cam.centred(on: CGPoint(x: box.midX, y: box.midY), in: f.size), from: f.cam, in: f.size)
-    }
-
-    /// Remembers a hidden destination so the map can offer Reveal; a pebble missing for any other
-    /// reason (it left the map) is not the filter's doing and says nothing.
-    private func noteHidden(_ id: String, title: String?) {
-        guard let project = model.agentMapHiddenProject(id) else { return }
-        hiddenAsk = HiddenAsk(id: id, title: title ?? "That session",
-                              project: project.isEmpty ? "no project" : MapProjects.name(project))
-    }
-
-    /// "Retry limit is in relay-kit, which the project filter hides. Reveal"
-    private func hiddenBanner(_ ask: HiddenAsk) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(AgentMapStyle.labelDim)
-            Text("\(ask.title) is in \(ask.project), which the project filter hides")
-                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-            Button("Reveal") {
-                hiddenAsk = nil
-                followSidebarProject = false
-                model.revealOnAgentMap(ask.id)
-            }
-            .buttonStyle(.plain).font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(AgentMapStyle.color(.needsYou)).clickCursor()
-            .help("Show all projects and travel there")
-            MapCloseButton(glyph: 10, side: 22) { hiddenAsk = nil }
-                .foregroundStyle(AgentMapStyle.labelDim).clickCursor().help("Dismiss")
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.1)))
-        .accessibilityElement(children: .contain)
-    }
-
-    /// The drawn pebbles as VoiceOver elements (juancode-l4im.15), requests first like Tab:
-    /// role, title and state; activating selects, the Open action reveals the session.
-    private func pebbleElements(_ f: Frame) -> some View {
-        let order = MapAttention.tabOrder(f.map)
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(order.enumerated()), id: \.element) { i, id in
-                if let p = f.byId[id], let at = f.screen(id) {
-                    let s = p.session
-                    let d = max(2 * at.radius, 12)
-                    Color.clear.frame(width: d, height: d).position(at.center)
-                        .accessibilityElement()
-                        .accessibilityLabel([Providers.spec(for: s.provider).label, s.role, s.title].compactMap { $0 }.joined(separator: ", "))
-                        .accessibilityValue([AgentMapStyle.name(s.status.state) + (s.status.terminal ? " in the terminal" : ""),
-                                             f.nav.chains[id]?.last, actionLabel(id)].compactMap { $0 }.joined(separator: ", "))
-                        .accessibilityAddTraits(id == selected ? [.isButton, .isSelected] : .isButton)
-                        .accessibilitySortPriority(Double(order.count - i))
-                        .accessibilityAction { select(id, f) }
-                        .accessibilityAction(named: "Open") { open(id) }
-                }
-            }
-        }
-        .frame(width: f.size.width, height: f.size.height, alignment: .topLeading)
-    }
-
-    private func overlays(_ f: Frame, selectedPrRow pr: MapPrRow?, covered: Bool, _ base: some View) -> some View {
-        let livePlan = covered
-            ? AgentMapLiveActions.Plan(ids: [])
-            : AgentMapLiveActions.plan(f.map, onScreen: f.onScreen)
-        let flying = reduceMotion ? nil : flight.flatMap { $0.end > Date() ? $0 : nil }
-        let tweening = !reduceMotion && cache.tweenEnd() != nil
-        return base
-            .overlay(alignment: .topLeading) {
-                // World-anchored overlays follow an active CameraFlight frame-for-frame so pills,
-                // cues, and cards glide with their pebbles instead of teleporting ahead.
-                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
-                    let (drawnCam, drawnScene) = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
-                    let drawnById: [String: AgentMapScene.Pebble] = drawnCam.zoom == f.cam.zoom && !tweening
-                        ? f.byId
-                        : Dictionary(drawnScene.pebbles.map { ($0.session.id, $0) }, uniquingKeysWith: { a, _ in a })
-                    let screenOf: (String) -> (center: CGPoint, radius: Double)? = { id in
-                        drawnById[id].map { (drawnCam.toScreen($0.center), $0.screenDiameter(drawnCam) / 2) }
-                    }
-                    let origins = drawnScene.originAnchors.filter { showOriginTethers || f.lens?.origins.contains($0.id) == true }
-                    ZStack(alignment: .topLeading) {
-                        if !origins.isEmpty {
-                            AgentMapOriginPillOverlay(
-                                anchors: origins,
-                                camera: drawnCam,
-                                viewSize: f.size,
-                                highlightedOrigins: f.lens?.origins,
-                                toggleHighlight: { anchor in
-                                    focusScope = MapFocusScope.next(focusScope, click: .origin(anchor.id))
-                                    if focusScope != nil { show(anchor.sessions, f) }
-                                    focused = true
-                                },
-                                hover: { anchor in hoverPill = anchor.map { .origin($0.id) } },
-                                openChat: { chatId in
-                                    model.openAssistantChat?(chatId)
-                                }
-                            )
-                        }
-                        AgentMapLiveCues(pebbles: drawnScene.pebbles, camera: drawnCam, viewport: Self.viewport(f.size), size: f.size,
-                                         selected: selected, live: live) { select($0, f) }
-                        if let pr, pr.tracked != nil, let w = pr.watcher, let at = screenOf(w) {
-                            selectedPrChip(pr)
-                                .offset(x: at.center.x + at.radius + 8 + AgentMapView.prChipGap, y: at.center.y - 11)
-                        }
-                        if let s = selected, let p = drawnById[s], p.session.status.state == .needsYou, let at = screenOf(s) {
-                            let pos = AgentMapQuestionCard.offset(
-                                pebbleCenter: at.center,
-                                pebbleRadius: at.radius,
-                                cardSize: questionCardSize,
-                                in: f.size
-                            )
-                            AgentMapQuestionCard(
-                                session: p.session,
-                                chain: f.nav.chains[s]?.last,
-                                maxWidth: max(260, f.size.width - 24),
-                                maxHeight: max(220, f.size.height - 110 - Self.bottomChromeHeight),
-                                store: $questionStore,
-                                openTerminal: { openTerminal(p.session.id) }
-                            )
-                            .id(p.session.id)
-                            .onGeometryChange(for: CGSize.self) { $0.size } action: { questionCardSize = $0 }
-                            .offset(x: pos.x, y: pos.y)
-                        }
-                    }
-                    .frame(width: f.size.width, height: f.size.height, alignment: .topLeading)
-                }
-            }
-            .task(id: livePlan) {
-                await live.poll(livePlan, pushed: pushesToolRecords) {
-                    try await model.core.recentToolRecords(sessionId: $0)
-                }
-            }
-            .overlay(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if focusScope != nil, let lens = f.lens {
-                        AgentMapFocusBar(lens: lens, pick: { focusScope = $0 }, clear: { focusScope = nil; focused = true })
-                            .padding(.leading, 16)
-                    }
-                    if let s = selected ?? pr?.watcher,
-                       case let crumb = f.nav.crumb(s) + (pr.map { ["#\($0.pr.number) \($0.pr.title)"] } ?? []), !crumb.isEmpty {
-                        HStack(spacing: 8) {
-                            crumbView(crumb)
-                            Button("History") { historyHollow = hollow(of: s, f) }
-                                .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.label)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-                                .clickCursor().help("Everything that ever sat in this hollow")
-                        }
-                        .padding(.leading, 16)
-                    }
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if let ask = hiddenAsk { hiddenBanner(ask).padding(.bottom, 64) }
-            }
-            .overlay(alignment: .topLeading) {
-                if let h = hovered, h != selected, let p = f.byId[h], let at = f.screen(h) {
-                    hoverChip(p.session, project: f.attribution[p.session.id]).offset(x: at.center.x + at.radius + 8, y: at.center.y - 18).allowsHitTesting(false)
-                } else if let l = hoveredLabel {
-                    Text(l.text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                        .fixedSize().padding(.horizontal, 9).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
-                        .offset(x: l.rect.minX - 9, y: l.rect.maxY + 4).allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if f.size.width >= 240 {
-                    statusChrome(f)
-                        .padding(16)
-                        .frame(maxWidth: Self.legendSpace(f.size.width).width, alignment: .leading)
-                        .padding(.bottom, Self.legendSpace(f.size.width).lift)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if f.size.width < 240 {
-                    Button { showingMapControls.toggle() } label: {
-                        Image(systemName: "slider.horizontal.3").padding(8)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(AgentMapStyle.label)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Self.panelFill))
-                    .help("Map controls").accessibilityLabel("Map controls")
-                    .popover(isPresented: $showingMapControls, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            statusChrome(f)
-                            navigationChrome(f, covered: covered)
-                        }
-                        .padding(16).frame(width: 440)
-                    }
-                    .padding(8)
-                } else {
-                    navigationChrome(f, covered: covered).padding(16)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if let h = historyHollow {
-                    AgentMapHistoryPanel(
-                        title: h.isEmpty ? "Map" : f.nav.titles[h] ?? h,
-                        history: MapHistory(hollow: h, map: f.map, nav: f.nav, sessions: model.sessions, chains: model.chains),
-                        selected: selected,
-                        select: { id in select(id, f) },
-                        close: { historyHollow = nil },
-                        tidy: {
-                            AgentMapLayoutCache.tidy(f.map, store: model.mapSeats, projects: f.attribution)
-                            cache = AgentMapLayoutCache()
-                        })
-                    .padding(.top, 4).padding(.trailing, 16)
-                }
-            }
-            .overlay(alignment: .bottom) { AgentMapUndoToast().padding(.bottom, 16) }
-            .overlay {
-                if f.scene.pebbles.isEmpty {
-                    Text("No agent sessions yet").font(.system(size: 13)).foregroundStyle(AgentMapStyle.labelDim)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Agents at work map")
-    }
-
-    /// Fixed-size map chrome moves into overflow when the canvas is only a terminal-side strip.
-    private func statusChrome(_ f: Frame) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(MapAttention.offscreen(f.map, onScreen: f.onScreen)) { s in
-                if let at = f.screen(s.id) {
-                    edgeChip(s, toward: at.center, in: f.size, chain: f.nav.chains[s.id]?.last) { travel(s.id, f) }
-                }
-            }
-            // A project panned out of view keeps a chip to travel back to it.
-            ForEach(f.scene.territories.filter { t in
-                let a = f.cam.toScreen(t.rect.origin)
-                return !Self.viewport(f.size).intersects(CGRect(x: a.x, y: a.y, width: t.rect.width * f.cam.zoom,
-                                                                 height: t.rect.height * f.cam.zoom))
-            }) { t in
-                let mid = CGPoint(x: t.rect.midX, y: t.rect.midY)
-                AgentMapProjectEdgeChip(territory: t, toward: f.cam.toScreen(mid), size: f.size) {
-                    if travelledFrom == nil { travelledFrom = f.cam }
-                    fly(to: f.cam.centred(on: mid, in: f.size), from: f.cam, in: f.size)
-                }
-            }
-            if focusScope != nil, let lens = f.lens {
-                let asks = lens.needsYouOutside.count
-                HStack(spacing: 8) {
-                    Text("In focus").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
-                    Text("\(lens.dimmed) other session\(lens.dimmed == 1 ? "" : "s") dimmed"
-                         + (asks > 0 ? " · \(asks) of them need\(asks == 1 ? "s" : "") you" : ""))
-                        .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-            }
-            if !f.map.hidden.isEmpty {
-                // Finished work kept off the field (juancode-l4im.28), one click away.
-                Button { historyHollow = "" } label: {
-                    Text("\(f.map.hidden.count) finished off the map · History")
-                        .font(.system(size: 11.5)).foregroundStyle(AgentMapStyle.labelDim)
-                }
-                .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-                .clickCursor().help("Exited and failed sessions with nothing live; Show on map brings one back")
-            }
-            // Same narrowing as the tally below: names drop before anything squeezes.
-            if linkKey {
-                ViewThatFits(in: .horizontal) {
-                    AgentMapLinkKey()
-                    AgentMapLinkKey(names: false)
-                }
-            }
-            // Names drop before the row squeezes (the owner saw letters stacked one per line).
-            let tally = focusScope != nil ? f.lens?.tally ?? f.shown.tally : f.shown.tally
-            ViewThatFits(in: .horizontal) {
-                AgentMapTally(tally: tally, spotlight: $spotlight)
-                AgentMapTally(tally: tally, spotlight: $spotlight, names: false)
-                AgentMapTally(tally: tally, spotlight: $spotlight, names: false, hideZero: true)
-            }
-        }
-        .transaction { $0.animation = nil }
-    }
-
-    private func navigationChrome(_ f: Frame, covered: Bool) -> some View {
-        let flying = reduceMotion ? nil : flight.flatMap { $0.end > Date() ? $0 : nil }
-        let tweening = !reduceMotion && cache.tweenEnd() != nil
-        return VStack(alignment: .trailing, spacing: 8) {
-            if !f.scene.pebbles.isEmpty {
-                // Follows the tween frame and the flying camera, ticking only while one runs (juancode-m3mt.15).
-                // Scene and camera only: a hover re-running this body leaves it alone (juancode-m3mt.40).
-                MapPartHost(key: GroundKey(cache: ObjectIdentifier(cache), builds: cache.builds, cam: f.cam, size: f.size,
-                                         flying: flying, ticking: (flying != nil || tweening) && !covered)) {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60, paused: (flying == nil && !tweening) || covered)) { timeline in
-                        let drawn = drawnView(f, flying: flying, tweening: tweening, at: timeline.date)
-                        minimap(drawn.scene, cam: drawn.cam, target: f.cam, size: f.size)
-                    }
-                }
-                .equatable()
-            }
-            AgentMapZoomPill(
-                camera: f.cam, size: f.size,
-                set: { fly(to: $0, from: f.cam, in: f.size, duration: CameraFlight.stepDuration) },
-                fit: { flyToFit(f) }
-            )
-        }
-    }
-
-    /// The camera and scene the map draws at `now`: the flying camera and, mid-tween, the eased layout.
-    private func drawnView(_ f: Frame, flying: CameraFlight?, tweening: Bool, at now: Date)
-        -> (cam: AgentMapCamera, scene: AgentMapScene) {
-        let cam = flying?.camera(at: now, to: f.cam, in: f.size) ?? f.cam
-        let scene = tweening ? cache.frame(at: now) : f.scene
-        return (cam, scene)
-    }
-
-    /// The minimap draws the scene the map draws, so its viewport and clicks line up exactly.
-    /// `cam` is what is drawn now; a click flies from, and centres at the zoom of, `target`.
-    private func minimap(_ scene: AgentMapScene, cam: AgentMapCamera, target: AgentMapCamera? = nil, size: CGSize) -> AgentMapMinimap {
-        let target = target ?? cam
-        return AgentMapMinimap(scene: scene, camera: cam, viewSize: size) { w in
-            fly(to: target.centred(on: w, in: size), from: target, in: size)
-        }
-    }
-
-    /// The pebble under a screen point, if any; at least 12 pt to hit at small zooms.
-    static func hit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> AgentMapScene.Pebble? {
-        let w = cam.toWorld(point)
-        // Nearest rim, not nearest centre: a lead grows with its cluster (D_o), so it outsizes its workers.
-        // A click inside a drawn pebble is that pebble; the 12 pt pad only helps tiny ones past their rim.
-        func gap(_ p: AgentMapScene.Pebble, pad: Double) -> Double {
-            hypot(p.center.x - w.x, p.center.y - w.y) - max(p.screenDiameter(cam) / 2, pad) / cam.zoom
-        }
-        for pad in [0.0, 12] {
-            if let p = scene.pebbles.min(by: { gap($0, pad: pad) < gap($1, pad: pad) }), gap(p, pad: pad) <= 0 { return p }
-        }
-        return nil
-    }
-
-    /// The chain under a screen point (spec §6): a cell first, since grounds cover their cells
-    /// (a nested chain's ground can reach over its parent's cell), then the innermost ground.
-    static func chainHit(_ point: CGPoint, scene: AgentMapScene, camera cam: AgentMapCamera) -> String? {
-        let w = cam.toWorld(point)
-        if let cell = scene.cells.last(where: { $0.wall.contains(w) }) { return cell.chain }
-        return scene.grounds.last { $0.chain != nil && $0.wall?.contains(w) == true }?.chain
-    }
-
-    private func open(_ id: String) {
-        model.openSessionFromMap(id)
-    }
-
-    /// The hollow a pebble sits in, or its own when it dispatched others.
-    private func hollow(of id: String, _ f: Frame) -> String {
-        f.byId[id]?.session.isDispatcher == true ? id : f.nav.dispatcher(of: id) ?? ""
-    }
-
-    /// A Find hit: a session is travelled to and selected, a chain flown to like a sidebar
-    /// chain card, a PR selected in the PRs panel (its watcher gets the chip), a session kept
-    /// off the field opened in the map's History, selected there (Show on map brings it back).
+    /// A Find hit: a session is travelled to and selected, a chain focused like a sidebar
+    /// chain card, a PR selected in the PRs panel, or a session kept off the field opened directly.
     private func find(_ hit: MapFind.Hit, _ f: Frame) {
         switch hit {
         case let .session(id, _): travel(id, f)
@@ -2479,7 +914,6 @@ struct AgentMapView: View {
         case let .offMap(id, _):
             panel = nil
             model.designs.shown = nil
-            historyHollow = ""
             selected = id
             focused = true
         }
@@ -2496,7 +930,7 @@ struct AgentMapView: View {
                 return
             }
             // Each press travels to the next request, in the rail's order.
-            let asks = MapAttention.requests(f.map).map(\.id).filter { f.byId[$0] != nil }
+            let asks = MapAttention.requests(f.map).map(\.id).filter { f.shownById[$0] != nil }
             guard !asks.isEmpty else { return }
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
         case .prs: toggle(.prs)
@@ -2517,7 +951,6 @@ struct AgentMapView: View {
             // A successor stands for its lineage, as everywhere on the map.
             guard let id = model.sessionOnAgentMap(sessionId)?.id else { return }
             openTerminal(id)
-            if let p = f.byId[id], !f.onScreen(id) { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
             // map (juancode-l4im.24 draws it as one canvas); with none yet, the tab lists docs to pick.
@@ -2561,23 +994,6 @@ struct AgentMapView: View {
         if (panel ?? (model.designs.shown != nil ? .designs : nil)) == t { closePanel() } else { panel = t }
     }
 
-    private static let panelFill = Color(red: 0.15, green: 0.15, blue: 0.16).opacity(0.96)
-
-    /// Where the selection sits: chains, its dispatcher, itself.
-    private func crumbView(_ crumb: [String]) -> some View {
-        HStack(spacing: 8) {
-            ForEach(Array(crumb.enumerated()), id: \.offset) { i, part in
-                if i > 0 { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim) }
-                Text(part).font(.system(size: 11.5, weight: i == crumb.count - 1 ? .semibold : .regular))
-                    .foregroundStyle(i == crumb.count - 1 ? AgentMapStyle.label : AgentMapStyle.labelDim).lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.08)))
-        .accessibilityElement(children: .combine)
-    }
-
     /// The session the current action is read for, and whether it is live: a state change rereads.
     private var actionKey: String? {
         guard let id = hovered ?? selected else { return nil }
@@ -2599,463 +1015,9 @@ struct AgentMapView: View {
     private func actionLabel(_ id: String) -> String? {
         live.action(id, live: model.activities[id] == .busy)?.label()
     }
-
-    /// The picked PR beside its watcher: #N, title and an x that drops the pick.
-    private func selectedPrChip(_ r: MapPrRow) -> some View {
-        HStack(spacing: 6) {
-            Text("#\(r.pr.number) \(r.pr.title)").font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                .foregroundStyle(AgentMapStyle.label).frame(maxWidth: 220)
-            MapCloseButton(glyph: 9, side: 20) { selectedPr = nil }
-                .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                .help("Drop the PR pick").accessibilityLabel("Drop the PR pick")
-        }
-        .padding(.horizontal, 8).frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: 6).fill(AgentMapStyle.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.45)))
-    }
-
-    /// Names the hovered session, its state and its latest tool. No delay, no motion.
-    private func hoverChip(_ s: MapSession, project: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-            if let project {
-                ProjectAccentLabel(project: project).font(.system(size: 10.5))
-            }
-            Text([AgentMapStyle.name(s.status.state), s.role].compactMap { $0 }.joined(separator: " · "))
-                .font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-            if let tool = actionLabel(s.id) {
-                Text(tool).font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-            }
-        }
-        .fixedSize()
-        .padding(.horizontal, 9).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Self.panelFill))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.white.opacity(0.1)))
-    }
-
-    /// Height of the bottom-trailing minimap + zoom pill stack, padding included.
-    nonisolated static let bottomChromeHeight: CGFloat = 146
-
-    /// The bottom-left stack's room: beside the minimap and zoom pill (200 pt wide), or on a
-    /// map too narrow for that, the full width lifted over them (juancode-l4im.38).
-    static func legendSpace(_ mapWidth: Double) -> (width: Double, lift: Double) {
-        mapWidth - 200 >= 300 ? (mapWidth - 200, 0) : (mapWidth, bottomChromeHeight)
-    }
-
-    /// A request outside the viewport: one click travels there, Esc comes back.
-    private func edgeChip(_ s: MapSession, toward p: CGPoint, in size: CGSize, chain: String?,
-                          travel: @escaping () -> Void) -> some View {
-        let amber = AgentMapStyle.color(.needsYou)
-        return Button(action: travel) {
-            HStack(spacing: 7) {
-                Canvas { ctx, sz in
-                    PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
-                                   at: CGPoint(x: sz.width / 2, y: sz.height / 2), diameter: 16)
-                }
-                .frame(width: 20, height: 20)
-                Text(s.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(amber).lineLimit(1)
-                if let chain { Text(chain).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1) }
-                Image(systemName: AgentMapChrome.directionArrow(toward: p, in: size))
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(amber)
-            }
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Capsule().fill(amber.opacity(0.14)))
-            .overlay(Capsule().strokeBorder(amber.opacity(0.7)))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain).clickCursor()
-        .help("Go to \(s.title) (Esc comes back)")
-        .accessibilityLabel("\(s.title) needs you\(chain.map { ", \($0)" } ?? ""). Go to it")
-    }
-
-    /// Which part of the map a canvas draws (juancode-3rvh.4). The field redraws only when the
-    /// scene, camera or selection changes; only `moving` ticks with the timeline, so a few
-    /// breathing pebbles no longer repaint hundreds of still ones 30 times a second.
-    enum Layer {
-        /// Everything, back to front (one canvas: tests, renders).
-        case all
-        /// Territories, grounds, origin tethers and hollows. Nothing pointer-driven reaches it, so
-        /// a hover never re-runs its ground paths (juancode-m3mt.40); cell walls replace it later.
-        case ground
-        /// Links, kept seats and every pebble not in `moving`.
-        case field
-        /// Only the pebbles in `moving`.
-        case moving
-        /// Labels, selection brackets and the PR watch, over everything.
-        case top
-    }
-
-    /// The whole map, back to front: grounds, hollows, labels, pebbles, selection.
-    static func draw(_ ctx: inout GraphicsContext, size: CGSize, scene: AgentMapScene, camera cam: AgentMapCamera,
-                     context: [String: Double], unread: Set<String> = [], time: Double?, selected: String? = nil, hovered: String? = nil,
-                     spotlight: MapState? = nil, watch: (session: String, prKey: String)? = nil,
-                     focus: Set<String>? = nil, motion: [String: PebbleMotion.Change] = [:],
-                     shakes: [String: Date] = [:], splits: [String: PebbleMotion.Split] = [:],
-                     flowPlan: LinkFlowPlan? = nil,
-                     now: Date = Date(), truncated: MapTruncatedLabels? = nil, layer: Layer = .all,
-                     moving: Set<String> = [], highlight: HighlightEase = HighlightEase(),
-                     reduceMotion: Bool = false, showOriginTethers: Bool = true,
-                     originFocus: Set<String>? = nil, shelfRects: MapShelfRects? = nil,
-                     labelPlan: MapLabelPlan? = nil, labelTarget: AgentMapScene? = nil, labelRecording: Bool = false) {
-        let world = CGAffineTransform(a: cam.zoom, b: 0, c: 0, d: cam.zoom, tx: cam.offset.x, ty: cam.offset.y)
-        let view = CGRect(origin: .zero, size: size).insetBy(dx: -80, dy: -80)
-        let ground = layer == .all || layer == .ground
-        let back = layer == .all || layer == .field, front = layer == .all || layer == .top
-        // Provider marks resolve at most once per provider per frame, not per pebble (juancode-m3mt.28).
-        var marks: [ProviderId: GraphicsContext.ResolvedImage] = [:]
-        let plan = flowPlan ?? LinkFlowPlan.build(scene: scene, focusId: hovered ?? selected, chainFocus: focus,
-                                                  recentlyFinished: [], animate: !reduceMotion)
-        if ground {
-            AgentMapChrome.drawTerritories(&ctx, scene: scene, camera: cam, view: view, rects: shelfRects)
-            let worldView = CGRect(x: (view.minX - cam.offset.x) / cam.zoom, y: (view.minY - cam.offset.y) / cam.zoom,
-                                   width: view.width / cam.zoom, height: view.height / cam.zoom)
-            for g in scene.grounds where g.bounds.intersects(worldView) {
-                let p = g.path.applying(world)
-                ctx.fill(p, with: .color(g.isChain ? AgentMapStyle.chainGround : AgentMapStyle.groupGround))
-                // A nested sub-chain's edge is dashed, so nesting depth reads at a glance (spec §4.1).
-                ctx.stroke(p, with: .color(g.project.map { AgentMapStyle.project($0).opacity(0.3) } ?? AgentMapStyle.groundEdge),
-                           style: StrokeStyle(lineWidth: 1, dash: g.chain != nil && !g.isChain ? [4, 4] : []))
-                // A focused chain's edge lights up crisp warm neutral (#ECE9E3) with a short ping; one it leaves fades out.
-                guard let slug = g.chain, highlight.focusChains.contains(slug) || highlight.fromChains.contains(slug) else { continue }
-                let t = highlight.focus(at: now), on = highlight.focusChains.contains(slug), k = on ? t : 1 - t
-                ctx.stroke(p, with: .color(AgentMapStyle.leadRing.opacity(0.55 * k * highlight.strength)), lineWidth: 1.5)
-                if t < 1, on {
-                    ctx.stroke(p, with: .color(AgentMapStyle.leadRing.opacity(0.2 * (1 - t))), lineWidth: 1.5 + 8 * t)
-                }
-            }
-            let origins = scene.originAnchors.filter { showOriginTethers || originFocus?.contains($0.id) == true }
-            if !origins.isEmpty {
-                AgentMapOriginTethers.draw(&ctx, anchors: origins, camera: cam,
-                                           highlightedOrigins: originFocus, view: view)
-            }
-            // Cell walls: recessed fill and a 1 pt hairline at any zoom (spec §9).
-            for cell in scene.cells where cell.wall.bounds.intersects(worldView) {
-                let p = cell.path.applying(world)
-                ctx.fill(p, with: .color(AgentMapStyle.hollow))
-                ctx.stroke(p, with: .color(cell.project.map { AgentMapStyle.project($0).opacity(0.25) } ?? AgentMapStyle.cellEdge), lineWidth: 1)
-            }
-        }
-        if back {
-            drawLinks(&ctx, scene: scene, camera: cam, selected: selected, hovered: hovered,
-                      flowPlan: plan, animated: !reduceMotion, view: view)
-            // Leavers shrink with the tween and are faded out by 0.6 of it (juancode-m3mt.10).
-            if !scene.leavers.isEmpty, marks.isEmpty { marks = PebbleArt.resolveMarks(ctx) }
-            for p in scene.leavers {
-                let c = cam.toScreen(p.center), d = p.screenDiameter(cam)
-                guard d > 0.5, view.contains(c) else { continue }
-                var g = ctx
-                g.opacity *= max(0, 1 - (p.leaving ?? 0) / 0.6)
-                PebbleArt.draw(&g, status: p.session.status, provider: p.session.provider,
-                               lead: p.session.isDispatcher || p.session.role == "orchestrator", at: c, diameter: d,
-                               marks: marks)
-            }
-        }
-        if (layer == .moving || layer == .all), let time, !reduceMotion {
-            drawLinkFlows(&ctx, scene: scene, camera: cam, time: time, flowPlan: plan,
-                          view: view)
-        }
-        // A layout tween places its labels once, on the scene it lands in, then only translates them:
-        // a dry pass of the top layer into a context that draws nothing records the placement.
-        if front, let labelPlan, !labelRecording, labelPlan.decisions == nil, let labelTarget {
-            labelPlan.decisions = [:]
-            var dry = ctx
-            dry.clip(to: Path())
-            draw(&dry, size: size, scene: labelTarget, camera: cam, context: context, time: nil, selected: selected,
-                 hovered: hovered, spotlight: spotlight, watch: watch, focus: focus, flowPlan: flowPlan, now: now,
-                 layer: .top, highlight: highlight, reduceMotion: reduceMotion, showOriginTethers: showOriginTethers,
-                 originFocus: originFocus, labelPlan: labelPlan, labelRecording: true)
-        }
-        let s = cam.pebbleScale
-        let labels = cam.zoom >= AgentMapCamera.labelZoom
-        // Session labels wait until every pebble is drawn, so the placer knows them all.
-        var pebbleLabels: [(id: String, text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)] = []
-        var pebbleRects: [CGRect] = []
-        // An archived session's seat stays reserved; a small ring says so until Tidy.
-        if back {
-            for k in scene.kept {
-                let c = cam.toScreen(k), r = max(2.5, 4 * s)
-                guard view.contains(c) else { continue }
-                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                           with: .color(AgentMapStyle.labelDim), lineWidth: 1)
-                if labels {
-                    ctx.draw(Text("seat kept").font(.system(size: 9)).foregroundColor(AgentMapStyle.labelDim),
-                             at: CGPoint(x: c.x, y: c.y + r + 3), anchor: .top)
-                }
-            }
-        }
-        if layer != .ground, layer != .moving || !moving.isEmpty {
-            if marks.isEmpty, layer != .top { marks = PebbleArt.resolveMarks(ctx) }
-            for p in scene.pebbles {
-                let isMoving = moving.contains(p.session.id)
-                if layer == .moving, !isMoving { continue }
-                let c = cam.toScreen(p.center)
-                guard view.contains(c) else { continue }
-                // The top layer only needs where the pebble sits, for its label and brackets.
-                let paint = layer == .all || layer == .moving || layer == .field && !isMoving
-                var pctx = ctx
-                let status = p.session.status
-                let full = p.screenDiameter(cam)
-                let shellD = p.shellDiameter(cam)
-                var d = PebbleMotion.isShell(status) ? shellD : full
-                let change = motion[p.session.id]
-                let k = change?.progress(at: now)
-                let phase = Double(abs(p.session.seatKey.hashValue % 1000)) / 1000
-                let lead = p.session.isDispatcher || p.session.role == "orchestrator"
-                let shake = shakes[p.session.id].flatMap { PebbleMotion.shakeProgress(since: $0, at: now) }
-                // Outside the lens: unrelated work to 25%, Needs you held at 70% (juancode-tsoj.5).
-                let level = { (f: Set<String>?) -> Double in
-                    guard let f, !f.contains(p.session.id) else { return 1 }
-                    return status.state == .needsYou ? MapFocusScope.needsYouOutside : MapFocusScope.dimmed
-                }
-                let ft = highlight.focus(at: now)
-                let lens = level(highlight.from) * (1 - ft) + level(focus) * ft
-                let opacity = MapAttention.faded(status.state, spotlight: spotlight) ? 0.32
-                    : 1 - (1 - lens) * highlight.strength
-                pctx.opacity *= opacity
-                var art = pctx
-                let split = p.session.predecessors.isEmpty ? nil
-                    : splits[p.session.id].flatMap { sp in sp.progress(at: now).map { (sp.from, $0) } }
-                if paint, let split { splitMembrane(&pctx, on: c, diameter: d, scale: s, progress: split.1) }
-                if let change, let k {
-                    switch change.kind {
-                    case .settle:
-                        d *= 1.18 - 0.18 * k
-                        art.opacity *= k
-                    case .shrink, .fade:
-                        if change.kind == .shrink { d = full + (shellD - full) * k }
-                        var old = pctx
-                        old.opacity *= 1 - k
-                        if paint {
-                            PebbleArt.draw(&old, status: change.from, provider: p.session.provider, lead: lead, at: c, diameter: d,
-                                           marks: marks)
-                        }
-                        art.opacity *= k
-                    }
-                }
-                if paint {
-                    PebbleArt.draw(&art, status: status, provider: p.session.provider, lead: lead, at: c, diameter: d,
-                                   time: PebbleMotion.loops(status.state) && !reduceMotion
-                                       && (level(focus) == 1 || status.state == .needsYou) ? time : nil, phase: phase,
-                                   shake: reduceMotion ? nil : shake, marks: marks)
-                }
-                // The context hairline under every live session; it turns warm at 85%.
-                var below = c.y + d / 2 + 4 * s
-                if !status.processGone, let f = context[p.session.id] {
-                    let w = d * 0.55, x = c.x - w / 2, h = max(1, 2 * s)
-                    if paint {
-                        pctx.fill(Path(CGRect(x: x, y: below, width: w, height: h)), with: .color(.white.opacity(0.14)))
-                        pctx.fill(Path(CGRect(x: x, y: below, width: w * min(max(f, 0), 1), height: h)),
-                                  with: .color(f >= AgentMapStyle.contextWarning ? AgentMapStyle.color(.needsYou) : .white.opacity(0.75)))
-                    }
-                    // Up close the figure sits beside the hairline ('States and motion', Context usage).
-                    if labels, front {
-                        pctx.draw(Text("\(Int((min(max(f, 0), 1) * 100).rounded()))%").font(.system(size: 9).monospacedDigit())
-                                    .foregroundColor(f >= AgentMapStyle.contextWarning ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim),
-                                  at: CGPoint(x: x + w + 3, y: below + h / 2), anchor: .leading)
-                    }
-                    below += h
-                }
-                // Up close each pebble carries its number above-left ('Dispatch and handoff').
-                if labels, front, p.number > 0 {
-                    pctx.draw(Text(Self.seatNumber(p.number)).font(.system(size: 9).monospacedDigit()).foregroundColor(AgentMapStyle.labelDim),
-                              at: CGPoint(x: c.x - d / 2 - 1, y: c.y - d / 2 + 1), anchor: .bottomTrailing)
-                }
-                if paint, let split {
-                    splitBud(&pctx, on: c, diameter: d, scale: s, from: split.0, provider: p.session.provider,
-                             progress: split.1, marks: marks)
-                } else if paint, !p.session.predecessors.isEmpty { dockedShell(&pctx, on: c, diameter: d, scale: s) }
-                if front, unread.contains(p.session.id) || p.session.predecessors.contains(where: unread.contains) {
-                    let dot = max(5, 10 * s)
-                    let rect = CGRect(x: c.x - d * 0.42 - dot / 2, y: c.y - d * 0.42 - dot / 2, width: dot, height: dot)
-                    pctx.fill(Path(ellipseIn: rect), with: .color(UnreadResultDot.color))
-                    pctx.stroke(Path(ellipseIn: rect), with: .color(AgentMapStyle.canvas), lineWidth: 1)
-                }
-                if front {
-                    let isSelected = p.session.id == selected
-                    // The whole pebble, its fork badge and a docked shell with its chevrons keep labels off.
-                    pebbleRects.append(CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d))
-                    if !p.session.predecessors.isEmpty {
-                        let shell = PebbleLayout.rim * s
-                        pebbleRects.append(CGRect(x: c.x - d / 2 - shell * 0.7, y: c.y - d * 0.3, width: shell, height: d * 0.3 + shell))
-                    }
-                    // A dispatcher with a hollow is named on it at every zoom; one whose children are all
-                    // groups is named under its pebble, with its number and role ("14 · Orchestrator").
-                    if isSelected || labels && !(p.session.isDispatcher && p.hasHollow) {
-                        let detail = p.session.isDispatcher
-                            ? "\(Self.seatNumber(p.number)) · \((p.session.role ?? "dispatcher").capitalized)" : nil
-                        pebbleLabels.append((p.session.id, p.session.title.count > 24 ? String(p.session.title.prefix(23)) + "…" : p.session.title, detail,
-                                             CGPoint(x: c.x, y: below + 3), p.session.isDispatcher || isSelected, opacity, isSelected))
-                    }
-                    if isSelected || p.session.id == watch?.session {
-                        brackets(&ctx, around: c, diameter: d, progress: isSelected ? highlight.select(at: now) : 1)
-                    }
-                }
-            }
-        }
-        guard front else { return }
-        let docked = AgentMapChrome.drawDocked(&ctx, scene: scene, camera: cam, view: CGRect(origin: .zero, size: size), shelfRects: shelfRects, selected: selected)
-        drawLabels(&ctx, scene: scene, camera: cam, view: view, pebbleRects: pebbleRects + docked, truncated: truncated,
-                   plan: labelPlan, recording: labelRecording, now: now,
-                   pebbleLabels: pebbleLabels.sorted { ($0.first ? 0 : $0.bold ? 1 : 2) < ($1.first ? 0 : $1.bold ? 1 : 2) })
-        // A PR picked in the PRs panel shows its own watch link only.
-        drawPrWatch(&ctx, scene: scene, camera: cam, selected: watch?.session ?? selected, only: watch?.prKey)
-    }
-
-    /// Every floating label, placed so none crosses another, a pebble or a docked tab
-    /// (juancode-l4im.29): "N solo sessions", then session labels; one that fits nowhere is
-    /// truncated, and one that still fits nowhere is left out (its pebble's hover shows it).
-    static func drawLabels(_ ctx: inout GraphicsContext, scene: AgentMapScene, camera cam: AgentMapCamera, view: CGRect,
-                           pebbleRects: [CGRect], truncated: MapTruncatedLabels? = nil,
-                           plan: MapLabelPlan? = nil, recording: Bool = false, now: Date = Date(),
-                           pebbleLabels: [(id: String, text: String, detail: String?, at: CGPoint, bold: Bool, opacity: Double, first: Bool)]) {
-        var placer = MapLabelPlacer(obstacles: pebbleRects)
-        if !recording { truncated?.labels = [] }
-        // Mid-tween the target's placement is replayed at the drawn anchors instead of re-placed (juancode-m3mt.13).
-        let replay = recording ? nil : plan?.decisions
-        func put(_ key: String, _ text: String, detail: String?, at: CGPoint, anchor: UnitPoint, font: Font, color: Color,
-                 opacity: Double = 1, detailColor: Color = AgentMapStyle.labelDim) {
-            let held = replay?[key]
-            if replay != nil, held == nil { return }
-            let sub = detail.map { ctx.resolve(Text($0).font(.system(size: 10)).foregroundColor(detailColor)) }
-            let subSize = sub?.measure(in: CGSize(width: 1000, height: 100)) ?? .zero
-            let variants = [text] + MapLabelPlacer.shorter(text)
-            for i in held.map({ [$0.variant] }) ?? Array(variants.indices) {
-                let t = variants[min(i, variants.count - 1)]
-                let main = ctx.resolve(Text(t).font(font).foregroundColor(color))
-                let m = main.measure(in: CGSize(width: 1000, height: 100))
-                let size = CGSize(width: max(m.width, subSize.width), height: m.height + subSize.height)
-                let r: CGRect
-                if let held {
-                    r = CGRect(x: at.x - anchor.x * size.width + held.dx, y: at.y - anchor.y * size.height + held.dy,
-                               width: size.width, height: size.height)
-                } else if let placed = placer.place(size, at: at, ax: anchor.x, ay: anchor.y) {
-                    r = placed
-                    if recording {
-                        plan?.decisions?[key] = .init(variant: i, dx: r.minX - (at.x - anchor.x * size.width),
-                                                      dy: r.minY - (at.y - anchor.y * size.height))
-                    }
-                } else { continue }
-                if recording { return }
-                var c = ctx
-                c.opacity = opacity
-                // A dark halo keeps link lines and ground edges from cutting through the letters (owner, 2026-12-13).
-                c.addFilter(.shadow(color: AgentMapStyle.canvas, radius: 2.5))
-                c.addFilter(.shadow(color: AgentMapStyle.canvas, radius: 1))
-                c.draw(main, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY), anchor: UnitPoint(x: anchor.x, y: 0))
-                if let sub { c.draw(sub, at: CGPoint(x: r.minX + anchor.x * r.width, y: r.minY + m.height), anchor: UnitPoint(x: anchor.x, y: 0)) }
-                if i > 0 { truncated?.labels.append(.init(text: text, rect: r)) }
-                return
-            }
-        }
-        let soloOpacity = AgentMapCamera.soloLabelOpacity(cam.zoom)
-        if soloOpacity > 0 {
-            for (i, l) in scene.labels.enumerated() {
-                let at = cam.toScreen(l.at)
-                guard view.contains(at) else { continue }
-                put("solo:\(i)", l.text, detail: nil, at: at, anchor: .bottom,
-                    font: .system(size: 12, weight: .medium),
-                    color: l.project.map(AgentMapStyle.project) ?? AgentMapStyle.label.opacity(0.8), opacity: soloOpacity)
-            }
-        }
-        for l in pebbleLabels {
-            put(l.id, l.text, detail: l.detail, at: l.at, anchor: .top,
-                font: .system(size: 10.5, weight: l.bold ? .semibold : .regular), color: AgentMapStyle.label,
-                opacity: l.opacity * (plan?.fade(l.id, at: now) ?? 1))
-        }
-    }
-
-    /// "01", "14", "137": the frame pads to two digits.
-    static func seatNumber(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
-
-    /// Corner brackets that close in onto the selected pebble as `progress` runs to 1.
-    static func brackets(_ ctx: inout GraphicsContext, around c: CGPoint, diameter d: Double, progress t: Double = 1) {
-        let h = d / 2 + 6 + 10 * (1 - t), arm = max(5, d * 0.22)
-        var p = Path()
-        for (sx, sy) in [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)] {
-            let corner = CGPoint(x: c.x + sx * h, y: c.y + sy * h)
-            p.move(to: CGPoint(x: corner.x - sx * arm, y: corner.y))
-            p.addLine(to: corner)
-            p.addLine(to: CGPoint(x: corner.x, y: corner.y - sy * arm))
-        }
-        ctx.stroke(p, with: .color(.white.opacity(0.9 * t)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-    }
 }
 
-/// What a key-gated map layer draws from (juancode-m3mt.40): the ground layer, and with the
-/// highlight fields left at their defaults, the minimap.
-private struct GroundKey: Equatable, Sendable {
-    var cache: ObjectIdentifier
-    /// Bumps on every scene, compacted or tween-frame build, so a new scene always redraws.
-    var builds: Int
-    var cam: AgentMapCamera
-    var size: CGSize
-    var flying: CameraFlight?
-    var ticking: Bool
-    var focusChains: Set<String> = []
-    var fromChains: Set<String> = []
-    var focusAt: Date?
-    var strength = 1.0
-    var originFocus: Set<String>?
-    var showOriginTethers = true
-}
-
-/// Where the selection brackets and the chain focus are in their eases (juancode-l4im.59).
-/// A nil start (Reduce Motion, or nothing to ease) is already done.
-struct HighlightEase {
-    static let selectDuration: TimeInterval = 0.22
-    static let focusDuration: TimeInterval = 0.32
-    var selectedAt: Date?
-    var focusAt: Date?
-    /// The chains the lens lights now, and those lit before it with its sessions, faded from.
-    var focusChains: Set<String> = []
-    var fromChains: Set<String> = []
-    var from: Set<String>?
-    /// 1 for a focus, 0.5 for a hovered preview.
-    var strength = 1.0
-
-    func select(at now: Date) -> Double { Self.progress(selectedAt, now, Self.selectDuration) }
-    func focus(at now: Date) -> Double { Self.progress(focusAt, now, Self.focusDuration) }
-
-    /// Ease-out cubic over `duration` from `start`.
-    static func progress(_ start: Date?, _ now: Date, _ duration: TimeInterval) -> Double {
-        guard let start else { return 1 }
-        let x = min(max(now.timeIntervalSince(start) / duration, 0), 1)
-        return 1 - pow(1 - x, 3)
-    }
-}
-
-/// Where every floating label sat on a layout tween's target, so the tween translates them with
-/// their pebbles instead of re-placing them each frame (juancode-m3mt.13). Filled by one dry
-/// pass on the first frame; a plain box like `MapTruncatedLabels`.
-final class MapLabelPlan {
-    struct Decision { let variant: Int; let dx: Double; let dy: Double }
-    let start: Date
-    let duration: TimeInterval
-    /// Sessions new in this tween: their labels fade in over its last third.
-    let arriving: Set<String>
-    /// By label key; nil until the dry pass runs.
-    var decisions: [String: Decision]?
-
-    init(start: Date, duration: TimeInterval, arriving: Set<String>) {
-        self.start = start
-        self.duration = duration
-        self.arriving = arriving
-    }
-
-    func fade(_ id: String, at now: Date) -> Double {
-        arriving.contains(id) ? MapLabelPlacer.arrivalFade(now.timeIntervalSince(start) / duration) : 1
-    }
-}
-
-/// Labels the last draw truncated, with their full text, for the hover (juancode-l4im.48).
-/// A plain box, not observed: the draw fills it without asking for another draw.
-final class MapTruncatedLabels {
-    struct Label: Equatable { let text: String; let rect: CGRect }
-    var labels: [Label] = []
-}
-
-/// Zoom out, the level, zoom in, Fit: steps by √φ. The designs canvas over the map
-/// (juancode-l4im.24) uses it too.
+/// Zoom out, the level, zoom in, Fit: steps by √φ. Used by the designs canvas (`DesignsPanel`).
 struct AgentMapZoomPill: View {
     let camera: AgentMapCamera
     let size: CGSize
@@ -3083,9 +1045,8 @@ struct AgentMapZoomPill: View {
     }
 }
 
-/// The whole map in miniature with the viewport outlined; click or drag to move there.
-/// `draw` paints the marks under the world → minimap transform; the designs canvas passes
-/// its frames (juancode-l4im.24).
+/// A canvas in miniature with the viewport outlined; click or drag to move there.
+/// `draw` paints the marks under the world → minimap transform (`DesignsPanel` passes its frames).
 struct AgentMapMinimap: View {
     let bounds: CGRect
     let camera: AgentMapCamera
@@ -3096,22 +1057,6 @@ struct AgentMapMinimap: View {
     init(bounds: CGRect, camera: AgentMapCamera, viewSize: CGSize, moveTo: @escaping (CGPoint) -> Void,
          draw: @escaping (inout GraphicsContext, CGAffineTransform) -> Void) {
         (self.bounds, self.camera, self.viewSize, self.moveTo, self.draw) = (bounds, camera, viewSize, moveTo, draw)
-    }
-
-    init(scene: AgentMapScene, camera: AgentMapCamera, viewSize: CGSize, moveTo: @escaping (CGPoint) -> Void) {
-        self.init(bounds: scene.bounds, camera: camera, viewSize: viewSize, moveTo: moveTo) { ctx, t in
-            PerfMonitor.record(.mapMinimapDraw)
-            for g in scene.grounds { ctx.fill(g.path.applying(t), with: .color(.white.opacity(0.05))) }
-            for p in scene.pebbles + scene.leavers {
-                let c = p.center.applying(t)
-                let r = max(p.session.status.state == .needsYou ? 2.6 : 1.3, p.diameter / 2 * t.a)
-                var g = ctx
-                // Leavers fade out by 0.6 of the tween, as on the map (juancode-m3mt.10).
-                if let k = p.leaving { g.opacity *= max(0, 1 - k / 0.6) }
-                g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                       with: .color(AgentMapStyle.color(p.session.status.state)))
-            }
-        }
     }
 
     private static let size = CGSize(width: 168, height: 104)
@@ -3144,129 +1089,7 @@ struct AgentMapMinimap: View {
     }
 }
 
-/// The state tally: every state with its glyph, name and count. Clicking a state
-/// spotlights it; clicking it again clears.
-struct AgentMapTally: View {
-    let tally: [MapState: Int]
-    var spotlight: Binding<MapState?> = .constant(nil)
-    /// False on a narrow map: glyph and count only (the name stays in help and VoiceOver).
-    var names = true
-    /// Narrowest: zero states drop out (the spotlit one stays so it can be cleared) and whole
-    /// items wrap onto more rows rather than run under the minimap or off the map.
-    var hideZero = false
-    @State private var showingKey = false
-
-    var body: some View {
-        Group {
-            if hideZero {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 58), spacing: 4, alignment: .leading)],
-                          alignment: .leading, spacing: 4) { items; keyButton }
-            } else {
-                HStack(spacing: names ? 14 : 8) { items; keyButton }
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
-    }
-
-    /// Opens the Key: each state's ring form and colour side by side.
-    private var keyButton: some View {
-        Button { showingKey.toggle() } label: {
-            Text("Key").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                .padding(.horizontal, 4).padding(.vertical, 2).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).clickCursor().fixedSize()
-        .help("What each pebble's shape and colour mean")
-        .popover(isPresented: $showingKey, arrowEdge: .top) { AgentMapPebbleKey() }
-    }
-
-    @ViewBuilder private var items: some View {
-            ForEach(MapState.allCases.filter { !hideZero || (tally[$0] ?? 0) > 0 || spotlight.wrappedValue == $0 }, id: \.self) { s in
-                Button { spotlight.wrappedValue = spotlight.wrappedValue == s ? nil : s } label: {
-                    HStack(spacing: 6) {
-                        Canvas { ctx, size in
-                            PebbleArt.draw(&ctx, status: MapStatus(state: s, processGone: s == .exited),
-                                           at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: 13)
-                        }
-                        .frame(width: 18, height: 18)
-                        if names {
-                            Text(AgentMapStyle.name(s)).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
-                        }
-                        Text("\(tally[s] ?? 0)").font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(AgentMapStyle.label)
-                    }
-                    .padding(.horizontal, 4).padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 5).fill(spotlight.wrappedValue == s ? Color.white.opacity(0.1) : .clear))
-                    .opacity(MapAttention.faded(s, spotlight: spotlight.wrappedValue) ? 0.32 : 1)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).clickCursor()
-                .help(spotlight.wrappedValue == s ? "Clear the spotlight" : "Spotlight \(AgentMapStyle.name(s))")
-                .fixedSize()
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(AgentMapStyle.name(s)) \(tally[s] ?? 0)")
-                .accessibilityAddTraits(spotlight.wrappedValue == s ? .isSelected : [])
-            }
-    }
-}
-
-/// The link kinds' key ('Dispatch and handoff' frame's Link key, juancode-l4im.38), drawn
-/// with the map's own strokes from AgentMapLinks.swift. L toggles it.
-struct AgentMapLinkKey: View {
-    /// False on a narrow map: swatches only (the name stays in help and VoiceOver).
-    var names = true
-
-    private enum Kind: String, CaseIterable { case dispatch = "Dispatch", handoff = "Task handoff",
-                                                   successor = "Context successor", prWatch = "PR watch" }
-
-    var body: some View {
-        HStack(spacing: names ? 14 : 10) {
-            ForEach(Kind.allCases, id: \.self) { k in
-                HStack(spacing: 6) {
-                    Canvas { ctx, size in Self.swatch(&ctx, k, size) }.frame(width: 28, height: 14)
-                    if names { Text(k.rawValue).font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim) }
-                }
-                .fixedSize().help(k.rawValue)
-                .accessibilityElement(children: .ignore).accessibilityLabel("\(k.rawValue) link")
-            }
-            if names {
-                Text("L legend").font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim.opacity(0.7)).fixedSize()
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)))
-        .help("Link kinds (L hides)")
-    }
-
-    private static func swatch(_ ctx: inout GraphicsContext, _ k: Kind, _ size: CGSize) {
-        let y = size.height / 2, ink = AgentMapView.linkInk
-        var line = Path()
-        line.move(to: CGPoint(x: 1, y: y))
-        line.addLine(to: CGPoint(x: size.width - 3, y: y))
-        switch k {
-        case .dispatch:
-            ctx.stroke(line, with: .color(ink), lineWidth: 1)
-        case .handoff:
-            ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
-        case .successor:
-            PebbleArt.draw(&ctx, status: MapStatus(state: .exited, processGone: true),
-                           at: CGPoint(x: 7, y: y), diameter: 11)
-            AgentMapView.chevrons(&ctx, at: CGPoint(x: 19, y: y - 1), size: 12)
-        case .prWatch:
-            ctx.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [0.1, 4]))
-        }
-    }
-}
-
 /// What the View menu and routed shortcuts ask of the map's top bar (juancode-l4im.26).
-struct HiddenAsk: Equatable {
-    var id: String
-    var title: String
-    var project: String
-}
-
 enum AgentMapCommand: Equatable {
     case find, needsYou, prs, designs, tickets, assistant, brief
     case ticket(WorkspaceTicketKey)
@@ -3278,19 +1101,4 @@ enum AgentMapCommand: Equatable {
     case compose(addTask: Bool)
     /// A session's terminal at work width (juancode-l4im.43: the PR review's 'From Agents at work' card).
     case terminal(String)
-}
-
-/// A project's dot and name in its accent (juancode-l4im.60): the hover chip on the map.
-struct ProjectAccentLabel: View {
-    let project: String
-    var showsName = true
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle().fill(AgentMapStyle.project(project)).frame(width: 6, height: 6)
-            if showsName { Text(MapProjects.name(project)).foregroundStyle(AgentMapStyle.labelDim).lineLimit(1) }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Project \(MapProjects.name(project))")
-    }
 }

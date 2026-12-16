@@ -93,8 +93,16 @@ private struct AgentMapToolbarContent: View {
         func sub(_ session: MapSession) -> Int {
             chainCount(session.subchains) + session.children.reduce(0) { $0 + sub($1) }
         }
+        func sessionCount(_ session: MapSession) -> Int {
+            1 + session.children.reduce(0) { $0 + sessionCount($1) }
+                + session.subchains.reduce(0) { $0 + chainSessionCount($1) }
+        }
+        func chainSessionCount(_ chain: MapChain) -> Int {
+            chain.roots.reduce(0) { $0 + sessionCount($1) }
+                + chain.subchains.reduce(0) { $0 + chainSessionCount($1) }
+        }
         let chains = chainCount(map.chains)
-        let solos = map.unchained.reduce(0) { $0 + AgentMapScene.count($1) }
+        let solos = map.unchained.reduce(0) { $0 + sessionCount($1) }
         return "\(chains) \(liveOnly ? "active" : "open") chains · \(solos) solo"
     }
 

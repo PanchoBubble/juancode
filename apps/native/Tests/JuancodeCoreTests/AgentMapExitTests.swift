@@ -52,30 +52,22 @@ import Testing
         #expect(MapExit.standingAcknowledgements(["f"], sessions: [meta("f", .running, exit: nil)]).isEmpty)
     }
 
-    @Test func archiveThenRestoreKeepsTheSeatAndTheRecord() {
+    @Test func archiveThenRestoreKeepsTheSeatKeyAndTheRecord() {
         let rows = ["a", "b", "c"].enumerated().map { meta($1, .running, exit: nil, at: $0 + 1) }
-        func seats(_ m: AgentMap, _ prior: PebbleSeats) -> PebbleLayoutResult {
-            PebbleLayout.layout(m.unchained.map { PebbleNode(id: $0.seatKey) }, seats: prior)
-        }
-        func seat(_ r: PebbleLayoutResult, _ id: String) -> Int? { r.pebbles.first { $0.id == id }?.seat }
-
-        let before = seats(map(rows), PebbleSeats())
+        let before = map(rows)
         // Archive is the row's flag only: the pebble goes, everything else on the row stays.
         var archived = rows
         archived[1].archived = true
         let hidden = map(archived)
         #expect(!hidden.sessions.contains { $0.id == "b" })
-        let during = seats(hidden, before.seats)
-        #expect(seat(during, "c") == seat(before, "c"))  // nobody shifts into the kept seat
         let h = MapHistory(hollow: "", map: hidden, nav: MapNavigation(hidden), sessions: archived, chains: ChainBook())
         #expect(h.archived.map(\.id) == ["b"])
         var restoredRow = archived[1]
         restoredRow.archived = false
         #expect(restoredRow == rows[1])  // transcript id, exit, title: the record is untouched
 
-        let after = seats(map(rows), during.seats)
-        for id in ["a", "b", "c"] { #expect(seat(after, id) == seat(before, id)) }
-        #expect(after.pebbles == before.pebbles)
+        let after = map(rows)
+        #expect(after.sessions.map(\.seatKey) == before.sessions.map(\.seatKey))
     }
 
     @Test func nothingIsArchivedWithoutAnOwnerAction() {
