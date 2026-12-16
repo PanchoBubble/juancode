@@ -208,3 +208,117 @@ async fn a_resize_that_raced_the_spawn_is_re_asserted_once_the_screen_settles() 
     assert_eq!(harness.sessions.grid(&id), Some((150, 45)));
     assert_one_grid(&harness.sessions, &id, "a revive at the remembered grid");
 }
+
+#[tokio::test]
+async fn attaching_with_zero_grid_does_not_resize_the_pty_or_claim_ownership() {
+    let harness = Harness::new("attach-zero-grid");
+    let id = harness.create("/tmp", 80, 24, DESKTOP).await;
+    // Free the grid so a non-zero attach would normally claim it and resize the pty.
+    harness.sessions.release_client(DESKTOP);
+    assert_eq!(harness.sessions.grid_owner(&id), None);
+
+    let mut events = harness.sessions.subscribe();
+    let attached = harness
+        .sessions
+        .attach(&id, PHONE, 0, 0)
+        .expect("0x0 attach succeeds");
+    assert_eq!(attached.meta.id, id);
+    assert_eq!(
+        harness.sessions.grid(&id),
+        Some((80, 24)),
+        "0x0 attach must leave the grid untouched"
+    );
+    assert_eq!(
+        harness.sessions.grid_owner(&id),
+        None,
+        "0x0 attach must not claim grid ownership"
+    );
+    assert_one_grid(&harness.sessions, &id, "a 0x0 attach");
+
+    // No GridChange broadcast was emitted for the 0x0 attach.
+    while let Ok(ev) = events.try_recv() {
+        assert!(
+            !matches!(ev, juancoded_state::SessionEvent::GridChange { .. }),
+            "0x0 attach must not emit GridChange: {ev:?}"
+        );
+    }
+
+    // Confirm the pty itself is still 80x24: resizing to 80x24 is a no-op (`applied: false`),
+    // while resizing to 92x38 actually moves it once (`applied: true`).
+    let same = harness.sessions.resize(&id, PHONE, 80, 24);
+    assert!(!same.applied && !same.denied, "pty was still 80x24: {same:?}");
+    let panel = harness.sessions.resize(&id, PHONE, 92, 38);
+    assert!(panel.applied && !panel.denied, "panel resize applied once: {panel:?}");
+    assert_one_grid(&harness.sessions, &id, "panel resize after 0x0 attach");
+}
+
+#[tokio::test]
+async fn attaching_a_running_session_with_unchanged_grid_skips_scrollback_upsert() {
+    use juancoded_persistence::{SessionStore, SqliteStore};
+
+    let harness = Harness::new("attach-no-flush");
+    let id = harness.create("/tmp", 80, 24, DESKTOP).await;
+    harness
+        .sessions
+        .input(&id, b"initial-line\r\n")
+        .expect("input");
+    wait_for_screen(&harness.sessions, &id, "initial-line", 20).await;
+    // Establish saved_grid = (80, 24) and reset the output flush throttle clock.
+    harness.sessions.flush_all();
+
+    // Dirty the in-memory ring within the throttle window so a forced flush would write.
+    harness
+        .sessions
+        .input(&id, b"dirty-ring-line\r\n")
+        .expect("input");
+    wait_for_screen(&harness.sessions, &id, "dirty-ring-line", 20).await;
+
+    let store = SqliteStore::open(&harness.store).expect("store");
+    store
+        .save_scrollback(&id, 80, 24, b"store-sentinel")
+        .expect("save sentinel");
+
+    // Same-grid attach and 0x0 attach on a running session must not upsert scrollback;
+    // both still return the live VT seed containing the latest output.
+    let same_grid = harness
+        .sessions
+        .attach(&id, DESKTOP, 80, 24)
+        .expect("same-grid attach");
+    assert!(
+        same_grid.scrollback.contains("dirty-ring-line"),
+        "seed comes from the live VT: {:?}",
+        same_grid.scrollback
+    );
+    let after_same = store.scrollback(&id).expect("read").expect("row");
+    assert_eq!(
+        after_same.bytes, b"store-sentinel",
+        "same-grid attach on a running session must not upsert scrollback"
+    );
+
+    let zero_grid = harness
+        .sessions
+        .attach(&id, PHONE, 0, 0)
+        .expect("0x0 attach");
+    assert!(
+        zero_grid.scrollback.contains("dirty-ring-line"),
+        "seed comes from the live VT: {:?}",
+        zero_grid.scrollback
+    );
+    let after_zero = store.scrollback(&id).expect("read").expect("row");
+    assert_eq!(
+        after_zero.bytes, b"store-sentinel",
+        "0x0 attach on a running session must not upsert scrollback"
+    );
+
+    // Control: an attach that actually changes the grid still flushes the new grid+bytes.
+    harness
+        .sessions
+        .attach(&id, DESKTOP, 100, 30)
+        .expect("regrid attach");
+    let after_regrid = store.scrollback(&id).expect("read").expect("row");
+    assert_eq!((after_regrid.cols, after_regrid.rows), (100, 30));
+    assert!(
+        String::from_utf8_lossy(&after_regrid.bytes).contains("dirty-ring-line"),
+        "regrid attach flushes the ring at the new grid"
+    );
+}

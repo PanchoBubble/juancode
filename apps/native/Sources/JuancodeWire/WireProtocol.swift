@@ -44,6 +44,9 @@ public enum ClientMessage: Sendable {
                 initialInput: String?, skipPermissions: Bool?, isolateWorktree: Bool?,
                 worktreeName: String?, reclaimSlot: Bool?, model: String?, preset: String?,
                 dispatchId: String?, workspaceCheckout: WorkspaceCheckout? = nil)
+    /// Join a session's byte stream and fetch its current replay seed. Passing
+    /// `cols == 0` or `rows == 0` (typically `0x0`) attaches without resizing the
+    /// pty or claiming grid ownership.
     case attach(sessionId: String, cols: Int, rows: Int)
     case reactivate(sessionId: String, cols: Int, rows: Int)
     /// Explicitly reopen the CLI conversation retained in a closed result.

@@ -1331,7 +1331,6 @@ fn handle_client_message(
         global_pause,
         heavy,
     } = *tree;
-    let attached = &mut fanout.attached;
     match msg {
         ClientMessage::Create {
             provider,
@@ -1460,20 +1459,27 @@ fn handle_client_message(
             });
         }
 
+        // Off-task: a stopped session's replay rebuild reads up to 256 KB from SQLite
+        // and feeds the VT, and a regrid flushes scrollback; inline that stalls every
+        // other session on this connection.
         ClientMessage::Attach {
             session_id,
             cols,
             rows,
-        } => match sessions.attach(&session_id, client, cols, rows) {
-            Ok(payload) => {
-                attached.insert(session_id.clone());
-                push_attached(sessions, &session_id, payload, outbound)
+        } => {
+            if refuse_if_busy(fanout, &session_id, outbound) {
+                return;
             }
-            Err(e) => outbound.push(ServerMessage::Error {
-                session_id: Some(session_id),
-                message: e.to_string(),
-            }),
-        },
+            let id = session_id.clone();
+            start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                attached_or_error(
+                    sessions,
+                    session_id.clone(),
+                    sessions.attach(&session_id, client, cols, rows),
+                    reply,
+                )
+            });
+        }
 
         ClientMessage::ReopenResult {
             session_id,
@@ -5980,5 +5986,316 @@ mod tests {
             let _ = sessions.kill(&s.id);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_attach_does_not_stall_another_sessions_ack_and_output_and_preserves_order() {
+        use std::sync::{Condvar, Mutex};
+        use tokio_tungstenite::tungstenite::Message as Ws;
+
+        struct AttachGate {
+            inner: Arc<dyn SessionsApi>,
+            target: String,
+            entered: (Mutex<bool>, Condvar),
+            release: (Mutex<bool>, Condvar),
+        }
+
+        impl SessionsApi for AttachGate {
+            fn subscribe(&self) -> tokio::sync::broadcast::Receiver<SessionEvent> {
+                self.inner.subscribe()
+            }
+            fn ids(&self) -> Vec<String> { self.inner.ids() }
+            fn sessions(&self) -> Vec<SessionMeta> { self.inner.sessions() }
+            fn meta(&self, id: &str) -> Option<SessionMeta> { self.inner.meta(id) }
+            fn is_running(&self, id: &str) -> bool { self.inner.is_running(id) }
+            fn program_status(&self, id: &str) -> Vec<juancoded_vt::program_status::ProgramStatusRecord> {
+                self.inner.program_status(id)
+            }
+            fn activity(&self, id: &str) -> Option<juancoded_core::model::SessionActivity> {
+                self.inner.activity(id)
+            }
+            fn snapshot(&self, id: &str) -> Option<juancoded_vt::Snapshot> { self.inner.snapshot(id) }
+            fn grid(&self, id: &str) -> Option<(u16, u16)> { self.inner.grid(id) }
+            fn scrollback(&self, id: &str) -> Option<String> { self.inner.scrollback(id) }
+            fn grid_owner(&self, id: &str) -> Option<ClientId> { self.inner.grid_owner(id) }
+            fn retention(&self) -> usize { self.inner.retention() }
+            fn create(&self, req: CreateRequest) -> Result<SessionMeta, StateError> { self.inner.create(req) }
+            fn create_as(&self, id: String, req: CreateRequest) -> Result<SessionMeta, StateError> {
+                self.inner.create_as(id, req)
+            }
+            fn adopt_external(
+                &self,
+                req: juancoded_state::registry::AdoptRequest,
+            ) -> Result<Option<SessionMeta>, StateError> {
+                self.inner.adopt_external(req)
+            }
+            fn attach(
+                &self,
+                id: &str,
+                owner: ClientId,
+                cols: u16,
+                rows: u16,
+            ) -> Result<juancoded_state::registry::Attached, StateError> {
+                if id == self.target {
+                    {
+                        let (lock, cvar) = &self.entered;
+                        *lock.lock().unwrap() = true;
+                        cvar.notify_all();
+                    }
+                    let (lock, cvar) = &self.release;
+                    let mut released = lock.lock().unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while !*released {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        let (g, _) = cvar.wait_timeout(released, left).unwrap();
+                        released = g;
+                    }
+                }
+                self.inner.attach(id, owner, cols, rows)
+            }
+            fn reactivate(
+                &self,
+                id: &str,
+                owner: ClientId,
+                cols: u16,
+                rows: u16,
+            ) -> Result<Option<juancoded_state::registry::Attached>, StateError> {
+                self.inner.reactivate(id, owner, cols, rows)
+            }
+            fn restart_fresh(
+                &self,
+                id: &str,
+                owner: ClientId,
+                cols: u16,
+                rows: u16,
+            ) -> Result<juancoded_state::registry::Attached, StateError> {
+                self.inner.restart_fresh(id, owner, cols, rows)
+            }
+            fn set_skip_permissions(
+                &self,
+                id: &str,
+                skip: bool,
+                owner: ClientId,
+                cols: u16,
+                rows: u16,
+            ) -> Result<juancoded_state::registry::Attached, StateError> {
+                self.inner.set_skip_permissions(id, skip, owner, cols, rows)
+            }
+            fn set_meta(
+                &self,
+                id: &str,
+                title: Option<&str>,
+                archived: Option<bool>,
+            ) -> Result<(), StateError> {
+                self.inner.set_meta(id, title, archived)
+            }
+            fn input(&self, id: &str, data: &[u8]) -> Result<(), StateError> { self.inner.input(id, data) }
+            fn human_input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
+                self.inner.human_input(id, data)
+            }
+            fn queue(&self, id: &str) -> Vec<juancoded_state::QueuedMessage> { self.inner.queue(id) }
+            fn queue_message(
+                &self,
+                id: &str,
+                text: &str,
+            ) -> Result<Option<juancoded_state::QueuedMessage>, StateError> {
+                self.inner.queue_message(id, text)
+            }
+            fn dequeue_message(&self, id: &str, message_id: &str) -> Result<bool, StateError> {
+                self.inner.dequeue_message(id, message_id)
+            }
+            fn resize(&self, id: &str, owner: ClientId, cols: u16, rows: u16) -> juancoded_state::ResizeOutcome {
+                self.inner.resize(id, owner, cols, rows)
+            }
+            fn take_grid(
+                &self,
+                id: &str,
+                owner: ClientId,
+                cols: u16,
+                rows: u16,
+            ) -> juancoded_state::ResizeOutcome {
+                self.inner.take_grid(id, owner, cols, rows)
+            }
+            fn release_grid(&self, id: &str, owner: ClientId) { self.inner.release_grid(id, owner) }
+            fn release_client(&self, owner: ClientId) { self.inner.release_client(owner) }
+            fn kill(&self, id: &str) -> Result<(), StateError> { self.inner.kill(id) }
+            fn delete(&self, id: &str) -> Result<juancoded_state::Deleted, StateError> { self.inner.delete(id) }
+            fn on_transcript(&self, id: &str, records: &[juancoded_transcripts::TranscriptRecord]) {
+                self.inner.on_transcript(id, records)
+            }
+            fn fold_usage(&self, id: &str, records: &[juancoded_transcripts::TranscriptRecord]) {
+                self.inner.fold_usage(id, records)
+            }
+            fn flush_all(&self) -> usize { self.inner.flush_all() }
+            fn reap_probe(&self, id: &str) -> Option<juancoded_state::ReapProbe> { self.inner.reap_probe(id) }
+            fn mark_dormant(&self, id: &str) -> bool { self.inner.mark_dormant(id) }
+            fn publish_stuck(&self, id: &str, alert: juancoded_state::StuckAlert) {
+                self.inner.publish_stuck(id, alert)
+            }
+        }
+
+        let mut handles = crate::testing::handles();
+        let real = handles.sessions.clone();
+        let make = || {
+            real.create(CreateRequest {
+                provider: ProviderId::Claude,
+                cwd: "/tmp".into(),
+                cols: 80,
+                rows: 24,
+                skip_permissions: false,
+                model: None,
+                preset: None,
+                isolate_worktree: false,
+                worktree_name: None,
+                checkout_branch: None,
+                workspace_checkout: None,
+                dispatch_id: None,
+                owner: 99,
+            })
+            .unwrap()
+            .id
+        };
+        let echo = make();
+        let slow = make();
+        let gate = Arc::new(AttachGate {
+            inner: real.clone(),
+            target: slow.clone(),
+            entered: (Mutex::new(false), Condvar::new()),
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        handles.sessions = gate.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, crate::serve::router(handles))
+                .await
+                .unwrap();
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let send = |v: serde_json::Value| Ws::Text(v.to_string().into());
+
+        // Attach to `echo` first and wait until it completes.
+        ws.send(send(serde_json::json!({
+            "type": "attach", "sessionId": echo, "cols": 0, "rows": 0,
+        })))
+        .await
+        .unwrap();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("echo attach timed out")
+                .unwrap()
+                .unwrap();
+            let Ws::Text(text) = frame else { continue };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if v["type"] == "attached" && v["sessionId"] == echo {
+                break;
+            }
+        }
+
+        // Start a blocked attach on `slow` and wait until the blocking task has entered it.
+        ws.send(send(serde_json::json!({
+            "type": "attach", "sessionId": slow, "cols": 0, "rows": 0,
+        })))
+        .await
+        .unwrap();
+        let gate_entered = gate.clone();
+        tokio::task::spawn_blocking(move || {
+            let (lock, cvar) = &gate_entered.entered;
+            let mut entered = lock.lock().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !*entered {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(!left.is_zero(), "attach never entered the blocking task");
+                let (g, _) = cvar.wait_timeout(entered, left).unwrap();
+                entered = g;
+            }
+        })
+        .await
+        .unwrap();
+
+        // While `slow`'s attach is paused, emit output on `slow` (must be held behind its
+        // `attached` frame) AND send input to `echo` (ack + output must arrive immediately).
+        real.input(&slow, b"slow-held-output\n").unwrap();
+        ws.send(send(serde_json::json!({
+            "type": "input", "sessionId": echo, "data": "qb7q3-ping\n", "seq": 42,
+        })))
+        .await
+        .unwrap();
+
+        let mut got_ack = false;
+        let mut got_echo = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !got_ack || !got_echo {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let frame = tokio::time::timeout(left, ws.next())
+                .await
+                .expect("inputAck/output stalled behind slow attach")
+                .unwrap()
+                .unwrap();
+            let Ws::Text(text) = frame else { continue };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let kind = v["type"].as_str().unwrap_or_default();
+            let sid = v["sessionId"].as_str().unwrap_or_default();
+            assert!(
+                !(kind == "output" && sid == slow),
+                "output for attaching session overtook its attached frame: {v}"
+            );
+            if kind == "inputAck" && sid == echo && v["seq"] == 42 {
+                got_ack = true;
+            }
+            if kind == "output" && sid == echo && v["data"].as_str().unwrap_or("").contains("qb7q3-ping") {
+                got_echo = true;
+            }
+        }
+
+        // Release `slow`'s attach and confirm `attached` arrives before any output for `slow`.
+        {
+            let (lock, cvar) = &gate.release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let mut saw_slow_attached = false;
+        let mut saw_slow_output = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !saw_slow_attached || !saw_slow_output {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let frame = tokio::time::timeout(left, ws.next())
+                .await
+                .expect("slow attach never completed")
+                .unwrap()
+                .unwrap();
+            let Ws::Text(text) = frame else { continue };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let kind = v["type"].as_str().unwrap_or_default();
+            let sid = v["sessionId"].as_str().unwrap_or_default();
+            if sid == slow && kind == "attached" {
+                assert!(
+                    !saw_slow_output,
+                    "attached for slow session must precede its output"
+                );
+                saw_slow_attached = true;
+            }
+            if sid == slow && kind == "output" {
+                assert!(
+                    saw_slow_attached,
+                    "output for slow session arrived before attached: {v}"
+                );
+                if v["data"].as_str().unwrap_or("").contains("slow-held-output") {
+                    saw_slow_output = true;
+                }
+            }
+        }
+
+        server.abort();
+        for s in real.sessions() {
+            let _ = real.kill(&s.id);
+        }
     }
 }

@@ -199,10 +199,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// row, an `error` frame refuses it, or its budget runs out.
     private var queueWrites: [String: [QueueWrite]] = [:]
 
-    /// The grid an attach we initiate uses when no pane has sized the session yet.
-    /// Matches the daemon's own default so a discovery attach cannot narrow a
-    /// session's transcript.
-    private static let discoveryGrid = (cols: 120, rows: 40)
+    /// Zero grid sent on discovery/reconnect attaches when no pane has sized the
+    /// session yet: tells `juancoded` to join without resizing the pty or taking
+    /// grid ownership.
+    private static let noResizeGrid = (cols: 0, rows: 0)
 
     // MARK: - Boot
 
@@ -1831,7 +1831,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             // Re-attach everything we hold: a reconnect is a new connection to the
             // core, which knows nothing about what this one had attached.
             for handle in lock.withLock({ Array(handles.values) }) where handle.isRunning {
-                let grid = handle.attachGrid ?? Self.discoveryGrid
+                let grid = handle.attachGrid ?? Self.noResizeGrid
                 connection.send(["type": "attach", "sessionId": handle.id,
                                  "cols": grid.cols, "rows": grid.rows])
             }
@@ -2062,7 +2062,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         let shouldSend = lock.withLock { probing.insert(id).inserted }
         guard shouldSend else { return }
         connection.send(["type": "attach", "sessionId": id,
-                         "cols": Self.discoveryGrid.cols, "rows": Self.discoveryGrid.rows])
+                         "cols": Self.noResizeGrid.cols, "rows": Self.noResizeGrid.rows])
     }
 
     private func persistLiveSnapshots() {

@@ -47,6 +47,39 @@ final class RustCoreClientTests: XCTestCase {
         }
     }
 
+    /// Opening a running session via `attachRunningSession` probes with `0x0` (no pty
+    /// resize) and the mounting panel's subsequent `resizeLocal` produces a single
+    /// `resize` frame with no second `attach`.
+    func testAttachRunningSessionProbesWithZeroGridAndTriggersOnlyOneResize() async throws {
+        let daemon = QueueDaemon()
+        let session = SessionMeta(id: "s-map", provider: .claude, cwd: "/tmp", title: "map",
+                                  status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                                  cliSessionId: nil, skipPermissions: false, worktreePath: nil,
+                                  usage: nil)
+        daemon.attachResponse = session
+        try await withQueueDaemon(daemon) { core in
+            core.insertSession(session)
+            core.attachRunningSession(session.id)
+            let attachFrame = await daemon.awaitFrame(ofType: "attach")
+            XCTAssertEqual(attachFrame?["sessionId"] as? String, session.id)
+            XCTAssertEqual(attachFrame?["cols"] as? Int, 0)
+            XCTAssertEqual(attachFrame?["rows"] as? Int, 0)
+
+            // Wait for `attached` to materialize the live handle, then mount at panel size.
+            for _ in 0..<50 where core.liveSession(session.id) == nil {
+                await Nap.ms(20)
+            }
+            let live = try XCTUnwrap(core.liveSession(session.id))
+            _ = live.resizeLocal(cols: 92, rows: 38)
+            let resizeFrame = await daemon.awaitFrame(ofType: "resize")
+            XCTAssertEqual(resizeFrame?["sessionId"] as? String, session.id)
+            XCTAssertEqual(resizeFrame?["cols"] as? Int, 92)
+            XCTAssertEqual(resizeFrame?["rows"] as? Int, 38)
+            XCTAssertEqual(daemon.frames(ofType: "attach").count, 1)
+            XCTAssertEqual(daemon.frames(ofType: "resize").count, 1)
+        }
+    }
+
     /// Two writes in a row: the second must not confirm on the first one's row, and the
     /// subscription is not sent twice.
     func testASecondWriteConfirmsOnItsOwnRow() async throws {
@@ -416,6 +449,8 @@ private final class QueueDaemon: @unchecked Sendable {
     var afterQueueMessage: [String] = []
     /// Close the socket instead of answering a `queueMessage`.
     var closeOnQueueMessage = false
+    /// When set, answer `attach` for this session with an `attached` frame carrying its meta.
+    var attachResponse: SessionMeta?
 
     var frames: [[String: Any]] { lock.withLock { received } }
     /// Only the queue frames, in order. The client also sends handshake-time frames
@@ -447,6 +482,15 @@ private final class QueueDaemon: @unchecked Sendable {
         guard let type = frame["type"] as? String,
               let session = frame["sessionId"] as? String else { return [] }
         switch type {
+        case "attach":
+            guard let meta = attachResponse, meta.id == session,
+                  let data = try? JSONEncoder().encode(meta),
+                  let object = try? JSONSerialization.jsonObject(with: data)
+            else { return [] }
+            return [json([
+                "type": "attached", "sessionId": session, "scrollback": "",
+                "grid": [100, 30], "session": object,
+            ])]
         case "subscribeQueue":
             return swallowSubscribeQueue ? [] : [snapshot(session, bump: false)]
         case "queueMessage":

@@ -378,6 +378,9 @@ pub enum ClientMessage {
         /// in its chain nor gives away the checkout it is working in.
         successor_of: Option<String>,
     },
+    /// Join a session's byte stream and fetch its replay seed. Passing `cols == 0`
+    /// or `rows == 0` (typically `0x0`) attaches without resizing the pty or claiming
+    /// grid ownership.
     Attach {
         session_id: String,
         cols: u16,

@@ -1316,7 +1316,8 @@ impl SessionRegistry {
 
     /// Attach a client. A live session hands back its scrollback; a dead one hands
     /// back its scrollback *and* re-states the exit, so a client is never left
-    /// waiting for an event that already happened.
+    /// waiting for an event that already happened. Passing `cols == 0` or `rows == 0`
+    /// attaches without resizing the pty or claiming grid ownership.
     pub fn attach(
         &self,
         id: &str,
@@ -1325,9 +1326,27 @@ impl SessionRegistry {
         rows: u16,
     ) -> Result<Attached, StateError> {
         let live = self.get(id).ok_or(StateError::NotFound)?;
-        // Arbitrated: a bare attach from a secondary viewer must not move the grid.
-        self.resize(id, owner, cols, rows);
-        self.flush_scrollback(id, &live, true);
+        let grid_changed = if cols > 0 && rows > 0 {
+            let before = {
+                let grid = live.grid.lock().unwrap_or_else(|e| e.into_inner());
+                (grid.cols, grid.rows)
+            };
+            // Arbitrated: a bare attach from a secondary viewer must not move the grid.
+            self.resize(id, owner, cols, rows);
+            let after = {
+                let grid = live.grid.lock().unwrap_or_else(|e| e.into_inner());
+                (grid.cols, grid.rows)
+            };
+            after != before
+        } else {
+            false
+        };
+        // A running session's attach seed comes from the live VT, not the store, so
+        // skip the synchronous SQLite upsert when the grid did not change.
+        let running = live.pty.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if !running || grid_changed {
+            self.flush_scrollback(id, &live, true);
+        }
         let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.ensure_replay_grid(id, &live);
         let scrollback = self.inner.terminal.seed(id).unwrap_or_default();
@@ -1481,7 +1500,10 @@ impl SessionRegistry {
                 rows,
             },
         )?;
-        self.attach(id, owner, cols, rows)
+        let attached = self.attach(id, owner, cols, rows)?;
+        // Persist the cleared scrollback row immediately even when the grid did not change.
+        self.flush_scrollback(id, &live, true);
+        Ok(attached)
     }
 
     /// Flip a live session's permission mode by restarting the CLI in place: same
