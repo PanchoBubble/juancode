@@ -11,6 +11,7 @@ import JuancodeClient
 /// Launch-time database compaction (juancode-hv06) — rare, so it reports to the
 /// system log rather than the per-session activity trail.
 private let storeMaintenanceLog = Logger(subsystem: "dev.juancode.app", category: "db-maintenance")
+private let reactivateLog = Logger(subsystem: "dev.juancode.app", category: "reactivate")
 
 /// UserDefaults key for the turn-boundary notification toggle (Dock bounce + badge).
 private let notifyDefaultsKey = "juancode.notify.turnEnd"
@@ -4404,19 +4405,32 @@ final class AppModel {
         // callers boot a fresh session in place instead.
         if resumeNeedsFreshStart(meta) { return false }
         do {
-            let prior = core.storedScrollback(id) ?? []
-            let seed: [UInt8] = (prior.isEmpty || !seedPrior)
-                ? [] : prior + Array("\r\n\u{1B}[2m── session resumed ──\u{1B}[0m\r\n".utf8)
+            let started = ContinuousClock.now
+            // `RustCoreClient.resume` ignores `priorScrollback`; keep building the seed
+            // only for cores that consume it, and read `prior` off main before spawning
+            // so a fast-exit `apply(exitCode:)` cannot overwrite the mirror before rollback.
+            let needsSeed = seedPrior && !(core is RustCoreClient)
             // No caller grid (the sidebar's open-persisted-pane path): resume at the
             // size this session's own surface last measured — the dock's for an
             // Oracle, a main pane's for everything else. See `resumeGrid(for:)`.
             let g = grid ?? resumeGrid(for: meta)
-            let session = try await offMain { [core, meta] in
-                try core.resume(meta, cols: g.cols, rows: g.rows, priorScrollback: seed)
+            let (session, prior) = try await offMain { [core, meta] in
+                let prior = core.storedScrollback(id) ?? []
+                let seed: [UInt8] = (prior.isEmpty || !needsSeed)
+                    ? [] : prior + Array("\r\n\u{1B}[2m── session resumed ──\u{1B}[0m\r\n".utf8)
+                let session = try core.resume(meta, cols: g.cols, rows: g.rows, priorScrollback: seed)
+                return (session, prior)
             }
-            refresh()
-            return await confirmResumeSucceeded(session, sessionId: id, priorScrollback: prior,
-                                                settleMs: settleMs)
+            let resumeMs = Int(started.duration(to: .now) / .milliseconds(1))
+            applyMetaPatch(session.meta)
+            scheduleRefresh()
+            let ok = await confirmResumeSucceeded(session, sessionId: id, priorScrollback: prior,
+                                                  settleMs: settleMs)
+            let totalMs = Int(started.duration(to: .now) / .milliseconds(1))
+            reactivateLog.debug(
+                "reactivate id=\(id, privacy: .public) ok=\(ok) resumeMs=\(resumeMs) totalMs=\(totalMs) settleMs=\(settleMs)"
+            )
+            return ok
         } catch {
             if !quiet { errorMessage = "Failed to resume: \(error)" }
             core.logSessionEvent("reviveFailed", sessionId: id, project: meta.cwd,
@@ -4477,6 +4491,10 @@ final class AppModel {
             await Nap.duration(.milliseconds(ResumeGrace.pollMs))
             elapsed += ResumeGrace.pollMs
         }
+        if !session.isRunning {
+            invalidateFailedResume(sessionId, priorScrollback: priorScrollback)
+            return false
+        }
         return true
     }
 
@@ -4486,6 +4504,7 @@ final class AppModel {
     /// (dropping the `── session resumed ──` banner + the CLI's failure output, so
     /// nothing stacks across reloads).
     private func invalidateFailedResume(_ sessionId: String, priorScrollback: [UInt8]) {
+        guard core.liveSession(sessionId)?.isRunning != true else { return }
         guard var meta = core.session(sessionId) else { return }
         core.logSessionEvent("resumeInvalidated", sessionId: sessionId, project: meta.cwd)
         meta.cliSessionId = nil
@@ -4515,7 +4534,7 @@ final class AppModel {
         // Reopening a killed pane resumes it, so its stopped card has served its
         // purpose — drop the flag now so the revived pty renders, not the card.
         stoppedPanes.remove(id)
-        // Drive a per-row spinner while the (async, up to ~5s) resume is in flight, so
+        // Drive a per-row spinner while the (async, ~1.2s settle) resume is in flight, so
         // clicking an exited session gives immediate "working on it" feedback.
         activatingSessions.insert(id)
         panesReviving.insert(id)
@@ -4528,7 +4547,7 @@ final class AppModel {
             revivedRestoresThisRun.insert(id)
             applyRestoredBannerEvent(id, .restoreBegan)
         }
-        let resumed = await reactivate(id)
+        let resumed = await reactivate(id, settleMs: ResumeGrace.settleMs)
         if resumed {
             if announce {
                 watchFirstLiveOutput(id)
@@ -6681,7 +6700,7 @@ final class AppModel {
         Task {
             defer { activatingSessions.remove(id) }
             if stored != nil {
-                await reactivate(id)
+                await reactivate(id, settleMs: ResumeGrace.settleMs)
                 return
             }
             let grid = resumeGrid(for: meta)
