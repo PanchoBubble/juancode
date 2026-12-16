@@ -149,6 +149,59 @@ final class RecoverSessionTests: XCTestCase {
         XCTAssertFalse(exists(root, "abc"))
     }
 
+    func testConversationMissingWhenEncodedDirAbsentDoesNotScanOtherProjectDirs() throws {
+        // Pinned id with no encoded dir for CWD: must return false without listing
+        // other project dirs (a decoy dir holding a transcript with matching id+cwd
+        // would return true if we fell back to scanning all project dirs).
+        let root = (tmp as NSString).appendingPathComponent("no-encoded-dir")
+        let decoyDir = (root as NSString).appendingPathComponent("decoy-other-project")
+        try FileManager.default.createDirectory(atPath: decoyDir, withIntermediateDirectories: true)
+        let body = jsonl([
+            ["type": "user", "cwd": CWD, "timestamp": iso(T0), "message": "hi"],
+        ])
+        let decoyFile = (decoyDir as NSString).appendingPathComponent("pinned-id.jsonl")
+        try body.write(toFile: decoyFile, atomically: true, encoding: .utf8)
+
+        XCTAssertFalse(exists(root, "pinned-id"))
+        let m = meta(provider: .claude, cliSessionId: "pinned-id")
+        XCTAssertTrue(resumeNeedsFreshStart(m, roots: RecoverRoots(claudeProjects: root, opencodeDb: NO_OPENCODE_DB)))
+    }
+
+    func testConversationMissingWhenHeaderCwdMismatchesInsideEncodedDir() throws {
+        // Direct stat still validates the in-file cwd (recovery semantics).
+        let root = (tmp as NSString).appendingPathComponent("cwd-mismatch")
+        let dir = (root as NSString).appendingPathComponent(encode(CWD))
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let body = jsonl([
+            ["type": "user", "cwd": OTHER, "timestamp": iso(T0), "message": "hi"],
+        ])
+        try body.write(
+            toFile: (dir as NSString).appendingPathComponent("abc.jsonl"),
+            atomically: true, encoding: .utf8
+        )
+        XCTAssertFalse(exists(root, "abc"))
+    }
+
+    func testClaudeHeaderStreamsWithoutReadingWholeFile() throws {
+        // Header on line 2 followed by >1 MB containing invalid UTF-8 bytes past the
+        // first chunk: a whole-file UTF-8 decode would fail, while bounded streaming
+        // stops as soon as the header record is found.
+        let root = (tmp as NSString).appendingPathComponent("large-file")
+        let dir = (root as NSString).appendingPathComponent(encode(CWD))
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var data = Data(jsonl([
+            ["type": "mode"],
+            ["type": "user", "cwd": CWD, "timestamp": iso(T0), "message": "hi"],
+        ]).utf8)
+        data.append(Data(repeating: 0x61, count: 16 * 1024))
+        data.append(Data([0xFF, 0xFE, 0x0A]))
+        data.append(Data(repeating: 0x62, count: 1024 * 1024))
+        let file = (dir as NSString).appendingPathComponent("big.jsonl")
+        try data.write(to: URL(fileURLWithPath: file))
+
+        XCTAssertTrue(exists(root, "big"))
+    }
+
     // MARK: - resumeNeedsFreshStart
 
     private func meta(provider: ProviderId, cliSessionId: String?) -> SessionMeta {

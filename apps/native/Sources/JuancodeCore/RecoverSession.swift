@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let recoverSignposter = OSSignposter(subsystem: "com.juancode.perf", category: "recover")
 
 /// Recover the resumable CLI session id for an *old* session that was created
 /// before we started capturing it (Claude) or whose post-spawn discovery never
@@ -79,39 +82,63 @@ private struct Candidate {
     let startMs: Int
 }
 
-/// Read JSONL lines, calling `onRecord`; stop early when it returns false.
-///
-/// The TS version streams line-by-line via `readline`; for our header-only reads
-/// the files are small, so we read the whole file and split on newlines. Malformed
-/// JSON lines are tolerated (skipped) exactly as the TS `try/catch` does.
+private let HEADER_CHUNK_BYTES = 8 * 1024
+private let HEADER_MAX_BYTES = 256 * 1024
+
+/// Stream JSONL lines from the start of `file`, calling `onRecord` and stopping
+/// as soon as it returns false or `maxBytes` have been read. Bounded chunked reads
+/// avoid loading multi-MB transcripts just to inspect their first few header lines.
+/// Blank and malformed JSON lines are tolerated (skipped).
 private func forEachRecord(
     _ file: String,
+    maxBytes: Int = HEADER_MAX_BYTES,
     _ onRecord: ([String: Any]) -> Bool?
 ) {
-    guard let data = FileManager.default.contents(atPath: file),
-          let text = String(data: data, encoding: .utf8) else { return }
-    // `crlfDelay: Infinity` in TS collapses CRLF; splitting on \n then trimming \r
-    // (and whitespace) matches `if (!line.trim()) continue`.
-    for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
-        let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        if line.isEmpty { continue }
-        guard let lineData = line.data(using: .utf8),
-              let rec = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-        else { continue }
-        if onRecord(rec) == false { return }
+    guard let handle = FileHandle(forReadingAtPath: file) else { return }
+    defer { try? handle.close() }
+
+    var pending = Data()
+    var totalRead = 0
+    var stopped = false
+
+    while totalRead < maxBytes {
+        let toRead = min(HEADER_CHUNK_BYTES, maxBytes - totalRead)
+        guard let chunk = try? handle.read(upToCount: toRead), !chunk.isEmpty else {
+            if !pending.isEmpty {
+                pending.append(0x0A)
+                _ = TranscriptChunk.forEachCompleteRecord(in: pending, onRecord)
+            }
+            return
+        }
+        totalRead += chunk.count
+        let buffer: Data
+        if pending.isEmpty {
+            buffer = chunk
+        } else {
+            pending.append(chunk)
+            buffer = pending
+        }
+        let consumed = TranscriptChunk.forEachCompleteRecord(in: buffer) { rec in
+            if onRecord(rec) == false {
+                stopped = true
+                return false
+            }
+            return nil
+        }
+        if stopped { return }
+        if consumed == buffer.count {
+            pending.removeAll(keepingCapacity: true)
+        } else if consumed > 0 || pending.isEmpty {
+            pending = Data(buffer.dropFirst(consumed))
+        }
     }
 }
 
 /// Parse an ISO-8601 timestamp the way JS `Date.parse` does, returning ms since
-/// epoch or nil when unparseable. Covers fractional seconds and a trailing `Z`.
+/// epoch or nil when unparseable. Reuses `parseIso8601` (fast byte parser + cached
+/// formatters) to avoid per-call `ISO8601DateFormatter` allocation.
 private func parseIsoMs(_ s: String) -> Int? {
-    let withFrac = ISO8601DateFormatter()
-    withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = withFrac.date(from: s) { return Int(d.timeIntervalSince1970 * 1000) }
-    let plain = ISO8601DateFormatter()
-    plain.formatOptions = [.withInternetDateTime]
-    if let d = plain.date(from: s) { return Int(d.timeIntervalSince1970 * 1000) }
-    return nil
+    parseIso8601(s).map { Int($0.timeIntervalSince1970 * 1000) }
 }
 
 /// Claude encodes a cwd into a project-dir name by replacing path separators
@@ -320,17 +347,28 @@ public func recoverCliSessionId(
 /// Whether a resumable Claude transcript for `cliSessionId` exists on disk under
 /// `cwd`. Claude writes a transcript only once a turn completes, so a pinned-id
 /// session that booted but never got a turn has none and `claude --resume <id>`
-/// would just fast-exit. Reuses the same candidate scan as `recoverCliSessionId`
-/// (basename = id, matched on the transcript's own `cwd`) so "exists" means exactly
-/// "recovery would accept it". Callers use this to skip a doomed resume and boot a
-/// fresh session in place instead.
+/// would just fast-exit. Stats `<encoded-cwd>/<cliSessionId>.jsonl` directly and
+/// checks its header (`cwd` + timestamp) so "exists" still means "recovery would
+/// accept it" without reading the directory or falling back to scanning other
+/// project dirs when the encoded dir does not exist.
 public func claudeConversationExists(
     cliSessionId: String,
     cwd: String,
     roots: RecoverRoots = RecoverRoots()
 ) -> Bool {
-    claudeCandidates(roots.claudeProjects ?? RECOVER_CLAUDE_PROJECTS, cwd)
-        .contains { $0.id == cliSessionId }
+    guard !cliSessionId.isEmpty, !cliSessionId.contains("/") else { return false }
+    let root = roots.claudeProjects ?? RECOVER_CLAUDE_PROJECTS
+    let fm = FileManager.default
+    let fileName = "\(cliSessionId).jsonl"
+    for dir in claudeDirs(root, cwd) {
+        let path = (dir as NSString).appendingPathComponent(fileName)
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { continue }
+        if let header = claudeHeader(path), header.cwd == cwd {
+            return true
+        }
+    }
+    return false
 }
 
 /// A resumable CLI conversation found on disk for a `cwd`: which CLI produced it,
@@ -387,5 +425,7 @@ public func listExternalSessions(
 public func resumeNeedsFreshStart(_ meta: SessionMeta, roots: RecoverRoots = RecoverRoots()) -> Bool {
     guard Providers.spec(for: meta.provider).pinsSessionId,
           let cliId = meta.cliSessionId else { return false }
+    let state = recoverSignposter.beginInterval("resumeNeedsFreshStart", id: recoverSignposter.makeSignpostID())
+    defer { recoverSignposter.endInterval("resumeNeedsFreshStart", state) }
     return !claudeConversationExists(cliSessionId: cliId, cwd: meta.cwd, roots: roots)
 }
