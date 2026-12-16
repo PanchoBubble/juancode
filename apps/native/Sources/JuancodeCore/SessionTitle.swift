@@ -5,8 +5,7 @@ import Foundation
 ///
 ///   - Claude writes an `ai-title` entry (a model-generated summary) into
 ///     `~/.claude/projects/<encoded-cwd>/<cliSessionId>.jsonl`. We take the latest.
-///   - Codex has no generated title, so we fall back to the first `user_message`
-///     payload in its rollout file (the user's opening prompt).
+///   - Codex uses the user's opening prompt from its rollout file.
 ///   - opencode stores a generated title on the session row of its own SQLite
 ///     database, which `OpencodeStore` reads directly.
 ///   - kimi stores `title` (falling back to `lastPrompt`, its own display's
@@ -205,10 +204,7 @@ public func deriveCodexTitle(
                 isMatch = true
                 return nil
             }
-            let payload = rec["payload"] as? [String: Any]
-            if isMatch,
-               payload?["type"] as? String == "user_message",
-               let message = payload?["message"] as? String {
+            if isMatch, let message = codexPrompt(in: rec) {
                 prompt = message
                 return false  // first user message is enough
             }
@@ -222,6 +218,18 @@ public func deriveCodexTitle(
         }
     }
     return nil
+}
+
+/// Read both the legacy prompt event and the completed user item in newer rollouts.
+func codexPrompt(in record: [String: Any]) -> String? {
+    guard let payload = record["payload"] as? [String: Any] else { return nil }
+    if payload["type"] as? String == "user_message", let message = payload["message"] as? String {
+        return tidy(message)
+    }
+    guard payload["type"] as? String == "item_completed",
+          let item = payload["item"] as? [String: Any], item["type"] as? String == "UserMessage",
+          let content = item["content"] as? [[String: Any]] else { return nil }
+    return tidy(content.compactMap { $0["text"] as? String }.joined(separator: "\n"))
 }
 
 /// Absolute paths of every Codex rollout file, newest scan each call.

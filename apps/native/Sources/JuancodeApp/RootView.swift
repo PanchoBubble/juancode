@@ -1180,11 +1180,18 @@ struct SidebarView: View {
     /// How many archived sessions exist (for the toggle label / visibility).
     private var archivedCount: Int { model.sessions.filter(\.archived).count }
 
+    /// Discovered terminal conversations are available on demand in History and search.
+    private var includesExternalSessions: Bool {
+        showingHistory || !query.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     /// Sessions that would show with no filter applied (same visibility rules as
     /// `groups`, minus the query) — the denominator for the "showing N of M" hint.
     private var unfilteredVisibleCount: Int {
-        model.sidebarUniverse.filter {
-            (showArchived || !$0.archived) && $0.cwd != OraclePaths.controlDir && isInWorkspace($0.cwd)
+        let includeExternal = includesExternalSessions
+        return model.sidebarUniverse.filter {
+            (includeExternal || !model.isExternal($0.id))
+                && (showArchived || !$0.archived) && $0.cwd != OraclePaths.controlDir && isInWorkspace($0.cwd)
         }.count
     }
 
@@ -1459,7 +1466,7 @@ struct SidebarView: View {
 
     private func buildGroups(tallyFacets: Bool) -> SidebarContent {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        // Own sessions + discovered terminal sessions, grouped by project together.
+        let includeExternal = includesExternalSessions
         // Hide the pinned Oracle agent session — it's reachable from the Oracle dock,
         // not the per-project sidebar (juancode-wjg). Archived rows go first: they are
         // most of the store, and the checks below cost more than a flag.
@@ -1475,6 +1482,7 @@ struct SidebarView: View {
         }.map(\.id)))
         let originGroups = model.agentMapOrigin == nil ? [] : model.mapStore.groups
         let visible = model.sidebarUniverse.filter { meta in
+            guard includeExternal || !model.isExternal(meta.id) else { return false }
             guard model.agentMapProject == nil || cachedProjectKey(meta.cwd) == model.agentMapProject else { return false }
             if liveOnly && !SidebarHistory.isActive(states[meta.id])
                 && !model.unreadResultSessionIds.contains(meta.id) { return false }

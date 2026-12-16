@@ -244,7 +244,7 @@ function runClaude(prompt: string): Promise<string> {
       process.env.JUANCODE_CLAUDE_BIN || "claude",
       // `--allowed-tools` with a name no tool has = no tools, so this stays a single
       // text completion (the CLI has no "tools off" flag).
-      ["-p", prompt, "--model", MODEL, "--allowed-tools", "none"],
+      ["-p", prompt, "--model", MODEL, "--allowed-tools", "none", "--no-session-persistence"],
       { timeout: CLAUDE_TIMEOUT_MS, maxBuffer: 4_000_000, env },
       (err, stdout) => {
         if (err) debug(`claude failed: ${err.message}`);

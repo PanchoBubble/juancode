@@ -147,6 +147,10 @@ private func readClaude(_ cand: Candidate) async -> ExternalSession? {
     }
     if isSidechain { return nil }
     guard let cwd else { return nil }
+    // Older memory hooks saved their one-shot reviews as regular Claude transcripts.
+    if firstUser?.hasPrefix("You are reviewing a finished Claude Code session to propose CANDIDATE memory facts.") == true {
+        return nil
+    }
     // Hide harness-internal transcripts — forked subagents and local slash-command
     // runs whose only "prompt" is injected boilerplate, not a real conversation you'd
     // resume. A model-generated ai-title means it became a real chat, so keep those.
@@ -189,10 +193,7 @@ private func readCodex(_ cand: Candidate, _ excluding: Set<String>) async -> Ext
             id = payload["id"] as? String
             cwd = payload["cwd"] as? String
         }
-        if prompt == nil, let payload = rec["payload"] as? [String: Any],
-           payload["type"] as? String == "user_message", let m = payload["message"] as? String {
-            prompt = m
-        }
+        if prompt == nil { prompt = codexPrompt(in: rec) }
         return (id != nil && cwd != nil && prompt != nil) ? false : nil
     }
     guard let id, let cwd, !excluding.contains(id) else { return nil }

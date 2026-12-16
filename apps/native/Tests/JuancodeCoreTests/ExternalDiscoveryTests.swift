@@ -105,4 +105,39 @@ final class ExternalDiscoveryTests: XCTestCase {
         let titles = await discover(root).map(\.title)
         XCTAssertEqual(titles, ["Investigate the flaky test"])
     }
+
+    func testHidesMemoryReviewEvenWithAnAiTitle() async {
+        let root = (Self.tmp as NSString).appendingPathComponent("memory-review")
+        writeClaude(root, id: "memory-review", cwd: "/work/horizon", records: [
+            user("You are reviewing a finished Claude Code session to propose CANDIDATE memory facts.\nRead the transcript."),
+            ["type": "ai-title", "aiTitle": "Review memory candidates"],
+        ])
+
+        let sessions = await discover(root)
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
+    func testTitlesCodexConversationFromCompletedUserItem() async throws {
+        let root = (Self.tmp as NSString).appendingPathComponent("codex")
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        let file = (root as NSString).appendingPathComponent("rollout-example.jsonl")
+        let records = jsonl([
+            ["type": "session_meta", "payload": ["id": "codex-1", "cwd": "/work/horizon-worktrees/slot-44"]],
+            ["type": "response_item", "payload": ["type": "message", "role": "user",
+             "content": [["type": "input_text", "text": "<environment_context>…</environment_context>"]]]],
+            ["type": "event_msg", "payload": ["type": "item_completed", "item": [
+                "type": "UserMessage", "content": [["type": "text", "text": "Fix the login flow"]],
+            ]]],
+        ])
+        try records.write(toFile: file, atomically: true, encoding: .utf8)
+        let result = await discoverExternalSessions(
+            limit: 1, excluding: [],
+            roots: TitleRoots(claudeProjects: "/nonexistent", codexSessions: root,
+                              opencodeDb: "/nonexistent/opencode.db", kimiHome: "/nonexistent")
+        )
+
+        XCTAssertEqual(result.sessions.map(\.title), ["Fix the login flow"])
+        let resumeTitle = await deriveCodexTitle("codex-1", root)
+        XCTAssertEqual(resumeTitle, "Fix the login flow")
+    }
 }
