@@ -14,6 +14,13 @@ import Observation
     /// Navigation over `map`, rebuilt with it.
     private(set) var nav: MapNavigation
 
+    /// Surface rebuilds are scoped to the requested session, never the selected sidebar row.
+    private(set) var terminalRefresh: [String: Int] = [:]
+
+    func refreshTerminal(_ id: String) {
+        terminalRefresh[id, default: 0] &+= 1
+    }
+
     /// Builds so far, for tests.
     @ObservationIgnored private(set) var builds = 1
     @ObservationIgnored private let build: @MainActor () -> (AgentMap, [MapProjects.Group])?

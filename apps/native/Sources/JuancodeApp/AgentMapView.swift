@@ -1974,6 +1974,12 @@ struct AgentMapView: View {
             }
         })
         .contextMenu {
+            if let id = hovered, model.isLive(id), TerminalBackend.shared.useGhostty {
+                Button("Refresh Terminal") {
+                    showTerminalPanel(id)
+                    model.mapStore.refreshTerminal(id)
+                }
+            }
             if let id = hovered, model.splitTarget(for: id) != nil {
                 Button("Open in Split") { model.openInSplit(id) }
             }

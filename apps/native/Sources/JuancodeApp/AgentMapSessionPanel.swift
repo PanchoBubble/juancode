@@ -436,6 +436,9 @@ struct AgentMapSessionPanel: View {
                 Button("Open session ↗") { model.selectSidebarSession(session.id); model.focusTerminal() }
                 Spacer(minLength: 4)
                 Menu("Session") {
+                    if TerminalBackend.shared.useGhostty, model.isLive(session.id) {
+                        Button("Refresh Terminal") { model.mapStore.refreshTerminal(session.id) }
+                    }
                     if !poppedOut, TerminalBackend.shared.useGhostty, model.liveSession(session.id) != nil {
                         Button("Pop out") {
                             let id = session.id, title = session.title
@@ -489,9 +492,8 @@ private struct AgentMapTerminal: View {
         let _ = model.activityBox(sessionId)?.activity
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
-            GhosttyLive(session: session, remembersSize: false, focusToken: focusToken, resyncToken: model.terminalResyncToken,
+            MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
                         autoFocusOnAppear: !model.suppressTerminalAutoFocus,
-                        onOpenRef: { model.openTerminalRef($0) },
                         deferResize: deferResize)
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
@@ -569,5 +571,31 @@ private struct AgentMapTranscript: View {
             }
             await Nap.duration(.seconds(3))
         }
+    }
+}
+
+/// Rebuild + replay, then the existing geometry resync; never restarts the CLI.
+struct MapLiveTerminal: View {
+    @Environment(AppModel.self) private var model
+    let session: any LiveSession
+    let sessionId: String
+    let focusToken: Int
+    var autoFocusOnAppear: Bool = true
+    var deferResize: Bool = false
+    @State private var resync = 0
+
+    var body: some View {
+        let refresh = model.mapStore.terminalRefresh[sessionId, default: 0]
+        GhosttyLive(session: session, remembersSize: false, focusToken: focusToken,
+                    resyncToken: model.terminalResyncToken &+ resync,
+                    autoFocusOnAppear: autoFocusOnAppear,
+                    onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize)
+            .id(TerminalIdentity(session: session, refresh: refresh))
+            .task(id: refresh) {
+                guard refresh > 0 else { return }
+                // Let the replacement surface attach and replay before requesting a redraw.
+                do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+                resync &+= 1
+            }
     }
 }

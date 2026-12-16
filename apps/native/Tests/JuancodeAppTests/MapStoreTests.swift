@@ -19,6 +19,18 @@ import JuancodeWire
         await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
     }
 
+    @Test func terminalRefreshTargetsOnlyTheRequestedSession() {
+        let store = MapStore {
+            (AgentMap.build(sessions: [], activities: [:], chains: ChainBook([]),
+                            handoffs: [], trackedPrs: [], questionAskers: []), [])
+        }
+        store.refreshTerminal("target")
+        store.refreshTerminal("target")
+        #expect(store.terminalRefresh["target"] == 2)
+        #expect(store.terminalRefresh["other", default: 0] == 0)
+        #expect(store.builds == 1)
+    }
+
     @Test func burstOfChangesCoalescesToOneBuild() async {
         let source = Source()
         let store = MapStore { [weak source] in
