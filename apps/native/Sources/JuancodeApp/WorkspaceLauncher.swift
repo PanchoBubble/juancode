@@ -99,6 +99,23 @@ final class WorkspaceEntryModel {
     }
 }
 
+extension AppModel {
+    /// Launcher choices follow the sidebar's session universe, not Linear's workspace filter.
+    var launcherProjects: [String] {
+        let paths = sidebarUniverse.map(\.cwd) + projectOrder + designProjects
+        return Array(Set(paths.map { cwd in
+            var path = cwd
+            while path.count > 1 {
+                if let root = worktreeRepoRoots[path] { return root }
+                let folded = projectCwd(for: path)
+                if folded != path { return folded }
+                path = (path as NSString).deletingLastPathComponent
+            }
+            return cwd
+        })).filter { $0 != OraclePaths.controlDir }.sorted()
+    }
+}
+
 /// Shell-owned so a project header disappearing cannot discard an in-flight draft.
 struct WorkspaceEntryHost: View {
     @Environment(AppModel.self) private var model
@@ -203,7 +220,7 @@ private struct WorkspaceLauncherView: View {
     private var routing: Bool { entry.surface == .quickOptions }
     private var isGit: Bool { entry.project.flatMap { model.folderGitState($0)?.git } != false }
     private var projects: [String] {
-        let matches = entry.matches(model.trackableFolders + model.projectOrder + model.designProjects)
+        let matches = entry.matches(model.launcherProjects)
         var directory: ObjCBool = false
         if entry.query.hasPrefix("/"), !matches.contains(entry.query),
            FileManager.default.fileExists(atPath: entry.query, isDirectory: &directory), directory.boolValue {

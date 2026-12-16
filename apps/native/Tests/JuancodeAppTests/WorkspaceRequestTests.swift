@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import SwiftUI
 import JuancodeCore
+import JuancodeServices
 @testable import JuancodeApp
 
 private actor WorkspaceTransportFixture {
@@ -57,6 +58,26 @@ private actor WorkspaceTransportFixture {
         #expect(entry.matches(paths) == ["/z/juancode", "/b/juancode-tools", "/a/my-juancode"])
         entry.query = "juancode/or"
         #expect(entry.matches(paths) == ["/.juancode/oracle"])
+    }
+
+    @MainActor @Test func launcherIncludesSessionProjectsWithoutLinearFiltering() {
+        let app = AppModel(core: FakeOracleCore([]))
+        func meta(_ id: String, _ cwd: String) -> SessionMeta {
+            SessionMeta(id: id, provider: .codex, cwd: cwd, title: id, status: .running,
+                        exitCode: nil, createdAt: 0, updatedAt: 0, cliSessionId: nil,
+                        skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        app.projectOrder = []
+        app.sessions = [meta("owned", "/outside/juancode-worktrees/slot-04/src")]
+        app.externalSessions = [meta("external", "/custom/tree/subdir"),
+                                meta("oracle", OraclePaths.controlDir)]
+        app.worktreeRepoRoots = ["/custom/tree": "/outside/other"]
+        #expect(!app.trackableFolders.contains("/outside/juancode"))
+        #expect(app.launcherProjects == ["/outside/juancode", "/outside/other"])
+        app.workspaceEntry.query = "JuanCode"
+        #expect(app.workspaceEntry.matches(app.launcherProjects) == ["/outside/juancode"])
+        app.workspaceEntry.chooseProject(app.workspaceEntry.matches(app.launcherProjects).first)
+        #expect(app.workspaceEntry.project == "/outside/juancode")
     }
 
     @MainActor @Test func projectChoiceRestoresWorktreePreferenceAndClearsBranch() {
