@@ -13,7 +13,7 @@ struct DenseAgentMap: View {
     @Binding var selected: String?
     let openTerminal: (String) -> Void
     let browseTerminal: (String) -> Void
-    private struct TaskInput: Equatable {
+    struct TaskInput: Equatable {
         var epics: [EpicMapGeometry.Epic]
         var issues: [String: [BeadsIssue]]
         var book: ChainBook
@@ -21,15 +21,102 @@ struct DenseAgentMap: View {
         var results: [AttentionItem]
         var map: AgentMap
     }
-    private final class Latest {
+    struct ClusterMeta: Equatable {
+        var title: String
+        var subtitle: String
+        var progressFraction: Double
+        var working: Int
+        var detail: String
+        var chainSlug: String?
+    }
+    final class Latest {
         var layout: EpicMapGeometry.Layout?
         var tasks = EpicMapTasks(epics: [])
+        var sessions: [String: MapSession] = [:]
+        var titles: [String: String] = [:]
+        var ticketStatuses: [String: String] = [:]
+        var roots: [EpicMapGeometry.Node] = []
+        var byEpic: [String: EpicMapGeometry.Epic] = [:]
+        var byRoot: [String: EpicMapGeometry.Node] = [:]
+        var clusterMeta: [String: ClusterMeta] = [:]
         private var taskInput: TaskInput?
         func resolveTasks(_ input: TaskInput) {
             guard input != taskInput else { return }
-            tasks = EpicMapTasks(epics: input.epics, issues: input.issues, book: input.book,
+            let tasks = EpicMapTasks(epics: input.epics, issues: input.issues, book: input.book,
                 sessions: input.sessions, results: input.results, map: input.map)
+            let sessions = Dictionary(input.map.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var titles: [String: String] = [:]
+            titles.reserveCapacity(tasks.tickets.count + input.book.chains.count + input.map.chains.count)
+            var ticketStatuses: [String: String] = [:]
+            ticketStatuses.reserveCapacity(tasks.tickets.count)
+            for (id, ticket) in tasks.tickets {
+                titles[id] = ticket.issue.title
+                ticketStatuses[id] = ticket.issue.blocked ? "Blocked" : BeadsColumn.of(ticket.issue).title
+            }
+            for chain in input.book.chains {
+                let key = "chain:" + chain.slug
+                if titles[key] == nil { titles[key] = chain.name }
+            }
+            for chain in input.map.chains {
+                let key = "chain:" + chain.slug
+                if titles[key] == nil { titles[key] = chain.name }
+            }
+            let roots = EpicMapBranch.roots(tasks.epics)
+            let byEpic = Dictionary(tasks.epics.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let byRoot = Dictionary(roots.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var meta: [String: ClusterMeta] = [:]
+            meta.reserveCapacity(tasks.epics.count)
+            for epic in tasks.epics {
+                guard meta[epic.id] == nil, let root = byRoot[epic.id] else { continue }
+                var ids = Set<String>()
+                func collect(_ node: EpicMapGeometry.Node) {
+                    if let id = node.sessionID { ids.insert(id) }
+                    node.children.forEach(collect)
+                }
+                epic.lead.map(collect); epic.agents.forEach(collect)
+                var done = 0, working = 0, rowCount = 0
+                for id in ids {
+                    guard let row = sessions[id] else { continue }
+                    rowCount += 1
+                    if row.status.state == .done { done += 1 }
+                    if row.status.state.isRunning { working += 1 }
+                }
+                var taskIDs = Set<String>()
+                func collectTasks(_ node: EpicMapGeometry.Node) {
+                    if tasks.tickets[node.id] != nil { taskIDs.insert(node.id) }
+                    node.children.forEach(collectTasks)
+                }
+                epic.agents.forEach(collectTasks)
+                let completed = taskIDs.filter { tasks.tickets[$0]?.issue.isClosed == true }.count
+                let progress = taskIDs.isEmpty ? (done, rowCount) : (completed, taskIDs.count)
+                let detail = taskIDs.isEmpty ? "\(working) running · \(rowCount) sessions"
+                    : "\(taskIDs.count) tasks · \(working) running"
+                let clusterTitle = titles[root.id] ?? root.sessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
+                meta[epic.id] = ClusterMeta(
+                    title: clusterTitle,
+                    subtitle: "\(MapProjects.name(epic.project)) · \(progress.0)/\(progress.1) done",
+                    progressFraction: Double(progress.0) / Double(max(1, progress.1)),
+                    working: working,
+                    detail: detail,
+                    chainSlug: root.id.hasPrefix("chain:") ? String(root.id.dropFirst(6)) : nil
+                )
+            }
+            self.tasks = tasks
+            self.sessions = sessions
+            self.titles = titles
+            self.ticketStatuses = ticketStatuses
+            self.roots = roots
+            self.byEpic = byEpic
+            self.byRoot = byRoot
+            self.clusterMeta = meta
             taskInput = input
+        }
+        func title(_ node: EpicMapGeometry.Node) -> String {
+            titles[node.id] ?? node.sessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
+        }
+        func taskStatus(_ node: EpicMapGeometry.Node) -> String {
+            if let status = ticketStatuses[node.id] { return status }
+            return node.sessionID.flatMap { sessions[$0] }.map { AgentMapStyle.name($0.status.state) } ?? "Task branch"
         }
         var viewport = EpicMapGeometry.Viewport(size: .zero)
         private var epics: [EpicMapGeometry.Epic] = []
@@ -91,12 +178,11 @@ struct DenseAgentMap: View {
             book: model.chains, sessions: model.sessions, results: model.attentionItems ?? [], map: map))
     }
     private var epics: [EpicMapGeometry.Epic] { taskMap.epics }
-    private var roots: [EpicMapGeometry.Node] { EpicMapBranch.roots(epics) }
-    private var sessions: [String: MapSession] {
-        Dictionary(map.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    }
+    private var roots: [EpicMapGeometry.Node] { latest.roots }
+    private var sessions: [String: MapSession] { latest.sessions }
 
     var body: some View {
+        let _ = PerfMonitor.record(.mapBody)
         let queuedCounts = Dictionary(grouping: SidebarDispatchQueue.shared.rows(book: model.chains, sessions: model.sessions)
             .filter { $0.state == .queued }, by: \.chain).mapValues(\.count)
         GeometryReader { proxy in
@@ -106,7 +192,10 @@ struct DenseAgentMap: View {
                 runningSessionIDs: Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id)))
             let cam = activeCamera
             ZStack(alignment: .topLeading) {
-                Canvas { context, _ in draw(&context, layout: layout, camera: cam, queuedCounts: queuedCounts) }
+                Canvas { context, size in
+                    Self.draw(&context, size: size, layout: layout, camera: cam, latest: latest,
+                              selected: selected, queuedCounts: queuedCounts)
+                }
                     .accessibilityRepresentation {
                         VStack {
                             ForEach(map.sessions) { session in
@@ -317,12 +406,7 @@ struct DenseAgentMap: View {
     }
 
     private func title(_ node: EpicMapGeometry.Node) -> String {
-        if let ticket = taskMap.tickets[node.id] { return ticket.issue.title }
-        if node.id.hasPrefix("chain:"), let chain = model.chains.chains.first(where: { "chain:" + $0.slug == node.id }) {
-            return chain.name
-        }
-        if let chain = map.chains.first(where: { "chain:" + $0.slug == node.id }) { return chain.name }
-        return node.sessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
+        latest.title(node)
     }
 
     private func ticket(_ node: EpicMapGeometry.Node) -> WorkspaceTicketKey? {
@@ -335,11 +419,7 @@ struct DenseAgentMap: View {
     }
 
     private func taskStatus(_ node: EpicMapGeometry.Node) -> String {
-        if let issue = taskMap.tickets[node.id]?.issue {
-            if issue.blocked { return "Blocked" }
-            return BeadsColumn.of(issue).title
-        }
-        return node.sessionID.flatMap { sessions[$0] }.map { AgentMapStyle.name($0.status.state) } ?? "Task branch"
+        latest.taskStatus(node)
     }
 
     private func openTicket(_ key: WorkspaceTicketKey) {
@@ -435,6 +515,8 @@ struct DenseAgentMap: View {
             TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { tick in
                 let time = paused ? nil : tick.date.timeIntervalSinceReferenceDate
                 Canvas { context, _ in
+                    let perf = PerfMonitor.begin(.mapLayerDraw)
+                    defer { PerfMonitor.end(.mapLayerDraw, perf) }
                     let marks = PebbleArt.resolveMarks(context)
                     for (session, rect) in visible {
                         let phase = Double(abs(session.seatKey.hashValue % 1000)) / 1000
@@ -447,45 +529,40 @@ struct DenseAgentMap: View {
         }
     }
 
-    private func draw(_ ctx: inout GraphicsContext, layout: EpicMapGeometry.Layout, camera cam: EpicMapGeometry.Camera,
-                      queuedCounts: [String: Int]) {
+    @discardableResult
+    static func draw(_ ctx: inout GraphicsContext, size: CGSize, layout: EpicMapGeometry.Layout,
+                     camera cam: EpicMapGeometry.Camera, latest: Latest, selected: String?,
+                     queuedCounts: [String: Int]) -> Int {
+        let perf = PerfMonitor.begin(.mapLayerDraw)
+        defer { PerfMonitor.end(.mapLayerDraw, perf) }
+        let bounds = CGRect(origin: .zero, size: size)
+        guard !bounds.isEmpty else { return 0 }
         func label(_ text: String, in rect: CGRect, size: Double = 11, color: Color = WorkspaceTheme.text) {
+            let fontSize = size * cam.zoom
+            guard fontSize >= 2.5 else { return }
             let r = cam.screen(rect)
-            let resolved = ctx.resolve(Text(text).font(.system(size: size * cam.zoom)).foregroundColor(color))
+            guard bounds.intersects(r) else { return }
+            let resolved = ctx.resolve(Text(text).font(.system(size: fontSize)).foregroundColor(color))
             var clipped = ctx
             clipped.clip(to: Path(r))
             clipped.draw(resolved, in: r)
         }
-        let tasks = taskMap.tickets
-        let bySession = sessions
-        let byEpic = Dictionary(epics.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let byRoot = Dictionary(roots.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let tasks = latest.tasks.tickets
+        let bySession = latest.sessions
+        let clusterMeta = latest.clusterMeta
+        let marks = EpicMapGeometry.leadDiameter * cam.zoom >= PebbleArt.markTier ? PebbleArt.resolveMarks(ctx) : [:]
+        var drawn = 0
         for cluster in layout.clusters {
-            guard let epic = byEpic[cluster.id], let root = byRoot[cluster.id] else { continue }
-            label(title(root), in: cluster.title, size: 12)
-            var ids = Set<String>()
-            func collect(_ node: EpicMapGeometry.Node) {
-                if let id = node.sessionID { ids.insert(id) }
-                node.children.forEach(collect)
-            }
-            epic.lead.map(collect); epic.agents.forEach(collect)
-            let rows = ids.compactMap { bySession[$0] }
-            let done = rows.filter { $0.status.state == .done }.count
-            let working = rows.filter { $0.status.state.isRunning }.count
-            var taskIDs = Set<String>()
-            func collectTasks(_ node: EpicMapGeometry.Node) {
-                if tasks[node.id] != nil { taskIDs.insert(node.id) }
-                node.children.forEach(collectTasks)
-            }
-            epic.agents.forEach(collectTasks)
-            let completed = taskIDs.filter { tasks[$0]?.issue.isClosed == true }.count
-            let progress = taskIDs.isEmpty ? (done, rows.count) : (completed, taskIDs.count)
-            label("\(MapProjects.name(cluster.project)) · \(progress.0)/\(progress.1) done", in:
+            guard bounds.intersects(cam.screen(cluster.frame)) else { continue }
+            guard let meta = clusterMeta[cluster.id] else { continue }
+            drawn += 1
+            label(meta.title, in: cluster.title, size: 12)
+            label(meta.subtitle, in:
                     CGRect(x: cluster.title.minX, y: cluster.title.minY + 33, width: cluster.title.width, height: 16),
                   size: 10, color: WorkspaceTheme.secondary)
             let track = cam.screen(CGRect(x: cluster.title.minX, y: cluster.title.maxY + 4, width: cluster.title.width, height: 2))
             ctx.fill(Path(track), with: .color(WorkspaceTheme.border))
-            ctx.fill(Path(CGRect(x: track.minX, y: track.minY, width: track.width * Double(progress.0) / Double(max(1, progress.1)), height: track.height)), with: .color(WorkspaceTheme.inProgress))
+            ctx.fill(Path(CGRect(x: track.minX, y: track.minY, width: track.width * meta.progressFraction, height: track.height)), with: .color(WorkspaceTheme.inProgress))
             for agent in cluster.agents {
                 let r = cam.screen(agent.frame)
                 if let s = agent.node.sessionID.flatMap({ bySession[$0] }) {
@@ -496,7 +573,7 @@ struct DenseAgentMap: View {
                     }
                     if !s.status.state.isRunning {
                         PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
-                                       at: CGPoint(x: r.midX, y: r.midY), diameter: r.width)
+                                       at: CGPoint(x: r.midX, y: r.midY), diameter: r.width, marks: marks)
                     }
                 } else {
                     ctx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)
@@ -507,13 +584,11 @@ struct DenseAgentMap: View {
                 }
             }
             if let overflow = cluster.overflow { label("+\(cluster.overflowCount)", in: overflow, size: 12) }
-            let detail = taskIDs.isEmpty ? "\(working) running · \(rows.count) sessions"
-                : "\(taskIDs.count) tasks · \(working) running"
-            let queued = root.id.hasPrefix("chain:")
-                ? queuedCounts[String(root.id.dropFirst(6)), default: 0] : 0
-            label(queued > 0 ? "\(working) running · \(queued) queued" : detail,
+            let queued = meta.chainSlug.map { queuedCounts[$0, default: 0] } ?? 0
+            label(queued > 0 ? "\(meta.working) running · \(queued) queued" : meta.detail,
                   in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
         }
+        return drawn
     }
 
     private func chrome(_ layout: EpicMapGeometry.Layout, cam: EpicMapGeometry.Camera,
