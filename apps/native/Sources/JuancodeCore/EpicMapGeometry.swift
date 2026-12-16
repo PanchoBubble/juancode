@@ -10,6 +10,7 @@ public enum EpicMapGeometry {
     public static let leadDiameter = 48.0
     public static let agentDiameter = 30.0
     public static let visibleAgents = 5
+    private static let contentPadding = 12.0
 
     /// IDs are stable task/seat keys; sessionID is the current live session, if any. A queued
     /// task can have geometry without manufacturing a session. Children remain model ancestry.
@@ -114,6 +115,27 @@ public enum EpicMapGeometry {
             let z = min(1, viewport.rect.width / bounds.width, viewport.rect.height / bounds.height)
             return Camera(zoom: z).focused(on: bounds, in: viewport)
         }
+
+        public func constrained(_ camera: Camera, in viewport: Viewport) -> Camera {
+            let view = viewport.rect
+            guard !bounds.isEmpty, !view.isEmpty else { return camera }
+            let content = Camera(zoom: camera.zoom).screen(bounds)
+            let y = content.height <= view.height ? view.midY - content.midY
+                : min(view.minY - content.minY, max(view.maxY - content.maxY, camera.pan.y))
+            let left = view.minX - content.minX
+            let x: CGFloat
+            if content.width <= view.width {
+                x = view.midX - content.midX
+            } else {
+                // A short last row can run out of groups before the overall map's right edge.
+                let top = (view.minY - y) / camera.zoom
+                let bottom = (view.maxY - y) / camera.zoom
+                let right = clusters.lazy.filter { $0.frame.maxY > top && $0.frame.minY < bottom }
+                    .map(\.frame.maxX).max().map { ($0 + contentPadding) * camera.zoom } ?? content.maxX
+                x = min(left, max(view.maxX - right, camera.pan.x))
+            }
+            return Camera(zoom: camera.zoom, pan: CGPoint(x: x, y: y))
+        }
         /// Exact same frames as drawing; no invisible minimum hit radius that could steal a
         /// neighbor's click at low zoom. Rails clip hits, and disclosure wins over its parent.
         public func hit(at point: CGPoint, camera: Camera, viewport: Viewport) -> Target? {
@@ -205,7 +227,10 @@ public enum EpicMapGeometry {
             y += pitch
             out.projects.append(Project(id: project, frame: CGRect(x: 16, y: start, width: width - 24, height: y - start), title: title))
         }
-        if !epics.isEmpty { out.bounds = CGRect(x: 0, y: 0, width: width + 32, height: y) }
+        if !out.clusters.isEmpty {
+            out.bounds = out.clusters.reduce(CGRect.null) { $0.union($1.frame) }
+                .insetBy(dx: -contentPadding, dy: -contentPadding)
+        }
         return out
     }
 }

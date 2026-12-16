@@ -50,7 +50,7 @@ struct DenseAgentMap: View {
     }
     @State private var latest = Latest()
     @State private var camera: EpicMapGeometry.Camera?
-    @State private var dragOrigin: CGPoint?
+    @State private var dragTranslation = CGSize.zero
     /// A pebble's Hand Off… / Delete… awaiting the same confirmation the sidebar asks.
     @State private var handingOff: MapSession?
     @State private var deleting: SessionMeta?
@@ -62,6 +62,23 @@ struct DenseAgentMap: View {
     var clearSelection: () -> Void = {}
     @State private var panZoom = ChainGraphPanZoom()
     @FocusState private var focused: Bool
+
+    private var activeCamera: EpicMapGeometry.Camera {
+        get {
+            guard let layout = latest.layout else { return .init() }
+            return camera.map { layout.constrained($0, in: latest.viewport) } ?? layout.fit(in: latest.viewport)
+        }
+        nonmutating set {
+            guard let layout = latest.layout, !layout.bounds.isEmpty, !latest.viewport.rect.isEmpty else { return }
+            let bounded = layout.constrained(newValue, in: latest.viewport)
+            if bounded != (camera ?? layout.fit(in: latest.viewport)) { camera = bounded }
+        }
+    }
+
+    private func pan(byX dx: CGFloat, y dy: CGFloat) {
+        let base = activeCamera
+        activeCamera = .init(zoom: base.zoom, pan: CGPoint(x: base.pan.x + dx, y: base.pan.y + dy))
+    }
 
     private var ticketProjects: [String] {
         let ids = Set(map.sessions.map(\.id))
@@ -87,7 +104,7 @@ struct DenseAgentMap: View {
             let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
             let layout = latest.resolve(epics, in: viewport,
                 runningSessionIDs: Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id)))
-            let cam = camera ?? layout.fit(in: viewport)
+            let cam = activeCamera
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in draw(&context, layout: layout, camera: cam, queuedCounts: queuedCounts) }
                     .accessibilityRepresentation {
@@ -120,11 +137,10 @@ struct DenseAgentMap: View {
                         }
                     }
                     .gesture(DragGesture(minimumDistance: 4).onChanged { value in
-                        let start = dragOrigin ?? cam.pan
-                        dragOrigin = start
-                        camera = .init(zoom: cam.zoom, pan: CGPoint(x: start.x + value.translation.width,
-                                                                  y: start.y + value.translation.height))
-                    }.onEnded { _ in dragOrigin = nil })
+                        pan(byX: value.translation.width - dragTranslation.width,
+                            y: value.translation.height - dragTranslation.height)
+                        dragTranslation = value.translation
+                    }.onEnded { _ in dragTranslation = .zero })
                     .onContinuousHover { phase in hover(phase, layout: layout, camera: cam, viewport: viewport) }
                 runningAgents(layout, camera: cam, bounds: CGRect(origin: .zero, size: proxy.size))
                     .allowsHitTesting(false).accessibilityHidden(true)
@@ -152,22 +168,22 @@ struct DenseAgentMap: View {
             }
             .onAppear {
                 focused = true
-                panZoom.install(pan: { dx, dy in
-                    let base = camera ?? latest.layout?.fit(in: latest.viewport) ?? .init()
-                    camera = .init(zoom: base.zoom, pan: CGPoint(x: base.pan.x + dx, y: base.pan.y + dy))
-                }, zoomBy: { factor, point in
-                    let base = camera ?? latest.layout?.fit(in: latest.viewport) ?? .init()
-                    camera = base.zoomed(to: min(3, max(0.12, base.zoom * factor)),
+                panZoom.install(pan: { pan(byX: $0, y: $1) }, zoomBy: { factor, point in
+                    let base = activeCamera
+                    activeCamera = base.zoomed(to: min(3, max(0.12, base.zoom * factor)),
                                          around: point ?? CGPoint(x: latest.viewport.rect.midX, y: latest.viewport.rect.midY))
                 })
             }
-            .onDisappear { panZoom.remove() }
+            .onDisappear {
+                panZoom.remove()
+                dragTranslation = .zero
+            }
             .onChange(of: model.agentMapFocusScope) { _, scope in
                 if case let .chains(slugs) = scope, let slug = slugs.sorted().first {
                     let id = "chain:" + slug
                     branch.open(id, in: roots)
                     if let frame = layout.clusters.first(where: { $0.id == id })?.frame {
-                        camera = cam.focused(on: frame, in: viewport)
+                        activeCamera = cam.focused(on: frame, in: viewport)
                     }
                 }
             }
@@ -176,12 +192,13 @@ struct DenseAgentMap: View {
                 // A terminal or full-width tool can leave the mounted map no canvas.
                 // Refit when it becomes visible instead of reusing a zero-width focus.
                 if previous.width <= 0 && next.width > 0 { camera = nil }
+                else if camera != nil && !viewport.rect.isEmpty { camera = cam }
             }
             .onChange(of: selected) { _, id in
                 guard let id else { focused = true; return }
                 guard !viewport.rect.isEmpty, let rect = layout.sessionAnchors[id] else { return }
                 if !viewport.rect.contains(cam.screen(CGPoint(x: rect.midX, y: rect.midY))) {
-                    camera = cam.focused(on: rect, in: viewport)
+                    activeCamera = cam.focused(on: rect, in: viewport)
                 }
             }
         }
@@ -292,7 +309,7 @@ struct DenseAgentMap: View {
             openTerminal(id)
         case "0": camera = nil
         case "+", "=", "-":
-            camera = cam.zoomed(to: min(3, max(0.12, cam.zoom * (press.key == "-" ? 0.8 : 1.25))),
+            activeCamera = cam.zoomed(to: min(3, max(0.12, cam.zoom * (press.key == "-" ? 0.8 : 1.25))),
                 around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY))
         default: return .ignored
         }
@@ -504,9 +521,9 @@ struct DenseAgentMap: View {
         HStack(spacing: 10) {
             Text("\(epics.count) groups · \(map.sessions.count) sessions").lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
-            Button("−") { camera = cam.zoomed(to: max(0.12, cam.zoom / 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
+            Button("−") { activeCamera = cam.zoomed(to: max(0.12, cam.zoom / 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
             Text("\(Int(cam.zoom * 100))%").monospacedDigit()
-            Button("+") { camera = cam.zoomed(to: min(3, cam.zoom * 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
+            Button("+") { activeCamera = cam.zoomed(to: min(3, cam.zoom * 1.25), around: CGPoint(x: viewport.rect.midX, y: viewport.rect.midY)) }
             Button("Fit") { camera = nil }
         }
         .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).buttonStyle(.plain)

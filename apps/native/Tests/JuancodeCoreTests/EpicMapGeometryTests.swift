@@ -67,6 +67,33 @@ import Testing
         #expect(G.Camera(zoom: .nan).zoom == 1)
     }
 
+    @Test func cameraKeepsFittingContentCenteredAndBothEndsOfLargeMapsReachable() {
+        let layout = G.layout([epic("a"), epic("b"), epic("c"), epic("d", project: "z")], in: viewport)
+        let fit = layout.fit(in: viewport)
+        for direction in [-1.0, 1.0] {
+            let pan = CGPoint(x: direction * 10_000, y: direction * 10_000)
+            #expect(layout.constrained(G.Camera(zoom: fit.zoom, pan: pan), in: viewport) == fit)
+        }
+
+        let shorter = G.Viewport(size: CGSize(width: 1440, height: 600), leading: 288)
+        for (index, pan) in [(0, CGPoint(x: 10_000, y: 10_000)), (2, CGPoint(x: -10_000, y: 10_000)),
+                             (3, CGPoint(x: -10_000, y: -10_000))] {
+            let zoomed = layout.constrained(G.Camera(zoom: 3, pan: pan), in: shorter)
+            let cluster = layout.clusters[index]
+            let lead = zoomed.screen(cluster.agents[0].frame)
+            let center = CGPoint(x: lead.midX, y: lead.midY)
+            #expect(shorter.rect.contains(center))
+            #expect(layout.hit(at: center, camera: zoomed, viewport: shorter) ==
+                .agent(epic: cluster.id, node: cluster.agents[0].node.id, sessionID: cluster.agents[0].node.sessionID))
+        }
+
+        let resized = G.Viewport(size: CGSize(width: 600, height: 340))
+        let reflowed = G.layout([epic("d", project: "z")], in: resized)
+        let stale = G.Camera(zoom: 0.5, pan: CGPoint(x: -2_000, y: -2_000))
+        let zoomedOut = reflowed.constrained(stale.zoomed(to: 0.25, around: .zero), in: resized)
+        #expect(resized.rect.contains(zoomedOut.screen(reflowed.bounds)))
+    }
+
     @Test func resizingAndInputOrderDoNotShuffleStableSeats() {
         let input = (0..<11).map { epic("e\($0)", project: $0 < 8 ? "juancode" : "mobile") }
         let layout = G.layout(input, in: viewport)
