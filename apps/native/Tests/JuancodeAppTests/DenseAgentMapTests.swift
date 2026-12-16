@@ -67,7 +67,7 @@ import Observation
         #expect(app.agentMapTerminalHost == meta.id)
         try capture(host, name: "map-small-terminal")
         app.agentMapPanelKeys?.handle(.close)
-        await Nap.ms(150)
+        await Nap.ms(320)
         #expect(app.agentMapTerminalHost == nil)
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }

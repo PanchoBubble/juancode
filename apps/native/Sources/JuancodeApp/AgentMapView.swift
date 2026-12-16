@@ -1,6 +1,7 @@
 import SwiftUI
 import JuancodeCore
 import JuancodeClient
+import JuancodeWire
 
 // The workspace renders DenseAgentMap through EpicMapGeometry; AgentMapView hosts the map,
 // side panels, tucked-session handles, and toolbar/sidebar command routing.
@@ -294,10 +295,16 @@ struct AgentMapView: View {
             let sw = pebble == nil && model.savedOutput == nil ? 0
                 : panelWidth.width(in: total, free: panelFreeWidth, beside: terminalInset)
             let pw = tw + (replacesCanvas ? 0 : sw)
+            let savedWidth = model.savedOutput != nil ? panelWidth.width(in: total, free: panelFreeWidth) : 0
+            let stableMapWidth = toolRoom
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
+            let visibleMapWidth = max(0, total - max(pw, savedWidth))
+            let mapTrailingInset = max(0, stableMapWidth - visibleMapWidth)
             let _ = { latest.containerWidth = total; latest.frame = f }()
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
-                                                  tucked: tucks.ids)
+                                                  tucked: tucks.ids,
+                                                  compactInboxOpen: compact && compactInboxOpen,
+                                                  savedOutputOpen: model.savedOutput != nil)
             let panelAnimation = AgentMapPanelMotion.animation(reduceMotion: reduceMotion)
             let panelResizing = !reduceMotion && panelMotion.sessionOpen
                 && (panelResizeSettling || panelMotion.defersTerminalResize(from: settledPanelMotion, reduceMotion: reduceMotion))
@@ -323,61 +330,66 @@ struct AgentMapView: View {
                 }
                 ZStack(alignment: .topTrailing) {
                     if total > 0 {
-                        ZStack {
+                        ZStack(alignment: .topLeading) {
                             DenseAgentMap(map: shown, projects: attribution, selected: $selected,
-                                          openTerminal: openTerminal, browseTerminal: showTerminalPanel, branch: $epicBranch) {
+                                          openTerminal: openTerminal, browseTerminal: showTerminalPanel,
+                                          trailingInset: mapTrailingInset, branch: $epicBranch) {
                                 model.savedOutputId = nil
                                 if panel == .assistant { closePanel() }
                                 tuckSelected()
                             }
+                                .frame(width: stableMapWidth, height: panelHeight)
+                                .clipped()
                                 .background { compactMapRequests(f) }
                             // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                             if let design {
                                 DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
                                     .id(design.path)
+                                    .frame(width: mapSize.width, height: panelHeight)
+                                    .clipped()
                             }
                         }
-                        .frame(width: mapSize.width, height: panelHeight)
-                        .clipped()
                         .frame(width: outer.size.width, height: panelHeight, alignment: .topLeading)
                         .allowsHitTesting(pw < total)
                         .accessibilityHidden(pw >= total)
-                        .transition(.opacity)
                         .zIndex(0)
                     }
                     if let pebble, sw > 0 {
-                        MapPartHost(key: SessionPanelKey(session: pebble, map: map, width: panelWidth,
-                                                         tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
-                                                         total: total, height: panelHeight, deferResize: panelResizing)) {
+                        MapPartHost(key: SessionPanelKey.make(
+                            session: pebble, nav: nav, shownById: shownById, width: panelWidth,
+                            tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
+                            deferResize: panelResizing
+                        )) {
                             sessionPanel(pebble, deferResize: panelResizing)
                         }
                         .equatable()
-                        .id(pebble.id)
-                        .transition(.identity)
-                            .frame(width: sw, height: panelHeight)
-                            .overlay(alignment: .leading) {
-                                DragResizeHandle(axis: .vertical,
-                                                 value: Binding(get: { sw }, set: { w in
-                                                     let landed = AgentMapPanelWidth.settle(w, in: room)
-                                                     if let free = landed.free { panelFreeWidth = free }
-                                                     else if landed.mode == .work { panelFreeWidth = 0 }
-                                                     panelWidth = landed.mode
-                                                 }),
-                                                 min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
-                                    .offset(x: -7)
-                            }
-                            .opacity(replacesCanvas ? 0 : 1)
-                            .allowsHitTesting(!coveringTerminal)
-                            .accessibilityHidden(coveringTerminal)
-                            .offset(x: -terminalInset)
-                            .transition(.move(edge: .trailing))
-                            .zIndex(1)
+                        .frame(width: sw, height: panelHeight)
+                        .overlay(alignment: .leading) {
+                            DragResizeHandle(axis: .vertical,
+                                             value: Binding(get: { sw }, set: { w in
+                                                 let landed = AgentMapPanelWidth.settle(w, in: room)
+                                                 if let free = landed.free { panelFreeWidth = free }
+                                                 else if landed.mode == .work { panelFreeWidth = 0 }
+                                                 panelWidth = landed.mode
+                                             }),
+                                             min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
+                                .offset(x: -7)
+                        }
+                        .opacity(replacesCanvas ? 0 : 1)
+                        .allowsHitTesting(!coveringTerminal)
+                        .accessibilityHidden(coveringTerminal)
+                        .offset(x: -terminalInset)
+                        .transition(.move(edge: .trailing))
+                        .zIndex(1)
                     }
                     if let tab {
-                        MapPartHost(key: RightPanelKey(tab: tab, map: map, groups: groups, selected: selected,
-                                                       prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
-                                                       designsAll: designsAll, designPin: designPin,
-                                                       ticketScope: ticketScope, pickedTicket: pickedTicket, briefOpen: briefOpen)) {
+                        MapPartHost(key: RightPanelKey.make(
+                            tab: tab, map: map, nav: nav, selected: selected,
+                            prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
+                            designsAll: designsAll, designPin: designPin,
+                            ticketScope: ticketScope, pickedTicket: pickedTicket, briefOpen: briefOpen,
+                            projectFilter: project
+                        )) {
                             rightPanel(tab)
                         }
                         .equatable()
@@ -429,16 +441,17 @@ struct AgentMapView: View {
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                             .zIndex(2.5)
                     }
+                    if let item = model.savedOutput {
+                        SavedResultViewer(item: item)
+                            .id(item.id)
+                            .frame(width: savedWidth, height: panelHeight)
+                            .transition(.move(edge: .trailing))
+                            .zIndex(3)
+                    }
                 }
                 .frame(width: outer.size.width, height: panelHeight, alignment: .topTrailing)
                 .background(AgentMapStyle.canvas)
                 .clipped()
-                .overlay(alignment: .trailing) {
-                    if let item = model.savedOutput {
-                        SavedResultViewer(item: item).id(item.id)
-                            .frame(width: panelWidth.width(in: total, free: panelFreeWidth))
-                    }
-                }
                 .onChange(of: compactInboxOpen) { _, open in
                     inboxToggleFocused = open
                     if !open && tab == nil { model.focusTerminal() }
@@ -584,35 +597,109 @@ struct AgentMapView: View {
             .task(id: model.designProjects) { await model.designs.poll(projects: model.designProjects) }
     }
 
-    /// Everything the right panel takes from the map's state; what it lists it reads itself.
-    private struct RightPanelKey: Equatable, Sendable {
-        var tab: MapPanelTab
-        var map: AgentMap
-        var groups: [MapProjects.Group]
-        var selected: String?
-        var prScope: MapPrScope?
-        var selectedPr: String?
-        var assistantScope: MapAssistantScope?
-        var designsAll: Bool?
-        var designPin: String?
-        var ticketScope: MapTicketScope?
-        var pickedTicket: String?
-        var briefOpen: Bool
+    /// Scoped values for whichever right-panel tab is open: excludes session activity/status
+    /// from the rest of the map so unrelated activity ticks never invalidate `MapPartHost`.
+    enum RightPanelKey: Equatable, Sendable {
+        struct PrWatcher: Equatable, Sendable {
+            var prKey: String
+            var watcherId: String
+            var title: String?
+            var chains: [String]
+        }
+        struct DesignSession: Equatable, Sendable {
+            var title: String
+            var chain: String?
+        }
+        struct TicketSession: Equatable, Sendable {
+            var id: String
+            var predecessors: [String]
+        }
+
+        case prs(watchers: [PrWatcher], selectedChain: String?, scope: MapPrScope?, selectedPr: String?)
+        case assistantBrief
+        case assistant(selected: String?, scope: MapAssistantScope?, titles: [String: String], chains: [String: [String]])
+        case designs(onMap: [String: DesignSession], all: Bool?, pin: String?)
+        case tickets(selected: String?, scope: MapTicketScope?, picked: String?, projectFilter: String?, sessions: [TicketSession])
+
+        static func make(
+            tab: MapPanelTab, map: AgentMap, nav: MapNavigation, selected: String?,
+            prScope: MapPrScope?, selectedPr: String?, assistantScope: MapAssistantScope?,
+            designsAll: Bool?, designPin: String?,
+            ticketScope: MapTicketScope?, pickedTicket: String?, briefOpen: Bool,
+            projectFilter: String?
+        ) -> Self {
+            switch tab {
+            case .prs:
+                let watchers = AgentMapView.prWatchers(in: map)
+                    .sorted { $0.key < $1.key }
+                    .map { PrWatcher(prKey: $0.key, watcherId: $0.value,
+                                     title: nav.titles[$0.value], chains: nav.chains[$0.value] ?? []) }
+                let selectedChain = selected.flatMap { nav.chains[$0]?.first }
+                return .prs(watchers: watchers, selectedChain: selectedChain, scope: prScope, selectedPr: selectedPr)
+            case .assistant:
+                if briefOpen { return .assistantBrief }
+                return .assistant(selected: selected, scope: assistantScope, titles: nav.titles, chains: nav.chains)
+            case .designs:
+                var onMap: [String: DesignSession] = [:]
+                for s in map.sessions {
+                    let entry = DesignSession(title: s.title, chain: nav.chains[s.id]?.last)
+                    onMap[s.id] = entry
+                    for id in s.predecessors { onMap[id] = entry }
+                }
+                return .designs(onMap: onMap, all: designsAll, pin: designPin)
+            case .tickets:
+                let sessions = map.sessions.map { TicketSession(id: $0.id, predecessors: $0.predecessors) }
+                return .tickets(selected: selected, scope: ticketScope, picked: pickedTicket,
+                                projectFilter: projectFilter, sessions: sessions)
+            }
+        }
     }
 
-    /// Everything the session panel takes from the map's state.
-    private struct SessionPanelKey: Equatable, Sendable {
-        var session: MapSession
-        var map: AgentMap
+    /// Scoped values for the open session panel: carries only the selected session's own fields
+    /// and its sibling/dispatcher summary, never child subtrees or unrelated sessions.
+    struct SessionPanelKey: Equatable, Sendable {
+        var sessionId: String
+        var title: String
+        var role: String?
+        var provider: ProviderId
+        var status: MapStatus
+        var predecessors: [String]
+        var crumb: [String]
+        var dispatcher: String?
+        var dispatcherTitle: String?
+        var unchained: Bool
+        var siblingIds: [String]
         var width: AgentMapPanelWidth
         var tab: AgentMapSessionPanel.Tab
-        var total: Double
-        var height: Double
         var deferResize: Bool
+
+        static func make(
+            session: MapSession, nav: MapNavigation, shownById: [String: MapSession],
+            width: AgentMapPanelWidth, tab: AgentMapSessionPanel.Tab, deferResize: Bool
+        ) -> Self {
+            let parent = nav.dispatcher(of: session.id)
+            let siblingIds = (nav.children[parent ?? ""] ?? [session.id]).filter { shownById[$0] != nil }
+            return Self(
+                sessionId: session.id,
+                title: session.title,
+                role: session.role,
+                provider: session.provider,
+                status: session.status,
+                predecessors: session.predecessors,
+                crumb: nav.crumb(session.id),
+                dispatcher: parent,
+                dispatcherTitle: parent.flatMap { nav.titles[$0] },
+                unchained: parent == nil && nav.chains[session.id] == nil,
+                siblingIds: siblingIds,
+                width: width,
+                tab: tab,
+                deferResize: deferResize
+            )
+        }
     }
 
     /// PR watch key → watcher session id, derived directly from the map's links.
-    static func prWatchers(in map: AgentMap) -> [String: String] {
+    nonisolated static func prWatchers(in map: AgentMap) -> [String: String] {
         Dictionary(map.links.compactMap { l -> (String, String)? in
             guard case let .prWatch(key, _) = l.kind else { return nil }
             return (key, l.from)
@@ -820,6 +907,7 @@ struct AgentMapView: View {
             tuck: tuckSelected,
             close: { selected = nil },
             deferResize: deferResize)
+            .id(s.id)
     }
 
     /// Select a requested session on the map (DenseAgentMap centres on `selected` automatically).

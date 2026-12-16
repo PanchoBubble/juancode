@@ -505,4 +505,96 @@ import JuancodeWire
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] > 0)
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] > 0)
     }
+
+    @Test func trailingPanelInsetAvoidsLayoutReflowsAndClampsCameraToVisibleArea() {
+        let fixture = Self.ownerSizedFixture()
+        let latest = DenseAgentMap.Latest()
+        latest.resolveTasks(.init(
+            epics: EpicMapGeometry.epics(from: fixture.map, projects: fixture.projects),
+            issues: [:], book: ChainBook(fixture.chains),
+            sessions: fixture.metas, results: [], map: fixture.map
+        ), map: fixture.map)
+
+        let containerSize = CGSize(width: 1120, height: 760)
+        let layoutViewport = EpicMapGeometry.Viewport(size: containerSize, trailing: 0, top: 16, bottom: 48)
+        let openLayout = latest.resolveLayout(in: layoutViewport, visibleViewport: layoutViewport)
+        let initialLayoutRev = latest.layoutRevision
+        #expect(initialLayoutRev == 1)
+
+        // Simulate a sliding side panel crossing multiple EpicMapGeometry.columnWidth (264pt) boundaries.
+        let cam = DenseAgentMap.CameraState()
+        cam.attach(latest)
+        for inset in stride(from: 100.0, through: 700.0, by: 100.0) {
+            let visible = EpicMapGeometry.Viewport(size: containerSize, trailing: inset, top: 16, bottom: 48)
+            let nextLayout = latest.resolveLayout(in: layoutViewport, visibleViewport: visible)
+            #expect(latest.layoutRevision == initialLayoutRev)
+            #expect(nextLayout == openLayout)
+            #expect(latest.viewport == visible)
+        }
+
+        // Camera fit/focus and hit-testing respect the narrowed visible viewport.
+        let settledVisible = EpicMapGeometry.Viewport(size: containerSize, trailing: 600, top: 16, bottom: 48)
+        _ = latest.resolveLayout(in: layoutViewport, visibleViewport: settledVisible)
+        let fitted = cam.active
+        #expect(fitted == openLayout.fit(in: settledVisible))
+        // Points under the trailing panel (x > visible.rect.maxX) must not hit map targets.
+        #expect(openLayout.hit(at: CGPoint(x: 900, y: 200), camera: fitted, viewport: settledVisible) == nil)
+    }
+
+    @Test func agentMapPanelOpenCloseHasNoReflowStormAndUnrelatedTicksSkipPanelHosts() async throws {
+        _ = NSApplication.shared
+        let selectedMeta = SessionMeta(id: "panel-selected", provider: .claude, cwd: "/work/alpha", title: "Selected",
+                                       status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                                       cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let noisyMeta = SessionMeta(id: "panel-noisy", provider: .codex, cwd: "/work/beta", title: "Noisy",
+                                    status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                                    cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let app = AppModel(core: FakeOracleCore([selectedMeta, noisyMeta], liveIds: [selectedMeta.id, noisyMeta.id]))
+        app.agentMapProject = nil
+        app.sessions = [selectedMeta, noisyMeta]
+        app.activities[selectedMeta.id] = .idle
+        app.activities[noisyMeta.id] = .idle
+        app.mapStore.rebuild()
+        app.openAgentMap()
+
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: CGSize(width: 1360, height: 760)),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapView().environment(app))
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        await Nap.ms(150)
+
+        // 1. Open and close session panel + PRs panel: mapBody stays small (no 15-25 GeometryReader frame storm).
+        PerfMonitor.shared.visible = true
+        defer { PerfMonitor.shared.visible = false }
+        app.agentMap(.terminal(selectedMeta.id))
+        await Nap.ms(320)
+        app.agentMap(.prs)
+        await Nap.ms(320)
+        app.agentMap(.prs)
+        await Nap.ms(500)
+        let slideBodyRate = PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue]
+        #expect(slideBodyRate < 20)
+
+        // 2. While session panel + PRs panel are open, unrelated activity ticks must keep
+        // mapSessionPanel and mapRightPanel flat at 0.
+        // Turn off HUD while mounting the PRs panel so its mount/settle counters don't leak,
+        // and let one quiet sample flush any residual counters before streaming ticks.
+        PerfMonitor.shared.visible = false
+        app.agentMap(.prs)
+        await Nap.ms(350)
+        PerfMonitor.shared.visible = true
+        await Nap.ms(1100) // flush any pre-existing un-sampled counters
+        for tick in 0..<6 {
+            app.activities[noisyMeta.id] = tick.isMultiple(of: 2) ? .busy : .waitingInput
+            app.mapStore.rebuild()
+            await Nap.ms(60)
+        }
+        await Nap.ms(850)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapSessionPanel.rawValue] == 0)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapRightPanel.rawValue] == 0)
+    }
 }

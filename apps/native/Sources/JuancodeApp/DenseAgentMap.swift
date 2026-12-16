@@ -51,6 +51,8 @@ struct DenseAgentMap: View {
         private(set) var ticketProjects: [String] = []
         /// Incremented only when structural TaskInput changes and EpicMapTasks rebuilds.
         @ObservationIgnored private(set) var tasksRevision = 0
+        /// Incremented only when EpicMapGeometry.layout recomputes the column grid.
+        @ObservationIgnored private(set) var layoutRevision = 0
 
         @ObservationIgnored private var taskInput: TaskInput?
         @ObservationIgnored private var displayMap: AgentMap?
@@ -239,21 +241,24 @@ struct DenseAgentMap: View {
                 layout = EpicMapGeometry.layout(input, in: viewport, runningSessionIDs: runningSessionIDs)
                 epics = input; columns = count
                 layoutRunningSessionIDs = runningSessionIDs
+                layoutRevision += 1
             }
             self.viewport = viewport
             return layout!
         }
 
-        func resolveLayout(in viewport: EpicMapGeometry.Viewport) -> EpicMapGeometry.Layout {
-            let count = max(1, Int(max(0, viewport.rect.width - 32) / EpicMapGeometry.columnWidth))
+        func resolveLayout(in layoutViewport: EpicMapGeometry.Viewport,
+                           visibleViewport: EpicMapGeometry.Viewport? = nil) -> EpicMapGeometry.Layout {
+            let count = max(1, Int(max(0, layoutViewport.rect.width - 32) / EpicMapGeometry.columnWidth))
             if layout == nil || resolvedTasksRevision != tasksRevision || count != columns
                 || runningSessionIDs != layoutRunningSessionIDs {
-                layout = EpicMapGeometry.layout(tasks.epics, in: viewport, runningSessionIDs: runningSessionIDs)
+                layout = EpicMapGeometry.layout(tasks.epics, in: layoutViewport, runningSessionIDs: runningSessionIDs)
                 epics = tasks.epics; columns = count
                 layoutRunningSessionIDs = runningSessionIDs
                 resolvedTasksRevision = tasksRevision
+                layoutRevision += 1
             }
-            self.viewport = viewport
+            self.viewport = visibleViewport ?? layoutViewport
             return layout!
         }
     }
@@ -334,6 +339,9 @@ struct DenseAgentMap: View {
     @State private var deleting: SessionMeta?
     @State private var killing: SessionMeta?
     @State private var ticketDetail: WorkspaceTicketKey?
+    /// Width of sliding trailing side panels covering the right edge of the stable map container.
+    /// Used for fit, pan clamping, hit-testing and recentering without reflowing layout columns.
+    var trailingInset: CGFloat = 0
     @Binding var branch: EpicMapBranch
     var clearSelection: () -> Void = {}
     @State private var panZoom = ChainGraphPanZoom()
@@ -349,8 +357,9 @@ struct DenseAgentMap: View {
         let _ = cameraState.attach(latest)
         let revision = latest.revision
         GeometryReader { proxy in
-            let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
-            let layout = latest.resolveLayout(in: viewport)
+            let layoutViewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
+            let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: trailingInset, top: 16, bottom: 48)
+            let layout = latest.resolveLayout(in: layoutViewport, visibleViewport: viewport)
             let fitZoom = layout.fit(in: viewport).zoom
             ZStack(alignment: .topLeading) {
                 MapCanvasView(latest: latest, cameraState: cameraState, selected: selected,
@@ -387,12 +396,16 @@ struct DenseAgentMap: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                MapChromeView(groupCount: epics.count, sessionCount: map.sessions.count,
-                              fitZoom: fitZoom, cameraState: cameraState)
+                if viewport.rect.width > 0 {
+                    MapChromeView(groupCount: epics.count, sessionCount: map.sessions.count,
+                                  fitZoom: fitZoom, cameraState: cameraState)
+                        .padding(.trailing, trailingInset)
+                }
             }
             .overlay {
                 if latest.isSynced && epics.isEmpty {
                     Text("No agent sessions in this scope").foregroundStyle(WorkspaceTheme.secondary)
+                        .padding(.trailing, trailingInset)
                 }
             }
             .clipped()
@@ -421,8 +434,16 @@ struct DenseAgentMap: View {
                     }
                 }
             }
-            .onChange(of: proxy.size) { previous, next in
+            .onChange(of: viewport.rect.size) { previous, next in
                 cameraState.handleViewportResize(previous: previous, next: next)
+                if let id = selected, !latest.viewport.rect.isEmpty,
+                   let rect = latest.layout?.sessionAnchors[id] {
+                    let vp = latest.viewport
+                    let cam = cameraState.active
+                    if !vp.rect.contains(cam.screen(CGPoint(x: rect.midX, y: rect.midY))) {
+                        cameraState.focus(on: rect, in: vp)
+                    }
+                }
             }
             .onChange(of: selected) { _, id in
                 guard let id else { focused = true; return }
@@ -875,10 +896,11 @@ private struct MapBranchCardOverlay<Card: View>: View {
     var body: some View {
         let cam = latest.layout.map { cameraState.effective(layout: $0, viewport: viewport) } ?? .init()
         let at = cam.screen(anchor)
+        let visibleWidth = max(0, viewport.rect.maxX)
         card()
-            .frame(width: min(380, max(0, size.width - 24)))
+            .frame(width: min(380, max(0, visibleWidth - 24)))
             .onGeometryChange(for: CGSize.self) { $0.size } action: { cardSize = $0 }
-            .offset(x: min(max(12, at.minX), max(12, size.width - cardSize.width - 12)),
+            .offset(x: min(max(12, at.minX), max(12, visibleWidth - cardSize.width - 12)),
                     y: min(max(12, at.maxY + 8), max(12, size.height - cardSize.height - 48)))
     }
 }

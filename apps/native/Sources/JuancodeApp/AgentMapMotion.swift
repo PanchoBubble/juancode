@@ -26,6 +26,10 @@ struct AgentMapPanelMotion: Equatable {
     var panelWidth: AgentMapPanelWidth
     /// The tucked edge tabs, so a tuck, resume or dismiss slides them in and out.
     var tucked: [String] = []
+    /// Compact-mode output rail drawer open state.
+    var compactInboxOpen: Bool = false
+    /// Saved-output drawer open state on the map.
+    var savedOutputOpen: Bool = false
 
     static func animation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: duration)
@@ -38,6 +42,27 @@ struct AgentMapPanelMotion: Equatable {
         guard !reduceMotion, sessionOpen, let previous, previous.sessionOpen else { return false }
         var settled = previous
         settled.tucked = tucked
+        settled.compactInboxOpen = compactInboxOpen
+        settled.savedOutputOpen = savedOutputOpen
         return settled != self
     }
+}
+
+/// Lightweight GPU-friendly transition timing for workspace overlays and trailing drawers.
+enum WorkspaceOverlayMotion {
+    static let duration: TimeInterval = 0.18
+
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: duration)
+    }
+}
+
+/// Discrete visibility state for full-pane DetailView overlays (PRs, Tickets, Assistant,
+/// Designs, Changes) so opening/closing fades cleanly without animating session switches.
+struct DetailOverlayMotion: Equatable {
+    var github: Bool
+    var beads: Bool
+    var brief: Bool
+    var design: Bool
+    var diffReview: Bool
 }

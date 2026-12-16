@@ -145,6 +145,7 @@ private struct WindowContent: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
     @Environment(Shortcuts.self) private var shortcuts
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Shown once at launch when the on-disk database failed to open and the app
     /// fell back to an in-memory store (juancode-4zk).
     @State private var showDbRecovery = false
@@ -301,13 +302,18 @@ private struct WindowContent: View {
         }
         // Questions docked full height on the right, beside the asking session (juancode-gy6c).
         if model.questionsWindow.isDocked {
-            DragResizeHandle(axis: .vertical, value: $questionsDockWidth,
-                             min: 340, max: 720, invert: true, previewOnly: true)
-            ChainQuestionsView(docked: true)
-                .frame(width: questionsDockWidth)
-                .background(Color.appPanel)
+            HStack(spacing: 0) {
+                DragResizeHandle(axis: .vertical, value: $questionsDockWidth,
+                                 min: 340, max: 720, invert: true, previewOnly: true)
+                ChainQuestionsView(docked: true)
+                    .frame(width: questionsDockWidth)
+                    .background(Color.appPanel)
+            }
+            .transition(.move(edge: .trailing))
         }
         }
+        .clipped()
+        .animation(WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion), value: model.questionsWindow.isDocked)
         .overlay { EditorSpawnOverlay(center: model.editorSpawn) }
         .background(Color.appSurface.ignoresSafeArea())
     }
@@ -4033,6 +4039,7 @@ func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
 struct DetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The open chain and its showing member, while a chain view is open.
     private var openChain: (chain: Chain, member: ChainMember?)? {
@@ -4050,6 +4057,8 @@ struct DetailView: View {
 
     var body: some View {
         let chain = openChain
+        let overlayAnimation = WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion)
+        let showingSavedOutput = !model.showingAgentMap && model.savedOutput != nil
         // The chain strip sits above the content rather than in the
         // ZStack, and the ZStack keeps its place in this VStack whether or not a chain
         // is open, so opening one never remounts the session container below.
@@ -4061,23 +4070,37 @@ struct DetailView: View {
             if let chain, chain.member == nil {
                 ChainOverviewView(chain: chain.chain)
             } else {
-                content(chainCard: chainCard(chain?.member))
+                content(chainCard: chainCard(chain?.member), overlayAnimation: overlayAnimation)
             }
         }
         .overlay(alignment: .trailing) {
-            if !model.showingAgentMap, let item = model.savedOutput {
-                SavedResultViewer(item: item).id(item.id)
+            ZStack(alignment: .trailing) {
+                if !model.showingAgentMap, let item = model.savedOutput {
+                    SavedResultViewer(item: item)
+                        .id(item.id)
+                        .transition(.move(edge: .trailing))
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .clipped()
+            .animation(overlayAnimation, value: showingSavedOutput)
         }
     }
 
-    private func content(chainCard: ChainMember?) -> some View {
+    private func content(chainCard: ChainMember?, overlayAnimation: Animation?) -> some View {
         // The GitHub view overlays the session content in a ZStack rather than
         // replacing it: the container underneath must stay MOUNTED so the
         // keep-alive terminal panes survive (juancode-073, juancode-2t6).
-        ZStack {
-            let pending = model.selection.flatMap { model.pendingCreate($0) }
-            let shownId = pending.map { $0.backdrop } ?? model.selection
+        let pending = model.selection.flatMap { model.pendingCreate($0) }
+        let shownId = pending.map { $0.backdrop } ?? model.selection
+        let overlayMotion = DetailOverlayMotion(
+            github: model.showingGitHub,
+            beads: model.showingBeads,
+            brief: model.showingBrief,
+            design: model.designs.shown != nil && !model.showingAgentMap,
+            diffReview: model.showingDiffReview && (model.diffReviewPrId != nil || (shownId != nil && pending == nil))
+        )
+        return ZStack {
             if let id = shownId, let meta = model.sessions.first(where: { $0.id == id }) {
                 // Deliberately NOT keyed by id: the container must survive session
                 // switches so the keep-alive terminal panes inside it stay mounted
@@ -4126,24 +4149,33 @@ struct DetailView: View {
             if model.showingGitHub {
                 GitHubView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(1)
             }
             if model.showingBeads {
                 BeadsView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(2)
             }
             if model.showingBrief {
                 WorkspaceAssistantDestination()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(3)
             }
             if model.showingAgentMap {
                 AgentMapView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(4)
             }
             // Over the map, the map draws it under its own top bar (juancode-l4im.46).
             if let shown = model.designs.shown, !model.showingAgentMap {
                 DesignFrameViewer(shown: shown)
                     .id("\(shown.path)|\(shown.screen.id)")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(5)
             }
             // The diff review (juancode-a5j) reviews whichever session is showing and
             // sends to it — or a PR opened from the GitHub view; keyed by target so a
@@ -4152,12 +4184,17 @@ struct DetailView: View {
                 DiffReviewPanel(sessionId: id)
                     .id(id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(6)
             } else if model.showingDiffReview, let id = shownId, pending == nil {
                 DiffReviewPanel(sessionId: id)
                     .id(id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(6)
             }
         }
+        .animation(overlayAnimation, value: overlayMotion)
     }
 }
 
