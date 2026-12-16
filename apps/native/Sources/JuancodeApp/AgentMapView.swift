@@ -1312,6 +1312,12 @@ struct AgentMapView: View {
         .onChange(of: selected == nil) { _, closed in if closed { panelWidth = .work } }
         // Archived or removed sessions leave the edge.
         .onChange(of: Set(nav.titles.keys)) { _, ids in tucks.reconcile(liveIds: ids) }
+        // Follow the live seat when its occupant changes; explicit history opens stay put.
+        .onChange(of: map) { old, next in
+            if let successor = next.replacementSelection(for: selected, previous: old.sessions) {
+                selected = successor
+            }
+        }
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
         .onChange(of: selected) { _, id in
             selectionStamp = (id, Date())

@@ -133,6 +133,11 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
                 try db.execute(sql: "DROP INDEX IF EXISTS idx_sessions_meta")
             }
 
+            if !cols.contains("successor_of") {
+                try db.execute(sql: "ALTER TABLE sessions ADD COLUMN successor_of TEXT")
+                try db.execute(sql: "DROP INDEX IF EXISTS idx_sessions_meta")
+            }
+
             // A covering index over exactly `metaColumns`, so `list()` reads the
             // sidebar's session list straight out of the index and never opens a
             // `sessions` row — whose `scrollback` column makes almost every row spill
@@ -142,7 +147,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
                 CREATE INDEX IF NOT EXISTS idx_sessions_meta ON sessions(
                     created_at DESC, id, provider, cwd, title, status, exit_code, updated_at,
                     cli_session_id, skip_permissions, worktree_path, usage, archived, dormant,
-                    dispatch_id, parent_session_id, prompt_delivery
+                    dispatch_id, parent_session_id, prompt_delivery, successor_of
                 );
                 """)
 
@@ -307,7 +312,8 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             dormant: (r["dormant"] as Int? ?? 0) == 1,
             parentSessionId: r["parent_session_id"],
             dispatchId: r["dispatch_id"],
-            promptDelivery: Self.decodePromptDelivery(r["prompt_delivery"])
+            promptDelivery: Self.decodePromptDelivery(r["prompt_delivery"]),
+            successorOf: r["successor_of"]
         )
     }
 
@@ -345,13 +351,13 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     private static func insert(_ meta: SessionMeta, _ db: Database) throws {
             try db.execute(sql: """
                 INSERT INTO sessions (id, provider, cwd, title, status, exit_code, cli_session_id,
-                                      scrollback, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, parent_session_id, prompt_delivery, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      scrollback, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, parent_session_id, prompt_delivery, successor_of, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [
                     meta.id, meta.provider.rawValue, meta.cwd, meta.title, meta.status.rawValue,
                     meta.exitCode, meta.cliSessionId, meta.skipPermissions ? 1 : 0,
                     meta.worktreePath, Self.encodeUsage(meta.usage), meta.archived ? 1 : 0,
-                    meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.createdAt, meta.updatedAt,
+                    meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.createdAt, meta.updatedAt,
                 ])
     }
 
@@ -361,12 +367,12 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             try db.execute(sql: """
                 UPDATE sessions
                 SET title = ?, status = ?, exit_code = ?, cli_session_id = ?, scrollback = ?,
-                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, updated_at = ?
+                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, successor_of = ?, updated_at = ?
                 WHERE id = ?
                 """, arguments: [
                     meta.title, meta.status.rawValue, meta.exitCode, meta.cliSessionId, text,
                     meta.skipPermissions ? 1 : 0, meta.worktreePath, Self.encodeUsage(meta.usage),
-                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.updatedAt, meta.id,
+                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.updatedAt, meta.id,
                 ])
         }
     }
@@ -381,12 +387,12 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             try db.execute(sql: """
                 UPDATE sessions
                 SET title = ?, status = ?, exit_code = ?, cli_session_id = ?,
-                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, updated_at = ?
+                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, successor_of = ?, updated_at = ?
                 WHERE id = ?
                 """, arguments: [
                     meta.title, meta.status.rawValue, meta.exitCode, meta.cliSessionId,
                     meta.skipPermissions ? 1 : 0, meta.worktreePath, Self.encodeUsage(meta.usage),
-                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.updatedAt, meta.id,
+                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.updatedAt, meta.id,
                 ])
     }
 
@@ -492,7 +498,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     static let metaColumns = """
         id, provider, cwd, title, status, exit_code, created_at, updated_at, \
         cli_session_id, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, \
-        parent_session_id, prompt_delivery
+        parent_session_id, prompt_delivery, successor_of
         """
 
     /// The exact statement `list()` runs, shared with the test that asserts its plan.
@@ -530,7 +536,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// The default load (juancode-bknf): per project (`projectCwd`), the newest
     /// `perProject` rows by `created_at`, archived or not, plus every running row,
     /// every row in `alsoIds` (live ptys, a session opened by id) and every row of a
-    /// project in `olderProjects` ("show older"). A LOAD limit: nothing is deleted;
+    /// project in `olderProjects` ("show older"), plus their successors. A LOAD limit: nothing is deleted;
     /// `list()` and `get(_:)` still see every row. `olderCounts` says, per project
     /// key, how many rows were left out. `perProject` <= 0 loads everything.
     public func listRecent(perProject: Int, olderProjects: Set<String> = [],
@@ -540,14 +546,19 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
         // One index-only scan: rank and count per project, keep what the load asks for.
         // `IN ()` is valid SQLite and matches nothing, so empty sets need no branch.
         let sql = """
-            WITH keyed AS (SELECT \(Self.metaColumns), project_cwd(cwd) AS pk FROM sessions),
+            WITH RECURSIVE keyed AS (SELECT \(Self.metaColumns), project_cwd(cwd) AS pk FROM sessions),
             ranked AS (
                 SELECT *, ROW_NUMBER() OVER (PARTITION BY pk ORDER BY created_at DESC, id) AS rn,
                        COUNT(*) OVER (PARTITION BY pk) AS total
-                FROM keyed)
-            SELECT * FROM ranked
-            WHERE rn <= ? OR status = 'running' OR id IN (\(marks(alsoIds.count)))
-                OR pk IN (\(marks(olderProjects.count)))
+                FROM keyed),
+            included(id) AS (
+                SELECT id FROM ranked
+                WHERE rn <= ? OR status = 'running' OR id IN (\(marks(alsoIds.count)))
+                    OR pk IN (\(marks(olderProjects.count)))
+                UNION
+                SELECT s.id FROM ranked s JOIN included i ON s.successor_of = i.id
+            )
+            SELECT * FROM ranked WHERE id IN (SELECT id FROM included)
             ORDER BY created_at DESC
             """
         var args: [(any DatabaseValueConvertible)?] = [perProject]

@@ -18,17 +18,21 @@ import JuancodeCore
         try JSONDecoder().decode(PromptDelivery.self, from: Data(
             "{\"state\":\"\(state)\",\"verified\":false,\"reason\":\"synthetic evidence\",\"at\":42}".utf8))
     }
+    meta.successorOf = "predecessor"
     meta.promptDelivery = try delivery("pending")
     store!.insert(meta)
     #expect(store!.get(meta.id)?.promptDelivery == meta.promptDelivery)
+    #expect(store!.get(meta.id)?.successorOf == "predecessor")
     meta.promptDelivery = try delivery("submitted")
     store!.updateMeta(meta)
     #expect(store!.list().first?.promptDelivery == meta.promptDelivery)
+    #expect(store!.list().first?.successorOf == "predecessor")
     meta.promptDelivery = try delivery("failed")
     store!.update(meta, scrollback: Array("retained".utf8))
     store = nil
     store = try GRDBStore(path: path)
     #expect(store!.get(meta.id)?.promptDelivery == meta.promptDelivery)
+    #expect(store!.get(meta.id)?.successorOf == "predecessor")
     #expect(store!.queryPlan(GRDBStore.listSQL).joined().contains("COVERING INDEX idx_sessions_meta"))
     meta.promptDelivery = nil
     store!.updateMeta(meta)
@@ -48,7 +52,7 @@ import JuancodeCore
                           status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
                           cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
     store!.insert(meta)
-    try store!.rawWriteForTesting("DROP INDEX idx_sessions_meta; ALTER TABLE sessions DROP COLUMN prompt_delivery")
+    try store!.rawWriteForTesting("DROP INDEX idx_sessions_meta; ALTER TABLE sessions DROP COLUMN prompt_delivery; ALTER TABLE sessions DROP COLUMN successor_of")
     store = nil
     store = try GRDBStore(path: path)
     #expect(store!.get(meta.id) == meta)

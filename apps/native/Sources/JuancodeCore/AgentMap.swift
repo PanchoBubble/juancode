@@ -176,6 +176,12 @@ public struct AgentMap: Equatable, Sendable {
         return out
     }
 
+    /// Follow a replaced live seat, while leaving explicit predecessor history open.
+    public func replacementSelection(for selected: String?, previous: [MapSession]) -> String? {
+        guard let selected, previous.contains(where: { $0.id == selected }) else { return nil }
+        return (sessions + hidden).first { $0.predecessors.contains(selected) }?.id
+    }
+
     /// The links as pairs of pebble seat keys, for `PebbleLayout`'s link affinity
     /// (juancode-l4im.57). Two sessions watching the same PR count as linked.
     public var layoutLinks: [(String, String)] {

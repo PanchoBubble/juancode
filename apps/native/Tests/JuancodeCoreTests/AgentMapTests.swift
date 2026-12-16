@@ -112,6 +112,29 @@ import Testing
         #expect(map.links == [MapLink(from: "lead", to: "lead2", kind: .successor)])
     }
 
+    @Test func exitedSuccessorStillOwnsRunningPredecessorsSeat() {
+        let rows = [meta("original", at: 1),
+                    meta("successor", .exited, exit: 0, successorOf: "original", at: 2)]
+        let map = AgentMap.build(sessions: rows, activities: [:], chains: ChainBook(),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        #expect(map.sessions.isEmpty)
+        #expect(map.hidden.map(\.id) == ["successor"])
+        #expect(map.hidden.first?.seatKey == "original")
+        #expect(map.hidden.first?.predecessors == ["original"])
+        let before = AgentMap.build(sessions: [rows[0]], activities: [:], chains: ChainBook(),
+                                    handoffs: [], trackedPrs: [], questionAskers: [])
+        var running = rows[1]
+        running.status = .running
+        running.exitCode = nil
+        let live = AgentMap.build(sessions: [rows[0], running], activities: [:], chains: ChainBook(),
+                                  handoffs: [], trackedPrs: [], questionAskers: [])
+        #expect(live.sessions.map(\.id) == ["successor"])
+        #expect(live.replacementSelection(for: "original", previous: before.sessions) == "successor")
+        #expect(map.replacementSelection(for: "original", previous: before.sessions) == "successor")
+        #expect(map.replacementSelection(for: "original", previous: map.sessions) == nil)
+        #expect(before.replacementSelection(for: "original", previous: before.sessions) == nil)
+    }
+
     @Test func aSuccessorWithNoParentOfItsOwnStaysUnderItsPredecessorsDispatcher() {
         let rows = [meta("lead", at: 1), meta("w1", .exited, exit: 0, parent: "lead", at: 2),
                     meta("w2", successorOf: "w1", at: 3)]
