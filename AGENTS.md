@@ -116,6 +116,13 @@ Orchestrated plan/implement/test chains follow `.claude/skills/run-loop/SKILL.md
 - Requires `claude`, `codex` and/or `opencode` on PATH and authenticated. Override binary
   paths with `JUANCODE_CLAUDE_BIN` / `JUANCODE_CODEX_BIN` / `JUANCODE_OPENCODE_BIN` if needed.
 
+## Designs
+
+A design/mockup/variants ask is a `designs/<topic>.fig` made with the oracle `design_*` tools,
+never a claude.ai artifact or HTML: follow the `juancode-designs` skill
+(`.claude/user-skills/juancode-designs/SKILL.md`), which also says how to land it so the
+owner's Designs panel shows it without a manual pull.
+
 ## Worktree hygiene
 
 `pnpm loose` lists uncommitted/unpushed/PR-less/prunable worktrees. `pnpm sweep` is a dry

@@ -506,7 +506,10 @@ can read and edit the same docs without the OpenPencil app running.
 
 - **Where docs come from:** every `*.fig` file under `<project>/designs/` (recursive). No
   config. The native Designs panel passes the selected session's main checkout as `<project>`,
-  so a design committed in a worktree shows there only once the main checkout has it. Core 0.18 reads `.fig` only, so `.pen` files are not listed.
+  so a design committed in a worktree shows there only once the main checkout has it. Agents
+  close that gap by landing the design and fast-forwarding the main checkout (`--ff-only`), per
+  the `juancode-designs` skill (`.claude/user-skills/juancode-designs/`), rather than writing
+  into the main checkout, which would make the owner's next `git pull` fail (juancode-t69l). Core 0.18 reads `.fig` only, so `.pen` files are not listed.
 - **One design per file, its states together:** states of one screen (default/hover,
   before/after, now/proposed) go in one top-level Section or are named `Screen / State`; the
   Designs panel shows them as one screen with switchable states. It also groups
