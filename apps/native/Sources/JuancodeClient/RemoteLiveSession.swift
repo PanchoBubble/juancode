@@ -61,6 +61,9 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     private var storedActivity: SessionActivity = .idle
     private var running: Bool
     private var scrollback: [UInt8] = []
+    // Keep parsed state across pane lifetimes; byte history cannot be replayed at a new width.
+    private var terminalModel = SessionTerminalModel(cols: 80, rows: 24, scrollbackLines: 2000)
+    private var modelListeners: [Int: OutputListener] = [:]
     private let scrollbackLimit: Int
     /// The CLI's last DECTCEM (`ESC[?25l`/`h`). TUIs hide the cursor once at startup,
     /// so trimming the ring drops it and a replay showed a stray block cursor.
@@ -103,6 +106,11 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         self.transport = transport
         self.clientId = clientId
         self.scrollbackLimit = scrollbackLimit
+    }
+
+    // Match live SwiftTerm's parse → session lock order during resize callbacks.
+    private func withTerminalLock<T>(_ body: () -> T) -> T {
+        SwiftTermParse.locked { lock.withLock(body) }
     }
 
     // MARK: - Identity and state
@@ -207,8 +215,9 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     /// grid is denied, which is the state the pane actually needs to know about.
     @discardableResult
     func resizeLocal(cols: Int, rows: Int) -> Bool {
-        let (denied, needsAttach): (Bool, Bool) = lock.withLock {
+        let (denied, needsAttach): (Bool, Bool) = withTerminalLock {
             requested = (cols, rows)
+            if !deniedGrid { terminalModel.resize(cols: cols, rows: rows) }
             let first = running && !attachAsked
             if first { attachAsked = true }
             return (deniedGrid, first)
@@ -268,16 +277,27 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         }
     }
 
-    /// No model to seed from on this side, so this is the raw byte replay
-    /// (`JUANCODE_RAW_REPLAY`'s path) rather than one clean screen.
     @discardableResult
     func subscribeFromModelSeed(_ onBytes: @escaping OutputListener) -> Cancel {
-        subscribeOutput(replay: true, onBytes)
+        let token = lock.withLock {
+            let token = claimToken()
+            modelListeners[token] = onBytes
+            onBytes(Array("\u{1b}c\u{1b}[3J".utf8) + terminalModel.seedBytes())
+            return token
+        }
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.modelListeners[token] = nil }
+        }
     }
 
-    /// The daemon sends raw history, not a parsed screen. Replaying it over a live
-    /// surface duplicates scrollback and overwrites the CLI's post-resize redraw.
-    func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {}
+    func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {
+        lock.withLock {
+            let snapshot = terminalModel.snapshot()
+            if let grid, (snapshot.cols != grid.cols || snapshot.rows != grid.rows) { return }
+            onBytes(terminalModel.screenRepaintBytes())
+        }
+    }
 
     // MARK: - Lifecycle and meta
 
@@ -396,10 +416,15 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     // MARK: - Frame intake (called by the client)
 
-    func apply(attachedScrollback bytes: [UInt8], meta: SessionMeta) {
-        let listeners: [OutputListener] = lock.withLock {
+    func apply(attachedScrollback bytes: [UInt8], meta: SessionMeta, grid seedGrid: (cols: Int, rows: Int)? = nil) {
+        let listeners: [OutputListener] = withTerminalLock {
             cursorHidden = DECTCEM.hidden(after: bytes) ?? false
             scrollback = trimmed(bytes)
+            let grid = seedGrid ?? held ?? acked ?? requested ?? (cols: 80, rows: 24)
+            terminalModel = SessionTerminalModel(cols: grid.cols, rows: grid.rows, scrollbackLines: 2000)
+            terminalModel.feed(bytes)
+            let seed = Array("\u{1b}c\u{1b}[3J".utf8) + terminalModel.seedBytes()
+            for listener in modelListeners.values { listener(seed) }
             storedMeta = meta
             running = meta.status == .running
             attachAsked = true
@@ -412,9 +437,11 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     }
 
     func apply(output bytes: [UInt8]) {
-        let listeners: [OutputListener] = lock.withLock {
+        let listeners: [OutputListener] = withTerminalLock {
             cursorHidden = DECTCEM.hidden(after: scrollback.suffix(5) + bytes) ?? cursorHidden
             scrollback = trimmed(scrollback + bytes)
+            terminalModel.feed(bytes)
+            for listener in modelListeners.values { listener(bytes) }
             return Array(outputListeners.values)
         }
         for l in listeners { l(bytes) }
@@ -460,24 +487,26 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     }
 
     func apply(resizeAck cols: Int, rows: Int, applied: Bool, denied: Bool, owner: String?) {
-        let listeners: [GridChangeListener] = lock.withLock {
+        let listeners: [GridChangeListener] = withTerminalLock {
             deniedGrid = denied
             if let owner { self.owner = owner }
             guard applied else { return [] }
             acked = (cols, rows)
+            terminalModel.resize(cols: cols, rows: rows)
             return Array(gridListeners.values)
         }
         for l in listeners { l(owner ?? clientId, cols, rows) }
     }
 
     func apply(gridOwner owner: String?, cols: Int, rows: Int) {
-        let (listeners, reclaim): ([GridChangeListener], (cols: Int, rows: Int)?) = lock.withLock {
+        let (listeners, reclaim): ([GridChangeListener], (cols: Int, rows: Int)?) = withTerminalLock {
             let lost = deniedGrid
             self.owner = owner
             deniedGrid = owner != nil && owner != clientId
             // Another client (the phone) resized the pty: that is the grid it has now, so a
             // pane coming back to the front sees the drift and takes it back.
             held = deniedGrid ? (cols, rows) : nil
+            terminalModel.resize(cols: cols, rows: rows)
             // The phone let go of a grid it took from us: claim it back at our size.
             let reclaim = owner == nil && lost ? requested : nil
             return (Array(gridListeners.values), reclaim)

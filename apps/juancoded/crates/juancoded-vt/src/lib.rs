@@ -250,6 +250,90 @@ impl TerminalModel {
         self.rows
     }
 
+    /// Encode parsed history and screen, never cursor movements from an old grid.
+    pub fn seed(&self) -> String {
+        use std::fmt::Write;
+        let peek = self.peek(500);
+        let snap = &peek.snapshot;
+        let mut out = format!(
+            "\x1bc\x1b[?1049{}\x1b[H\x1b[2J\x1b[3J",
+            if snap.alt { "h" } else { "l" }
+        );
+        if let Some(title) = &peek.title {
+            if !title.chars().any(char::is_control) {
+                let _ = write!(out, "\x1b]2;{title}\x1b\\");
+            }
+        }
+        let paint = |out: &mut String, row: &Row| {
+            for cell in wire::segments(row) {
+                out.push_str("\x1b[0m");
+                for (bit, code) in [
+                    (style::BOLD, 1),
+                    (style::DIM, 2),
+                    (style::ITALIC, 3),
+                    (style::UNDERLINE, 4),
+                    (style::BLINK, 5),
+                    (style::INVERSE, 7),
+                    (style::INVISIBLE, 8),
+                    (style::CROSSED_OUT, 9),
+                ] {
+                    if cell.style & bit != 0 {
+                        let _ = write!(out, "\x1b[{code}m");
+                    }
+                }
+                for (color, base) in [(cell.fg, 38), (cell.bg, 48)] {
+                    match color {
+                        Color::Default => {}
+                        Color::DefaultInverted => {
+                            out.push_str("\x1b[7m");
+                        }
+                        Color::Ansi(i) => {
+                            let _ = write!(out, "\x1b[{base};5;{i}m");
+                        }
+                        Color::TrueColor(r, g, b) => {
+                            let _ = write!(out, "\x1b[{base};2;{r};{g};{b}m");
+                        }
+                    }
+                }
+                out.push_str(&cell.text);
+            }
+            out.push_str("\x1b[0m");
+        };
+        if !snap.alt && !peek.history.is_empty() {
+            for row in &peek.history {
+                paint(&mut out, row);
+                out.push_str("\r\n");
+            }
+            for _ in 1..snap.rows {
+                out.push('\n');
+            }
+        }
+        for (i, row) in snap.lines.iter().enumerate() {
+            let _ = write!(out, "\x1b[{};1H", i + 1);
+            paint(&mut out, row);
+        }
+        let _ = write!(out, "\x1b[{};{}H", snap.cursor_y + 1, snap.cursor_x + 1);
+        for (code, mode) in [
+            (1, TermMode::APP_CURSOR),
+            (2004, TermMode::BRACKETED_PASTE),
+            (1000, TermMode::MOUSE_REPORT_CLICK),
+            (1002, TermMode::MOUSE_DRAG),
+            (1003, TermMode::MOUSE_MOTION),
+            (1006, TermMode::SGR_MOUSE),
+            (1004, TermMode::FOCUS_IN_OUT),
+        ] {
+            if self.term.mode().contains(mode) {
+                let _ = write!(out, "\x1b[?{code}h");
+            }
+        }
+        out.push_str(if snap.cursor_visible {
+            "\x1b[?25h"
+        } else {
+            "\x1b[?25l"
+        });
+        out
+    }
+
     /// Project the visible screen. Cheap relative to parsing, but not free — take
     /// one per render tick, not per byte.
     pub fn snapshot(&self) -> Snapshot {
@@ -597,5 +681,37 @@ mod tests {
             serde_json::to_string(history).unwrap(),
             r#"{"row":-1,"segs":[{"text":"red","fg":1}]}"#
         );
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn seed_replaces_old_cursor_paint_and_preserves_history_styles_and_input_modes() {
+        let mut source = TerminalModel::new(40, 8, 500);
+        for _ in 0..12 {
+            source.feed(b"retained history\r\n");
+        }
+        source.feed(b"history\r\n\x1b[2J\x1b[H\x1b[31mold response\x1b[H\x1b[2Knew response\x1b[?1h\x1b[?2004h\x1b[?25l");
+        source.resize(24, 8);
+        let seed = source.seed();
+        let mut target = TerminalModel::new(24, 8, 500);
+        target.feed(b"stale paint");
+        target.feed(seed.as_bytes());
+        assert_eq!(source.snapshot(), target.snapshot());
+        assert_eq!(source.peek(500).history, target.peek(500).history);
+        assert!(target
+            .term
+            .mode()
+            .contains(TermMode::APP_CURSOR | TermMode::BRACKETED_PASTE));
+        target.feed(seed.as_bytes());
+        assert_eq!(source.snapshot(), target.snapshot());
+        assert!(!target.snapshot().text().contains("old response"));
+        assert_eq!(source.peek(500).history, target.peek(500).history);
+        source.feed(b"\x1b[?1049h\x1b[Halternate screen");
+        target.feed(source.seed().as_bytes());
+        assert_eq!(source.snapshot(), target.snapshot());
     }
 }

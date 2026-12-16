@@ -1629,6 +1629,7 @@ pub enum ServerMessage {
     Attached {
         session_id: String,
         scrollback: String,
+        grid: Option<(u16, u16)>,
         session: SessionMeta,
     },
     Output {
@@ -2061,11 +2062,13 @@ impl ServerMessage {
             Self::Attached {
                 session_id,
                 scrollback,
+                grid,
                 session,
             } => json!({
                 "type": "attached",
                 "sessionId": session_id,
                 "scrollback": scrollback,
+                "grid": grid,
                 "session": session,
             }),
             Self::Output { session_id, data } => json!({
@@ -3549,9 +3552,11 @@ mod tests {
             session_id: "s1".into(),
             scrollback: "prior output".into(),
             session: meta(),
+            grid: Some((80, 24)),
         }
         .to_value();
         assert_eq!(v["scrollback"], "prior output");
+        assert_eq!(v["grid"], json!([80, 24]));
         assert_eq!(v["session"]["provider"], "claude");
     }
 

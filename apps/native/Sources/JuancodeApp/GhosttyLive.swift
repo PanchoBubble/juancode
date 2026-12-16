@@ -963,6 +963,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             tv.fitToSize()
             guard let grid = lastSurfaceGrid ?? lastSent, grid.cols > 0, grid.rows > 0 else { return }
             nudge(cols: grid.cols, rows: grid.rows)
+            scheduleRepaint(matching: grid, afterMs: nudgeSettleMs)
         }
 
         /// Force a genuine SIGWINCH at (cols, rows): drop a row, then restore the

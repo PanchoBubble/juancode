@@ -1329,17 +1329,8 @@ impl SessionRegistry {
         self.resize(id, owner, cols, rows);
         self.flush_scrollback(id, &live, true);
         let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut scrollback = String::from_utf8_lossy(&self.ring(id, &live).bytes).to_string();
-        // A TUI hides the cursor once at startup, and the capped ring trims that away;
-        // the parsed grid still knows, so re-state it or the replay shows a stray cursor.
-        let hidden = self
-            .inner
-            .terminal
-            .snapshot(id)
-            .is_some_and(|s| !s.cursor_visible);
-        if hidden && !scrollback.is_empty() {
-            scrollback.push_str("\x1b[?25l");
-        }
+        self.ensure_replay_grid(id, &live);
+        let scrollback = self.inner.terminal.seed(id).unwrap_or_default();
         self.evict_if_stopped(&live);
         let replay_exit = if meta.status == SessionStatus::Exited {
             Some(meta.exit_code)

@@ -898,6 +898,7 @@ fn push_attached(
     outbound.push(ServerMessage::Attached {
         session_id: session_id.to_string(),
         scrollback: attached_payload.scrollback,
+        grid: sessions.grid(session_id),
         session: attached_payload.meta,
     });
     outbound.push(ServerMessage::ProgramStatus {
@@ -978,6 +979,7 @@ fn start_create(
                 reply.push(ServerMessage::Attached {
                     session_id: id.clone(),
                     scrollback: String::new(),
+                    grid: sessions.grid(&id),
                     session: meta,
                 });
                 Some(id)

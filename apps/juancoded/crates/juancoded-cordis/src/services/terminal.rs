@@ -40,6 +40,7 @@ pub trait TerminalApi: Send + Sync {
     fn reset_program_status(&self, _session: &str) {}
     fn resize(&self, session: &str, cols: usize, rows: usize);
     fn snapshot(&self, session: &str) -> Option<Snapshot>;
+    fn seed(&self, session: &str) -> Option<String>;
     /// A one-shot rendered read: the visible grid, `scrollback_rows` of history above
     /// it, and the retained window title, all taken under the one lock.
     ///
@@ -145,6 +146,10 @@ impl TerminalApi for VtTerminals {
 
     fn peek(&self, session: &str, scrollback_rows: usize) -> Option<ScreenPeek> {
         self.grids().get(session).map(|m| m.peek(scrollback_rows))
+    }
+
+    fn seed(&self, session: &str) -> Option<String> {
+        self.grids().get(session).map(|m| m.seed())
     }
 
     fn text(&self, session: &str) -> Option<String> {

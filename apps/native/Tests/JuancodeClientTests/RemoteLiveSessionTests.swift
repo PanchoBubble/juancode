@@ -21,6 +21,42 @@ final class RemoteLiveSessionTests: XCTestCase {
                           transport: transport, clientId: clientId)
     }
 
+    func testParsedSeedReopenResizeRefreshAndIsolation() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        session.apply(resizeAck: 40, rows: 8, applied: true, denied: false, owner: "c1")
+        session.apply(attachedScrollback: Array("\u{1b}c\u{1b}[Horiginal\r\nanswer".utf8), meta: meta())
+        let painted = Recorder<[UInt8]>()
+        var cancel = session.subscribeFromModelSeed { painted.record($0) }
+        session.apply(output: Array("\r\u{1b}[2Knew answer".utf8))
+        cancel()
+        session.apply(resizeAck: 24, rows: 8, applied: true, denied: false, owner: "c1")
+        session.apply(output: Array("\r\u{1b}[2Ksettled".utf8))
+        let reopened = Recorder<[UInt8]>()
+        cancel = session.subscribeFromModelSeed { reopened.record($0) }
+        let surface = SessionTerminalModel(cols: 24, rows: 8, scrollbackLines: 500)
+        for bytes in reopened.all { surface.feed(bytes) }
+        XCTAssertTrue(surface.snapshot().text.contains("settled"))
+        XCTAssertFalse(surface.snapshot().text.contains("new answer"))
+        session.apply(attachedScrollback: Array("\u{1b}c\u{1b}[Hauthoritative".utf8), meta: meta())
+        surface.feed(reopened.all.last!)
+        XCTAssertTrue(surface.snapshot().text.contains("authoritative"))
+        XCTAssertFalse(surface.snapshot().text.contains("settled"))
+        let other = handle(FakeTransport())
+        other.apply(output: Array("other session".utf8))
+        let before = reopened.all.count
+        other.repaintFromModel(matching: nil) { _ in }
+        XCTAssertEqual(reopened.all.count, before)
+        let repaint = Recorder<[UInt8]>()
+        session.repaintFromModel(matching: (24, 8)) { repaint.record($0) }
+        XCTAssertEqual(repaint.all.count, 1)
+        session.repaintFromModel(matching: (80, 24)) { repaint.record($0) }
+        XCTAssertEqual(repaint.all.count, 1)
+        session.write("typed\r")
+        XCTAssertEqual(transport.inputs, ["typed\r"])
+        cancel()
+    }
+
     // MARK: - Faithful members
 
     func testWriteBecomesAnInputFrame() {
@@ -438,7 +474,10 @@ final class RemoteLiveSessionTests: XCTestCase {
 
         let matched = Recorder<String>()
         session.repaintFromModel(matching: (cols: 80, rows: 24)) { matched.record(text($0)) }
-        XCTAssertTrue(matched.all.isEmpty, "even a matching grid cannot turn raw history into a screen repaint")
+        XCTAssertEqual(matched.all.count, 1)
+        let surface = SessionTerminalModel(cols: 80, rows: 24, scrollbackLines: 500)
+        surface.feed(Array(matched.all.joined().utf8))
+        XCTAssertEqual(surface.snapshot().text, "painted")
 
         let mismatched = Recorder<String>()
         session.repaintFromModel(matching: (cols: 120, rows: 40)) { mismatched.record(text($0)) }
@@ -446,7 +485,8 @@ final class RemoteLiveSessionTests: XCTestCase {
 
         let seeded = Recorder<String>()
         _ = session.subscribeFromModelSeed { seeded.record(text($0)) }
-        XCTAssertEqual(seeded.all, ["painted"])
+        surface.feed(Array(seeded.all.joined().utf8))
+        XCTAssertEqual(surface.snapshot().text, "painted")
     }
 
     /// The handle stays inside its scrollback cap, like the core's own ring: a
@@ -468,7 +508,10 @@ final class RemoteLiveSessionTests: XCTestCase {
         session.apply(output: Array("5l".utf8) + Array(repeating: UInt8(ascii: "x"), count: 32))
         let seeded = Recorder<String>()
         _ = session.subscribeFromModelSeed { seeded.record(text($0)) }
-        XCTAssertEqual(seeded.all, [String(repeating: "x", count: 16) + "\u{1B}[?25l"])
+        let surface = SessionTerminalModel(cols: 80, rows: 24, scrollbackLines: 500)
+        surface.feed(Array(seeded.all.joined().utf8))
+        XCTAssertFalse(surface.snapshot().cursorVisible)
+        XCTAssertEqual(surface.snapshot().text, String(repeating: "x", count: 32))
 
         session.apply(output: Array("\u{1B}[?25h".utf8))
         let shown = Recorder<String>()

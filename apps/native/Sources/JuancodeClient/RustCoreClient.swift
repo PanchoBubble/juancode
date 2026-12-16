@@ -1497,7 +1497,9 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             guard let meta = Self.decodeMeta(body["session"]) else { return }
             let bytes = Array((body["scrollback"] as? String ?? "").utf8)
             let handle = upsert(meta, running: meta.status == .running)
-            handle.apply(attachedScrollback: bytes, meta: meta)
+            let grid = body["grid"] as? [Int]
+            let seedGrid = grid.flatMap { $0.count == 2 && $0[0] > 0 && $0[1] > 0 ? (cols: $0[0], rows: $0[1]) : nil }
+            handle.apply(attachedScrollback: bytes, meta: meta, grid: seedGrid)
             // An attach WE initiated to discover a session is not the answer to a
             // create or a reactivate that happens to be in flight.
             let wasProbe = lock.withLock { probing.remove(meta.id) != nil }
