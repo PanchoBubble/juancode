@@ -1150,7 +1150,6 @@ struct SidebarView: View {
     @State private var groupsCache = SidebarGroupsCache()
     /// Rows each open project shows at least (design B·2); 0 is the pre-floor list.
     @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
-    /// Per folder, the "Filter N more…" text over its opened idle and done rows.
     /// The done sessions "Close N done" is asking to delete.
     @State private var confirmingDoneClose: [SessionMeta] = []
     /// Level-2 chain rows the user opened past the two-level fold (juancode-i2hv.4).
@@ -2472,6 +2471,11 @@ struct SidebarView: View {
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true,
                       railTop: railTop && lines.isEmpty && meta.id == group.sessions.first?.id)
         }
+        let idleGuides = elbowGuides(group.idle, in: group)
+        ForEach(group.idle, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: idleGuides[meta.id] ?? [], railed: true,
+                      railTop: railTop && lines.isEmpty && group.sessions.isEmpty && meta.id == group.idle.first?.id)
+        }
         if !group.done.isEmpty {
             foldHeader("DONE · \(group.done.count)") {
                 Button("Archive all") {
@@ -2483,19 +2487,16 @@ struct SidebarView: View {
                     }
                 }
             }
-            .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty)
+            .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty && group.idle.isEmpty)
             .modifier(SidebarListRow()).selectionDisabled()
         }
-        let remaining = group.idle + group.done
-        let remainingGuides = elbowGuides(remaining, in: group)
-        ForEach(remaining, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: remainingGuides[meta.id] ?? [], railed: true,
-                      railTop: railTop && lines.isEmpty && group.sessions.isEmpty
-                          && group.done.isEmpty && meta.id == remaining.first?.id)
+        let doneGuides = elbowGuides(group.done, in: group)
+        ForEach(group.done, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: doneGuides[meta.id] ?? [], railed: true)
         }
         if group.olderCount > 0 {
             ProgressView()
-                .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty && remaining.isEmpty)
+                .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty && group.idle.isEmpty && group.done.isEmpty)
                 .modifier(SidebarListRow()).selectionDisabled()
                 .onAppear { model.showOlderSessions(cwds: group.allSessions.map(\.cwd)) }
         }
