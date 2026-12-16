@@ -14,6 +14,7 @@ struct AgentMapToolbar: View {
                 row(compact: false)
                 row(compact: true)
             }
+            Spacer(minLength: 0)
             AgentMapOpenSessionsBadge()
         }
         .frame(width: max(440, model.workspaceWidth - 100), height: 28)
@@ -124,10 +125,12 @@ struct AgentMapOpenSessionsBadge: View {
     var body: some View {
         let open = AgentMapOpenSessions(model)
         Button { showing.toggle() } label: {
-            Label("\(open.count)", systemImage: "rectangle.stack")
-                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
-                .monospacedDigit()
-                .modifier(MapToolbarChip(on: showing, tint: .white))
+            HStack(spacing: 5) {
+                Image(systemName: "bolt.fill").foregroundStyle(AgentMapStyle.color(.working))
+                Text("\(open.count)").monospacedDigit()
+            }
+            .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+            .modifier(MapToolbarChip(on: showing, tint: .white))
         }
         .buttonStyle(.plain).fixedSize().clickCursor()
         .accessibilityLabel("\(open.count) active open sessions")

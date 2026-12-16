@@ -60,9 +60,12 @@ private struct GlobalToolbarHost: View {
             .accessibilityHidden(true)
             .toolbar {
                 if model.showingAgentMap {
-                    ToolbarItem(placement: .primaryAction) { AgentMapToolbar() }
-                    .titlebarGlassHidden()
-                    ToolbarItem(placement: .primaryAction) { ToolsMenu() }
+                    ToolbarItem(placement: .primaryAction) {
+                        HStack(spacing: 8) {
+                            AgentMapToolbar()
+                            ToolsMenu()
+                        }
+                    }
                     .titlebarGlassHidden()
                 } else {
                     ToolbarItemGroup(placement: .primaryAction) {
