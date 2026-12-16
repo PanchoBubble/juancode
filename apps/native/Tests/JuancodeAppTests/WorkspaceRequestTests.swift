@@ -151,9 +151,13 @@ private actor WorkspaceTransportFixture {
         override var acceptsFirstResponder: Bool { true }
     }
 
-    @Test func actualWindowKeysOpenPaletteAndEscapeRestoresResponderWithoutClosingUnderlyingTickets() async throws {
+    @Test func actualWindowKeysPreserveQuickDraftAndLaunchProjectWithAnOpeningMessage() async throws {
         _ = NSApplication.shared
-        let app = AppModel(core: FakeOracleCore([]))
+        let core = FakeOracleCore([], chains: [
+            Chain(slug: "old", name: "Ship Mac", state: .inactive),
+            Chain(slug: "live", name: "Ship Mac")
+        ], capabilities: ["chains"])
+        let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
         let window = FixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
                                    styleMask: [.titled], backing: .buffered, defer: false)
@@ -162,11 +166,12 @@ private actor WorkspaceTransportFixture {
         #expect(window.makeFirstResponder(terminal))
         let monitor = try #require(installPaneNavigation(model: app, oracle: oracle, shortcuts: Shortcuts(), host: terminal))
         defer { NSEvent.removeMonitor(monitor); window.contentView = nil }
-        func key(_ code: UInt16, _ chars: String, _ mods: NSEvent.ModifierFlags = []) throws {
+        func key(_ code: UInt16, _ chars: String, _ mods: NSEvent.ModifierFlags = [], inWindow: Bool = false) throws {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods,
                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
-            NSApp.sendEvent(event)
+            if inWindow { window.sendEvent(event) }
+            else { NSApp.sendEvent(event) }
         }
         try key(36, "\r", [.command, .shift])
         #expect(app.workspaceEntry.surface == .quick)
@@ -202,5 +207,47 @@ private actor WorkspaceTransportFixture {
         try key(45, "N", [.command, .shift])
         _ = try await focusedEditor()
         #expect(app.workspaceEntry.query == "project")
+
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: project) }
+        let search = try await focusedEditor()
+        search.insertText(project.path, replacementRange: NSRange(location: 0, length: search.string.utf16.count))
+        await Nap.ms(50)
+        try #require(app.workspaceEntry.query == project.path)
+        try key(36, "\r", inWindow: true)
+        try #require(app.workspaceEntry.project == project.path)
+        #expect(core.created.withLock { $0.isEmpty })
+        let focusDeadline = Date().addingTimeInterval(2)
+        while window.firstResponder === search, search.string == project.path, Date() < focusDeadline {
+            await Nap.ms(15)
+        }
+        let message = try await focusedEditor()
+        try key(20, "3", .command)
+        #expect(app.workspaceEntry.provider == .opencode)
+        try key(18, "1", inWindow: true)
+        try key(13, "w", inWindow: true)
+        message.insertText(" task", replacementRange: message.selectedRange())
+        #expect(app.workspaceEntry.firstMessage == "1w task")
+        #expect(app.workspaceEntry.text == "keep this draft")
+        try key(3, "f", .command)
+        #expect(app.workspaceEntry.searchingChains)
+        await Nap.ms(50)
+        let chainSearch = try await focusedEditor()
+        chainSearch.insertText("Ship", replacementRange: chainSearch.selectedRange())
+        await Nap.ms(50)
+        try key(36, "\r", inWindow: true)
+        #expect(app.workspaceEntry.chain == "live")
+        #expect(!app.workspaceEntry.searchingChains)
+        await Nap.ms(50)
+        let restoredMessage = try await focusedEditor()
+        try #require(restoredMessage.string == "1w task")
+        try key(36, "\r", inWindow: true)
+        let spawnDeadline = Date().addingTimeInterval(2)
+        while app.workspaceEntry.surface != nil, Date() < spawnDeadline { await Nap.ms(15) }
+        #expect(core.created.withLock { $0.map(\.provider) } == [.opencode])
+        #expect(core.initialInputs.withLock { $0 } == ["Use orchestrator mode\n\n1w task"])
+        #expect(core.sessionChains.withLock { $0 } == ["spawned-1": "live"])
+        #expect(app.workspaceEntry.surface == nil)
     }
 }

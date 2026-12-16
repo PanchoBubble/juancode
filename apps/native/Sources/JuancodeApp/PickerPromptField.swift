@@ -9,7 +9,7 @@ struct PickerPromptField: NSViewRepresentable {
     let focusToken: Int
     let onSubmit: () -> Void
     let onCancel: () -> Void
-    let onMove: (Int) -> Void
+    let onMove: ((Int) -> Void)?
     var projectSearchFocus: Binding<Bool>? = nil
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -37,9 +37,11 @@ struct PickerPromptField: NSViewRepresentable {
                 parent.onCancel()
             // ⌃N / ⌃P arrive as these through the standard key bindings.
             case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
-                parent.onMove(1)
+                guard let onMove = parent.onMove else { return false }
+                onMove(1)
             case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
-                parent.onMove(-1)
+                guard let onMove = parent.onMove else { return false }
+                onMove(-1)
             case #selector(NSResponder.deleteBackward(_:)) where textView.string.isEmpty && parent.projectSearchFocus == nil:
                 parent.onCancel()
             default:

@@ -249,7 +249,7 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
 }
 
 final class FakeOracleCore: CoreClient, @unchecked Sendable {
-    let info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: ["reopenResult"])
+    let info: CoreServerInfo
     let globalPause = GlobalPauseBook(storage: .memory())
     let metas: OSAllocatedUnfairLock<[SessionMeta]>
     let live: OSAllocatedUnfairLock<[String: FakeLiveSession]>
@@ -270,6 +270,13 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
 
 
     let chainBook: ChainBook
+    let sessionChains = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    func setChainMember(_ kind: ChainMemberKind, ref: String, slug: String?,
+                        title: String?, url: String?, ticket: String?) async throws {
+        guard info.has("chains"), kind == .session, let slug, chainBook[slug] != nil else { throw Refused() }
+        sessionChains.withLock { $0[ref] = slug }
+    }
+
     let handoffBook: ChainHandoffBook
     func subscribeChains(_ listener: @escaping @Sendable (ChainBook) -> Void) -> @Sendable () -> Void {
         listener(chainBook)
@@ -280,7 +287,9 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
         return {}
     }
 
-    init(_ initial: [SessionMeta], liveIds: Set<String> = [], chains: [Chain] = [], handoffs: [ChainHandoff] = []) {
+    init(_ initial: [SessionMeta], liveIds: Set<String> = [], chains: [Chain] = [], handoffs: [ChainHandoff] = [],
+         capabilities: [String] = ["reopenResult"]) {
+        self.info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: capabilities)
         self.chainBook = ChainBook(chains)
         self.handoffBook = ChainHandoffBook(handoffs)
         self.metas = OSAllocatedUnfairLock(initialState: initial)

@@ -2280,7 +2280,8 @@ final class AppModel {
                 cols: Int? = nil, rows: Int? = nil, model: String? = nil, orchestrator: Bool = false,
                 worktreeName: String? = nil, dispatchId: String? = nil,
                 fromSessionId: String? = nil, role: String? = nil, ticket: String? = nil,
-                reclaimSlot: Bool = false, checkout: WorkspaceCheckout? = nil) async -> (any LiveSession)? {
+                reclaimSlot: Bool = false, checkout: WorkspaceCheckout? = nil, chain: String? = nil,
+                onCreated: (() -> Void)? = nil) async -> (any LiveSession)? {
         // A folder you're starting work in must not stay hidden — the new session
         // would land in a section nobody can see.
         unhideProject(cwd)
@@ -2341,7 +2342,9 @@ final class AppModel {
                     })
             }.value
             insertLiveRow(s.meta)
+            if let chain { await setChain(chain, for: .session, ref: s.id) }
             scheduleRefresh()
+            onCreated?()
             // The map's session panel focuses its terminal itself, as a pebble click does.
             if select { Task { await focusAgentMapWhenPlaced(s.id) } }
             return s
@@ -2352,7 +2355,7 @@ final class AppModel {
                                    select: select, cols: cols, rows: rows, model: model, orchestrator: orchestrator,
                                    worktreeName: worktreeName, dispatchId: dispatchId,
                                    fromSessionId: fromSessionId, role: role, ticket: ticket,
-                                   reclaimSlot: true, checkout: checkout)
+                                   reclaimSlot: true, checkout: checkout, chain: chain, onCreated: onCreated)
             }
             return nil
         } catch {

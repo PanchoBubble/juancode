@@ -6,7 +6,7 @@ import JuancodeServices
 
 @MainActor @Observable
 final class WorkspaceEntryModel {
-    enum Surface { case launcher, quick }
+    enum Surface { case launcher, quick, quickOptions }
     var surface: Surface?
     private let worktreeDefault: (String) -> Bool
     init(worktreeDefault: @escaping (String) -> Bool = { _ in true }) {
@@ -36,6 +36,34 @@ final class WorkspaceEntryModel {
         }.sorted(by: <).map(\.2)
     }
     var query = ""
+    var configuringProject: Bool { surface == .launcher && project != nil }
+    var firstMessage = ""
+    var chain: String?
+    var searchingChains = false
+
+    func chooseProject(_ path: String?) {
+        project = path
+        chain = nil
+        searchingChains = false
+        focusToken &+= 1
+    }
+
+    func searchChains(_ searching: Bool) {
+        searchingChains = searching
+        focusToken &+= 1
+    }
+
+    func selectProvider(_ provider: ProviderId) {
+        guard self.provider != provider else { return }
+        self.provider = provider
+        agentModel = nil
+    }
+
+    func setWorktree(_ enabled: Bool) {
+        checkoutMode = enabled ? .new : .current
+        existingCheckout = nil
+    }
+
     var text = ""
     var provider: ProviderId = .codex
     var agentModel: String?
@@ -59,10 +87,12 @@ final class WorkspaceEntryModel {
 
     func open(_ surface: Surface, project: String? = nil) {
         guard !creating else { return }
-        if self.surface == nil { previousResponder = NSApp.keyWindow?.firstResponder }
+        if self.surface == nil { previousResponder = NSApp?.keyWindow?.firstResponder }
         if self.project == project && self.surface == nil && text.isEmpty { resetCheckout() }
         self.project = project
         started = false
+        searchingChains = false
+        chain = nil
         query = ""
         self.surface = surface
         focusToken &+= 1
@@ -77,10 +107,10 @@ struct WorkspaceEntryHost: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            if entry.surface == .launcher {
+            if entry.surface == .launcher || entry.surface == .quickOptions {
                 WorkspaceTheme.canvas.opacity(0.65).ignoresSafeArea()
                     .onTapGesture { close() }
-                WorkspaceLauncherView(close: close, start: entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? start : submit)
+                WorkspaceLauncherView(close: close, start: entry.surface == .quickOptions ? submit : start)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if entry.surface == .quick {
                 WorkspaceQuickInput(close: close, submit: submit)
@@ -100,27 +130,45 @@ struct WorkspaceEntryHost: View {
     }
 
     private func start() {
-        guard !entry.creating, !entry.started, entry.requests.pending == nil else { return }
+        guard !entry.creating, !entry.started, !entry.searchingChains else { return }
         guard let project = entry.project else {
             entry.started = true
             close()
             oracle.newAssistantChat(provider: entry.provider)
             return
         }
+        guard let input = NewSessionDraft.initialInput(prompt: entry.firstMessage, attachments: []) else { return }
         entry.started = true
         entry.creating = true
-        let cwd = project
-        let checkout = entry.checkout
+        let checkout = model.folderGitState(project)?.git == false
+            ? WorkspaceCheckout(mode: .current) : entry.checkout
+        let chain = model.supportsChains ? entry.chain : nil
         let provider = entry.provider, agentModel = entry.agentModel
         let isolate = checkout.mode == .new
         Task {
-            let session = await model.create(provider: provider, cwd: cwd,
-                skipPermissions: true, isolateWorktree: isolate, select: true,
-                model: agentModel, worktreeName: checkout.branch, checkout: checkout)
-            entry.creating = false
-            entry.started = false
-            if session != nil { entry.surface = nil; model.focusTerminal() }
+            await model.create(provider: provider, cwd: project,
+                skipPermissions: true, isolateWorktree: isolate, initialInput: input, select: true,
+                model: agentModel, orchestrator: true, worktreeName: checkout.branch,
+                checkout: checkout, chain: chain) {
+                entry.firstMessage = ""
+                entry.surface = nil
+            }
+            finishCreate()
+            if let pending = model.pendingReclaim {
+                model.pendingReclaim = AppModel.PendingReclaim(confirm: pending.confirm) {
+                    entry.creating = true
+                    await pending.retry()
+                    finishCreate()
+                }
+            }
         }
+    }
+
+    private func finishCreate() {
+        entry.creating = false
+        entry.started = false
+        if entry.surface == nil { model.focusTerminal() }
+        else { entry.focusToken &+= 1 }
     }
 
     private func submit() {
@@ -146,167 +194,279 @@ private struct WorkspaceLauncherView: View {
     @Environment(AppModel.self) private var model
     let close: () -> Void
     let start: () -> Void
-    @State private var focused = false
+    @State private var searchFocused = false
+    @State private var projectHighlight = 0
+    @State private var choosingRoutingProject = false
     @State private var showOptions = false
+    @State private var promptFocused = false
     private var entry: WorkspaceEntryModel { model.workspaceEntry }
+    private var routing: Bool { entry.surface == .quickOptions }
+    private var isGit: Bool { entry.project.flatMap { model.folderGitState($0)?.git } != false }
     private var projects: [String] {
-        entry.matches(model.trackableFolders + model.projectOrder + model.designProjects)
-    }
-
-    private var typedProject: String? {
+        let matches = entry.matches(model.trackableFolders + model.projectOrder + model.designProjects)
         var directory: ObjCBool = false
-        guard entry.query.hasPrefix("/"), FileManager.default.fileExists(atPath: entry.query, isDirectory: &directory), directory.boolValue else { return nil }
-        return entry.query
+        if entry.query.hasPrefix("/"), !matches.contains(entry.query),
+           FileManager.default.fileExists(atPath: entry.query, isDirectory: &directory), directory.boolValue {
+            return [entry.query] + matches
+        }
+        return matches
     }
 
     var body: some View {
-        @Bindable var entry = entry
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("New session").font(.system(size: 17, weight: .semibold))
+                if entry.configuringProject || (routing && !choosingRoutingProject) {
+                    WorkspaceIconButton(label: "Back to project search", systemImage: "chevron.left") {
+                        if routing { choosingRoutingProject = true }
+                        else { entry.chooseProject(nil) }
+                    }
+                    .disabled(entry.creating)
+                }
+                Text(entry.project.map { ($0 as NSString).lastPathComponent } ?? "New session")
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text("⇧⌘N").foregroundStyle(WorkspaceTheme.secondary)
                 WorkspaceIconButton(label: "Close new session", systemImage: "xmark", action: close)
             }
-            PickerPromptField(text: $entry.query, placeholder: "Search projects…", focusToken: entry.focusToken,
-                              onSubmit: selectFirstOrStart, onCancel: close, onMove: moveProject,
-                              projectSearchFocus: $focused)
-                .frame(height: 17).padding(10).workspaceField(isFocused: focused)
-            if entry.query.isEmpty {
-                if let project = entry.project {
-                    projectRow(project, title: (project as NSString).lastPathComponent, subtitle: project)
-                } else {
-                    projectRow(nil, title: "Oracle", subtitle: "Route a request to existing or new work")
-                    HStack {
-                        Text("Recent").font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
-                        ForEach(Array(projects.prefix(3)), id: \.self) { path in
-                            Button((path as NSString).lastPathComponent) { entry.project = path }
-                                .buttonStyle(WorkspaceButtonStyle(role: .quiet))
-                        }
-                    }
-                }
-            } else {
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(projects, id: \.self) { path in
-                            projectRow(path, title: (path as NSString).lastPathComponent, subtitle: path)
-                        }
-                        if let path = typedProject, !projects.contains(path) {
-                            projectRow(path, title: (path as NSString).lastPathComponent, subtitle: path)
-                        }
-                    }
-                }.frame(maxHeight: 150)
-            }
-            if entry.project != nil || showOptions {
-                HStack(alignment: .top, spacing: 12) {
-                    Picker("Provider", selection: $entry.provider) {
-                        ForEach(ProviderId.pickable, id: \.self) { Text(Providers.spec(for: $0).label).tag($0) }
-                    }
-                    if entry.project != nil { AgentModelPicker(provider: entry.provider, selection: $entry.agentModel) }
-                }
-                .onChange(of: entry.provider) { _, _ in entry.agentModel = nil }
-                if let project = entry.project {
-                    Toggle("New worktree", isOn: Binding(
-                        get: { entry.checkoutMode == .new },
-                        set: { on in
-                            model.setWorktreeDefault(on, forProject: project)
-                            entry.checkoutMode = on ? .new : .current
-                            entry.existingCheckout = nil
-                        }
-                    )).toggleStyle(.switch).controlSize(.small)
-                    let trees = model.worktreeGroups.filter { $0.main.path == project }.flatMap(\.children)
-                    if entry.checkoutMode != .new && !trees.isEmpty {
-                        Picker("Checkout", selection: Binding(
-                            get: { entry.existingCheckout },
-                            set: { path in
-                                entry.existingCheckout = path
-                                entry.checkoutMode = path == nil ? .current : .existing
-                            }
-                        )) {
-                            Text("Current · \(project)").tag(String?.none)
-                            ForEach(trees, id: \.path) { tree in
-                                Text(tree.path).tag(Optional(tree.path))
-                            }
-                        }
-                    }
-                    if entry.checkoutMode == .new {
-                        TextField("Branch · automatic", text: $entry.branch)
-                            .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
-                            .help("Exact name of the new branch")
-                        TextField("Base · repository default", text: $entry.base)
-                            .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
-                    } else if entry.checkoutMode == .current {
-                        Text(model.folderGitState(project)?.branch ?? "Current checkout")
-                            .font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
-                    }
-                }
-            }
-            WorkspaceRequestReceipt()
-            Divider()
-            HStack {
-                if entry.project == nil, !showOptions {
-                    Button("Provider and worktree ›") { showOptions = true }
-                        .buttonStyle(WorkspaceButtonStyle(role: .quiet))
-                } else {
-                    Button("Reset defaults") {
-                        entry.provider = .codex; entry.agentModel = nil
-                        if let project = entry.project { model.setWorktreeDefault(model.worktreeDefaultAll, forProject: project) }
-                        entry.resetCheckout()
-                    }.buttonStyle(WorkspaceButtonStyle(role: .quiet))
-                }
-                Spacer()
-                Button("Cancel", action: close).buttonStyle(WorkspaceButtonStyle())
-                Button(entry.project == nil ? "Start Oracle" : "Start session", action: start)
-                    .buttonStyle(WorkspaceButtonStyle(role: .primary))
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(entry.creating || entry.requests.pending != nil || entry.requests.busy || (entry.checkoutMode == .existing && entry.existingCheckout == nil))
-            }
+            if entry.configuringProject || (routing && !choosingRoutingProject) { configuration }
+            else { projectSearch }
         }
         .padding(22).frame(width: 480)
         .foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel, in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(WorkspaceTheme.border) }
-        .onExitCommand(perform: close)
+        .onExitCommand { entry.searchingChains ? entry.searchChains(false) : close() }
         .onAppear { model.loadWorktrees() }
         .onChange(of: entry.project, initial: true) { _, project in
             if let project { model.loadFolderGitState(project) }
         }
-        .onKeyPress(.downArrow) { moveProject(1); return .handled }
-        .onKeyPress(.upArrow) { moveProject(-1); return .handled }
     }
 
-    private func projectRow(_ path: String?, title: String, subtitle: String) -> some View {
-        Button {
-            entry.project = path
-            entry.query = ""
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: path == nil ? "sparkle" : "folder").foregroundStyle(WorkspaceTheme.accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).fontWeight(.semibold)
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+    private var projectSearch: some View {
+        @Bindable var entry = entry
+        let results = entry.query.isEmpty ? Array(projects.prefix(3)) : projects
+        return VStack(alignment: .leading, spacing: 8) {
+            PickerPromptField(text: $entry.query, placeholder: "Search projects…", focusToken: entry.focusToken,
+                              onSubmit: {
+                                  if results.indices.contains(projectHighlight) {
+                                      chooseProject(results[projectHighlight])
+                                  } else if entry.query.isEmpty { start() }
+                              }, onCancel: close, onMove: {
+                                  projectHighlight = max(0, min(results.count - 1, projectHighlight + $0))
+                              }, projectSearchFocus: $searchFocused)
+                .frame(height: 17).padding(10).workspaceField(isFocused: searchFocused)
+                .onChange(of: entry.query) { _, _ in projectHighlight = entry.query.isEmpty ? -1 : 0 }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(Array(results.enumerated()), id: \.element) { index, path in
+                            Button { chooseProject(path) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder").foregroundStyle(WorkspaceTheme.accent)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text((path as NSString).lastPathComponent).fontWeight(.semibold)
+                                        Text(path).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.secondary)
+                                    }
+                                    .lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                }
+                                .padding(10).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .background(projectHighlight == index ? WorkspaceTheme.selection : .clear,
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .id(index)
+                        }
+                    }
+                }
+                .frame(maxHeight: 150)
+                .onChange(of: projectHighlight) { _, index in proxy.scrollTo(index) }
+            }
+            if entry.query.isEmpty {
+                if routing {
+                    Button("Use Oracle") { chooseProject(nil) }.buttonStyle(WorkspaceButtonStyle(role: .quiet))
+                } else {
+                    HStack {
+                        Button("Start Oracle", action: start).buttonStyle(WorkspaceButtonStyle(role: .quiet))
+                        Menu("Provider") {
+                            ForEach(ProviderId.pickable, id: \.self) { provider in
+                                Button(Providers.spec(for: provider).label) { entry.selectProvider(provider) }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+        .onAppear { projectHighlight = entry.query.isEmpty ? -1 : 0 }
+    }
+
+    private func chooseProject(_ path: String?) {
+        entry.chooseProject(path)
+        choosingRoutingProject = false
+    }
+
+    private var configuration: some View {
+        @Bindable var entry = entry
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 4) {
+                ForEach(Array(ProviderId.pickable.enumerated()), id: \.element) { index, provider in
+                    WorkspaceButton(role: entry.provider == provider ? .selected : .secondary) {
+                        entry.selectProvider(provider)
+                    } label: {
+                        HStack(spacing: 4) {
+                            ProviderIcon(provider: provider, size: 14, tint: .primary)
+                            Text("\(promptFocused || entry.searchingChains ? "⌘" : "")\(index + 1)")
+                                .monospacedDigit()
+                        }
+                    }
+                    .accessibilityLabel(Providers.spec(for: provider).label)
+                    .accessibilityAddTraits(entry.provider == provider ? .isSelected : [])
+                    .help("\(Providers.spec(for: provider).label) (\(index + 1) or ⌘\(index + 1))")
+                }
+            }
+            HStack {
+                if let project = entry.project, isGit {
+                    Toggle(isOn: Binding(
+                        get: { entry.checkoutMode == .new },
+                        set: {
+                            entry.setWorktree($0)
+                            model.setWorktreeDefault($0, forProject: project)
+                        }
+                    )) {
+                        Text(promptFocused || entry.searchingChains ? "New worktree · ⌘W" : "New worktree · W")
+                    }
+                    .toggleStyle(.switch).controlSize(.small)
+                        .help("Toggle new worktree (W or ⌘W)")
                 }
                 Spacer()
-                if entry.project == path { Image(systemName: "checkmark").foregroundStyle(WorkspaceTheme.accent) }
-            }.padding(10).contentShape(Rectangle())
+                if !routing, model.supportsChains {
+                    WorkspaceButton(role: .quiet) { entry.searchChains(!entry.searchingChains) } label: {
+                        Label(entry.chain.flatMap { model.chains[$0]?.name } ?? "Attach to chain",
+                              systemImage: "link")
+                            .lineLimit(1)
+                    }
+                    .help("Find a chain (⌘F)")
+                }
+            }
+            if entry.searchingChains {
+                WorkspaceChainPicker()
+            } else if !routing {
+                PickerPromptField(text: $entry.firstMessage, placeholder: "First message…",
+                                  focusToken: entry.focusToken, onSubmit: start, onCancel: close,
+                                  onMove: nil, projectSearchFocus: $promptFocused)
+                    .frame(height: 18).padding(10).workspaceField(isFocused: promptFocused)
+            }
+            DisclosureGroup("More options", isExpanded: $showOptions) { options }
+            if routing { WorkspaceRequestReceipt() }
+            HStack {
+                Spacer()
+                Button(routing ? "Send request" : "Send ↵", action: start)
+                    .buttonStyle(WorkspaceButtonStyle(role: .primary))
+                    .disabled(routing
+                        ? entry.requests.busy || entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        : entry.searchingChains || entry.firstMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
-        .buttonStyle(.plain)
-        .background(entry.project == path ? WorkspaceTheme.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .disabled(entry.creating)
     }
 
-    private func moveProject(_ delta: Int) {
-        let paths: [String?] = (entry.query.isEmpty ? [nil] : []) + projects.map(Optional.some)
-        guard !paths.isEmpty else { return }
-        let current = paths.firstIndex(of: entry.project) ?? -1
-        entry.project = paths[max(0, min(paths.count - 1, current + delta))]
+    private var options: some View {
+        @Bindable var entry = entry
+        return VStack(alignment: .leading, spacing: 8) {
+            AgentModelPicker(provider: entry.provider, selection: $entry.agentModel)
+                .id(entry.provider)
+            if let project = entry.project, isGit {
+                let trees = model.worktreeGroups.filter { $0.main.path == project }.flatMap(\.children)
+                if entry.checkoutMode != .new && !trees.isEmpty {
+                    Picker("Checkout", selection: Binding(
+                        get: { entry.existingCheckout },
+                        set: {
+                            entry.existingCheckout = $0
+                            entry.checkoutMode = $0 == nil ? .current : .existing
+                        }
+                    )) {
+                        Text("Current · \(project)").tag(String?.none)
+                        ForEach(trees, id: \.path) { Text($0.path).tag(Optional($0.path)) }
+                    }
+                }
+                if entry.checkoutMode == .new {
+                    TextField("Branch · automatic", text: $entry.branch)
+                        .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
+                    TextField("Base · repository default", text: $entry.base)
+                        .textFieldStyle(.plain).padding(8).workspaceField(isFocused: false)
+                }
+                Button("Reset defaults") {
+                    entry.selectProvider(.codex)
+                    entry.agentModel = nil
+                    model.setWorktreeDefault(model.worktreeDefaultAll, forProject: project)
+                    entry.resetCheckout()
+                }
+                .buttonStyle(WorkspaceButtonStyle(role: .quiet))
+            }
+        }
+        .padding(.top, 8)
+    }
+}
+
+private struct WorkspaceChainPicker: View {
+    @Environment(AppModel.self) private var model
+    @State private var query = ""
+    @State private var highlight = 0
+    private var entry: WorkspaceEntryModel { model.workspaceEntry }
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = model.chains.chains.filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) }
+        let choices: [Chain?] = matches.filter(\.isActive).map(Optional.some)
+            + matches.filter { !$0.isActive }.map(Optional.some) + (term.isEmpty ? [nil] : [])
+        return VStack(alignment: .leading, spacing: 6) {
+            PickerPromptField(text: $query, placeholder: "Search chains…", focusToken: entry.focusToken,
+                              onSubmit: { if choices.indices.contains(highlight) { pick(choices[highlight]) } },
+                              onCancel: { entry.searchChains(false) },
+                              onMove: { highlight = max(0, min(choices.count - 1, highlight + $0)) })
+                .frame(height: 17).padding(8).workspaceField(isFocused: true)
+                .onChange(of: query) { _, _ in highlight = 0 }
+            if choices.isEmpty {
+                Text("No matching chains").foregroundStyle(WorkspaceTheme.secondary)
+            } else {
+                chainResults(choices)
+            }
+        }
     }
 
-    private func selectFirstOrStart() {
-        if !entry.query.isEmpty {
-            if let project = typedProject ?? projects.first { entry.project = project; entry.query = "" }
-        } else { start() }
+    private func chainResults(_ choices: [Chain?]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(choices.indices, id: \.self) { index in
+                        let chain = choices[index]
+                        Button { pick(chain) } label: {
+                            HStack {
+                                Text(chain?.name ?? "No chain").lineLimit(1)
+                                Spacer()
+                                if chain?.isActive == false {
+                                    Text("Closed").foregroundStyle(WorkspaceTheme.secondary)
+                                }
+                            }
+                            .padding(6).contentShape(Rectangle())
+                            .background(highlight == index ? WorkspaceTheme.selection : .clear,
+                                        in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .id(index)
+                    }
+                }
+            }
+            .frame(maxHeight: 128)
+            .onChange(of: highlight) { _, index in proxy.scrollTo(index) }
+        }
     }
 
+    private func pick(_ chain: Chain?) {
+        entry.chain = chain?.slug
+        entry.searchChains(false)
+    }
 }
 
 private struct WorkspaceQuickInput: View {
@@ -321,7 +481,7 @@ private struct WorkspaceQuickInput: View {
                 .textFieldStyle(.plain).padding(10).workspaceField(isFocused: focused)
                 .focused($focused).onSubmit(submit)
                 .disabled(entry.requests.pending != nil || entry.requests.busy)
-            Button("Provider and worktree…") { entry.surface = .launcher }
+            Button("Provider and worktree…") { entry.surface = .quickOptions }
                 .buttonStyle(WorkspaceButtonStyle(role: .quiet))
             WorkspaceRequestReceipt()
         }

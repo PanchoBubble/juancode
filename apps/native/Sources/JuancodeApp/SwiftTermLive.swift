@@ -410,14 +410,38 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         guard let window = host?.window, window.isKeyWindow, window.attachedSheet == nil
         else { return false }
         let mods = event.modifierFlags.intersection([.command, .shift, .control, .option])
-        if model.workspaceEntry.surface != nil {
+        let entry = model.workspaceEntry
+        if entry.surface != nil {
             if event.keyCode == 53, mods.isEmpty {
-                if !model.workspaceEntry.creating {
-                    model.workspaceEntry.surface = nil
-                    if let previous = model.workspaceEntry.previousResponder { window.makeFirstResponder(previous) }
+                if entry.searchingChains {
+                    entry.searchChains(false)
+                } else if !entry.creating {
+                    entry.surface = nil
+                    if let previous = entry.previousResponder { window.makeFirstResponder(previous) }
                     else { model.focusTerminal() }
                 }
                 return true
+            }
+            if entry.configuringProject || entry.surface == .quickOptions, !entry.creating,
+               let key = event.charactersIgnoringModifiers?.lowercased() {
+                if mods == .command, key == "f", entry.configuringProject, model.supportsChains {
+                    entry.searchChains(true)
+                    return true
+                }
+                if mods == .command || (mods.isEmpty && !(window.firstResponder is NSTextView)) {
+                    if let number = Int(key), ProviderId.pickable.indices.contains(number - 1) {
+                        entry.selectProvider(ProviderId.pickable[number - 1])
+                        return true
+                    }
+                    if key == "w", let project = entry.project, model.folderGitState(project)?.git != false {
+                        if !event.isARepeat {
+                            let worktree = entry.checkoutMode != .new
+                            entry.setWorktree(worktree)
+                            model.setWorktreeDefault(worktree, forProject: project)
+                        }
+                        return true
+                    }
+                }
             }
             if shortcuts.action(matching: event) == .jumpPalette {
                 model.showingJumpPalette = true
