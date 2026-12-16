@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 /// Compact geometry for the approved epic-map Map and Child tasks frames. This is independent
-/// of activity, selection and camera state. Call only when membership or the usable width changes;
+/// of selection and camera state. Recompute when membership, running sessions or usable width changes;
 /// render and hit-test the same result, including during any caller-owned layout animation.
 public enum EpicMapGeometry {
     public static let columnWidth = 264.0
@@ -135,11 +135,17 @@ public enum EpicMapGeometry {
         }
     }
 
-    /// Stable project/epic IDs set the order, never activity or selected state. Fixed pitches
+    /// Running groups and siblings come first, retaining the existing order for ties. Fixed pitches
     /// keep small resizes motionless; only crossing a whole-column boundary reflows rows.
     /// Overflow is reachable through an explicit anchor, rather than clipping live sessions.
     /// IDs must be unique within each input kind (node, session, epic).
-    public static func layout(_ epics: [Epic], in viewport: Viewport) -> Layout {
+    public static func layout(_ epics: [Epic], in viewport: Viewport, runningSessionIDs: Set<String> = []) -> Layout {
+        func running(_ node: Node) -> Bool {
+            node.sessionID.map { runningSessionIDs.contains($0) } == true || node.children.contains(where: running)
+        }
+        func runningEpic(_ epic: Epic) -> Bool {
+            epic.lead.map(running) == true || epic.agents.contains(where: running)
+        }
         let columns = max(1, Int(max(0, viewport.rect.width - 32) / columnWidth))
         let width = Double(columns) * columnWidth
         let grouped = Dictionary(grouping: epics, by: \.project)
@@ -150,8 +156,11 @@ public enum EpicMapGeometry {
             if let id = node.sessionID { out.sessionAnchors[id] = rect }
             node.children.forEach { remember($0, at: rect) }
         }
-        for project in grouped.keys.sorted() {
-            let list = grouped[project]!.sorted { $0.id < $1.id }
+        let projects = grouped.keys.sorted().sorted {
+            grouped[$0]!.contains(where: runningEpic) && !grouped[$1]!.contains(where: runningEpic)
+        }
+        for project in projects {
+            let list = grouped[project]!.sorted { $0.id < $1.id }.sorted { runningEpic($0) && !runningEpic($1) }
             let start = y
             let title = CGRect(x: 16, y: y, width: width - 16, height: 20)
             y += 28
@@ -176,12 +185,18 @@ public enum EpicMapGeometry {
                     agents.append(Agent(node: node, frame: rect, isLead: lead, disclosure: disclosure))
                 }
                 if let lead = epic.lead { place(lead, x: x, y: top, lead: true) }
-                for (j, node) in epic.agents.prefix(visibleAgents).enumerated() {
+                let siblings = epic.agents.sorted {
+                    let a = $0.sessionID.map { runningSessionIDs.contains($0) } == true
+                    let b = $1.sessionID.map { runningSessionIDs.contains($0) } == true
+                    if a != b { return a }
+                    return running($0) && !running($1)
+                }
+                for (j, node) in siblings.prefix(visibleAgents).enumerated() {
                     place(node, x: x + Double(j) * 38, y: top + 76, lead: false)
                 }
                 let count = max(0, epic.agents.count - visibleAgents)
                 let overflow: CGRect? = count > 0 ? CGRect(x: x + 190, y: top + 76, width: 30, height: 30) : nil
-                if let overflow { epic.agents.dropFirst(visibleAgents).forEach { remember($0, at: overflow) } }
+                if let overflow { siblings.dropFirst(visibleAgents).forEach { remember($0, at: overflow) } }
                 out.clusters.append(Cluster(id: epic.id, project: project, frame: frame,
                     title: CGRect(x: x + 60, y: top, width: frame.width - 60, height: 48),
                     metadata: CGRect(x: x, y: frame.maxY - 22, width: frame.width, height: 22),

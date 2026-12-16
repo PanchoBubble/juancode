@@ -3,7 +3,7 @@ import JuancodeCore
 import JuancodeWire
 
 /// Approved compact epic map. Geometry owns both the painted marks and their hit targets;
-/// activity changes update the marks without changing seats or the drilldown path.
+/// activity changes prioritize running sessions without changing ancestry or the drilldown path.
 struct DenseAgentMap: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -34,12 +34,15 @@ struct DenseAgentMap: View {
         var viewport = EpicMapGeometry.Viewport(size: .zero)
         private var epics: [EpicMapGeometry.Epic] = []
         private var columns = 0
+        private var runningSessionIDs: Set<String> = []
 
-        func resolve(_ input: [EpicMapGeometry.Epic], in viewport: EpicMapGeometry.Viewport) -> EpicMapGeometry.Layout {
+        func resolve(_ input: [EpicMapGeometry.Epic], in viewport: EpicMapGeometry.Viewport,
+                     runningSessionIDs: Set<String>) -> EpicMapGeometry.Layout {
             let count = max(1, Int(max(0, viewport.rect.width - 32) / EpicMapGeometry.columnWidth))
-            if layout == nil || input != epics || count != columns {
-                layout = EpicMapGeometry.layout(input, in: viewport)
+            if layout == nil || input != epics || count != columns || runningSessionIDs != self.runningSessionIDs {
+                layout = EpicMapGeometry.layout(input, in: viewport, runningSessionIDs: runningSessionIDs)
                 epics = input; columns = count
+                self.runningSessionIDs = runningSessionIDs
             }
             self.viewport = viewport
             return layout!
@@ -81,7 +84,8 @@ struct DenseAgentMap: View {
         GeometryReader { proxy in
             let _ = refreshTasks()
             let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
-            let layout = latest.resolve(epics, in: viewport)
+            let layout = latest.resolve(epics, in: viewport,
+                runningSessionIDs: Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id)))
             let cam = camera ?? layout.fit(in: viewport)
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in draw(&context, layout: layout, camera: cam) }
