@@ -31,6 +31,10 @@ struct WorkspaceReplyModal: View {
         replies.receipts[question.id] != nil || question.delivery == .submitting
             || !model.assistantQuestions.contains { $0.id == question.id && $0.target == .human }
     }
+    private var canSend: Bool {
+        !sending && !unavailable && (!isWorkspace || details != nil)
+            && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -82,6 +86,7 @@ struct WorkspaceReplyModal: View {
                 if custom || options.isEmpty {
                     TextField("Your response", text: $answer, axis: .vertical).lineLimit(2...5)
                         .textFieldStyle(.plain).focused($focused).padding(10).workspaceField(isFocused: focused)
+                        .multilineSubmit(send)
                 }
                 if let error { Text(error).foregroundStyle(WorkspaceTheme.error).textSelection(.enabled) }
                 if unavailable { Text("This decision is closed or its submission is uncertain. Inspect the session.").foregroundStyle(WorkspaceTheme.attention) }
@@ -94,10 +99,10 @@ struct WorkspaceReplyModal: View {
                     }
                     Spacer()
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button(sending ? "Recording…" : "Reply  ⌘↩") { send() }
+                    Button(sending ? "Recording…" : "Reply") { send() }
                         .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(WorkspaceButtonStyle(role: .primary))
-                        .disabled(sending || unavailable || (isWorkspace && details == nil) || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!canSend)
                 }
             }
         }
@@ -139,7 +144,7 @@ struct WorkspaceReplyModal: View {
     }
 
     private func send() {
-        guard !unavailable, let project, replies.reserve(question.id, answer: answer) else { return }
+        guard canSend, let project, replies.reserve(question.id, answer: answer) else { return }
         sending = true
         Task {
             do {

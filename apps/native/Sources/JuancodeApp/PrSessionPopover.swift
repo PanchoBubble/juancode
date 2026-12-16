@@ -351,7 +351,7 @@ struct PrSessionPopover: View {
         .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.appHairline(0.14)))
     }
 
-    /// Return adds a line, ⌘↩ starts: an accidental Return would make a worktree (design 9).
+    /// Starting a session requires ⌘↩ because an accidental Return would make a worktree.
     /// Stays editable without a checkout so nothing typed is lost (design 7).
     private var instructionsBox: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -365,6 +365,7 @@ struct PrSessionPopover: View {
                 .font(.system(size: 12))
                 .scrollContentBackground(.hidden)
                 .focused($boxFocused)
+                .multilineSubmit(onReturn: askAgent || continuing, start)
                 .frame(height: 64)
                 .padding(4)
                 .overlay(alignment: .topLeading) {
@@ -377,7 +378,7 @@ struct PrSessionPopover: View {
                 .background(RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(boxFocused ? Color.accentColor : Color.appHairline(0.14)))
             Text(cwd == nil ? "Still editable · kept until a checkout is open"
-                 : askAgent ? "↩ new line · ⌘↩ send · one line per toggle goes above your text"
+                 : askAgent || continuing ? "↩ send · ⇧↩ new line · one line per toggle goes above your text"
                  : "↩ new line · ⌘↩ start session · sent with the PR and the toggles")
                 .font(.system(size: 10)).foregroundStyle(.secondary)
         }

@@ -53,6 +53,10 @@ struct DesignCommentsPanel: View {
 
     private func threadView(_ thread: DesignFrameThread) -> some View {
         let c = thread.comment
+        let sendReply = {
+            guard let reply = replies[c.id], !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            update(thread, reply: reply)
+        }
         return VStack(alignment: .leading, spacing: 8) {
             WorkspaceButton(role: .selected, action: { select(thread) }) {
                 Label(thread.frame.name, systemImage: "bubble.left").lineLimit(1)
@@ -68,8 +72,9 @@ struct DesignCommentsPanel: View {
             TextField("Write a reply…", text: Binding(get: { replies[c.id] ?? "" }, set: { store.commentReplies[shown.path, default: [:]][c.id] = $0 }), axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(2...5).padding(8)
                 .focused($replying, equals: c.id).workspaceField(isFocused: replying == c.id)
+                .multilineSubmit(sendReply)
             HStack {
-                WorkspaceButton(role: .primary, action: { update(thread, reply: replies[c.id]) }) { Text("Reply") }
+                WorkspaceButton(role: .primary, action: sendReply) { Text("Reply") }
                     .disabled((replies[c.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy.contains(c.id))
                 WorkspaceButton(action: { update(thread, resolved: !c.resolved) }) { Text(c.resolved ? "Reopen" : "Resolve") }
                     .disabled(busy.contains(c.id))

@@ -348,7 +348,7 @@ struct NewSessionPopover: View {
                 .font(.system(size: 12))
                 .lineLimit(2...8)
                 .focused($focus, equals: .prompt)
-                .multilineSubmit(start)
+                .multilineSubmit(onReturn: false, start)
             HStack {
                 Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
                     .buttonStyle(.borderless)

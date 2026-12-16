@@ -1054,7 +1054,7 @@ struct DesignFrameViewer: View {
             HStack(spacing: 6) {
                 TextField("Reply", text: $replyText, axis: .vertical)
                     .lineLimit(1...5).textFieldStyle(.plain)
-                    .onSubmit { update(c.id, reply: replyText) }
+                    .multilineSubmit { update(c.id, reply: replyText) }
                 Button { update(c.id, resolved: !c.resolved) } label: {
                     Image(systemName: c.resolved ? "arrow.uturn.backward" : "checkmark")
                 }
@@ -1141,18 +1141,7 @@ struct DesignFrameViewer: View {
                     if let i = d.pins.firstIndex(where: { $0.key == key }) { d.pins[i].text = v }
                 } }), axis: .vertical)
                 .textFieldStyle(.roundedBorder).font(.system(size: 12)).lineLimit(2...6)
-                // Local rule, not multilineSubmit: here ↩ stages and ⇧↩ / ⌥↩ insert the newline (juancode-khpn.9).
-                .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { press in
-                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
-                    if editor?.hasMarkedText() == true { return .ignored }
-                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
-                        guard let editor else { return .ignored }
-                        editor.insertNewlineIgnoringFieldEditor(nil)
-                    } else {
-                        stage()
-                    }
-                    return .handled
-                }
+                .multilineSubmit(stage)
                 .onExitCommand(perform: cancel)
             HStack(spacing: 8) {
                 // The shortcut also keeps ⌘↩ in the popover from reaching the chat's Send.

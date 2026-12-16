@@ -300,11 +300,11 @@ struct BriefChatView: View {
                 .focused($composerFocused)
                 .multilineSubmit(send)
                 .disabled(assistant.snapshot == nil)
-            Button("Send  ⌘↩", action: send)
+            Button("Send  ↵", action: send)
                 .keyboardShortcut(composerFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .buttonStyle(WorkspaceButtonStyle(role: .primary))
                 .disabled(assistant.snapshot == nil || assistant.sendingText != nil || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help("Send (⌘Return)")
+                .help("Return sends · Shift-Return adds a line")
         }
         .padding(10)
         .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 10))

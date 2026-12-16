@@ -517,7 +517,6 @@ private struct ChainQuestionDetail: View {
                         Text(reply.sending ? "Sending…" : several ? "Send \(answered) \(answered == 1 ? "answer" : "answers")"
                              : asker.map { "Reply to \($0.title)" } ?? "Send reply")
                             .lineLimit(1)
-                        if insidePanel { Text("⌘↩").opacity(0.7) }
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -728,7 +727,7 @@ private struct QuestionCard: View {
     private var noteField: some View {
         let label = noteOnly ? "Your answer" : "Add a note (optional)"
         return HStack(alignment: .top, spacing: 6) {
-            // ⌘Return sends the whole set, from whichever card's note is focused.
+            // Return sends the whole set from whichever card's note is focused.
             TextField(label, text: $answer.note, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(noteOnly ? 2...8 : 1...6)

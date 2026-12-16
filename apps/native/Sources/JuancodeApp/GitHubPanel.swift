@@ -1891,6 +1891,7 @@ private struct ReplyComposer: View {
         VStack(alignment: .leading, spacing: 4) {
             TextEditor(text: $text)
                 .font(.system(size: 12))
+                .multilineSubmit(send)
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 54, maxHeight: 120)
                 .padding(4)

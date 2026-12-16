@@ -90,7 +90,7 @@ struct ChainNotesPanel: View {
                 TextField(asSummary ? "Set the summary" : "Add a note or request", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
-                    .onSubmit(add)
+                    .multilineSubmit(add)
                 HStack {
                     Toggle("Summary", isOn: $asSummary)
                         .toggleStyle(.checkbox).font(.caption)
@@ -124,6 +124,7 @@ struct ChainNotesPanel: View {
     }
 
     private func add() {
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         do {
             try ChainNotes.append(chainId: chain.id, text: draft, summary: asSummary)
             draft = ""

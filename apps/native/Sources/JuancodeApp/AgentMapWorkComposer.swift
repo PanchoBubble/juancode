@@ -130,7 +130,6 @@ private struct AddTaskFlow: View {
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.appHairline(0.14)))
             .disabled(queued != nil)
-        // Who receives it, said before ⌘⏎ (Astra's recipient strip).
         HStack(spacing: 6) {
             ProviderIcon(provider: lead.provider, size: 12, tint: .primary)
             VStack(alignment: .leading, spacing: 1) {
@@ -161,7 +160,7 @@ private struct AddTaskFlow: View {
             } else {
                 Spacer()
                 Button("Cancel", action: dismiss).keyboardShortcut(.cancelAction).clickCursor()
-                Button("Queue for lead ⌘⏎") { send(to: lead) }
+                Button("Queue for lead ↵") { send(to: lead) }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(sending || text.isEmpty)
                     .clickCursor()
@@ -263,7 +262,7 @@ private struct NewWorkFlow: View {
             case .solo:
                 NewSessionPopover(project: project, projectName: name, embedded: true, dismiss: dismiss).id(project)
             case .chain:
-                promptField("The goal; the lead plans it and dispatches the work", submit: continueChain)
+                promptField("The goal; the lead plans it and dispatches the work", onReturn: false, submit: continueChain)
                 HStack {
                     Spacer()
                     Button("Cancel", action: dismiss).clickCursor()
@@ -275,7 +274,7 @@ private struct NewWorkFlow: View {
                 HStack {
                     Spacer()
                     Button("Cancel", action: dismiss).clickCursor()
-                    Button("Ask ⌘⏎", action: ask)
+                    Button("Ask ↵", action: ask)
                         .keyboardShortcut(.return, modifiers: .command)
                         .disabled(promptIsEmpty)
                         .clickCursor()
@@ -304,10 +303,10 @@ private struct NewWorkFlow: View {
         dismiss()
     }
 
-    private func promptField(_ placeholder: String, submit: @escaping () -> Void) -> some View {
+    private func promptField(_ placeholder: String, onReturn: Bool = true, submit: @escaping () -> Void) -> some View {
         TextField(placeholder, text: $prompt, axis: .vertical)
             .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(3...10)
-            .multilineSubmit(submit)
+            .multilineSubmit(onReturn: onReturn, submit)
             .padding(8)
             .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.appHairline(0.14)))
     }

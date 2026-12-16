@@ -608,6 +608,10 @@ struct DesignChatPanel: View {
     private func composer(_ s: SessionMeta) -> some View {
         let d = draft
         let n = d.pins.count
+        let send = {
+            guard let session = target, !draft.isEmpty else { return }
+            Task { await store.sendDraft(path, to: session) }
+        }
         return VStack(alignment: .leading, spacing: 6) {
             if n > 0 {
                 HStack {
@@ -626,20 +630,18 @@ struct DesignChatPanel: View {
                 get: { draft.text }, set: { v in store.editDraft(path) { $0.text = v } }), axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(2...6)
                 .focused($focus, equals: "text")
+                .multilineSubmit(send)
             Divider()
             HStack(spacing: 6) {
                 recipientMenu
                 Spacer(minLength: 4)
-                Button {
-                    guard let session = target else { return }
-                    Task { await store.sendDraft(path, to: session) }
-                } label: {
+                Button(action: send) {
                     Label(sendLabel(d), systemImage: "arrow.up").labelStyle(.titleAndIcon).lineLimit(1)
                 }
                 .buttonStyle(WorkspaceButtonStyle(role: .primary))
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(d.isEmpty || target == nil)
-                .help("Send the pins and message as one turn (⌘↩)")
+                .help("Send the pins and message as one turn (Return)")
             }
         }
         .padding(10)

@@ -46,7 +46,7 @@ struct SettingsAIView: View {
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...4)
                         .focused($promptFocused)
-                        .onSubmit(run)
+                        .multilineSubmit(run)
                         .disabled(running)
                     Button(action: run) {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 20))

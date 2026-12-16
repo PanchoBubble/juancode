@@ -9,22 +9,13 @@ extension View {
         environment(\.openURL, OpenURLAction { NSWorkspace.shared.open($0) ? .handled : .discarded })
     }
 
-    /// Key rule for a multi-line (`axis: .vertical`) TextField: ⌘↩ runs `submit`; ↩, ⇧↩ and ⌥↩
-    /// insert a newline at the caret; while IME text is being composed ↩ goes to the input method.
-    /// Use it instead of `.onSubmit` on such fields (juancode-88zp.5).
-    func multilineSubmit(_ submit: @escaping () -> Void) -> some View {
+    /// Return sends from a multiline composer. Shift-Return edits the draft in place.
+    /// Launch forms can require Command-Return by passing `onReturn: false`.
+    func multilineSubmit(onReturn: Bool = true, _ submit: @escaping () -> Void) -> some View {
         // "\u{3}" is the keypad Enter key's character.
         onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { press in
-            let editor = NSApp.keyWindow?.firstResponder as? NSTextView
-            if editor?.hasMarkedText() == true { return .ignored }
-            if press.modifiers.contains(.command) {
-                submit()
-            } else if let editor {
-                editor.insertNewlineIgnoringFieldEditor(nil)
-            } else {
-                return .ignored
-            }
-            return .handled
+            handleMultilineReturn(press.modifiers, editor: NSApp.keyWindow?.firstResponder as? NSTextView,
+                                  onReturn: onReturn, submit: submit)
         }
     }
 
@@ -79,6 +70,19 @@ extension View {
             }
         }
     }
+}
+
+@MainActor
+func handleMultilineReturn(_ modifiers: EventModifiers, editor: NSTextView?, onReturn: Bool,
+                           submit: () -> Void) -> KeyPress.Result {
+    guard let editor, !editor.hasMarkedText() else { return .ignored }
+    switch modifiers.intersection([.shift, .command, .option, .control]) {
+    case .command: submit()
+    case [] where onReturn: submit()
+    case [], .shift, .option: editor.insertNewlineIgnoringFieldEditor(nil)
+    default: return .ignored
+    }
+    return .handled
 }
 
 /// Selection + hover background for a row: a full-width, square fill when selected,

@@ -576,7 +576,7 @@ struct AssistantChatView: View {
                     Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
                         .buttonStyle(.borderless)
                         .disabled((trimmed.isEmpty && attachments.isEmpty) || session == nil)
-                        .help("Send (⌘Return). Return adds a line.")
+                        .help("Return sends · Shift-Return adds a line")
                         .accessibilityLabel("Send")
                         .clickCursor()
                 }

@@ -1268,12 +1268,13 @@ struct FileCard: View {
                 .font(.system(size: 10)).foregroundStyle(.secondary)
             TextEditor(text: $draft)
                 .font(.system(size: 12))
+                .multilineSubmit { commitComposer(anchor) }
                 .frame(height: 44)
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
             HStack {
                 Button("Comment") { commitComposer(anchor) }
                     .controlSize(.small)
-                    .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .clickCursor()
                 Button("Cancel") { cancelComposer() }.controlSize(.small).clickCursor()
             }
@@ -1287,6 +1288,7 @@ struct FileCard: View {
     /// Stage the draft as a comment, capturing the annotated diff line(s) so the
     /// review composer can quote the highlighted hunk back to the agent.
     private func commitComposer(_ anchor: ComposeAnchor) {
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let quote = renderedDiff.map {
             quotedDiffLines($0.flatLines, side: anchor.side, from: anchor.line, through: anchor.endLine)
         }

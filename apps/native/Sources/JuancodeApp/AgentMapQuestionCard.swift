@@ -276,7 +276,7 @@ struct AgentMapQuestionCard: View {
                     HStack(spacing: 5) {
                         Text(draft.sending ? "Sending…" : "Send")
                         if draftFocused && !draft.sending {
-                            Text("⌘↩").font(.system(size: 10)).opacity(0.75)
+                            Text("↵").font(.system(size: 10)).opacity(0.75)
                         }
                     }
                 }
