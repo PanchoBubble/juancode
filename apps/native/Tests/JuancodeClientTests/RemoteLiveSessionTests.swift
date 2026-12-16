@@ -518,6 +518,178 @@ final class RemoteLiveSessionTests: XCTestCase {
         _ = session.subscribeOutput(replay: true) { shown.record(text($0)) }
         XCTAssertFalse(shown.all.joined().hasSuffix("\u{1B}[?25l"))
     }
+
+    /// 1,000 output frames of 4 KB into a full 256 KB ring stay O(frames) with no
+    /// per-frame 256 KB copy, and preserve exact trailing bytes across wrap-around.
+    func testThousandOutputFramesIntoFull256KBRingAreOFrames() {
+        let cap = 256 * 1024
+        let frameSize = 4 * 1024
+        let frameCount = 1_000
+        let session = RemoteLiveSession(meta: meta(), running: true, transport: FakeTransport(),
+                                        clientId: nil, scrollbackLimit: cap)
+        // Pre-fill the ring to full 256 KB.
+        session.apply(attachedScrollback: Array(repeating: UInt8(ascii: "A"), count: cap), meta: meta())
+
+        var frames: [[UInt8]] = []
+        frames.reserveCapacity(frameCount)
+        for i in 0..<frameCount {
+            var frame = Array(repeating: UInt8(ascii: "."), count: frameSize)
+            let tag = Array(String(format: "%04d", i).utf8)
+            frame.replaceSubrange(0..<tag.count, with: tag)
+            frames.append(frame)
+        }
+
+        let start = ContinuousClock.now
+        for frame in frames {
+            session.apply(output: frame)
+        }
+        let elapsed = ContinuousClock.now - start
+
+        // Exact cap and exact last 64 frames (64 * 4 KB == 256 KB) preserved in order.
+        let retained = session.getScrollback()
+        XCTAssertEqual(retained.count, cap)
+        let expected = frames.suffix(cap / frameSize).flatMap { $0 }
+        XCTAssertEqual(retained, expected)
+
+        // Direct cap-independence check on ByteRing: 1,000 x 4 KB into a full 4 MB ring
+        // must not scale with ring size (a per-frame copy would touch ~8 GB vs ~32 MB).
+        var smallRing = ByteRing(limit: 16 * 1024)
+        smallRing.replace(with: Array(repeating: UInt8(ascii: "s"), count: 16 * 1024))
+        let smallStart = ContinuousClock.now
+        for frame in frames { smallRing.append(frame) }
+        let smallElapsed = ContinuousClock.now - smallStart
+
+        var hugeRing = ByteRing(limit: 4 * 1024 * 1024)
+        hugeRing.replace(with: Array(repeating: UInt8(ascii: "h"), count: 4 * 1024 * 1024))
+        let hugeStart = ContinuousClock.now
+        for frame in frames { hugeRing.append(frame) }
+        let hugeElapsed = ContinuousClock.now - hugeStart
+
+        // Generous ceiling even on a loaded debug test run; O(frames * 256 KB) would
+        // copy 512 MB here and hugeRing would copy 8 GB (>100x slower than smallRing).
+        XCTAssertLessThan(elapsed, .seconds(10), "1,000 x 4 KB output frames took \(elapsed)")
+        let ratio = hugeElapsed / max(smallElapsed, .microseconds(100))
+        XCTAssertLessThan(ratio, 10.0,
+                          "ByteRing append scaled with cap: small=\(smallElapsed), huge=\(hugeElapsed)")
+        XCTAssertEqual(hugeRing.count, 4 * 1024 * 1024)
+    }
+
+    /// Ring wrap-around edge cases: exact cap, oversized single chunk, `replace`,
+    /// `limit == 0`, and split DECTCEM spanning the circular wrap boundary.
+    func testByteRingWrapAroundAndSplitDECTCEMAtBoundary() {
+        var zero = ByteRing(limit: 0)
+        zero.append(Array("abc".utf8))
+        XCTAssertTrue(zero.isEmpty)
+        XCTAssertEqual(zero.bytes(), [])
+        XCTAssertEqual(zero.suffix(5), [])
+
+        var ring = ByteRing(limit: 8)
+        ring.append(Array("01234".utf8))
+        XCTAssertEqual(text(ring.suffix(5)), "01234")
+        // Cross cap and wrap (`head == 2`, `suffix(5)` spans storage end + start).
+        ring.append(Array("56789".utf8))
+        XCTAssertEqual(text(ring.bytes()), "23456789")
+        XCTAssertEqual(text(ring.suffix(5)), "56789")
+        XCTAssertEqual(text(ring.suffix(2)), "89")
+        // Advance `head` past `k` (`head == 5`, `suffix(5)` contiguous).
+        ring.append(Array("abc".utf8))
+        XCTAssertEqual(text(ring.bytes()), "56789abc")
+        XCTAssertEqual(text(ring.suffix(5)), "89abc")
+        // Oversized chunk replaces everything with its trailing `limit` bytes.
+        ring.append(Array("ABCDEFGHIJ".utf8))
+        XCTAssertEqual(text(ring.bytes()), "CDEFGHIJ")
+        XCTAssertEqual(text(ring.suffix(3)), "HIJ")
+
+        // Split DECTCEM (`ESC[?2` + `5l`) landing right across a wrapped ring boundary.
+        let session = RemoteLiveSession(meta: meta(), running: true, transport: FakeTransport(),
+                                        clientId: nil, scrollbackLimit: 12)
+        session.apply(output: Array("0123456789".utf8))
+        session.apply(output: Array("ab\u{1B}[?2".utf8)) // wraps `head`
+        session.apply(output: Array("5lXYZ0123456789".utf8)) // trims away the escape
+        let replayed = Recorder<String>()
+        _ = session.subscribeOutput(replay: true) { replayed.record(text($0)) }
+        XCTAssertTrue(replayed.all.joined().hasSuffix("\u{1B}[?25l"),
+                      "replay must preserve hidden cursor detected across wrap boundary")
+    }
+
+    /// A `juancoded-vt` daemon seed already encodes full screen + modes; attached
+    /// delivers it to model listeners without re-encoding `seedBytes()`, strictly
+    /// before subsequent output, while still updating the model for later reopens.
+    func testDaemonSeedSkipsReencodeAndPreservesSeedBeforeOutputOrdering() {
+        let session = handle(FakeTransport())
+        let events = Recorder<String>()
+        let cancel = session.subscribeFromModelSeed { events.record(text($0)) }
+        let beforeAttach = events.all.count
+
+        // Includes FOCUS_IN_OUT (`ESC[?1004h`), which `juancoded-vt` emits but
+        // `SessionTerminalModel.seedBytes()` does not — proving we forwarded the
+        // daemon seed directly instead of round-tripping through `seedBytes()`.
+        let daemonSeed = "\u{1b}c\u{1b}[?1049l\u{1b}[H\u{1b}[2J\u{1b}[3J\u{1b}[1;1Hdaemon-screen\u{1b}[?1004h\u{1b}[?25h"
+        session.apply(attachedScrollback: Array(daemonSeed.utf8), meta: meta(), grid: (40, 8))
+        session.apply(output: Array("\r\npost-seed-output".utf8))
+
+        let received = Array(events.all.dropFirst(beforeAttach))
+        XCTAssertEqual(received.count, 2)
+        XCTAssertTrue(received[0].contains("daemon-screen"))
+        XCTAssertTrue(received[0].contains("\u{1b}[?1004h"),
+                      "daemon seed should be forwarded without lossy seedBytes() re-encode")
+        XCTAssertEqual(received[1], "\r\npost-seed-output")
+        cancel()
+
+        // A later reopen still sees both the daemon seed and subsequent output.
+        let reopened = Recorder<[UInt8]>()
+        let cancelReopen = session.subscribeFromModelSeed { reopened.record($0) }
+        let surface = SessionTerminalModel(cols: 40, rows: 8, scrollbackLines: 500)
+        for chunk in reopened.all { surface.feed(chunk) }
+        XCTAssertTrue(surface.snapshot().text.contains("daemon-screen"))
+        XCTAssertTrue(surface.snapshot().text.contains("post-seed-output"))
+        cancelReopen()
+    }
+
+    /// `resizeLocal` called from inside `SwiftTermParse.locked` (SwiftTerm's
+    /// `sizeChanged` callback on main) must never deadlock against concurrent
+    /// `apply(attachedScrollback:)`, `apply(output:)`, and model subscriptions.
+    func testResizeLocalInsideParseLockDoesNotDeadlockWithConcurrentFrames() {
+        let session = handle(FakeTransport())
+        let attachMeta = meta()
+        let largeSeed = Array(String(repeating: "line of terminal output\r\n", count: 1_500).utf8)
+        let chunk = Array("streaming output chunk\r\n".utf8)
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            for i in 0..<20 {
+                SwiftTermParse.locked {
+                    _ = session.resizeLocal(cols: 80 + (i % 10), rows: 24)
+                }
+            }
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            session.apply(attachedScrollback: largeSeed, meta: attachMeta, grid: (80, 24))
+            for _ in 0..<50 {
+                session.apply(output: chunk)
+            }
+            session.apply(resizeAck: 85, rows: 24, applied: true, denied: false, owner: "c1")
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            for _ in 0..<10 {
+                let cancel = session.subscribeFromModelSeed { _ in }
+                session.repaintFromModel(matching: nil) { _ in }
+                _ = session.getScrollback()
+                cancel()
+            }
+        }
+
+        XCTAssertEqual(group.wait(timeout: .now() + 10), .success,
+                       "concurrent parse-locked resizeLocal and frame intake deadlocked")
+    }
 }
 
 /// Collects what a listener was handed, off whatever thread it ran on.

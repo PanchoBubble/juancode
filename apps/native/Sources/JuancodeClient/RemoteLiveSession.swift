@@ -55,16 +55,26 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     let id: String
 
     private let transport: RemoteSessionTransport
+    /// Guards fast session state (meta, ring, grid flags, non-model listeners).
+    /// Lock order: `modelLock` < `SwiftTermParse` < `lock` < `SessionTerminalModel.lock`.
+    /// Never acquire `SwiftTermParse` or `modelLock` while holding `lock`.
     private let lock = NSLock()
+    /// Serializes `terminalModel` writes/swaps against `modelListeners` and
+    /// `subscribeFromModelSeed`/`repaintFromModel`. Never acquired by `resizeLocal`,
+    /// which SwiftTerm can invoke from inside `SwiftTermParse.locked`.
+    private let modelLock = NSLock()
 
     private var storedMeta: SessionMeta
     private var storedActivity: SessionActivity = .idle
     private var running: Bool
-    private var scrollback: [UInt8] = []
+    private var scrollback: ByteRing
     // Keep parsed state across pane lifetimes; byte history cannot be replayed at a new width.
     private var terminalModel = SessionTerminalModel(cols: 80, rows: 24, scrollbackLines: 2000)
+    /// Mirror of `terminalModel` readable under `lock` so `resizeLocal` can resize
+    /// the current model without taking `modelLock`.
+    private var activeModel: SessionTerminalModel
     private var modelListeners: [Int: OutputListener] = [:]
-    private let scrollbackLimit: Int
+    private var nextModelToken = 1
     /// The CLI's last DECTCEM (`ESC[?25l`/`h`). TUIs hide the cursor once at startup,
     /// so trimming the ring drops it and a replay showed a stray block cursor.
     private var cursorHidden = false
@@ -98,6 +108,14 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     /// Whether this connection is the owner, resolved against `serverInfo.clientId`.
     private let clientId: String?
 
+    private static let parseChunkSize = 8 * 1024
+    private static let modelResetPrefix: [UInt8] = Array("\u{1b}c\u{1b}[3J".utf8)
+    // Header emitted by `juancoded-vt`'s `seed()`: already resets the terminal,
+    // selects normal/alt buffer, homes, clears screen and scrollback, and paints
+    // history + screen + cursor + modes — no SwiftTerm `seedBytes()` re-encode needed.
+    private static let daemonNormalSeedPrefix: [UInt8] = Array("\u{1b}c\u{1b}[?1049l\u{1b}[H\u{1b}[2J\u{1b}[3J".utf8)
+    private static let daemonAltSeedPrefix: [UInt8] = Array("\u{1b}c\u{1b}[?1049h\u{1b}[H\u{1b}[2J\u{1b}[3J".utf8)
+
     init(meta: SessionMeta, running: Bool, transport: RemoteSessionTransport,
          clientId: String?, scrollbackLimit: Int = Config.scrollbackLimit) {
         self.id = meta.id
@@ -105,12 +123,8 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         self.running = running
         self.transport = transport
         self.clientId = clientId
-        self.scrollbackLimit = scrollbackLimit
-    }
-
-    // Match live SwiftTerm's parse → session lock order during resize callbacks.
-    private func withTerminalLock<T>(_ body: () -> T) -> T {
-        SwiftTermParse.locked { lock.withLock(body) }
+        self.scrollback = ByteRing(limit: scrollbackLimit)
+        self.activeModel = self.terminalModel
     }
 
     // MARK: - Identity and state
@@ -215,13 +229,13 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     /// grid is denied, which is the state the pane actually needs to know about.
     @discardableResult
     func resizeLocal(cols: Int, rows: Int) -> Bool {
-        let (denied, needsAttach): (Bool, Bool) = withTerminalLock {
+        let (denied, needsAttach, model): (Bool, Bool, SessionTerminalModel) = lock.withLock {
             requested = (cols, rows)
-            if !deniedGrid { terminalModel.resize(cols: cols, rows: rows) }
             let first = running && !attachAsked
             if first { attachAsked = true }
-            return (deniedGrid, first)
+            return (deniedGrid, first, activeModel)
         }
+        if !denied { model.resize(cols: cols, rows: rows) }
         // A mounting pane is the first moment we know we want this session's bytes,
         // and the only frame that delivers them is `attach`. It is a superset of a
         // resize — the core resizes to the grid we pass before it answers — but the
@@ -261,7 +275,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     // MARK: - Output
 
-    func getScrollback() -> [UInt8] { lock.withLock { scrollback } }
+    func getScrollback() -> [UInt8] { lock.withLock { scrollback.bytes() } }
 
     @discardableResult
     func subscribeOutput(replay: Bool, _ listener: @escaping OutputListener) -> Cancel {
@@ -279,22 +293,22 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     @discardableResult
     func subscribeFromModelSeed(_ onBytes: @escaping OutputListener) -> Cancel {
-        let token = lock.withLock {
-            let token = claimToken()
+        let token = modelLock.withLock { () -> Int in
+            let token = nextModelToken
+            nextModelToken += 1
             modelListeners[token] = onBytes
-            onBytes(Array("\u{1b}c\u{1b}[3J".utf8) + terminalModel.seedBytes())
+            onBytes(Self.modelResetPrefix + terminalModel.seedBytes())
             return token
         }
         return { [weak self] in
             guard let self else { return }
-            self.lock.withLock { self.modelListeners[token] = nil }
+            self.modelLock.withLock { self.modelListeners[token] = nil }
         }
     }
 
     func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {
-        lock.withLock {
-            let snapshot = terminalModel.snapshot()
-            if let grid, (snapshot.cols != grid.cols || snapshot.rows != grid.rows) { return }
+        modelLock.withLock {
+            if let grid, (terminalModel.cols != grid.cols || terminalModel.rows != grid.rows) { return }
             onBytes(terminalModel.screenRepaintBytes())
         }
     }
@@ -324,7 +338,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         let (row, bytes) = lock.withLock { () -> (SessionMeta, [UInt8]) in
             storedMeta.dormant = true
             storedMeta.updatedAt = nowMs()
-            return (storedMeta, scrollback)
+            return (storedMeta, scrollback.bytes())
         }
         transport.persist(row, scrollback: bytes)
         notifyMeta(row)
@@ -417,34 +431,64 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     // MARK: - Frame intake (called by the client)
 
     func apply(attachedScrollback bytes: [UInt8], meta: SessionMeta, grid seedGrid: (cols: Int, rows: Int)? = nil) {
-        let listeners: [OutputListener] = withTerminalLock {
-            cursorHidden = DECTCEM.hidden(after: bytes) ?? false
-            scrollback = trimmed(bytes)
-            let grid = seedGrid ?? held ?? acked ?? requested ?? (cols: 80, rows: 24)
-            terminalModel = SessionTerminalModel(cols: grid.cols, rows: grid.rows, scrollbackLines: 2000)
-            terminalModel.feed(bytes)
-            let seed = Array("\u{1b}c\u{1b}[3J".utf8) + terminalModel.seedBytes()
-            for listener in modelListeners.values { listener(seed) }
-            storedMeta = meta
-            running = meta.status == .running
-            attachAsked = true
-            return Array(outputListeners.values)
+        let grid = lock.withLock { seedGrid ?? held ?? acked ?? requested ?? (cols: 80, rows: 24) }
+        // Build and feed the replacement model off both `lock` and `modelLock`,
+        // yielding `SwiftTermParse.lock` between chunks so other sessions and
+        // main-thread SwiftTerm work are not blocked for the whole seed.
+        let hidden = DECTCEM.hidden(after: bytes) ?? false
+        let newModel = SessionTerminalModel(cols: grid.cols, rows: grid.rows, scrollbackLines: 2000)
+        Self.feedChunked(bytes, into: newModel)
+
+        // Skip `seedBytes()` when no model listener is attached, or when the daemon
+        // already sent a self-contained VT seed.
+        let precomputedSeed: [UInt8]?
+        if Self.isDaemonSeed(bytes) {
+            precomputedSeed = Self.modelResetPrefix + bytes
+        } else if modelLock.withLock({ !modelListeners.isEmpty }) {
+            precomputedSeed = Self.modelResetPrefix + newModel.seedBytes()
+        } else {
+            precomputedSeed = nil
+        }
+
+        let outListeners: [OutputListener] = modelLock.withLock {
+            terminalModel = newModel
+            let listeners: [OutputListener] = lock.withLock {
+                activeModel = newModel
+                cursorHidden = hidden
+                scrollback.replace(with: bytes)
+                storedMeta = meta
+                running = meta.status == .running
+                attachAsked = true
+                return Array(outputListeners.values)
+            }
+            if !modelListeners.isEmpty {
+                let seed = precomputedSeed ?? (Self.modelResetPrefix + newModel.seedBytes())
+                for listener in modelListeners.values { listener(seed) }
+            }
+            return listeners
         }
         // A late `attached` is a repaint of everything we know, which is what the
         // frame means when the core re-sends it after an overflow.
-        if !bytes.isEmpty { for l in listeners { l(bytes) } }
+        if !bytes.isEmpty { for l in outListeners { l(bytes) } }
         notifyMeta(meta)
     }
 
     func apply(output bytes: [UInt8]) {
-        let listeners: [OutputListener] = withTerminalLock {
-            cursorHidden = DECTCEM.hidden(after: scrollback.suffix(5) + bytes) ?? cursorHidden
-            scrollback = trimmed(scrollback + bytes)
-            terminalModel.feed(bytes)
-            for listener in modelListeners.values { listener(bytes) }
+        let inChunkHidden = DECTCEM.hidden(after: bytes)
+        let outListeners: [OutputListener] = lock.withLock {
+            if let hidden = inChunkHidden {
+                cursorHidden = hidden
+            } else if let hidden = DECTCEM.hidden(across: scrollback.suffix(DECTCEM.carryLength), into: bytes) {
+                cursorHidden = hidden
+            }
+            scrollback.append(bytes)
             return Array(outputListeners.values)
         }
-        for l in listeners { l(bytes) }
+        modelLock.withLock {
+            Self.feedChunked(bytes, into: terminalModel)
+            for listener in modelListeners.values { listener(bytes) }
+        }
+        for l in outListeners { l(bytes) }
     }
 
     func apply(meta: SessionMeta) {
@@ -477,7 +521,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             storedMeta.status = .exited
             storedMeta.exitCode = exitCode
             storedMeta.updatedAt = nowMs()
-            return (Array(exitListeners.values), storedMeta, scrollback)
+            return (Array(exitListeners.values), storedMeta, scrollback.bytes())
         }
         // Persist on the exit edge: nothing else writes the mirror's scrollback, so
         // this is where a finished session's transcript becomes searchable.
@@ -487,29 +531,35 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     }
 
     func apply(resizeAck cols: Int, rows: Int, applied: Bool, denied: Bool, owner: String?) {
-        let listeners: [GridChangeListener] = withTerminalLock {
-            deniedGrid = denied
-            if let owner { self.owner = owner }
-            guard applied else { return [] }
-            acked = (cols, rows)
-            terminalModel.resize(cols: cols, rows: rows)
-            return Array(gridListeners.values)
+        let listeners: [GridChangeListener] = modelLock.withLock {
+            let (shouldResize, listeners): (Bool, [GridChangeListener]) = lock.withLock {
+                deniedGrid = denied
+                if let owner { self.owner = owner }
+                guard applied else { return (false, []) }
+                acked = (cols, rows)
+                return (true, Array(gridListeners.values))
+            }
+            if shouldResize { terminalModel.resize(cols: cols, rows: rows) }
+            return listeners
         }
         for l in listeners { l(owner ?? clientId, cols, rows) }
     }
 
     func apply(gridOwner owner: String?, cols: Int, rows: Int) {
-        let (listeners, reclaim): ([GridChangeListener], (cols: Int, rows: Int)?) = withTerminalLock {
-            let lost = deniedGrid
-            self.owner = owner
-            deniedGrid = owner != nil && owner != clientId
-            // Another client (the phone) resized the pty: that is the grid it has now, so a
-            // pane coming back to the front sees the drift and takes it back.
-            held = deniedGrid ? (cols, rows) : nil
+        let (listeners, reclaim): ([GridChangeListener], (cols: Int, rows: Int)?) = modelLock.withLock {
+            let result: ([GridChangeListener], (cols: Int, rows: Int)?) = lock.withLock {
+                let lost = deniedGrid
+                self.owner = owner
+                deniedGrid = owner != nil && owner != clientId
+                // Another client (the phone) resized the pty: that is the grid it has now, so a
+                // pane coming back to the front sees the drift and takes it back.
+                held = deniedGrid ? (cols, rows) : nil
+                // The phone let go of a grid it took from us: claim it back at our size.
+                let reclaim = owner == nil && lost ? requested : nil
+                return (Array(gridListeners.values), reclaim)
+            }
             terminalModel.resize(cols: cols, rows: rows)
-            // The phone let go of a grid it took from us: claim it back at our size.
-            let reclaim = owner == nil && lost ? requested : nil
-            return (Array(gridListeners.values), reclaim)
+            return result
         }
         for l in listeners { l(owner, cols, rows) }
         if let g = reclaim { _ = transport.sendResize(sessionId: id, cols: g.cols, rows: g.rows, take: false) }
@@ -520,10 +570,31 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     /// Everything worth persisting when the app is going away.
     var snapshotForMirror: (meta: SessionMeta, scrollback: [UInt8]) {
-        lock.withLock { (storedMeta, scrollback) }
+        lock.withLock { (storedMeta, scrollback.bytes()) }
     }
 
     // MARK: - Internals
+
+    private static func isDaemonSeed(_ bytes: [UInt8]) -> Bool {
+        bytes.starts(with: daemonNormalSeedPrefix) || bytes.starts(with: daemonAltSeedPrefix)
+    }
+
+    /// Feed `bytes` in bounded slices so `SwiftTermParse.locked` (taken inside
+    /// `SessionTerminalModel.feed`) is yielded between chunks rather than held
+    /// across a full multi-hundred-KB seed.
+    private static func feedChunked(_ bytes: [UInt8], into model: SessionTerminalModel) {
+        guard !bytes.isEmpty else { return }
+        if bytes.count <= parseChunkSize {
+            model.feed(bytes)
+            return
+        }
+        var offset = 0
+        while offset < bytes.count {
+            let end = min(offset + parseChunkSize, bytes.count)
+            model.feed(Array(bytes[offset..<end]))
+            offset = end
+        }
+    }
 
     private func paste(_ text: String, thenEnter: Bool,
                        onResult: (@Sendable (PasteOutcome) -> Void)?) {
@@ -551,7 +622,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     /// Resolve once the session has printed anything, or on timeout.
     private func waitForFirstOutput(timeout: TimeInterval,
                                     _ done: @escaping @Sendable (Bool) -> Void) {
-        if !getScrollback().isEmpty { done(true); return }
+        if lock.withLock({ !scrollback.isEmpty }) { done(true); return }
         let fired = Latch()
         var cancel: Cancel?
         cancel = subscribeOutput(replay: false) { _ in
@@ -568,13 +639,9 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
     /// The ring plus the cursor state it may have trimmed away. Caller holds `lock`.
     private func replayBytes() -> [UInt8] {
-        guard cursorHidden, !scrollback.isEmpty else { return scrollback }
-        return scrollback + DECTCEM.hide
-    }
-
-    private func trimmed(_ bytes: [UInt8]) -> [UInt8] {
-        guard bytes.count > scrollbackLimit else { return bytes }
-        return Array(bytes.suffix(scrollbackLimit))
+        let bytes = scrollback.bytes()
+        guard cursorHidden, !bytes.isEmpty else { return bytes }
+        return bytes + DECTCEM.hide
     }
 
     private func notifyMeta(_ meta: SessionMeta) {
@@ -587,6 +654,113 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         let token = nextToken
         nextToken += 1
         return token
+    }
+}
+
+/// Fixed-cap circular byte buffer: `append` is O(chunk) with no per-frame full-ring
+/// copy once at capacity, and `bytes()` materializes a fresh contiguous copy on demand.
+struct ByteRing {
+    let limit: Int
+    private var storage: [UInt8] = []
+    /// Index of the oldest retained byte when wrapped (`storage.count == limit`).
+    /// Always 0 while `storage.count < limit`.
+    private var head = 0
+
+    init(limit: Int) {
+        self.limit = max(0, limit)
+    }
+
+    var count: Int { storage.count }
+    var isEmpty: Bool { storage.isEmpty }
+
+    mutating func replace(with bytes: [UInt8]) {
+        head = 0
+        guard limit > 0, !bytes.isEmpty else {
+            storage.removeAll(keepingCapacity: false)
+            return
+        }
+        if bytes.count > limit {
+            storage = Array(bytes.suffix(limit))
+        } else {
+            // Fresh copy so `storage` stays uniquely referenced even when callers
+            // still hold `bytes` (avoids a full-ring COW copy on the next append).
+            storage = Array(bytes[...])
+        }
+    }
+
+    mutating func append(_ bytes: [UInt8]) {
+        guard limit > 0, !bytes.isEmpty else { return }
+        if bytes.count >= limit {
+            storage = Array(bytes.suffix(limit))
+            head = 0
+            return
+        }
+        if storage.count < limit {
+            let free = limit - storage.count
+            if bytes.count <= free {
+                storage.append(contentsOf: bytes)
+                return
+            }
+            storage.append(contentsOf: bytes[..<free])
+            let remCount = bytes.count - free
+            copy(from: bytes, srcOffset: free, dstOffset: 0, length: remCount)
+            head = remCount
+            return
+        }
+        let firstLen = min(bytes.count, limit - head)
+        copy(from: bytes, srcOffset: 0, dstOffset: head, length: firstLen)
+        let secondLen = bytes.count - firstLen
+        if secondLen > 0 {
+            copy(from: bytes, srcOffset: firstLen, dstOffset: 0, length: secondLen)
+            head = secondLen
+        } else {
+            head += firstLen
+            if head == limit { head = 0 }
+        }
+    }
+
+    /// Last `n` retained bytes in chronological order (for DECTCEM boundary carry).
+    func suffix(_ n: Int) -> [UInt8] {
+        let k = min(n, storage.count)
+        guard k > 0 else { return [] }
+        if head == 0 {
+            return Array(storage[(storage.count - k)..<storage.count])
+        }
+        if head >= k {
+            return Array(storage[(head - k)..<head])
+        }
+        let tailLen = k - head
+        var out = [UInt8]()
+        out.reserveCapacity(k)
+        out.append(contentsOf: storage[(limit - tailLen)..<limit])
+        out.append(contentsOf: storage[0..<head])
+        return out
+    }
+
+    /// Materialize retained bytes in chronological order as a fresh `[UInt8]` so
+    /// `storage` stays uniquely referenced and never triggers COW on future appends.
+    func bytes() -> [UInt8] {
+        guard !storage.isEmpty else { return [] }
+        var out = [UInt8]()
+        out.reserveCapacity(storage.count)
+        if head == 0 {
+            out.append(contentsOf: storage)
+        } else {
+            out.append(contentsOf: storage[head..<limit])
+            out.append(contentsOf: storage[0..<head])
+        }
+        return out
+    }
+
+    private mutating func copy(from src: [UInt8], srcOffset: Int, dstOffset: Int, length: Int) {
+        guard length > 0 else { return }
+        storage.withUnsafeMutableBufferPointer { dst in
+            src.withUnsafeBufferPointer { srcBuf in
+                guard let dstBase = dst.baseAddress, let srcBase = srcBuf.baseAddress else { return }
+                dstBase.advanced(by: dstOffset)
+                    .update(from: srcBase.advanced(by: srcOffset), count: length)
+            }
+        }
     }
 }
 
@@ -610,18 +784,29 @@ private final class Latch: @unchecked Sendable {
 enum DECTCEM {
     static let hide: [UInt8] = Array("\u{1B}[?25l".utf8)
     static let show: [UInt8] = Array("\u{1B}[?25h".utf8)
+    static let carryLength = hide.count - 1
 
     /// Whether the last DECTCEM in `bytes` hid the cursor; nil when there is none.
     /// shortcut: only the plain form, not one combined with other modes (`?1049;25l`),
     /// which none of the CLIs we host emit; widen it if one starts to.
-    static func hidden<C: Collection>(after bytes: C) -> Bool? where C.Element == UInt8 {
-        let a = Array(bytes)
-        guard a.count >= hide.count else { return nil }
-        for i in stride(from: a.count - hide.count, through: 0, by: -1) where a[i] == 0x1B {
-            let s = a[i..<(i + hide.count)]
+    static func hidden(after bytes: [UInt8]) -> Bool? {
+        guard bytes.count >= hide.count else { return nil }
+        for i in stride(from: bytes.count - hide.count, through: 0, by: -1) where bytes[i] == 0x1B {
+            let s = bytes[i..<(i + hide.count)]
             if s.elementsEqual(hide) { return true }
             if s.elementsEqual(show) { return false }
         }
         return nil
+    }
+
+    /// Scan only the boundary between `carry` (trailing bytes from prior chunks)
+    /// and `bytes` (leading bytes of the new chunk).
+    static func hidden(across carry: [UInt8], into bytes: [UInt8]) -> Bool? {
+        guard !carry.isEmpty, !bytes.isEmpty else { return nil }
+        var boundary = [UInt8]()
+        boundary.reserveCapacity(carry.count + min(carryLength, bytes.count))
+        boundary.append(contentsOf: carry)
+        boundary.append(contentsOf: bytes.prefix(carryLength))
+        return hidden(after: boundary)
     }
 }
