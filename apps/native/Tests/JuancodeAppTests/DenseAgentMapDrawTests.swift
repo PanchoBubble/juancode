@@ -10,6 +10,8 @@ import JuancodeWire
 @MainActor @Observable final class DenseMapDrawProbeState {
     var selected: String? = "chain-000-lead"
     var branch = EpicMapBranch()
+    var covered = false
+    var scenePhase: ScenePhase = .active
 }
 
 @MainActor private struct DenseMapDrawHost: View {
@@ -21,7 +23,9 @@ import JuancodeWire
         DenseAgentMap(map: map, projects: projects,
                       selected: Binding(get: { state.selected }, set: { state.selected = $0 }),
                       openTerminal: { _ in }, browseTerminal: browseTerminal,
+                      covered: state.covered,
                       branch: Binding(get: { state.branch }, set: { state.branch = $0 }))
+            .environment(\.scenePhase, state.scenePhase)
     }
 }
 
@@ -596,5 +600,218 @@ import JuancodeWire
         await Nap.ms(850)
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapSessionPanel.rawValue] == 0)
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapRightPanel.rawValue] == 0)
+    }
+
+    @Test func coveredFlagsAndPausePredicatesGateMapAndTuckedHandleAnimations() {
+        // Desktop (total 1360, rail 276, toolRoom 1084):
+        #expect(AgentMapView.isMapCovered(
+            totalWidth: 1360, compact: false, tab: nil, designShown: false,
+            compactInboxOpen: false, replacesCanvas: false,
+            railWidth: 276, toolWidth: 0, sessionWidth: 0, panelWidthSum: 276, savedWidth: 0,
+            showingDiffReview: false
+        ) == false)
+        // Tickets panel covers full toolRoom -> pw == totalWidth.
+        #expect(AgentMapView.isMapCovered(
+            totalWidth: 1360, compact: false, tab: .tickets, designShown: false,
+            compactInboxOpen: false, replacesCanvas: true,
+            railWidth: 276, toolWidth: 1084, sessionWidth: 0, panelWidthSum: 1360, savedWidth: 0,
+            showingDiffReview: false
+        ) == true)
+        // Design viewer covers canvas even though Designs side list is 320pt.
+        #expect(AgentMapView.isMapCovered(
+            totalWidth: 1360, compact: false, tab: .designs, designShown: true,
+            compactInboxOpen: false, replacesCanvas: true,
+            railWidth: 276, toolWidth: 320, sessionWidth: 0, panelWidthSum: 596, savedWidth: 0,
+            showingDiffReview: false
+        ) == true)
+        // Designs list without a design open leaves left canvas visible.
+        #expect(AgentMapView.isMapCovered(
+            totalWidth: 1360, compact: false, tab: .designs, designShown: false,
+            compactInboxOpen: false, replacesCanvas: true,
+            railWidth: 276, toolWidth: 320, sessionWidth: 0, panelWidthSum: 596, savedWidth: 0,
+            showingDiffReview: false
+        ) == false)
+        // Compact mode Tickets panel covers the full window even though pw == 0.
+        #expect(AgentMapView.isMapCovered(
+            totalWidth: 900, compact: true, tab: .tickets, designShown: false,
+            compactInboxOpen: false, replacesCanvas: true,
+            railWidth: 276, toolWidth: 900, sessionWidth: 0, panelWidthSum: 0, savedWidth: 0,
+            showingDiffReview: false
+        ) == true)
+        // DiffReview overlay covers everything.
+        #expect(AgentMapView.isMapCovered(
+            totalWidth: 1360, compact: false, tab: nil, designShown: false,
+            compactInboxOpen: false, replacesCanvas: false,
+            railWidth: 276, toolWidth: 0, sessionWidth: 0, panelWidthSum: 276, savedWidth: 0,
+            showingDiffReview: true
+        ) == true)
+
+        // Tucked handle coverage.
+        #expect(AgentMapView.isTuckedHandleCovered(showingDiffReview: false, savedOutputOpen: false, savedWidth: 0, trailingOffset: 276) == false)
+        #expect(AgentMapView.isTuckedHandleCovered(showingDiffReview: true, savedOutputOpen: false, savedWidth: 0, trailingOffset: 276) == true)
+        #expect(AgentMapView.isTuckedHandleCovered(showingDiffReview: false, savedOutputOpen: true, savedWidth: 680, trailingOffset: 276) == true)
+
+        // MapRunningAgentsView animation predicate.
+        #expect(MapRunningAgentsView.shouldAnimate(covered: false, reduceMotion: false, scenePhase: .active) == true)
+        #expect(MapRunningAgentsView.shouldAnimate(covered: true, reduceMotion: false, scenePhase: .active) == false)
+        #expect(MapRunningAgentsView.shouldAnimate(covered: false, reduceMotion: true, scenePhase: .active) == false)
+        #expect(MapRunningAgentsView.shouldAnimate(covered: false, reduceMotion: false, scenePhase: .inactive) == false)
+        #expect(MapRunningAgentsView.shouldAnimate(covered: false, reduceMotion: false, scenePhase: .background) == false)
+
+        // AgentMapTuckedHandle cadence (24-30 fps) and pause predicates.
+        #expect(AgentMapTuckedHandle.animationInterval >= 1.0 / 30.0 - 0.0001)
+        #expect(AgentMapTuckedHandle.animationInterval <= 1.0 / 24.0 + 0.0001)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .working, reduceMotion: false, scenePhase: .active, covered: false) == true)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .starting, reduceMotion: false, scenePhase: .active, covered: false) == true)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .needsYou, reduceMotion: false, scenePhase: .active, covered: false) == true)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .stalled, reduceMotion: false, scenePhase: .active, covered: false) == true)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .done, reduceMotion: false, scenePhase: .active, covered: false) == false)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .idle, reduceMotion: false, scenePhase: .active, covered: false) == false)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .working, reduceMotion: true, scenePhase: .active, covered: false) == false)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .working, reduceMotion: false, scenePhase: .inactive, covered: false) == false)
+        #expect(AgentMapTuckedHandle.shouldAnimate(state: .working, reduceMotion: false, scenePhase: .active, covered: true) == false)
+    }
+
+    @Test func runningLayerPrecomputesPhasesAndCullsPebblesBehindTrailingPanel() {
+        let map = AgentMap(
+            chains: [],
+            unchained: [
+                AgentMapLowZoomTests.session("w1", .working),
+                AgentMapLowZoomTests.session("w2", .starting),
+                AgentMapLowZoomTests.session("w3", .working),
+                AgentMapLowZoomTests.session("idle1", .idle),
+            ],
+            links: []
+        )
+        let latest = DenseAgentMap.Latest()
+        latest.resolveTasks(.init(
+            epics: EpicMapGeometry.epics(from: map),
+            issues: [:], book: ChainBook([]), sessions: [], results: [], map: map
+        ), map: map)
+
+        #expect(latest.runningSessionIDs == ["w1", "w2", "w3"])
+        #expect(latest.runningPhases.count == 3)
+        #expect(latest.runningPhases["idle1"] == nil)
+        for id in ["w1", "w2", "w3"] {
+            let p = latest.runningPhases[id] ?? -1
+            #expect(p >= 0 && p < 1)
+        }
+
+        let size = CGSize(width: 1000, height: 680)
+        let fullViewport = EpicMapGeometry.Viewport(size: size, trailing: 0, top: 16, bottom: 48)
+        let layout = latest.resolveLayout(in: fullViewport)
+        let cam = layout.fit(in: fullViewport)
+        let visibleFull = MapRunningAgentsView.visibleItems(latest: latest, layout: layout, camera: cam,
+                                                            viewport: fullViewport, size: size)
+        #expect(Set(visibleFull.map(\.id)) == ["w1", "w2", "w3"])
+
+        // When trailing inset covers the entire width, no running items remain visible.
+        let coveredViewport = EpicMapGeometry.Viewport(size: size, trailing: size.width, top: 16, bottom: 48)
+        let visibleCovered = MapRunningAgentsView.visibleItems(latest: latest, layout: layout, camera: cam,
+                                                               viewport: coveredViewport, size: size)
+        #expect(visibleCovered.isEmpty)
+    }
+
+    @Test func runningPebbleViewsAnimateViaCoreAnimationWithZeroLayerDrawsAndPauseWhenCoveredOrInactive() async throws {
+        func findRunningViews(in view: NSView) -> [RunningPebbleNSView] {
+            var out: [RunningPebbleNSView] = []
+            if let v = view as? RunningPebbleNSView { out.append(v) }
+            for sub in view.subviews { out.append(contentsOf: findRunningViews(in: sub)) }
+            return out
+        }
+
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let map = AgentMap(
+            chains: [],
+            unchained: [
+                AgentMapLowZoomTests.session("w1", .working),
+                AgentMapLowZoomTests.session("w2", .working),
+                AgentMapLowZoomTests.session("w3", .starting),
+                AgentMapLowZoomTests.session("idle1", .idle),
+            ],
+            links: []
+        )
+        let state = DenseMapDrawProbeState()
+        state.selected = nil
+        state.covered = false
+        state.scenePhase = .active
+        let hostView = DenseMapDrawHost(map: map, projects: [:], state: state).environment(app)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: CGSize(width: 960, height: 680)),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: hostView)
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        await Nap.ms(180)
+
+        // 3 running pebbles mounted as Core Animation views with active animations.
+        let activeViews = findRunningViews(in: host)
+        #expect(activeViews.count == 3)
+        let allKeys = Set(activeViews.flatMap(\.activeAnimationKeys))
+        #expect(allKeys.contains("orbit") || allKeys.contains("dotHalo"))
+        #expect(allKeys.contains("creep") || allKeys.contains("dotHalo"))
+
+        // Steady state with 3 working/starting agents visible: 0 main-thread Canvas layer draws/s.
+        PerfMonitor.shared.visible = true
+        defer { PerfMonitor.shared.visible = false }
+        await Nap.ms(1150)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] == 0)
+
+        // Covered by an opaque panel: running-agent CA views unmount completely and draw nothing.
+        state.covered = true
+        await Nap.ms(120)
+        #expect(findRunningViews(in: host).isEmpty)
+        await Nap.ms(1100)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] == 0)
+
+        // Uncovered + inactive window: still form rendered without CA views; one initial still paint, then 0/s.
+        state.covered = false
+        state.scenePhase = .inactive
+        await Nap.ms(150)
+        #expect(findRunningViews(in: host).isEmpty)
+        // Flush the 1-shot still paint bucket, then verify steady-state draws/s is 0.
+        await Nap.ms(1100)
+        await Nap.ms(1100)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] == 0)
+
+        // Back to active: CA views remount with animations running.
+        state.scenePhase = .active
+        await Nap.ms(150)
+        #expect(findRunningViews(in: host).count == 3)
+
+        // Also verify AgentMapView + Tickets panel covering a working session produces 0 layer draws.
+        let liveMeta = SessionMeta(id: "ticket-cover-live", provider: .claude, cwd: "/work/alpha", title: "Live worker",
+                                   status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                                   cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let mapApp = AppModel(core: FakeOracleCore([liveMeta], liveIds: [liveMeta.id]))
+        mapApp.agentMapProject = nil
+        mapApp.sessions = [liveMeta]
+        mapApp.activities[liveMeta.id] = .busy
+        mapApp.mapStore.rebuild()
+        mapApp.openAgentMap()
+
+        let mapWindow = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: CGSize(width: 1280, height: 720)),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+        mapWindow.isReleasedWhenClosed = false
+        let mapHost = NSHostingView(rootView: AgentMapView().environment(mapApp).environment(\.scenePhase, .active))
+        mapWindow.contentView = mapHost
+        mapWindow.orderBack(nil)
+        mapHost.layoutSubtreeIfNeeded()
+        defer { mapWindow.close() }
+        await Nap.ms(180)
+        #expect(findRunningViews(in: mapHost).count == 1)
+
+        // Open Tickets panel covering the canvas: running views unmount and steady-state draws/s is 0.
+        mapApp.agentMap(.tickets)
+        await Nap.ms(250)
+        #expect(mapApp.agentMapActivePanel == .tickets)
+        #expect(findRunningViews(in: mapHost).isEmpty)
+        // Flush the 1-shot transition bucket, then confirm 0 draws/s while covered.
+        await Nap.ms(1100)
+        await Nap.ms(1100)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] == 0)
     }
 }

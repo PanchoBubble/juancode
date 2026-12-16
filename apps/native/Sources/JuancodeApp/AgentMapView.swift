@@ -300,6 +300,18 @@ struct AgentMapView: View {
             let mapSize = CGSize(width: max(0, total - pw), height: outer.size.height)
             let visibleMapWidth = max(0, total - max(pw, savedWidth))
             let mapTrailingInset = max(0, stableMapWidth - visibleMapWidth)
+            let mapCovered = Self.isMapCovered(
+                totalWidth: total, compact: compact, tab: tab, designShown: design != nil,
+                compactInboxOpen: compactInboxOpen, replacesCanvas: replacesCanvas,
+                railWidth: railWidth, toolWidth: toolWidth, sessionWidth: sw,
+                panelWidthSum: pw, savedWidth: savedWidth, showingDiffReview: model.showingDiffReview
+            )
+            let tuckedCovered = Self.isTuckedHandleCovered(
+                showingDiffReview: model.showingDiffReview,
+                savedOutputOpen: model.savedOutput != nil,
+                savedWidth: savedWidth,
+                trailingOffset: tw
+            )
             let _ = { latest.containerWidth = total; latest.frame = f }()
             let panelMotion = AgentMapPanelMotion(sessionOpen: pebble != nil, tab: tab, panelWidth: panelWidth,
                                                   tucked: tucks.ids,
@@ -333,7 +345,7 @@ struct AgentMapView: View {
                         ZStack(alignment: .topLeading) {
                             DenseAgentMap(map: shown, projects: attribution, selected: $selected,
                                           openTerminal: openTerminal, browseTerminal: showTerminalPanel,
-                                          trailingInset: mapTrailingInset, branch: $epicBranch) {
+                                          trailingInset: mapTrailingInset, covered: mapCovered, branch: $epicBranch) {
                                 model.savedOutputId = nil
                                 if panel == .assistant { closePanel() }
                                 tuckSelected()
@@ -434,6 +446,7 @@ struct AgentMapView: View {
                         // On the map's trailing edge, which is an open side panel's leading seam.
                         AgentMapTuckedHandle(sessions: tucked,
                                              pullWidth: panelWidth.width(in: room, free: panelFreeWidth),
+                                             covered: tuckedCovered,
                                              tool: actionLabel, resume: { resume($0) }, dismiss: { tucks.close($0) },
                                              hover: { hovered = $0 })
                             .frame(maxHeight: .infinity, alignment: .center)
@@ -696,6 +709,42 @@ struct AgentMapView: View {
                 deferResize: deferResize
             )
         }
+    }
+
+    /// True when an opaque panel or viewer completely covers the map canvas so the
+    /// running-agent animation layer should pause/unmount.
+    nonisolated static func isMapCovered(
+        totalWidth: Double,
+        compact: Bool,
+        tab: MapPanelTab?,
+        designShown: Bool,
+        compactInboxOpen: Bool,
+        replacesCanvas: Bool,
+        railWidth: Double,
+        toolWidth: Double,
+        sessionWidth: Double,
+        panelWidthSum: Double,
+        savedWidth: Double,
+        showingDiffReview: Bool
+    ) -> Bool {
+        guard totalWidth > 0 else { return true }
+        if designShown || showingDiffReview { return true }
+        let overlayWidth = compact
+            ? max(compactInboxOpen ? railWidth : (tab != nil ? toolWidth : 0),
+                  replacesCanvas ? 0 : sessionWidth,
+                  savedWidth)
+            : max(panelWidthSum, savedWidth)
+        return overlayWidth >= totalWidth
+    }
+
+    /// True when an overlay at higher z-index completely obscures the tucked-session handle.
+    nonisolated static func isTuckedHandleCovered(
+        showingDiffReview: Bool,
+        savedOutputOpen: Bool,
+        savedWidth: Double,
+        trailingOffset: Double
+    ) -> Bool {
+        showingDiffReview || (savedOutputOpen && savedWidth >= trailingOffset + 72)
     }
 
     /// PR watch key → watcher session id, derived directly from the map's links.

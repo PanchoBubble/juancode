@@ -43,6 +43,7 @@ struct DenseAgentMap: View {
         @ObservationIgnored var clusterMeta: [String: ClusterMeta] = [:]
         @ObservationIgnored var queuedCounts: [String: Int] = [:]
         @ObservationIgnored var runningSessionIDs: Set<String> = []
+        @ObservationIgnored var runningPhases: [String: Double] = [:]
         @ObservationIgnored var viewport = EpicMapGeometry.Viewport(size: .zero)
         @ObservationIgnored private(set) var isSynced = false
         /// Bumped atomically when derived task/queue snapshots change; body reads only this.
@@ -137,12 +138,17 @@ struct DenseAgentMap: View {
                 var sessions: [String: MapSession] = [:]
                 sessions.reserveCapacity(mapSessions.count)
                 var running = Set<String>()
+                var phases: [String: Double] = [:]
                 for session in mapSessions {
                     if sessions[session.id] == nil { sessions[session.id] = session }
-                    if session.status.state.isRunning { running.insert(session.id) }
+                    if session.status.state.isRunning {
+                        running.insert(session.id)
+                        phases[session.id] = Self.phase(for: session.seatKey)
+                    }
                 }
                 self.sessions = sessions
                 self.runningSessionIDs = running
+                self.runningPhases = phases
             }
 
             var titles = baseTitles
@@ -224,6 +230,10 @@ struct DenseAgentMap: View {
             queuedCounts = next
             revision += 1
             return true
+        }
+
+        static func phase(for seatKey: String) -> Double {
+            Double(abs(seatKey.hashValue % 1000)) / 1000
         }
 
         func title(_ node: EpicMapGeometry.Node) -> String {
@@ -342,6 +352,8 @@ struct DenseAgentMap: View {
     /// Width of sliding trailing side panels covering the right edge of the stable map container.
     /// Used for fit, pan clamping, hit-testing and recentering without reflowing layout columns.
     var trailingInset: CGFloat = 0
+    /// True when an opaque overlay completely covers the canvas so running animations pause.
+    var covered: Bool = false
     @Binding var branch: EpicMapBranch
     var clearSelection: () -> Void = {}
     @State private var panZoom = ChainGraphPanZoom()
@@ -375,8 +387,10 @@ struct DenseAgentMap: View {
                         }
                     }
                 MapRunningAgentsView(latest: latest, cameraState: cameraState,
-                                     revision: revision, viewport: viewport, size: proxy.size)
+                                     revision: revision, viewport: viewport, size: proxy.size,
+                                     covered: covered)
                     .allowsHitTesting(false).accessibilityHidden(true)
+                    .transaction { $0.animation = nil }
                 MapInteractionOverlay(latest: latest, cameraState: cameraState, panZoom: panZoom,
                                       revision: revision, onTap: handleTap, menu: sessionMenu)
                 if let node = branch.nodes(in: roots).last {
@@ -785,8 +799,18 @@ private struct MapCanvasView: View {
     }
 }
 
-/// Keeps layout, labels and inactive agents off the 24fps animation clock.
-private struct MapRunningAgentsView: View {
+/// Renders visible running pebbles (.working / .starting) on their own layer so the static map
+/// stays off any animation clock. Active motion uses per-pebble Core Animation layers (zero
+/// main-thread ticks); covered pauses/unmounts completely; Reduce Motion or inactive windows
+/// paint the still form once with no clock.
+struct MapRunningAgentsView: View {
+    struct Item: Identifiable {
+        var id: String { session.id }
+        let session: MapSession
+        let rect: CGRect
+        let phase: Double
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     let latest: DenseAgentMap.Latest
@@ -794,39 +818,443 @@ private struct MapRunningAgentsView: View {
     let revision: Int
     let viewport: EpicMapGeometry.Viewport
     let size: CGSize
+    let covered: Bool
+
+    static func shouldAnimate(covered: Bool, reduceMotion: Bool, scenePhase: ScenePhase) -> Bool {
+        !covered && !reduceMotion && scenePhase == .active
+    }
+
+    static func visibleItems(
+        latest: DenseAgentMap.Latest,
+        layout: EpicMapGeometry.Layout,
+        camera: EpicMapGeometry.Camera,
+        viewport: EpicMapGeometry.Viewport,
+        size: CGSize
+    ) -> [Item] {
+        let visibleBounds = CGRect(x: 0, y: 0, width: max(0, viewport.rect.maxX), height: size.height)
+        guard !visibleBounds.isEmpty, !latest.runningSessionIDs.isEmpty else { return [] }
+        let byID = latest.sessions
+        let phases = latest.runningPhases
+        var items: [Item] = []
+        for cluster in layout.clusters {
+            guard visibleBounds.intersects(camera.screen(cluster.frame)) else { continue }
+            for agent in cluster.agents {
+                guard let id = agent.node.sessionID,
+                      latest.runningSessionIDs.contains(id),
+                      let session = byID[id] else { continue }
+                let rect = camera.screen(agent.frame)
+                let margin = rect.width * 0.35
+                guard visibleBounds.intersects(rect.insetBy(dx: -margin, dy: -margin)) else { continue }
+                items.append(Item(session: session, rect: rect, phase: phases[id] ?? 0))
+            }
+        }
+        return items
+    }
 
     var body: some View {
         let _ = revision
-        if !latest.runningSessionIDs.isEmpty, let layout = latest.layout {
+        if !covered, !latest.runningSessionIDs.isEmpty, let layout = latest.layout {
             let cam = cameraState.effective(layout: layout, viewport: viewport)
-            let bounds = CGRect(origin: .zero, size: size)
-            let byID = latest.sessions
-            let visible: [(MapSession, CGRect)] = layout.clusters.flatMap { cluster -> [(MapSession, CGRect)] in
-                guard bounds.intersects(cam.screen(cluster.frame)) else { return [] }
-                return cluster.agents.compactMap { agent in
-                    guard let id = agent.node.sessionID, let session = byID[id], session.status.state.isRunning else { return nil }
-                    let rect = cam.screen(agent.frame)
-                    return bounds.intersects(rect) ? (session, rect) : nil
-                }
-            }
+            let visible = Self.visibleItems(latest: latest, layout: layout, camera: cam,
+                                            viewport: viewport, size: size)
             if !visible.isEmpty {
-                let paused = reduceMotion || scenePhase != .active
-                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: paused)) { tick in
-                    let time = paused ? nil : tick.date.timeIntervalSinceReferenceDate
+                if Self.shouldAnimate(covered: covered, reduceMotion: reduceMotion, scenePhase: scenePhase) {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(visible) { item in
+                            let side = RunningPebbleView.frameSide(for: item.rect.width)
+                            RunningPebbleView(
+                                status: item.session.status,
+                                provider: item.session.provider,
+                                diameter: item.rect.width,
+                                phase: item.phase
+                            )
+                            .frame(width: side, height: side)
+                            .position(x: item.rect.midX, y: item.rect.midY)
+                        }
+                    }
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                } else {
                     Canvas { context, _ in
                         let perf = PerfMonitor.begin(.mapLayerDraw)
                         defer { PerfMonitor.end(.mapLayerDraw, perf) }
                         let marks = PebbleArt.resolveMarks(context)
-                        for (session, rect) in visible {
-                            let phase = Double(abs(session.seatKey.hashValue % 1000)) / 1000
-                            PebbleArt.draw(&context, status: session.status, provider: session.provider,
-                                at: CGPoint(x: rect.midX, y: rect.midY), diameter: rect.width,
-                                time: time, phase: phase, marks: marks)
+                        for item in visible {
+                            PebbleArt.draw(&context, status: item.session.status, provider: item.session.provider,
+                                           at: CGPoint(x: item.rect.midX, y: item.rect.midY),
+                                           diameter: item.rect.width, time: nil, phase: item.phase, marks: marks)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// Small per-pebble Core Animation host for `.working` and `.starting` pebbles so active
+/// animation runs on the render server with zero main-thread frame work (like `SpinningArcView`).
+private struct RunningPebbleView: NSViewRepresentable {
+    let status: MapStatus
+    let provider: ProviderId
+    let diameter: Double
+    let phase: Double
+
+    static func frameSide(for diameter: Double) -> CGFloat {
+        CGFloat(ceil(max(diameter * 1.65, diameter + 14)))
+    }
+
+    func makeNSView(context: Context) -> RunningPebbleNSView {
+        RunningPebbleNSView()
+    }
+
+    func updateNSView(_ view: RunningPebbleNSView, context: Context) {
+        view.configure(status: status, provider: provider, diameter: diameter, phase: phase)
+    }
+}
+
+@MainActor final class RunningPebbleNSView: NSView {
+    private enum AnimMode: Equatable {
+        case none
+        case dotHalo
+        case workingHaloAndOrbit(fullTier: Bool)
+        case startingCreep
+    }
+
+    private static var tintedMarkCache: [ProviderId: CGImage] = [:]
+
+    private let haloLayer = CAShapeLayer()
+    private let coreLayer = CAShapeLayer()
+    private let coreTintLayer = CAShapeLayer()
+    private let trackLayer = CAShapeLayer()
+    private let ringLayer = CAShapeLayer()
+    private let markLayer = CALayer()
+    private let badgeOutlineLayer = CAShapeLayer()
+    private let badgeFillLayer = CAShapeLayer()
+    private let badgeGlyphLayer = CAShapeLayer()
+
+    private var status = MapStatus(state: .working, processGone: false)
+    private var provider: ProviderId = .claude
+    private var diameter: Double = 0
+    private var phase: Double = 0
+    private var animMode: AnimMode = .none
+    private var lastLayoutProvider: ProviderId?
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        for sub in [haloLayer, coreLayer, coreTintLayer, trackLayer, ringLayer,
+                    markLayer, badgeOutlineLayer, badgeFillLayer, badgeGlyphLayer] {
+            layer?.addSublayer(sub)
+        }
+        trackLayer.fillColor = nil
+        ringLayer.fillColor = nil
+        ringLayer.lineCap = .round
+        markLayer.contentsGravity = .resizeAspect
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    var activeAnimationKeys: [String] {
+        (haloLayer.animationKeys() ?? []) + (ringLayer.animationKeys() ?? [])
+    }
+
+    func configure(status: MapStatus, provider: ProviderId, diameter: Double, phase: Double) {
+        let changed = self.status != status || self.provider != provider
+            || abs(self.diameter - diameter) > 0.05 || self.phase != phase
+        guard changed else { return }
+        self.status = status
+        self.provider = provider
+        self.diameter = diameter
+        self.phase = phase
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard diameter > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let d = diameter, r = d / 2
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let state = status.state
+        let scale = window?.backingScaleFactor ?? 2
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        for sub in [haloLayer, coreLayer, coreTintLayer, trackLayer, ringLayer,
+                    badgeOutlineLayer, badgeFillLayer, badgeGlyphLayer] {
+            sub.frame = bounds
+            sub.contentsScale = scale
+        }
+        markLayer.contentsScale = scale
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let color = NSColor(AgentMapStyle.color(state)).cgColor
+            let coreColor = NSColor(AgentMapStyle.core).cgColor
+            let badgeInk = NSColor(AgentMapStyle.badgeInk).cgColor
+
+            if d < PebbleArt.markTier {
+                haloLayer.isHidden = false
+                haloLayer.path = Self.circlePath(center: center, radius: r)
+                haloLayer.fillColor = color
+                haloLayer.strokeColor = nil
+                haloLayer.opacity = 0.5
+
+                coreLayer.isHidden = false
+                coreTintLayer.isHidden = true
+                trackLayer.isHidden = true
+                ringLayer.isHidden = true
+                markLayer.isHidden = true
+                badgeOutlineLayer.isHidden = true
+                badgeFillLayer.isHidden = true
+                badgeGlyphLayer.isHidden = true
+
+                if state == .working {
+                    coreLayer.path = Self.circlePath(center: center, radius: r)
+                    coreLayer.fillColor = color
+                    coreLayer.strokeColor = nil
+                    coreLayer.lineDashPattern = nil
+                } else {
+                    let w = max(1, r * 0.28)
+                    let rr = r - w / 2
+                    let seg = 2 * .pi * rr / 6
+                    coreLayer.path = Self.circlePath(center: center, radius: rr)
+                    coreLayer.fillColor = nil
+                    coreLayer.strokeColor = color
+                    coreLayer.lineWidth = w
+                    coreLayer.lineCap = .butt
+                    coreLayer.lineDashPattern = [NSNumber(value: seg * 0.55), NSNumber(value: seg * 0.45)]
+                }
+            } else {
+                if state == .working {
+                    haloLayer.isHidden = false
+                    haloLayer.path = Self.circlePath(center: center, radius: r)
+                    haloLayer.fillColor = color
+                    haloLayer.strokeColor = nil
+                    haloLayer.opacity = 0.09
+                } else {
+                    haloLayer.isHidden = true
+                }
+
+                let corePath = Self.circlePath(center: center, radius: r)
+                coreLayer.isHidden = false
+                coreLayer.path = corePath
+                coreLayer.fillColor = coreColor
+                coreLayer.strokeColor = nil
+                coreLayer.lineDashPattern = nil
+
+                coreTintLayer.isHidden = false
+                coreTintLayer.path = corePath
+                coreTintLayer.fillColor = color.copy(alpha: 0.149)
+
+                ringLayer.isHidden = false
+                if state == .working {
+                    let w = max(1, d * 0.07), rr = r - w / 2
+                    trackLayer.isHidden = false
+                    trackLayer.path = Self.circlePath(center: center, radius: rr)
+                    trackLayer.strokeColor = color.copy(alpha: 0.278)
+                    trackLayer.lineWidth = w
+
+                    let span = Double.pi * 0.55
+                    let arc = CGMutablePath()
+                    arc.addArc(center: center, radius: rr,
+                               startAngle: .pi / 2 + span / 2, endAngle: .pi / 2 - span / 2,
+                               clockwise: true)
+                    ringLayer.path = arc
+                    ringLayer.strokeColor = color
+                    ringLayer.lineWidth = w
+                    ringLayer.lineDashPattern = nil
+                } else {
+                    trackLayer.isHidden = true
+                    let w = max(1, d * 0.06), rr = r - w / 2
+                    let seg = 2 * .pi * rr / 12
+                    ringLayer.path = Self.circlePath(center: center, radius: rr)
+                    ringLayer.strokeColor = color
+                    ringLayer.lineWidth = w
+                    ringLayer.lineDashPattern = [NSNumber(value: seg * 0.5), NSNumber(value: seg * 0.5)]
+                }
+
+                let m = d * 0.56
+                markLayer.isHidden = false
+                markLayer.frame = CGRect(x: center.x - m / 2, y: center.y - m / 2, width: m, height: m)
+                markLayer.opacity = status.processGone ? 0.6 : 1.0
+                if lastLayoutProvider != provider || markLayer.contents == nil {
+                    markLayer.contents = Self.tintedMark(for: provider)
+                }
+
+                // Layer space is y-up, so bottom-right is (+x, -y).
+                let b = max(min(6.5, d * 0.23), d * 0.17)
+                let bc = CGPoint(x: center.x + r * 0.7, y: center.y - r * 0.7)
+                badgeOutlineLayer.isHidden = false
+                badgeOutlineLayer.path = Self.circlePath(center: bc, radius: b + 1.5)
+                badgeOutlineLayer.fillColor = badgeInk
+
+                badgeFillLayer.isHidden = false
+                badgeFillLayer.path = Self.circlePath(center: bc, radius: b)
+                badgeFillLayer.fillColor = color
+
+                badgeGlyphLayer.isHidden = false
+                badgeGlyphLayer.path = Self.badgeGlyphPath(for: state, at: bc, size: b * 1.4)
+                badgeGlyphLayer.fillColor = badgeInk
+            }
+        }
+
+        lastLayoutProvider = provider
+        syncAnimations()
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            needsLayout = true
+            syncAnimations()
+        } else {
+            haloLayer.removeAllAnimations()
+            ringLayer.removeAllAnimations()
+            animMode = .none
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
+    private func desiredAnimMode() -> AnimMode {
+        guard window != nil, diameter > 0 else { return .none }
+        if diameter < PebbleArt.markTier { return .dotHalo }
+        switch status.state {
+        case .working: return .workingHaloAndOrbit(fullTier: diameter >= PebbleArt.fullTier)
+        case .starting: return .startingCreep
+        default: return .none
+        }
+    }
+
+    private func syncAnimations() {
+        let next = desiredAnimMode()
+        guard next != animMode else { return }
+        haloLayer.removeAllAnimations()
+        ringLayer.removeAllAnimations()
+        animMode = next
+        let now = CACurrentMediaTime()
+
+        switch next {
+        case .none:
+            break
+        case .dotHalo:
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1.0
+            scale.toValue = 1.6
+            let opacity = CABasicAnimation(keyPath: "opacity")
+            opacity.fromValue = 0.5
+            opacity.toValue = 0.0
+            let group = CAAnimationGroup()
+            group.animations = [scale, opacity]
+            group.duration = PebbleArt.haloPeriod
+            group.repeatCount = .infinity
+            group.isRemovedOnCompletion = false
+            group.timeOffset = (now + phase * PebbleArt.haloPeriod).truncatingRemainder(dividingBy: PebbleArt.haloPeriod)
+            haloLayer.add(group, forKey: "dotHalo")
+        case let .workingHaloAndOrbit(fullTier):
+            let half = PebbleArt.haloPeriod / 2
+            let haloOffset = (now + phase * PebbleArt.haloPeriod).truncatingRemainder(dividingBy: PebbleArt.haloPeriod)
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1.18
+            scale.toValue = 1.28
+            scale.duration = half
+            scale.autoreverses = true
+            scale.repeatCount = .infinity
+            scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            scale.isRemovedOnCompletion = false
+            scale.timeOffset = haloOffset
+            haloLayer.add(scale, forKey: "haloScale")
+            if fullTier {
+                let op = CABasicAnimation(keyPath: "opacity")
+                op.fromValue = 0.09
+                op.toValue = 0.16
+                op.duration = half
+                op.autoreverses = true
+                op.repeatCount = .infinity
+                op.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                op.isRemovedOnCompletion = false
+                op.timeOffset = haloOffset
+                haloLayer.add(op, forKey: "haloOpacity")
+            }
+
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = -2 * Double.pi
+            spin.duration = PebbleArt.orbitPeriod
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            spin.timeOffset = (now + phase * PebbleArt.orbitPeriod).truncatingRemainder(dividingBy: PebbleArt.orbitPeriod)
+            ringLayer.add(spin, forKey: "orbit")
+        case .startingCreep:
+            let creep = CABasicAnimation(keyPath: "transform.rotation.z")
+            creep.fromValue = 0
+            creep.toValue = -2 * Double.pi
+            creep.duration = PebbleArt.creepPeriod
+            creep.repeatCount = .infinity
+            creep.isRemovedOnCompletion = false
+            creep.timeOffset = (now + phase * PebbleArt.creepPeriod).truncatingRemainder(dividingBy: PebbleArt.creepPeriod)
+            ringLayer.add(creep, forKey: "creep")
+        }
+    }
+
+    private static func circlePath(center: CGPoint, radius: Double) -> CGPath {
+        CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                 width: 2 * radius, height: 2 * radius), transform: nil)
+    }
+
+    private static func badgeGlyphPath(for state: MapState, at c: CGPoint, size g: Double) -> CGPath {
+        let pts: [(Double, Double)] = state == .working
+            ? [(0.12, -0.55), (-0.34, 0.08), (-0.02, 0.08), (-0.12, 0.55), (0.34, -0.1), (0.02, -0.1)]
+            : [(-0.26, -0.42), (0.42, 0), (-0.26, 0.42)]
+        let path = CGMutablePath()
+        for (i, pt) in pts.enumerated() {
+            let p = CGPoint(x: c.x + pt.0 * g, y: c.y - pt.1 * g)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    private static func tintedMark(for provider: ProviderId) -> CGImage? {
+        if let cached = tintedMarkCache[provider] { return cached }
+        guard let template = ProviderIcon.templateImage(for: provider) else { return nil }
+        let px = 128
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: px, height: px)
+        let full = NSRect(x: 0, y: 0, width: px, height: px)
+        let src = template.size
+        let drawRect: NSRect
+        if src.width > 0 && src.height > 0 {
+            let fit = min(CGFloat(px) / src.width, CGFloat(px) / src.height)
+            let w = src.width * fit, h = src.height * fit
+            drawRect = NSRect(x: (CGFloat(px) - w) / 2, y: (CGFloat(px) - h) / 2, width: w, height: h)
+        } else {
+            drawRect = full
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        template.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
+        NSColor(AgentMapStyle.providerInk).set()
+        full.fill(using: .sourceIn)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cg = rep.cgImage else { return nil }
+        tintedMarkCache[provider] = cg
+        return cg
     }
 }
 

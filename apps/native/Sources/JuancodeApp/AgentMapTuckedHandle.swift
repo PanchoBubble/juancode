@@ -53,12 +53,21 @@ enum AgentMapTuckStyle {
 }
 
 struct AgentMapTuckedHandle: View {
+    static let animationInterval: TimeInterval = 1.0 / 24
+
+    static func shouldAnimate(state: MapState, reduceMotion: Bool, scenePhase: ScenePhase, covered: Bool) -> Bool {
+        !reduceMotion && scenePhase == .active && !covered && PebbleMotion.loops(state)
+    }
+
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     /// Newest first; only those on the map now.
     let sessions: [MapSession]
     /// The width the panel will open at, for the 40% pull.
     let pullWidth: Double
+    /// True when an opaque overlay completely covers the handle so its clock stops.
+    var covered: Bool = false
     let tool: (String) -> String?
     let resume: (String) -> Void
     let dismiss: (String) -> Void
@@ -207,14 +216,33 @@ struct AgentMapTuckedHandle: View {
         Button("Close") { dismiss(s.id) }
     }
 
-    /// The live pebble: it keeps moving while tucked, unless Reduce Motion stills it.
-    private func pebble(_ s: MapSession, diameter: Double) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || !PebbleMotion.loops(s.status.state))) { t in
-            Canvas { ctx, size in
-                PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
-                               at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: diameter,
-                               time: reduceMotion ? nil : t.date.timeIntervalSinceReferenceDate)
+    /// The live pebble: loops at 24 fps while visible and active, and pauses completely when
+    /// Reduce Motion is on, the window is inactive, covered, or the state does not loop.
+    @ViewBuilder private func pebble(_ s: MapSession, diameter: Double) -> some View {
+        let markImage = diameter >= PebbleArt.markTier
+            ? ProviderIcon.templateImage(for: s.provider)
+                .map { Image(nsImage: $0).renderingMode(.template).interpolation(.high) }
+            : nil
+        if Self.shouldAnimate(state: s.status.state, reduceMotion: reduceMotion, scenePhase: scenePhase, covered: covered) {
+            TimelineView(.animation(minimumInterval: Self.animationInterval)) { t in
+                pebbleCanvas(s, diameter: diameter, time: t.date.timeIntervalSinceReferenceDate, markImage: markImage)
             }
+        } else {
+            pebbleCanvas(s, diameter: diameter, time: nil, markImage: markImage)
+        }
+    }
+
+    private func pebbleCanvas(_ s: MapSession, diameter: Double, time: Double?, markImage: Image?) -> some View {
+        Canvas { ctx, size in
+            var marks: [ProviderId: GraphicsContext.ResolvedImage] = [:]
+            if let markImage {
+                var resolved = ctx.resolve(markImage)
+                resolved.shading = .color(AgentMapStyle.providerInk)
+                marks[s.provider] = resolved
+            }
+            PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
+                           at: CGPoint(x: size.width / 2, y: size.height / 2), diameter: diameter,
+                           time: time, marks: marks)
         }
     }
 
