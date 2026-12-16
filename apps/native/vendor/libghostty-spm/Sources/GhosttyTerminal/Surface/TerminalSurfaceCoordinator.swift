@@ -78,7 +78,15 @@ final class TerminalSurfaceCoordinator {
     /// correcting any drift introduced by ghostty within a single frame.
     var onPostRender: (() -> Void)?
 
+    private struct SyncedPixelMetrics: Equatable {
+        let pixelWidth: UInt32
+        let pixelHeight: UInt32
+        let scale: Double
+    }
+
     private var lastMetrics: TerminalViewportMetrics?
+    private var lastSyncedPixelMetrics: SyncedPixelMetrics?
+    private var syncingMetrics = false
     private var isDisplayVisible = true
     private var isApplicationActive = true
     private var isSurfaceFocused = false
@@ -86,6 +94,10 @@ final class TerminalSurfaceCoordinator {
     private var lastTickTimestamp: TimeInterval = 0
     private var tickScheduled = false
     private var needsFreshBridge = false
+    /// Counts actual C `setContentScale`/`setSize` syncs performed by `synchronizeMetrics`.
+    private(set) var metricsSyncCount = 0
+    /// Counts rendered frames in `tick(context:)`.
+    private(set) var renderTickCount = 0
 
     init() {
         wireBridge()
@@ -174,10 +186,15 @@ final class TerminalSurfaceCoordinator {
 
     // MARK: - Metrics
 
-    func synchronizeMetrics() {
+    /// juancode patch: caches `(pixelWidth, pixelHeight, scale)` so unchanged
+    /// SwiftUI/AppKit passes skip redundant C size/scale calls, Metal drawable
+    /// updates, and forced redraw ticks unless `force` is requested.
+    @discardableResult
+    func synchronizeMetrics(force: Bool = false) -> Bool {
+        guard !syncingMetrics else { return false }
         guard let surface else {
             TerminalDebugLog.log(.metrics, "synchronizeMetrics skipped: missing surface")
-            return
+            return false
         }
 
         let scale = scaleFactor()
@@ -187,7 +204,7 @@ final class TerminalSurfaceCoordinator {
                 .metrics,
                 "synchronizeMetrics skipped: invalid view size=\(String(format: "%.2f", size.width))x\(String(format: "%.2f", size.height))"
             )
-            return
+            return false
         }
 
         let pixelWidth = UInt32((size.width * scale).rounded(.down))
@@ -197,7 +214,20 @@ final class TerminalSurfaceCoordinator {
                 .metrics,
                 "synchronizeMetrics skipped: invalid pixel size=\(pixelWidth)x\(pixelHeight)"
             )
-            return
+            return false
+        }
+
+        let synced = SyncedPixelMetrics(
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            scale: scale
+        )
+        if !force, lastSyncedPixelMetrics == synced {
+            TerminalDebugLog.log(
+                .metrics,
+                "synchronizeMetrics skipped: unchanged pixels=\(pixelWidth)x\(pixelHeight) scale=\(String(format: "%.2f", scale))"
+            )
+            return false
         }
 
         TerminalDebugLog.log(
@@ -205,6 +235,10 @@ final class TerminalSurfaceCoordinator {
             "sync view=\(String(format: "%.2f", size.width))x\(String(format: "%.2f", size.height)) scale=\(String(format: "%.2f", scale)) pixels=\(pixelWidth)x\(pixelHeight)"
         )
 
+        syncingMetrics = true
+        defer { syncingMetrics = false }
+
+        metricsSyncCount += 1
         surface.setContentScale(x: scale, y: scale)
         surface.setSize(width: pixelWidth, height: pixelHeight)
 
@@ -213,8 +247,10 @@ final class TerminalSurfaceCoordinator {
         else {
             TerminalDebugLog.log(.metrics, "sync missing grid metrics after resize")
             onMetricsUpdate?()
-            return
+            return true
         }
+
+        lastSyncedPixelMetrics = synced
 
         let metrics = TerminalViewportMetrics(surfaceSize: surfaceSize, scale: scale)
         guard metrics != lastMetrics else {
@@ -223,7 +259,7 @@ final class TerminalSurfaceCoordinator {
                 "sync unchanged \(metrics.debugSummary)"
             )
             onMetricsUpdate?()
-            return
+            return true
         }
 
         lastMetrics = metrics
@@ -238,15 +274,15 @@ final class TerminalSurfaceCoordinator {
             )
         }
         onMetricsUpdate?()
+        return true
     }
 
-    func fitToSize() {
+    func fitToSize(force: Bool = false) {
         if surface == nil {
             rebuildIfReady()
-        } else {
-            synchronizeMetrics()
+            return
         }
-        if surface != nil {
+        if synchronizeMetrics(force: force) {
             requestImmediateTick()
         }
     }
@@ -296,8 +332,9 @@ final class TerminalSurfaceCoordinator {
         }
         pendingImmediateTick = false
         lastTickTimestamp = context.timestamp
+        renderTickCount += 1
         TerminalDebugLog.log(.render, "tick")
-        controller?.tick()
+        controller?.tickOncePerRunloopTurn()
         surface?.refresh()
         surface?.draw()
         onPostRender?()
@@ -361,6 +398,7 @@ final class TerminalSurfaceCoordinator {
         }
         surface = nil
         lastMetrics = nil
+        lastSyncedPixelMetrics = nil
         pendingImmediateTick = true
         lastTickTimestamp = 0
         controller?.remove(bridge)
@@ -385,7 +423,7 @@ final class TerminalSurfaceCoordinator {
             .metrics,
             "cell size changed width=\(width) height=\(height)"
         )
-        synchronizeMetrics()
+        synchronizeMetrics(force: true)
         requestImmediateTick()
         onCellSizeDidChange?()
     }

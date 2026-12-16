@@ -61,6 +61,13 @@ public final class TerminalController {
     /// controller shared by several panes the last surface built won, and tearing
     /// any one down silenced wakeups for all of them.
     private var wakeupObservers: [ObjectIdentifier: () -> Void] = [:]
+    private nonisolated let wakeupGate = WakeupScheduleGate()
+    private var appTickedThisTurn = false
+    private var appTickResetScheduled = false
+    private var handlingWakeup = false
+    private var wakeupDispatchedSurfaceAction = false
+    private(set) var appTickCount = 0
+    var onTickForTesting: (() -> Void)?
 
     // MARK: - Config Resolution State
 
@@ -287,7 +294,56 @@ public final class TerminalController {
 
     public func tick() {
         guard let app else { return }
+        appTickCount += 1
         ghostty_app_tick(app)
+        onTickForTesting?()
+    }
+
+    /// juancode patch: coalesce `ghostty_app_tick` to at most once per main-runloop
+    /// turn so multiple surfaces ticking in the same frame do not each re-tick the
+    /// shared app.
+    func tickOncePerRunloopTurn() {
+        guard !appTickedThisTurn else { return }
+        appTickedThisTurn = true
+        tick()
+        scheduleAppTickResetIfNeeded()
+    }
+
+    private func scheduleAppTickResetIfNeeded() {
+        guard !appTickResetScheduled else { return }
+        appTickResetScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.appTickedThisTurn = false
+            self.appTickResetScheduled = false
+        }
+    }
+
+    /// Called from the C wakeup callback (possibly on a background thread):
+    /// coalesces bursts of background wakeups into one main-queue drain.
+    nonisolated func scheduleWakeupFromRuntime() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                handleWakeup()
+            }
+            return
+        }
+        guard wakeupGate.beginSchedule() else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.wakeupGate.finishSchedule()
+            MainActor.assumeIsolated {
+                self.handleWakeup()
+            }
+        }
+    }
+
+    /// Records that `ghostty_app_tick` dispatched a surface-targeted action so
+    /// `handleWakeup()` skips broadcasting a full redraw to idle sibling surfaces.
+    func noteSurfaceActionDispatched() {
+        if handlingWakeup {
+            wakeupDispatchedSurfaceAction = true
+        }
     }
 
     /// juancode patch: the app tick is never gated on a surface being renderable.
@@ -296,13 +352,33 @@ public final class TerminalController {
     /// Upstream skipped the tick while its surface was occluded, which on a hidden
     /// pane that kept streaming starved the mailbox and wedged the io thread
     /// (juancode-o9h2). On a shared app the same gate would let one hidden pane wedge
-    /// every pane. Whether to render stays per-surface: each observer's own
-    /// `requestImmediateTick` already refuses while its surface cannot draw.
+    /// every pane.
+    ///
+    /// When `tick()` dispatches surface-targeted actions (e.g. `GHOSTTY_ACTION_RENDER`,
+    /// `GHOSTTY_ACTION_SCROLLBAR`, `GHOSTTY_ACTION_SET_TITLE`), those actions already
+    /// route to the owning surface's bridge, so idle sibling surfaces are not forced
+    /// to redraw. Only an untargeted/app-level wakeup fans out to all observers.
     func handleWakeup() {
+        let wasHandling = handlingWakeup
+        let previousDispatched = wakeupDispatchedSurfaceAction
+        handlingWakeup = true
+        wakeupDispatchedSurfaceAction = false
+
+        appTickedThisTurn = true
         tick()
-        for handler in Array(wakeupObservers.values) {
-            handler()
+
+        let dispatchedSurfaceAction = wakeupDispatchedSurfaceAction
+        handlingWakeup = wasHandling
+        wakeupDispatchedSurfaceAction = previousDispatched || dispatchedSurfaceAction
+
+        if !dispatchedSurfaceAction {
+            for handler in Array(wakeupObservers.values) {
+                handler()
+            }
         }
+        // Scheduled after any per-surface `requestImmediateTick()` so ticks queued
+        // for this wakeup reuse the `ghostty_app_tick` that just drained the mailbox.
+        scheduleAppTickResetIfNeeded()
     }
 
     func addWakeupObserver(_ owner: AnyObject, _ handler: @escaping () -> Void) {
@@ -329,5 +405,24 @@ public final class TerminalController {
         if let managedConfigURL {
             try? FileManager.default.removeItem(at: managedConfigURL)
         }
+    }
+}
+
+private final class WakeupScheduleGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scheduled = false
+
+    func beginSchedule() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !scheduled else { return false }
+        scheduled = true
+        return true
+    }
+
+    func finishSchedule() {
+        lock.lock()
+        scheduled = false
+        lock.unlock()
     }
 }

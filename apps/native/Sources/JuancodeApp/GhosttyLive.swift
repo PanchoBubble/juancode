@@ -232,26 +232,42 @@ final class GhosttyHostView: NSView {
     /// keeps rendering at its pre-drag size (letterboxed against the moving edge)
     /// and adopts the final bounds exactly once in `viewDidEndLiveResize`. Orca
     /// (xterm.js) makes the same trade: no mid-drag resizes, one fit at settle.
-    private func pin() {
+    private func pin(force: Bool = false) {
         guard !inLiveResize, !layoutFrozen, !(resizeDeferred && didApplySize) else { return }
-        if bounds.width > 1, bounds.height > 1 { didApplySize = true }
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        if !force, didApplySize, terminal.frame == bounds { return }
+        didApplySize = true
+        let sizeChanged = terminal.frame.size != bounds.size
         if terminal.frame != bounds { terminal.frame = bounds }
-        terminal.fitToSize()
+        // Setting `terminal.frame` with a new size synchronously fires
+        // `AppTerminalView.setFrameSize` -> `fitToSize()`, so only call it
+        // directly when the size didn't change (first apply or forced resync).
+        if !sizeChanged {
+            terminal.fitToSize(force: force)
+        } else if force {
+            terminal.requestRedraw()
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); pin() }
     override func layout() { super.layout(); pin() }
     override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); pin() }
 
-    func applySize(_ size: CGSize) {
+    func applySize(_ size: CGSize, force: Bool = false) {
         guard size.width > 1, size.height > 1 else { return }
         // Mid-drag SwiftUI sizes flow through here too; the final one is
         // re-applied from `viewDidEndLiveResize` via `pin()` (bounds are current).
         guard !inLiveResize, !layoutFrozen, !(resizeDeferred && didApplySize) else { return }
-        didApplySize = true
         let f = NSRect(origin: .zero, size: size)
+        if !force, didApplySize, terminal.frame == f { return }
+        didApplySize = true
+        let sizeChanged = terminal.frame.size != f.size
         if terminal.frame != f { terminal.frame = f }
-        terminal.fitToSize()
+        if !sizeChanged {
+            terminal.fitToSize(force: force)
+        } else if force {
+            terminal.requestRedraw()
+        }
     }
 
     func focusTerminal() {
@@ -293,7 +309,7 @@ private func applyGhosttyZoom(view: TerminalView?, applied: Int) -> Int {
     guard !steps.isEmpty else { return target }
     guard let tv = view else { return applied }
     for step in steps where !tv.performBindingAction(step) { return applied }
-    tv.fitToSize()
+    tv.fitToSize(force: true)
     return target
 }
 
@@ -347,7 +363,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         // `applySize` (which is a no-op while frozen); on reveal the unfreeze must
         // land before it, so the fit below already runs at the live bounds.
         let revealed = context.coordinator.setHidden(hidden, host: nsView)
-        nsView.applySize(targetSize)
+        nsView.applySize(targetSize, force: revealed)
         if revealed {
             context.coordinator.completeReveal()
             if autoFocusOnAppear && !passive { nsView.focusTerminal() }
@@ -566,9 +582,13 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             // "blank until you select all the text" bug. Nudge one redraw right after
             // the replay lands, and again after layout has certainly settled (the
             // immediate tick can race the surface's first real layout and be skipped).
-            DispatchQueue.main.async { [weak view] in view?.fitToSize() }
+            DispatchQueue.main.async { [weak view] in
+                view?.fitToSize()
+                view?.requestRedraw()
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak view] in
                 view?.fitToSize()
+                view?.requestRedraw()
             }
         }
 
@@ -590,6 +610,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             // here would fight it. The reveal recovery re-asserts our grid.
             guard !sizingFrozen else { return }
             view?.fitToSize()
+            view?.requestRedraw()
             guard let g = lastSurfaceGrid, g.cols > 0, g.rows > 0 else { return }
             guard let applied = session.appliedGrid() else { return }
             if applied.cols != g.cols || applied.rows != g.rows {
@@ -891,6 +912,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             // unconditional immediate tick and never touches the pty, so it's safe
             // even when the settled grid was already delivered mid-transition.
             view?.fitToSize()
+            view?.requestRedraw()
             let delivered = sentDuringTransition
             sentDuringTransition = false
             // Whichever branch runs, finish by repainting from the headless model
@@ -960,7 +982,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         func forceResync() {
             guard let tv = view else { return }
             session.reclaimGrid()
-            tv.fitToSize()
+            tv.fitToSize(force: true)
             guard let grid = lastSurfaceGrid ?? lastSent, grid.cols > 0, grid.rows > 0 else { return }
             nudge(cols: grid.cols, rows: grid.rows)
             scheduleRepaint(matching: grid, afterMs: nudgeSettleMs)
@@ -995,7 +1017,9 @@ private struct GhosttyRepresentable: NSViewRepresentable {
 /// switch) repaints history; but that replay — and the shell's first prompt — can
 /// arrive before the surface is live, and `receive()` drops bytes while the surface is
 /// nil. So we buffer pre-surface output and flush it on attach.
-struct GhosttyEphemeral: NSViewRepresentable {
+struct GhosttyEphemeral: View {
+    typealias Coordinator = GhosttyEphemeralRepresentable.Coordinator
+
     let pty: EphemeralPty
     /// True while the hosting panel is kept mounted but collapsed (keep-alive
     /// toggle, juancode-it1): freezes pty sizing so the collapse animation's
@@ -1010,10 +1034,34 @@ struct GhosttyEphemeral: NSViewRepresentable {
     var onFocused: (() -> Void)? = nil
     let onExit: @Sendable () -> Void
 
+    var body: some View {
+        GeometryReader { proxy in
+            GhosttyEphemeralRepresentable(
+                pty: pty,
+                targetSize: proxy.size,
+                hidden: hidden,
+                focusToken: focusToken,
+                isEditor: isEditor,
+                onFocused: onFocused,
+                onExit: onExit
+            )
+        }
+    }
+}
+
+struct GhosttyEphemeralRepresentable: NSViewRepresentable {
+    let pty: EphemeralPty
+    var targetSize: CGSize
+    var hidden: Bool = false
+    var focusToken: Int = 0
+    var isEditor: Bool = true
+    var onFocused: (() -> Void)? = nil
+    let onExit: @Sendable () -> Void
+
     func makeCoordinator() -> Coordinator { Coordinator(pty: pty, onExit: onExit) }
 
     func makeNSView(context: Context) -> GhosttyHostView {
-        let tv = TerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let tv = TerminalView(frame: CGRect(origin: .zero, size: targetSize))
         if isEditor { EditorKeyRouting.mark(tv) }
         context.coordinator.attach(to: tv)
         context.coordinator.lastFocusToken = focusToken
@@ -1029,7 +1077,11 @@ struct GhosttyEphemeral: NSViewRepresentable {
     func updateNSView(_ nsView: GhosttyHostView, context: Context) {
         nsView.dropsAllowed = context.environment.terminalDropsAllowed
         nsView.onTerminalFocused = onFocused
-        context.coordinator.setHidden(hidden, host: nsView)
+        let revealed = context.coordinator.setHidden(hidden, host: nsView)
+        nsView.applySize(targetSize, force: revealed)
+        if revealed {
+            context.coordinator.flushSurfaceGrid()
+        }
         if focusToken != context.coordinator.lastFocusToken {
             context.coordinator.lastFocusToken = focusToken
             if !hidden { nsView.focusTerminal() }
@@ -1054,6 +1106,9 @@ struct GhosttyEphemeral: NSViewRepresentable {
         private var gsession: InMemoryTerminalSession?
         private var cancelOutput: (() -> Void)?
         private var cancelExit: (() -> Void)?
+        /// Batches pty output into one `receive()` per runloop turn (matching `GhosttyLive`).
+        private var feedCoalescer: TerminalFeedCoalescer?
+        private(set) var coalescedFlushCount = 0
         private var resizeWork: DispatchWorkItem?
         private var lastSent: (cols: Int, rows: Int)?
         /// Latest grid the surface reported (see the main pane's `lastSurfaceGrid`):
@@ -1080,12 +1135,14 @@ struct GhosttyEphemeral: NSViewRepresentable {
             self.onExit = onExit
         }
 
-        /// Freeze/unfreeze pty sizing and surface rendering with the panel's
-        /// visibility. On unhide, re-measure the restored bounds and flush the
-        /// grid once (deduped by `send` if nothing actually changed).
-        func setHidden(_ hidden: Bool, host: GhosttyHostView) {
-            guard hidden != sizingFrozen else { return }
+        /// Freeze/unfreeze pty sizing, surface layout, and surface rendering with the
+        /// panel's visibility. Returns true on a hidden → visible transition; the caller
+        /// re-applies live bounds and flushes the grid once.
+        @discardableResult
+        func setHidden(_ hidden: Bool, host: GhosttyHostView) -> Bool {
+            guard hidden != sizingFrozen else { return false }
             sizingFrozen = hidden
+            host.layoutFrozen = hidden
             // AppKit-hide the host, as the live pane does: SwiftUI's opacity is
             // visual-only, and the editor tabs sit ABOVE the agent pane, so a
             // hidden editor still registered for file drags and took every drop
@@ -1094,10 +1151,7 @@ struct GhosttyEphemeral: NSViewRepresentable {
             // Occlusion also stops render-tick scheduling — a hidden pane running
             // a build/tail stops Metal-drawing on every output burst.
             host.terminal.setSurfaceVisible(!hidden)
-            if !hidden {
-                host.terminal.fitToSize()
-                flushSurfaceGrid()
-            }
+            return !hidden
         }
 
         func attach(to tv: TerminalView) {
@@ -1113,18 +1167,20 @@ struct GhosttyEphemeral: NSViewRepresentable {
             tv.delegate = self
 
             // Subscribe immediately (no replay available) and buffer until the surface
-            // is live, so the shell's first prompt isn't lost. The pty callback is on a
-            // background queue; surface writes hop to main.
-            cancelOutput = pty.onOutput { [weak self] bytes in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    PerfMonitor.recordFeed(bytes.count)
-                    if self.surfaceReady {
-                        self.gsession?.receive(Data(bytes))
-                    } else {
-                        self.preSurfaceBuffer.append(contentsOf: bytes)
-                    }
+            // is live, so the shell's first prompt isn't lost. Coalesce bursts into one
+            // `receive()` per main-runloop turn (matching `GhosttyLive`).
+            let coalescer = TerminalFeedCoalescer { [weak self] bytes in
+                guard let self else { return }
+                self.coalescedFlushCount += 1
+                if self.surfaceReady {
+                    self.gsession?.receive(Data(bytes))
+                } else {
+                    self.preSurfaceBuffer.append(contentsOf: bytes)
                 }
+            }
+            feedCoalescer = coalescer
+            cancelOutput = pty.onOutput { bytes in
+                coalescer.append(bytes)
             }
             let fire = onExit
             cancelExit = pty.onExit { _ in fire() }
@@ -1138,6 +1194,7 @@ struct GhosttyEphemeral: NSViewRepresentable {
         func detach() {
             resizeWork?.cancel(); resizeWork = nil
             cancelOutput?(); cancelOutput = nil
+            feedCoalescer = nil
             cancelExit?(); cancelExit = nil
             if let z = zoomObserver { NotificationCenter.default.removeObserver(z); zoomObserver = nil }
             preSurfaceBuffer = []
@@ -1225,7 +1282,7 @@ struct GhosttyEphemeral: NSViewRepresentable {
         /// time — see the main pane's `flushSurfaceGrid`). Returns whether a resize
         /// was actually sent (not deduped).
         @discardableResult
-        private func flushSurfaceGrid() -> Bool {
+        func flushSurfaceGrid() -> Bool {
             guard let g = lastSurfaceGrid else { return false }
             return send(cols: g.cols, rows: g.rows)
         }

@@ -15,11 +15,25 @@ import GhosttyKit
 /// includes a safety net but relying on it is discouraged.
 @MainActor
 public final class TerminalSurface {
+    struct TestHooks {
+        var setContentScale: ((Double, Double) -> Void)?
+        var setSize: ((UInt32, UInt32) -> Void)?
+        var size: (() -> TerminalGridMetrics?)?
+        var refresh: (() -> Void)?
+        var draw: (() -> Void)?
+    }
+
     private var surface: ghostty_surface_t?
     private var hasBeenFreed = false
+    private var testHooks: TestHooks?
 
     init(_ surface: ghostty_surface_t) {
         self.surface = surface
+    }
+
+    init(testHooks: TestHooks) {
+        self.surface = nil
+        self.testHooks = testHooks
     }
 
     var rawValue: ghostty_surface_t? {
@@ -152,18 +166,30 @@ public final class TerminalSurface {
     // MARK: - Rendering
 
     func draw() {
+        if let hook = testHooks?.draw {
+            hook()
+            return
+        }
         guard let s = surface else { return }
         TerminalDebugLog.log(.render, "surface draw")
         ghostty_surface_draw(s)
     }
 
     func refresh() {
+        if let hook = testHooks?.refresh {
+            hook()
+            return
+        }
         guard let s = surface else { return }
         TerminalDebugLog.log(.render, "surface refresh")
         ghostty_surface_refresh(s)
     }
 
     func setSize(width: UInt32, height: UInt32) {
+        if let hook = testHooks?.setSize {
+            hook(width, height)
+            return
+        }
         guard let s = surface else {
             TerminalDebugLog.log(.metrics, "surface setSize ignored: missing surface")
             return
@@ -173,6 +199,10 @@ public final class TerminalSurface {
     }
 
     func setContentScale(x: Double, y: Double) {
+        if let hook = testHooks?.setContentScale {
+            hook(x, y)
+            return
+        }
         guard let s = surface else {
             TerminalDebugLog.log(.metrics, "surface contentScale ignored: missing surface")
             return
@@ -207,6 +237,9 @@ public final class TerminalSurface {
     // MARK: - Size Query
 
     func size() -> TerminalGridMetrics? {
+        if let hook = testHooks?.size {
+            return hook()
+        }
         guard let s = surface else {
             TerminalDebugLog.log(.metrics, "surface size query ignored: missing surface")
             return nil

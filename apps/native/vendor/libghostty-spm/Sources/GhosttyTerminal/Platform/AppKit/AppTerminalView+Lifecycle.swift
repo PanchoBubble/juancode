@@ -119,7 +119,7 @@
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 updateMetalLayerMetrics()
-                core.synchronizeMetrics()
+                core.synchronizeMetrics(force: true)
                 core.requestImmediateTick()
             }
         }
@@ -148,29 +148,35 @@
         override open func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)
             core.fitToSize()
-            core.requestImmediateTick()
         }
 
         override open func layout() {
             super.layout()
             core.fitToSize()
-            core.requestImmediateTick()
         }
 
         override open func viewDidChangeBackingProperties() {
             super.viewDidChangeBackingProperties()
             updateMetalLayerMetrics()
-            core.fitToSize()
-            core.requestImmediateTick()
+            core.fitToSize(force: true)
         }
 
-        public func fitToSize() {
-            core.fitToSize()
+        public func fitToSize(force: Bool = false) {
+            core.fitToSize(force: force)
+        }
+
+        /// Request a single frame redraw without re-running C size/scale sync.
+        public func requestRedraw() {
+            core.requestImmediateTick()
         }
 
         func updateMetalLayerMetrics() {
             guard bounds.width > 0, bounds.height > 0 else { return }
             let scale = core.scaleFactor()
+            let drawableSize = CGSize(
+                width: bounds.width * scale,
+                height: bounds.height * scale
+            )
             // Write to the actually-attached backing layer (not just the
             // cached `metalLayer` ivar). The render pipeline can swap
             // `self.layer` to an IOSurfaceLayer for IOSurface-backed
@@ -180,20 +186,24 @@
             // observable symptom is text rendered at half size after the
             // window crosses to a display with a different
             // backingScaleFactor.
-            layer?.contentsScale = scale
-            if let metal = layer as? CAMetalLayer {
-                metal.drawableSize = CGSize(
-                    width: bounds.width * scale,
-                    height: bounds.height * scale
-                )
+            if let layer, layer.contentsScale != scale {
+                layer.contentsScale = scale
+            }
+            if let metal = layer as? CAMetalLayer, metal.drawableSize != drawableSize {
+                metal.drawableSize = drawableSize
+                metalDrawableUpdateCount += 1
             }
             // Mirror to the cached ivar in case anything else still
             // reads through it during a transitional layout pass.
-            metalLayer?.contentsScale = scale
-            metalLayer?.drawableSize = CGSize(
-                width: bounds.width * scale,
-                height: bounds.height * scale
-            )
+            if let metalLayer {
+                if metalLayer.contentsScale != scale {
+                    metalLayer.contentsScale = scale
+                }
+                if metalLayer.drawableSize != drawableSize {
+                    metalLayer.drawableSize = drawableSize
+                    metalDrawableUpdateCount += 1
+                }
+            }
         }
 
         func enforceMetalLayerScale() {

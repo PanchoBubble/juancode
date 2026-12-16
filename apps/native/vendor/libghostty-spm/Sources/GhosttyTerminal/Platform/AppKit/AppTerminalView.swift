@@ -19,6 +19,12 @@
         var lastPointerSelectionRect: CGRect?
         var pendingSelectionMenuPoint: CGPoint?
         var onFocusChange: ((Bool) -> Void)?
+        /// Counts `CAMetalLayer.drawableSize` writes performed by `updateMetalLayerMetrics()`.
+        public internal(set) var metalDrawableUpdateCount = 0
+        /// Counts actual C `setContentScale`/`setSize` syncs on this view's coordinator.
+        public var metricsSyncCount: Int { core.metricsSyncCount }
+        /// Counts rendered frames on this view's coordinator.
+        public var renderTickCount: Int { core.renderTickCount }
 
         open weak var delegate: (any TerminalSurfaceViewDelegate)? {
             get { core.delegate }

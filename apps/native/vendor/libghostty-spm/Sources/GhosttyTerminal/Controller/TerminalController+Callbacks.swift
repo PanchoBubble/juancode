@@ -17,9 +17,7 @@ private enum TerminalCallbacks {
         guard let userdata else { return }
         let controller = Unmanaged<TerminalController>.fromOpaque(userdata)
             .takeUnretainedValue()
-        terminalRunOnMain {
-            controller.handleWakeup()
-        }
+        controller.scheduleWakeupFromRuntime()
     }
 
     static func action(
@@ -28,15 +26,19 @@ private enum TerminalCallbacks {
         action: ghostty_action_s
     ) -> Bool {
         guard let appPtr else { return false }
-        guard ghostty_app_userdata(appPtr) != nil else { return false }
+        guard let appUserdata = ghostty_app_userdata(appPtr) else { return false }
         guard target.tag == GHOSTTY_TARGET_SURFACE else { return false }
         guard let surfacePtr = target.target.surface else { return false }
         guard let bridgePtr = ghostty_surface_userdata(surfacePtr) else { return false }
 
+        let controller = Unmanaged<TerminalController>
+            .fromOpaque(appUserdata)
+            .takeUnretainedValue()
         let bridge = Unmanaged<TerminalCallbackBridge>
             .fromOpaque(bridgePtr)
             .takeUnretainedValue()
         terminalRunOnMain {
+            controller.noteSurfaceActionDispatched()
             bridge.handleAction(action)
         }
 
