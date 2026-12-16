@@ -154,20 +154,6 @@ struct ContextRing: View {
     }
 }
 
-/// "SESSIONS · N" over a project's loose sessions.
-struct SessionsLabel: View {
-    let count: Int
-    var history = false
-
-    var body: some View {
-        Text("\(history ? "SOLO SESSIONS" : "SESSIONS") · \(count)")
-            .font(.system(size: 9, weight: .semibold))
-            .tracking(0.8)
-            .foregroundStyle(SidebarStyle.sectionLabel)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 /// The centred "N more" line that pages a project's loose sessions.
 struct MoreRow: View {
     let count: Int

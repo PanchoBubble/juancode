@@ -2143,6 +2143,7 @@ struct SidebarView: View {
             .panelNavigationRows(navigationRows(groups, pinned: content.pinned))
             .panelNavigationScroll(.sessions, proxy: proxy)
             .listStyle(.sidebar)
+            .environment(\.defaultMinListRowHeight, 0)
             .scrollContentBackground(.hidden)
             .modifier(FloatingScrollIndicator())
             // Animate structural changes while creation order stays fixed.
@@ -2466,17 +2467,10 @@ struct SidebarView: View {
                 closedToggle(section, railed: true, part: line.part, outer: line.outer)
             }
         }
-        if group.sessionsCount > 0 {
-            SessionsLabel(count: group.sessionsCount, history: showingHistory)
-                .padding(.horizontal, SidebarStyle.margin + SidebarStyle.rowPadX)
-                .padding(.top, 4).padding(.bottom, 2)
-                .bodyRail(top: railTop && group.chainSections.isEmpty)
-                .modifier(SidebarListRow())
-                .selectionDisabled()
-        }
         let guides = elbowGuides(group.sessions, in: group)
         ForEach(group.sessions, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
+            nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true,
+                      railTop: railTop && lines.isEmpty && meta.id == group.sessions.first?.id)
         }
         if !group.done.isEmpty {
             foldHeader("DONE · \(group.done.count)") {
@@ -2489,15 +2483,19 @@ struct SidebarView: View {
                     }
                 }
             }
+            .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty)
             .modifier(SidebarListRow()).selectionDisabled()
         }
         let remaining = group.idle + group.done
         let remainingGuides = elbowGuides(remaining, in: group)
         ForEach(remaining, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: remainingGuides[meta.id] ?? [], railed: true)
+            nativeRow(meta, in: group, guides: remainingGuides[meta.id] ?? [], railed: true,
+                      railTop: railTop && lines.isEmpty && group.sessions.isEmpty
+                          && group.done.isEmpty && meta.id == remaining.first?.id)
         }
         if group.olderCount > 0 {
             ProgressView()
+                .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty && remaining.isEmpty)
                 .modifier(SidebarListRow()).selectionDisabled()
                 .onAppear { model.showOlderSessions(cwds: group.allSessions.map(\.cwd)) }
         }
@@ -2643,7 +2641,7 @@ struct SidebarView: View {
     @ViewBuilder
     private func nativeRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
                            fold: ChainFold.Node<SessionMeta>?? = nil, onToggleFold: (() -> Void)? = nil,
-                           railed: Bool = false, title: String? = nil,
+                           railed: Bool = false, railTop: Bool = false, title: String? = nil,
                            member: ChainMemberLook? = nil) -> some View {
         let meta = currentMeta(meta)
         let external = model.isExternal(meta.id)
@@ -2653,7 +2651,7 @@ struct SidebarView: View {
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id), card: member?.part,
                                        outer: member?.outer))
-            .bodyRail(on: railed)
+            .bodyRail(top: railTop, on: railed)
             .modifier(SidebarListRow())
             .pointerCursor(enabled: !external)
             .id(meta.id).panelRowFocus(.sessions, id: meta.id)
