@@ -80,6 +80,21 @@ private actor WorkspaceTransportFixture {
         #expect(app.workspaceEntry.project == "/outside/juancode")
     }
 
+    @MainActor @Test func launcherRanksCanonicalProjectsByLatestSession() {
+        let app = AppModel(core: FakeOracleCore([]))
+        func meta(_ id: String, _ cwd: String, _ time: Int) -> SessionMeta {
+            SessionMeta(id: id, provider: .codex, cwd: cwd, title: id, status: .running,
+                        exitCode: nil, createdAt: 0, updatedAt: time, cliSessionId: nil,
+                        skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        app.projectOrder = ["/unused"]
+        app.sessions = [meta("old", "/a", 10), meta("new", "/tree/src", 30)]
+        app.externalSessions = [meta("middle", "/b", 20), meta("oracle", OraclePaths.controlDir, 40)]
+        app.worktreeRepoRoots = ["/tree": "/z"]
+        #expect(app.launcherProjects == ["/z", "/b", "/a", "/unused"])
+        #expect(app.workspaceEntry.matches(app.launcherProjects) == app.launcherProjects)
+    }
+
     @MainActor @Test func projectChoiceRestoresWorktreePreferenceAndClearsBranch() {
         let entry = WorkspaceEntryModel { $0 == "/one" }
         entry.open(.launcher, project: "/one")
@@ -164,7 +179,7 @@ private actor WorkspaceTransportFixture {
     }
 }
 
-@Suite @MainActor struct WorkspaceEntryKeyboardTests {
+@Suite(.serialized) @MainActor struct WorkspaceEntryKeyboardTests {
     private final class FixtureWindow: NSWindow {
         override var isKeyWindow: Bool { true }
     }
@@ -172,7 +187,7 @@ private actor WorkspaceTransportFixture {
         override var acceptsFirstResponder: Bool { true }
     }
 
-    @Test func actualWindowKeysPreserveQuickDraftAndLaunchProjectWithAnOpeningMessage() async throws {
+    @Test(arguments: [false, true]) func actualWindowKeysPreserveQuickDraftAndLaunchProjectWithAnOpeningMessage(attachmentOnly: Bool) async throws {
         _ = NSApplication.shared
         let core = FakeOracleCore([], chains: [
             Chain(slug: "old", name: "Ship Mac", state: .inactive),
@@ -191,7 +206,9 @@ private actor WorkspaceTransportFixture {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods,
                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
-            if inWindow { window.sendEvent(event) }
+            if inWindow {
+                if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+            }
             else { NSApp.sendEvent(event) }
         }
         try key(36, "\r", [.command, .shift])
@@ -211,7 +228,7 @@ private actor WorkspaceTransportFixture {
         overlay.frame = terminal.bounds
         terminal.addSubview(overlay)
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
-        window.orderBack(nil)
+        window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil) }
         try key(45, "N", [.command, .shift])
         #expect(app.workspaceEntry.surface == .launcher)
@@ -263,12 +280,28 @@ private actor WorkspaceTransportFixture {
         await Nap.ms(50)
         let restoredMessage = try await focusedEditor()
         try #require(restoredMessage.string == "1w task")
-        try key(36, "\r", inWindow: true)
+        let attachment = project.appendingPathComponent("first file.txt")
+        try Data("fixture".utf8).write(to: attachment)
+        app.workspaceEntry.attachments = AssistantChatView.adding([attachment, attachment], to: [])
+        await Nap.ms(50)
+        #expect(app.workspaceEntry.attachments == [attachment])
+        if attachmentOnly {
+            restoredMessage.insertText("", replacementRange: NSRange(location: 0, length: restoredMessage.string.utf16.count))
+        } else {
+            restoredMessage.insertText("\nsecond line", replacementRange: NSRange(location: restoredMessage.string.utf16.count, length: 0))
+            #expect(app.workspaceEntry.firstMessage == "1w task\nsecond line")
+            #expect(core.created.withLock { $0.isEmpty })
+        }
+        let expectedInput = NewSessionDraft.initialInput(prompt: app.workspaceEntry.firstMessage,
+                                                        attachments: [attachment], orchestrator: true)
+        try key(36, "\r", .command, inWindow: true)
         let spawnDeadline = Date().addingTimeInterval(2)
         while app.workspaceEntry.surface != nil, Date() < spawnDeadline { await Nap.ms(15) }
         #expect(core.created.withLock { $0.map(\.provider) } == [.opencode])
-        #expect(core.initialInputs.withLock { $0 } == ["Use orchestrator mode\n\n1w task"])
+        #expect(core.initialInputs.withLock { $0 } == [expectedInput!])
         #expect(core.sessionChains.withLock { $0 } == ["spawned-1": "live"])
         #expect(app.workspaceEntry.surface == nil)
+        #expect(app.workspaceEntry.firstMessage.isEmpty)
+        #expect(app.workspaceEntry.attachments.isEmpty)
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import JuancodeCore
 import JuancodeDesktop
 import JuancodeServices
@@ -27,7 +28,10 @@ final class WorkspaceEntryModel {
     func matches(_ candidates: [String]) -> [String] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let paths = Set(candidates).sorted()
-        guard !term.isEmpty else { return paths }
+        guard !term.isEmpty else {
+            var seen = Set<String>()
+            return candidates.filter { seen.insert($0).inserted }
+        }
         let byPath = term.contains("/")
         return paths.compactMap { path -> (Int, Int, String)? in
             let name = (byPath ? path : (path as NSString).lastPathComponent).lowercased()
@@ -38,6 +42,7 @@ final class WorkspaceEntryModel {
     var query = ""
     var configuringProject: Bool { surface == .launcher && project != nil }
     var firstMessage = ""
+    var attachments: [URL] = []
     var chain: String?
     var searchingChains = false
 
@@ -103,7 +108,7 @@ extension AppModel {
     /// Launcher choices follow the sidebar's session universe, not Linear's workspace filter.
     var launcherProjects: [String] {
         let paths = sidebarUniverse.map(\.cwd) + projectOrder + designProjects
-        return Array(Set(paths.map { cwd in
+        func canonical(_ cwd: String) -> String {
             var path = cwd
             while path.count > 1 {
                 if let root = worktreeRepoRoots[path] { return root }
@@ -112,7 +117,16 @@ extension AppModel {
                 path = (path as NSString).deletingLastPathComponent
             }
             return cwd
-        })).filter { $0 != OraclePaths.controlDir }.sorted()
+        }
+        var latest: [String: Int] = [:]
+        for session in sidebarUniverse {
+            let project = canonical(session.cwd)
+            latest[project] = max(latest[project] ?? 0, session.updatedAt)
+        }
+        return Set(paths.map(canonical)).filter { $0 != OraclePaths.controlDir }.sorted {
+            let lhs = latest[$0] ?? 0, rhs = latest[$1] ?? 0
+            return lhs == rhs ? $0 < $1 : lhs > rhs
+        }
     }
 }
 
@@ -154,7 +168,7 @@ struct WorkspaceEntryHost: View {
             oracle.newAssistantChat(provider: entry.provider)
             return
         }
-        guard let input = NewSessionDraft.initialInput(prompt: entry.firstMessage, attachments: []) else { return }
+        guard let input = NewSessionDraft.initialInput(prompt: entry.firstMessage, attachments: entry.attachments) else { return }
         entry.started = true
         entry.creating = true
         let checkout = model.folderGitState(project)?.git == false
@@ -168,6 +182,7 @@ struct WorkspaceEntryHost: View {
                 model: agentModel, orchestrator: true, worktreeName: checkout.branch,
                 checkout: checkout, chain: chain) {
                 entry.firstMessage = ""
+                entry.attachments = []
                 entry.surface = nil
             }
             finishCreate()
@@ -215,7 +230,9 @@ private struct WorkspaceLauncherView: View {
     @State private var projectHighlight = 0
     @State private var choosingRoutingProject = false
     @State private var showOptions = false
-    @State private var promptFocused = false
+    @FocusState private var promptFocused: Bool
+    @State private var pickingFiles = false
+    @State private var dropTargeted = false
     private var entry: WorkspaceEntryModel { model.workspaceEntry }
     private var routing: Bool { entry.surface == .quickOptions }
     private var isGit: Bool { entry.project.flatMap { model.folderGitState($0)?.git } != false }
@@ -369,23 +386,52 @@ private struct WorkspaceLauncherView: View {
             if entry.searchingChains {
                 WorkspaceChainPicker()
             } else if !routing {
-                PickerPromptField(text: $entry.firstMessage, placeholder: "First message…",
-                                  focusToken: entry.focusToken, onSubmit: start, onCancel: close,
-                                  onMove: nil, projectSearchFocus: $promptFocused)
-                    .frame(height: 18).padding(10).workspaceField(isFocused: promptFocused)
+                VStack(alignment: .leading, spacing: 6) {
+                    if !entry.attachments.isEmpty { AttachmentChips(urls: $entry.attachments) }
+                    TextField("First message…", text: $entry.firstMessage, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(3...8)
+                        .focused($promptFocused)
+                        .multilineSubmit(onReturn: false, start)
+                        .onAppear { promptFocused = true }
+                        .onChange(of: entry.focusToken) { _, _ in promptFocused = true }
+                    HStack {
+                        Button { pickingFiles = true } label: { Image(systemName: "paperclip") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Attach files")
+                            .help("Attach local files (or drop them here)")
+                            .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item],
+                                          allowsMultipleSelection: true) { result in
+                                if case let .success(urls) = result { _ = attach(urls) }
+                            }
+                        Spacer()
+                        Text("↵ new line · ⌘↵ send").font(.system(size: 10))
+                            .foregroundStyle(WorkspaceTheme.secondary)
+                    }
+                }
+                .padding(10).workspaceField(isFocused: promptFocused || dropTargeted)
+                .dropDestination(for: URL.self) { urls, _ in attach(urls) }
+                    isTargeted: { dropTargeted = $0 }
             }
             DisclosureGroup("More options", isExpanded: $showOptions) { options }
             if routing { WorkspaceRequestReceipt() }
             HStack {
                 Spacer()
-                Button(routing ? "Send request" : "Send ↵", action: start)
+                Button(routing ? "Send request" : "Send ⌘↵", action: start)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(WorkspaceButtonStyle(role: .primary))
                     .disabled(routing
                         ? entry.requests.busy || entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        : entry.searchingChains || entry.firstMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        : entry.searchingChains || NewSessionDraft.initialInput(prompt: entry.firstMessage, attachments: entry.attachments) == nil)
             }
         }
         .disabled(entry.creating)
+    }
+
+    private func attach(_ urls: [URL]) -> Bool {
+        let before = entry.attachments.count
+        entry.attachments = AssistantChatView.adding(urls, to: entry.attachments)
+        return entry.attachments.count > before
     }
 
     private var options: some View {
