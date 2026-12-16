@@ -90,6 +90,57 @@ private struct GlobalToolbarHost: View {
     }
 }
 
+/// Publishes geometry widths into `AppModel` without churning `@Observable`
+/// readers on every animation frame while `LayoutTransitionGate` is active
+/// (e.g. `NavigationSplitView` sidebar slide or docked Questions toggle).
+@MainActor
+final class LayoutWidthPublisher {
+    private var pending: CGFloat?
+    private var settleWork: DispatchWorkItem?
+    private static let pollMs = 50
+
+    func update(_ rawWidth: CGFloat, current: CGFloat, apply: @escaping @MainActor (CGFloat) -> Void) {
+        let width = rawWidth.rounded()
+        guard width > 0 else { return }
+        // Publish initial geometry immediately so defaults don't start at zero.
+        if current <= 0 {
+            cancel()
+            apply(width)
+            return
+        }
+        if LayoutTransitionGate.shared.active {
+            pending = width
+            armSettle(apply: apply)
+            return
+        }
+        cancel()
+        if abs(current - width) >= 1 { apply(width) }
+    }
+
+    private func armSettle(apply: @escaping @MainActor (CGFloat) -> Void) {
+        guard settleWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settleWork = nil
+            if LayoutTransitionGate.shared.active {
+                self.armSettle(apply: apply)
+                return
+            }
+            guard let finalWidth = self.pending else { return }
+            self.pending = nil
+            apply(finalWidth)
+        }
+        settleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Self.pollMs), execute: work)
+    }
+
+    func cancel() {
+        pending = nil
+        settleWork?.cancel()
+        settleWork = nil
+    }
+}
+
 private struct WindowContent: View {
     @Environment(AppModel.self) private var model
     @Environment(OracleModel.self) private var oracle
@@ -97,16 +148,14 @@ private struct WindowContent: View {
     /// Shown once at launch when the on-disk database failed to open and the app
     /// fell back to an in-memory store (juancode-4zk).
     @State private var showDbRecovery = false
+    @State private var sidebarIdeal: CGFloat = 280
+    @State private var workspaceWidthPublisher = LayoutWidthPublisher()
+    @State private var windowWidthPublisher = LayoutWidthPublisher()
     @AppStorage("questions.dock.width") private var questionsDockWidth: Double = 420
     /// Height of the PR queue under the Oracles in the rail — drag the divider; persisted.
 
     var body: some View {
         @Bindable var model = model
-        // Screen-size-proportional default sidebar width (~20% of the window,
-        // capped). `ideal` only applies until the user drags the split divider —
-        // macOS autosaves manual column widths, so "manual wins" holds natively.
-        let sidebarIdeal = PanelAutoSize.width(window: model.windowWidth,
-                                               fraction: 0.20, min: 280, max: 380)
         // Column visibility is bridged through AppModel so ⌃S can toggle the projects
         // sidebar; the native toolbar toggle writes back through the same binding.
         // The split view sits in an HStack with the docked questions on the right edge.
@@ -119,13 +168,27 @@ private struct WindowContent: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: sidebarIdeal)
         } detail: {
             DetailView()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.workspaceWidth = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+                    workspaceWidthPublisher.update(width, current: model.workspaceWidth) { settled in
+                        if model.workspaceWidth != settled { model.workspaceWidth = settled }
+                    }
+                }
                 .titlebarBand(Color(nsColor: .appWindow))
                 // Zero-size: a full-pane overlay sat over the terminal and ate file drops.
                 .overlay(alignment: .topTrailing) { GlobalToolbarHost().frame(width: 0, height: 0) }
         }
         // Publish the window content width; drives all auto panel defaults.
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.windowWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+            windowWidthPublisher.update(width, current: model.windowWidth) { settled in
+                if model.windowWidth != settled { model.windowWidth = settled }
+                // Screen-size-proportional default sidebar width (~20% of the window,
+                // capped). `ideal` only applies until the user drags the split divider —
+                // macOS autosaves manual column widths, so "manual wins" holds natively.
+                let nextIdeal = PanelAutoSize.width(window: settled,
+                                                    fraction: 0.20, min: 280, max: 380).rounded()
+                if sidebarIdeal != nextIdeal { sidebarIdeal = nextIdeal }
+            }
+        }
         .preferredColorScheme(model.themePreference.colorScheme)
         .background(WindowBackground(color: .appWindow, hidesTitle: model.showingAgentMap) { model.hostWindow = $0 })
         // Window-scoped key monitor for vim sidebar nav + ⌃H/⌃L pane focus (juancode-vgm).

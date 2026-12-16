@@ -115,18 +115,24 @@ final class ChainQuestionsWindow: NSObject, NSWindowDelegate {
         if UserDefaults.standard.bool(forKey: Self.poppedOutKey) || host == nil { popOut() } else { dock() }
     }
 
+    private func setDocked(_ docked: Bool) {
+        guard isDocked != docked else { return }
+        LayoutTransitionGate.shared.begin()
+        isDocked = docked
+    }
+
     func dock() {
         guard let host else { return }
         UserDefaults.standard.set(false, forKey: Self.poppedOutKey)
         panel?.close()
-        isDocked = true
+        setDocked(true)
         host.makeKeyAndOrderFront(nil)
     }
 
     func popOut() {
         guard let model else { return }
         UserDefaults.standard.set(true, forKey: Self.poppedOutKey)
-        isDocked = false
+        setDocked(false)
         if panel == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -144,7 +150,7 @@ final class ChainQuestionsWindow: NSObject, NSWindowDelegate {
     }
 
     func close() {
-        isDocked = false
+        setDocked(false)
         panel?.close()
     }
 

@@ -342,7 +342,8 @@ import JuancodeWire
         #expect(AgentMapPanelMotion.animation(reduceMotion: false) != nil)
         #expect(AgentMapPanelMotion.animation(reduceMotion: true) == nil)
         #expect(Double(AgentMapPanelMotion.settleDelayMs) > AgentMapPanelMotion.duration * 1000)
-        #expect(AgentMapPanelMotion.gateDurationMs > AgentMapPanelMotion.settleDelayMs)
+        #expect(Double(AgentMapPanelMotion.gateDurationMs) > AgentMapPanelMotion.duration * 1000)
+        #expect(AgentMapPanelMotion.gateDurationMs < AgentMapPanelMotion.settleDelayMs)
 
         let closed = AgentMapPanelMotion(sessionOpen: false, tab: nil, panelWidth: .work)
         let sessionWork = AgentMapPanelMotion(sessionOpen: true, tab: nil, panelWidth: .work)

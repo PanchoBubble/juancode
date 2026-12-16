@@ -231,8 +231,9 @@ struct AgentMapPanelMotion: Equatable {
     /// Wait just past `duration` before releasing `deferResize` so the terminal applies
     /// its final bounds once at rest rather than per animation frame.
     static let settleDelayMs = 250
-    /// LayoutTransitionGate window covering the slide plus the settled resize pass.
-    static let gateDurationMs = 450
+    /// LayoutTransitionGate window spanning the slide and expiring before `settleDelayMs`,
+    /// so releasing `deferResize` applies one immediate fit + resize without a second gate delay.
+    static let gateDurationMs = 230
 
     var sessionOpen: Bool
     var tab: MapPanelTab?

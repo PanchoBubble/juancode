@@ -101,6 +101,8 @@ private let juancodeGhosttyTheme = TerminalTheme(
 @MainActor private let juancodeGhosttyController = TerminalController(theme: juancodeGhosttyTheme)
 
 struct GhosttyLive: View {
+    typealias Coordinator = GhosttyRepresentable.Coordinator
+
     let session: any LiveSession
     var remembersSize: Bool = true
     var focusToken: Int = 0
@@ -169,7 +171,9 @@ final class GhosttyHostView: NSView {
     /// while we're hidden are laid out for THAT grid, and letting the surface
     /// reflow underneath them would mis-wrap its state the same way raw-scrollback
     /// replay does. Reveal unfreezes and runs a single fit at the live bounds.
-    var layoutFrozen = false
+    var layoutFrozen = false {
+        didSet { if layoutFrozen { cancelGateSettle() } }
+    }
     /// Height of our own bounds that SwiftUI has translated above the visible area
     /// (the bottom shell panel's height). Clicks that land there belong to whatever
     /// is drawn under the pane — see `TerminalHitClip`.
@@ -181,6 +185,9 @@ final class GhosttyHostView: NSView {
     private var responderObservation: NSKeyValueObservation?
     private var didAutoFocus = false
     private var didApplySize = false
+    private var pendingGateSize: CGSize?
+    private var gateSettleWork: DispatchWorkItem?
+    private static let gateSettlePollMs = 50
 
     init(terminal: TerminalView) {
         self.terminal = terminal
@@ -233,12 +240,43 @@ final class GhosttyHostView: NSView {
     /// and adopts the final bounds exactly once in `viewDidEndLiveResize`. Orca
     /// (xterm.js) makes the same trade: no mid-drag resizes, one fit at settle.
     private func pin(force: Bool = false) {
+        applyTargetSize(bounds.size, force: force)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); pin() }
+    override func layout() { super.layout(); pin() }
+    override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); pin() }
+
+    func applySize(_ size: CGSize, force: Bool = false) {
+        applyTargetSize(size, force: force)
+    }
+
+    private func applyTargetSize(_ size: CGSize, force: Bool) {
+        guard size.width > 1, size.height > 1 else { return }
+        // Mid-drag SwiftUI sizes flow through here too; the final one is
+        // re-applied from `viewDidEndLiveResize` via `pin()` (bounds are current).
         guard !inLiveResize, !layoutFrozen, !(resizeDeferred && didApplySize) else { return }
-        guard bounds.width > 1, bounds.height > 1 else { return }
-        if !force, didApplySize, terminal.frame == bounds { return }
+        let f = NSRect(origin: .zero, size: size)
+        if !force, didApplySize, terminal.frame == f {
+            cancelGateSettle()
+            return
+        }
+        // Freeze surface layout during discrete panel/sidebar animations
+        // (`LayoutTransitionGate`) and apply the settled bounds once when the gate
+        // expires — mirrors `SwiftTermLive.TerminalHostView.requestSize`.
+        if !force, didApplySize, LayoutTransitionGate.shared.active {
+            pendingGateSize = size
+            armGateSettle()
+            return
+        }
+        cancelGateSettle()
+        applyNow(f, force: force)
+    }
+
+    private func applyNow(_ f: NSRect, force: Bool) {
         didApplySize = true
-        let sizeChanged = terminal.frame.size != bounds.size
-        if terminal.frame != bounds { terminal.frame = bounds }
+        let sizeChanged = terminal.frame.size != f.size
+        if terminal.frame != f { terminal.frame = f }
         // Setting `terminal.frame` with a new size synchronously fires
         // `AppTerminalView.setFrameSize` -> `fitToSize()`, so only call it
         // directly when the size didn't change (first apply or forced resync).
@@ -249,25 +287,37 @@ final class GhosttyHostView: NSView {
         }
     }
 
-    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); pin() }
-    override func layout() { super.layout(); pin() }
-    override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); pin() }
-
-    func applySize(_ size: CGSize, force: Bool = false) {
-        guard size.width > 1, size.height > 1 else { return }
-        // Mid-drag SwiftUI sizes flow through here too; the final one is
-        // re-applied from `viewDidEndLiveResize` via `pin()` (bounds are current).
-        guard !inLiveResize, !layoutFrozen, !(resizeDeferred && didApplySize) else { return }
-        let f = NSRect(origin: .zero, size: size)
-        if !force, didApplySize, terminal.frame == f { return }
-        didApplySize = true
-        let sizeChanged = terminal.frame.size != f.size
-        if terminal.frame != f { terminal.frame = f }
-        if !sizeChanged {
-            terminal.fitToSize(force: force)
-        } else if force {
-            terminal.requestRedraw()
+    private func armGateSettle() {
+        guard gateSettleWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.gateSettleWork = nil
+            guard !self.inLiveResize, !self.layoutFrozen, !(self.resizeDeferred && self.didApplySize) else {
+                self.pendingGateSize = nil
+                return
+            }
+            if LayoutTransitionGate.shared.active {
+                self.armGateSettle()
+                return
+            }
+            self.flushPendingGateSize()
         }
+        gateSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Self.gateSettlePollMs), execute: work)
+    }
+
+    private func flushPendingGateSize() {
+        guard let target = pendingGateSize else { return }
+        pendingGateSize = nil
+        let f = NSRect(origin: .zero, size: target)
+        guard f.width > 1, f.height > 1, terminal.frame != f else { return }
+        applyNow(f, force: false)
+    }
+
+    func cancelGateSettle() {
+        pendingGateSize = nil
+        gateSettleWork?.cancel()
+        gateSettleWork = nil
     }
 
     func focusTerminal() {
@@ -313,7 +363,7 @@ private func applyGhosttyZoom(view: TerminalView?, applied: Int) -> Int {
     return target
 }
 
-private struct GhosttyRepresentable: NSViewRepresentable {
+struct GhosttyRepresentable: NSViewRepresentable {
     let session: any LiveSession
     var targetSize: CGSize
     var remembersSize: Bool
@@ -391,6 +441,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: GhosttyHostView, coordinator: Coordinator) {
+        nsView.cancelGateSettle()
         coordinator.detach()
     }
 
@@ -434,10 +485,9 @@ private struct GhosttyRepresentable: NSViewRepresentable {
         /// grid never trails the surface long enough to corrupt; large enough not to
         /// flood the agent's TUI with intermediate widths.
         private let resizeThrottle = DispatchTimeInterval.milliseconds(33)
-        /// How long the surface must stay quiet after a layout-transition resize
-        /// before we assert the settled grid (juancode-1th.2). Longer than any gap
-        /// between the transition's own layout passes, shorter than feels laggy.
-        private let transitionSettleDelay = DispatchTimeInterval.milliseconds(150)
+        /// Poll cadence while `LayoutTransitionGate.shared.active` holds transition
+        /// resizes before settling once the gate ends.
+        private let transitionSettlePoll = DispatchTimeInterval.milliseconds(50)
         /// How long `nudge`'s rows-1 → rows flap takes to complete, plus a beat — how
         /// long a repaint waits so it is encoded at the real grid, not the flap's.
         private let nudgeSettleMs = 140
@@ -713,6 +763,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             // redraws the regions it owns and leaves every row it believes is already
             // correct exactly as the mis-placed seed left it: fragments of older rows
             // spliced through the input box.
+            resizeWork?.cancel(); resizeWork = nil
             if view?.window?.isKeyWindow == true { session.reclaimGrid() }
             lastSent = nil
             let gridChanged = flushSurfaceGrid()
@@ -820,12 +871,7 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             guard !sizingFrozen else { return }
             resizeWork?.cancel()
             if LayoutTransitionGate.shared.active {
-                let now = DispatchTime.now()
-                let earliest = lastResizeAt.map { $0 + resizeThrottle } ?? now
-                if earliest <= now, flushSurfaceGrid() { sentDuringTransition = true }
-                let work = DispatchWorkItem { [weak self] in self?.settleAfterTransition() }
-                resizeWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + transitionSettleDelay, execute: work)
+                scheduleTransitionSettle()
                 return
             }
             // A plain drag has no layout-transition settle pass; arm the output-quiet
@@ -886,50 +932,28 @@ private struct GhosttyRepresentable: NSViewRepresentable {
             }
         }
 
-        /// True when a resize actually reached the pty during the current layout
-        /// transition — read (and reset) by `settleAfterTransition` to decide
-        /// whether the CLI still needs a SIGWINCH at the settled grid.
-        private var sentDuringTransition = false
+        private func scheduleTransitionSettle() {
+            resizeWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.sizingFrozen else { return }
+                if LayoutTransitionGate.shared.active {
+                    self.scheduleTransitionSettle()
+                } else {
+                    self.settleAfterTransition()
+                }
+            }
+            resizeWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + transitionSettlePoll, execute: work)
+        }
 
-        /// A layout transition finished (no new surface grid for
-        /// `transitionSettleDelay`): make sure the CLI has repainted at the settled
-        /// grid — with the *minimum* number of size changes, because every extra
-        /// flap on a streaming session writes more mis-wrapped output into
-        /// scrollback (juancode-qxb).
-        /// - Settled grid already delivered mid-transition → the CLI repainted for
-        ///   it; nothing to do.
-        /// - Pty at a different grid → one plain send (a genuine size change).
-        /// - Net-zero toggle with nothing delivered → the pty never heard a
-        ///   SIGWINCH while the surface reflowed, so force one with the nudge.
+        /// A layout transition finished (`LayoutTransitionGate` expired): assert the
+        /// settled grid once and repaint cleanly from the headless model.
         private func settleAfterTransition() {
+            resizeWork = nil
             guard let g = lastSurfaceGrid else { return }
             if remembersSize { TerminalGrid.remember(cols: g.cols, rows: g.rows) }
-            // Always flush one client repaint at settle, in every branch. Bytes the
-            // CLI printed while the panel animated can arrive without scheduling a
-            // frame (output wakeups are gated while the surface isn't renderable),
-            // leaving a stale partial frame on screen that only a user event — the
-            // "select all the text" heal — would flush. `fitToSize` ends in an
-            // unconditional immediate tick and never touches the pty, so it's safe
-            // even when the settled grid was already delivered mid-transition.
-            view?.fitToSize()
             view?.requestRedraw()
-            let delivered = sentDuringTransition
-            sentDuringTransition = false
-            // Whichever branch runs, finish by repainting from the headless model
-            // (juancode-8llo). A transition reflows the surface *before* the pty hears
-            // the new grid, so whatever the CLI printed mid-animation is laid out at
-            // the wrong width — the interleaved stale rows a rail/drawer toggle leaves
-            // behind. The model's grid only ever moves inside `Session.resize`, so it
-            // parsed those same bytes at the pty's own width: its rows are the frame the
-            // CLI actually drew. A SIGWINCH makes the CLI redraw its own regions, but
-            // not rows it believes are already correct — this is what clears those.
             if let last = lastSent, last.cols == g.cols, last.rows == g.rows {
-                if delivered {
-                    // Settled grid already delivered mid-transition: no size change is
-                    // coming, so the model is at `g` now and can be painted right away.
-                    repaintFromModel(matching: g)
-                    return
-                }
                 lastResizeAt = .now()
                 nudge(cols: g.cols, rows: g.rows)
             } else {
@@ -1094,6 +1118,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: GhosttyHostView, coordinator: Coordinator) {
+        nsView.cancelGateSettle()
         coordinator.detach()
     }
 
@@ -1236,12 +1261,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
             guard !sizingFrozen else { return }
             resizeWork?.cancel()
             if LayoutTransitionGate.shared.active {
-                let now = DispatchTime.now()
-                let earliest = lastResizeAt.map { $0 + resizeThrottle } ?? now
-                if earliest <= now, flushSurfaceGrid() { sentDuringTransition = true }
-                let work = DispatchWorkItem { [weak self] in self?.settleAfterTransition() }
-                resizeWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
+                scheduleTransitionSettle()
                 return
             }
             let now = DispatchTime.now()
@@ -1255,19 +1275,25 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
             }
         }
 
-        /// See the main pane's `sentDuringTransition`.
-        private var sentDuringTransition = false
+        private func scheduleTransitionSettle() {
+            resizeWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.sizingFrozen else { return }
+                if LayoutTransitionGate.shared.active {
+                    self.scheduleTransitionSettle()
+                } else {
+                    self.settleAfterTransition()
+                }
+            }
+            resizeWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50), execute: work)
+        }
 
-        /// Make sure the pty heard about the settled grid after a layout
-        /// transition — minimum size changes, same tiering as the main pane
-        /// (delivered → nothing; changed → plain send; net-zero → forced
-        /// rows-1/rows SIGWINCH for a TUI running in this pane).
+        /// Assert the settled grid once after a layout transition expires.
         private func settleAfterTransition() {
+            resizeWork = nil
             guard let g = lastSurfaceGrid else { return }
-            let delivered = sentDuringTransition
-            sentDuringTransition = false
             if let last = lastSent, last.cols == g.cols, last.rows == g.rows {
-                if delivered { return }
                 lastResizeAt = .now()
                 pty.resize(cols: g.cols, rows: g.rows > 2 ? g.rows - 1 : g.rows + 1)
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(60)) { [weak self] in
@@ -1283,6 +1309,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
         /// was actually sent (not deduped).
         @discardableResult
         func flushSurfaceGrid() -> Bool {
+            resizeWork?.cancel(); resizeWork = nil
             guard let g = lastSurfaceGrid else { return false }
             return send(cols: g.cols, rows: g.rows)
         }

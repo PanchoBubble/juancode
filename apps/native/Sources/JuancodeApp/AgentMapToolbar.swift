@@ -4,6 +4,17 @@ import SwiftUI
 /// Hosted by the stable window toolbar; map arrivals must not dismiss its popovers.
 struct AgentMapToolbar: View {
     @Environment(AppModel.self) private var model
+
+    var body: some View {
+        AgentMapToolbarContent()
+            .frame(width: max(440, model.workspaceWidth - 100), height: 28)
+    }
+}
+
+/// Decoupled from `model.workspaceWidth` so width changes re-run `ViewThatFits`
+/// layout without rebuilding both toolbar rows and `MapProjects.showing`.
+private struct AgentMapToolbarContent: View {
+    @Environment(AppModel.self) private var model
     @AppStorage("agentMap.originTethers.v2") private var showOriginTethers = false
     @AppStorage("agentMap.followSidebar") private var followSidebar = false
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
@@ -17,7 +28,6 @@ struct AgentMapToolbar: View {
             Spacer(minLength: 0)
             AgentMapOpenSessionsBadge()
         }
-        .frame(width: max(440, model.workspaceWidth - 100), height: 28)
     }
 
     private func row(compact: Bool) -> some View {
