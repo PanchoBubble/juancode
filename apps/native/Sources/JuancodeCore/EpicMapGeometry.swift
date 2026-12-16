@@ -162,27 +162,55 @@ public enum EpicMapGeometry {
     /// Overflow is reachable through an explicit anchor, rather than clipping live sessions.
     /// IDs must be unique within each input kind (node, session, epic).
     public static func layout(_ epics: [Epic], in viewport: Viewport, runningSessionIDs: Set<String> = []) -> Layout {
-        func running(_ node: Node) -> Bool {
-            node.sessionID.map { runningSessionIDs.contains($0) } == true || node.children.contains(where: running)
-        }
-        func runningEpic(_ epic: Epic) -> Bool {
-            epic.lead.map(running) == true || epic.agents.contains(where: running)
+        // Precompute running nodes, epics, and projects in one bottom-up O(N) pass so
+        // every sort comparator is an O(1) Set lookup instead of recursive tree walks.
+        var runningNodeIDs = Set<String>()
+        var runningEpicIDs = Set<String>()
+        var runningProjects = Set<String>()
+        if !runningSessionIDs.isEmpty {
+            func markRunning(_ node: Node) -> Bool {
+                var active = node.sessionID.map { runningSessionIDs.contains($0) } == true
+                for child in node.children {
+                    if markRunning(child) { active = true }
+                }
+                if active { runningNodeIDs.insert(node.id) }
+                return active
+            }
+            for epic in epics {
+                var epicRunning = false
+                if let lead = epic.lead, markRunning(lead) { epicRunning = true }
+                for agent in epic.agents {
+                    if markRunning(agent) { epicRunning = true }
+                }
+                if epicRunning {
+                    runningEpicIDs.insert(epic.id)
+                    runningProjects.insert(epic.project)
+                }
+            }
         }
         let columns = max(1, Int(max(0, viewport.rect.width - 32) / columnWidth))
         let width = Double(columns) * columnWidth
         let grouped = Dictionary(grouping: epics, by: \.project)
         var out = Layout(clusters: [], projects: [], bounds: .zero, anchors: [:], sessionAnchors: [:])
+        out.clusters.reserveCapacity(epics.count)
+        out.projects.reserveCapacity(grouped.count)
         var y = 16.0
         func remember(_ node: Node, at rect: CGRect) {
             out.anchors[node.id] = rect
             if let id = node.sessionID { out.sessionAnchors[id] = rect }
             node.children.forEach { remember($0, at: rect) }
         }
-        let projects = grouped.keys.sorted().sorted {
-            grouped[$0]!.contains(where: runningEpic) && !grouped[$1]!.contains(where: runningEpic)
+        let projects = grouped.keys.sorted { a, b in
+            let ra = runningProjects.contains(a), rb = runningProjects.contains(b)
+            if ra != rb { return ra }
+            return a < b
         }
         for project in projects {
-            let list = grouped[project]!.sorted { $0.id < $1.id }.sorted { runningEpic($0) && !runningEpic($1) }
+            let list = grouped[project]!.sorted { a, b in
+                let ra = runningEpicIDs.contains(a.id), rb = runningEpicIDs.contains(b.id)
+                if ra != rb { return ra }
+                return a.id < b.id
+            }
             let start = y
             let title = CGRect(x: 16, y: y, width: width - 16, height: 20)
             y += 28
@@ -207,11 +235,11 @@ public enum EpicMapGeometry {
                     agents.append(Agent(node: node, frame: rect, isLead: lead, disclosure: disclosure))
                 }
                 if let lead = epic.lead { place(lead, x: x, y: top, lead: true) }
-                let siblings = epic.agents.sorted {
+                let siblings = !runningEpicIDs.contains(epic.id) ? epic.agents : epic.agents.sorted {
                     let a = $0.sessionID.map { runningSessionIDs.contains($0) } == true
                     let b = $1.sessionID.map { runningSessionIDs.contains($0) } == true
                     if a != b { return a }
-                    return running($0) && !running($1)
+                    return runningNodeIDs.contains($0.id) && !runningNodeIDs.contains($1.id)
                 }
                 for (j, node) in siblings.prefix(visibleAgents).enumerated() {
                     place(node, x: x + Double(j) * 38, y: top + 76, lead: false)

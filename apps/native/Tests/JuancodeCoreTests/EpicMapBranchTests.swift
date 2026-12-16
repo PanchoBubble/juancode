@@ -101,4 +101,68 @@ import JuancodeWire
         #expect(wrongProject.tickets.isEmpty)
         #expect(wrongProject.epics == EpicMapGeometry.epics(from: map))
     }
+
+    @Test func structuralInputIgnoresLiveStatusUsageAndUnrelatedAttentionNoise() throws {
+        let lead = SessionMeta(id: "lead", provider: .claude, cwd: "/p", title: "lead", status: .running, exitCode: nil,
+            createdAt: 1, updatedAt: 10, cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let solo = SessionMeta(id: "solo", provider: .claude, cwd: "/p", title: "solo", status: .running, exitCode: nil,
+            createdAt: 1, updatedAt: 10, cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        func makeMap(state: MapState) -> AgentMap {
+            AgentMap(
+                chains: [MapChain(slug: "c", name: "c", project: "/p", roots: [
+                    MapSession(id: "lead", seatKey: "lead", title: "lead", role: "orchestrator",
+                        status: MapStatus(state: state, processGone: false), predecessors: [], children: [], subchains: [])
+                ], subchains: [])],
+                unchained: [
+                    MapSession(id: "solo", seatKey: "solo", title: "solo", role: nil,
+                        status: MapStatus(state: state, processGone: false), predecessors: [], children: [], subchains: [])
+                ],
+                links: []
+            )
+        }
+        let book = ChainBook([Chain(slug: "c", name: "c", members: [
+            ChainMember(kind: .session, ref: "lead", role: "orchestrator")
+        ], epic: "epic")])
+        let issues = ["/p": [issue("epic"), issue("task-1", parent: "epic")]]
+
+        let idleMap = makeMap(state: .idle)
+        let workingMap = makeMap(state: .working)
+        let base = EpicMapTasks.Input(
+            epics: EpicMapGeometry.epics(from: idleMap), issues: issues, book: book,
+            sessions: [lead, solo], results: [], map: idleMap
+        )
+
+        var leadWithUsage = lead
+        leadWithUsage.usage = SessionUsage(inputTokens: 12_000, outputTokens: 3_000, cacheReadTokens: 0,
+            cacheWriteTokens: 0, totalTokens: 15_000, costUsd: 0.25,
+            contextTokens: 15_000, contextWindow: 200_000, model: "claude")
+        var soloWithTick = solo
+        soloWithTick.updatedAt = 999
+        let nonResultNotice = AttentionItem(id: "n1", sessionId: "lead", kind: "waiting", createdAt: 1,
+            updatedAt: 2, acknowledged: false, resolved: false, source: nil, result: nil)
+
+        let afterLiveChurn = EpicMapTasks.Input(
+            epics: EpicMapGeometry.epics(from: workingMap), issues: issues, book: book,
+            sessions: [leadWithUsage, soloWithTick], results: [nonResultNotice], map: workingMap
+        )
+        #expect(afterLiveChurn == base)
+
+        // Multiple epics in the same project share pre-grouped project issues and retain saved results.
+        let retainedMeta = SessionMeta(id: "retired-worker", provider: .codex, cwd: "/p", title: "done",
+            status: .exited, exitCode: 0, createdAt: 1, updatedAt: 5, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)
+        let savedItem = AttentionItem(id: "res-1", sessionId: "retired-worker", kind: "completion",
+            createdAt: 5, updatedAt: 5, acknowledged: false, resolved: false, source: nil,
+            result: SavedSessionResult(session: retainedMeta, chainId: "c", chainName: "c", role: nil,
+                ticket: "task-1", epic: "epic", chainParent: nil, chainMembers: nil,
+                messages: [], output: "ok", closedAt: 5))
+        let withSaved = EpicMapTasks.Input(
+            epics: EpicMapGeometry.epics(from: workingMap), issues: issues, book: book,
+            sessions: [leadWithUsage, soloWithTick], results: [nonResultNotice, savedItem], map: workingMap
+        )
+        #expect(withSaved != base)
+        let built = EpicMapTasks(withSaved)
+        let taskNode = try #require(built.epics.first?.agents.first)
+        #expect(taskNode.sessionID == "retired-worker")
+    }
 }

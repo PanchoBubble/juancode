@@ -104,7 +104,7 @@ import JuancodeWire
         latest.resolveTasks(.init(
             epics: EpicMapGeometry.epics(from: map, projects: ["s-solo": "/work/alpha"]),
             issues: [:], book: book, sessions: [], results: [], map: map
-        ))
+        ), map: map)
 
         #expect(latest.sessions.count == 3)
         #expect(latest.roots.count == 3)
@@ -147,7 +147,7 @@ import JuancodeWire
             epics: EpicMapGeometry.epics(from: map, projects: ["s-solo": cwd]),
             issues: [cwd: [openIssue, blockedIssue, closedIssue]],
             book: ticketBook, sessions: [ticketMeta], results: [], map: map
-        ))
+        ), map: map)
         let blockedNodeID = "ticket:\(cwd.utf8.count):\(cwd):epic-1.1"
         #expect(latest.title(.init(id: "chain:book-win", sessionID: "s-lead")) == "Ticket epic title")
         #expect(latest.title(.init(id: blockedNodeID)) == "Blocked child")
@@ -164,7 +164,7 @@ import JuancodeWire
             epics: EpicMapGeometry.epics(from: fixture.map, projects: fixture.projects),
             issues: [:], book: ChainBook(fixture.chains),
             sessions: fixture.metas, results: [], map: fixture.map
-        ))
+        ), map: fixture.map)
         let canvasSize = CGSize(width: 1200, height: 800)
         let viewport = EpicMapGeometry.Viewport(size: canvasSize, trailing: 0, top: 16, bottom: 48)
         let running = Set(fixture.map.sessions.filter { $0.status.state.isRunning }.map(\.id))
@@ -233,7 +233,7 @@ import JuancodeWire
             epics: EpicMapGeometry.epics(from: fixture.map, projects: fixture.projects),
             issues: [:], book: ChainBook(fixture.chains),
             sessions: fixture.metas, results: [], map: fixture.map
-        ))
+        ), map: fixture.map)
         let viewport = EpicMapGeometry.Viewport(size: CGSize(width: 960, height: 680), trailing: 0, top: 16, bottom: 48)
         let layout = latest.resolveLayout(in: viewport)
         let cam = DenseAgentMap.CameraState()
@@ -283,7 +283,7 @@ import JuancodeWire
             epics: EpicMapGeometry.epics(from: map),
             issues: [:], book: ChainBook([]),
             sessions: [], results: [], map: map
-        ))
+        ), map: map)
         let viewport = EpicMapGeometry.Viewport(size: CGSize(width: 960, height: 680), trailing: 0, top: 16, bottom: 48)
         let layout = latest.resolveLayout(in: viewport)
         let cam = DenseAgentMap.CameraState()
@@ -342,6 +342,74 @@ import JuancodeWire
         // Queued counts deduplicate when unchanged.
         #expect(latest.syncQueuedCounts(book: app.chains, sessions: app.sessions) == false)
         #expect(latest.revision == revAfterSync)
+    }
+
+    @Test func statusFlipAndUsageUpdatesDoNotRebuildEpicMapTasks() {
+        let cwd = "/work/alpha"
+        let leadMeta = SessionMeta(id: "s-lead", provider: .claude, cwd: cwd, title: "Lead",
+                                   status: .running, exitCode: nil, createdAt: 1, updatedAt: 10,
+                                   cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let workerMeta = SessionMeta(id: "s-worker", provider: .codex, cwd: cwd, title: "Worker",
+                                     status: .running, exitCode: nil, createdAt: 1, updatedAt: 10,
+                                     cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let chain = Chain(slug: "c1", name: "Chain 1", members: [
+            .init(kind: .session, ref: "s-lead", role: "orchestrator"),
+            .init(kind: .session, ref: "s-worker", ticket: "epic-1.1"),
+        ], epic: "epic-1")
+        let app = AppModel(core: FakeOracleCore([leadMeta, workerMeta], chains: [chain]))
+        app.sessions = [leadMeta, workerMeta]
+        app.beadsByCwd[cwd] = BeadsResult(available: true, issues: [
+            BeadsIssue(id: "epic-1", title: "Epic 1", status: "in_progress", priority: 1, issueType: "epic",
+                       parent: nil, dependencyCount: 0, dependentCount: 1, ready: false, blocked: false),
+            BeadsIssue(id: "epic-1.1", title: "Task 1", status: "open", priority: 1, issueType: "task",
+                       parent: "epic-1", dependencyCount: 0, dependentCount: 0, ready: true, blocked: false),
+        ], error: nil)
+
+        func makeMap(workerState: MapState) -> AgentMap {
+            AgentMap(
+                chains: [MapChain(slug: "c1", name: "Chain 1", project: cwd, roots: [
+                    AgentMapLowZoomTests.session("s-lead", .idle, children: [
+                        AgentMapLowZoomTests.session("s-worker", workerState)
+                    ], role: "orchestrator")
+                ], subchains: [])],
+                unchained: [],
+                links: []
+            )
+        }
+
+        let projects = ["s-lead": cwd, "s-worker": cwd]
+        let idleMap = makeMap(workerState: .idle)
+        let latest = DenseAgentMap.Latest()
+        #expect(latest.syncTasks(map: idleMap, projects: projects, model: app) == true)
+        let initialTaskRebuilds = latest.tasksRevision
+        #expect(initialTaskRebuilds == 1)
+        #expect(latest.runningSessionIDs.isEmpty)
+        #expect(latest.clusterMeta["chain:c1"]?.working == 0)
+
+        // Flipping session status (.idle -> .working -> .idle) updates live display/running state
+        // without rebuilding EpicMapTasks (rebuild count delta stays 0).
+        let workingMap = makeMap(workerState: .working)
+        #expect(latest.syncTasks(map: workingMap, projects: projects, model: app) == true)
+        #expect(latest.tasksRevision == initialTaskRebuilds)
+        #expect(latest.runningSessionIDs == ["s-worker"])
+        #expect(latest.sessions["s-worker"]?.status.state == .working)
+        #expect(latest.clusterMeta["chain:c1"]?.working == 1)
+
+        #expect(latest.syncTasks(map: idleMap, projects: projects, model: app) == true)
+        #expect(latest.tasksRevision == initialTaskRebuilds)
+        #expect(latest.runningSessionIDs.isEmpty)
+        #expect(latest.clusterMeta["chain:c1"]?.working == 0)
+
+        // Updating SessionMeta.usage on linked sessions triggers neither a task rebuild nor a revision bump.
+        let revBeforeUsage = latest.revision
+        var updatedWorker = workerMeta
+        updatedWorker.usage = SessionUsage(inputTokens: 50_000, outputTokens: 8_000, cacheReadTokens: 1_000,
+                                           cacheWriteTokens: 0, totalTokens: 59_000, costUsd: 0.42,
+                                           contextTokens: 59_000, contextWindow: 200_000, model: "gpt-5")
+        app.sessions = [leadMeta, updatedWorker]
+        #expect(latest.syncTasks(map: idleMap, projects: projects, model: app) == false)
+        #expect(latest.tasksRevision == initialTaskRebuilds)
+        #expect(latest.revision == revBeforeUsage)
     }
 
     @Test func keyboardZoomAndIdleWorkingAgentDoNotReRunDenseAgentMapBody() async throws {

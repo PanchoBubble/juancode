@@ -12,20 +12,23 @@ struct DenseAgentMap: View {
     @Binding var selected: String?
     let openTerminal: (String) -> Void
     let browseTerminal: (String) -> Void
-    struct TaskInput: Equatable {
-        var epics: [EpicMapGeometry.Epic]
-        var issues: [String: [BeadsIssue]]
-        var book: ChainBook
-        var sessions: [SessionMeta]
-        var results: [AttentionItem]
-        var map: AgentMap
-    }
+    typealias TaskInput = EpicMapTasks.Input
     struct ClusterMeta: Equatable {
         var title: String
         var subtitle: String
         var progressFraction: Double
         var working: Int
         var detail: String
+        var chainSlug: String?
+    }
+    private struct EpicSummary {
+        var id: String
+        var projectName: String
+        var rootID: String
+        var rootSessionID: String?
+        var sessionIDs: [String]
+        var taskCount: Int
+        var completedTasks: Int
         var chainSlug: String?
     }
     @MainActor @Observable final class Latest {
@@ -46,9 +49,13 @@ struct DenseAgentMap: View {
         private(set) var revision = 0
         /// Tracked project directories for the beads refresh loop.
         private(set) var ticketProjects: [String] = []
+        /// Incremented only when structural TaskInput changes and EpicMapTasks rebuilds.
+        @ObservationIgnored private(set) var tasksRevision = 0
 
         @ObservationIgnored private var taskInput: TaskInput?
-        @ObservationIgnored private var tasksRevision = 0
+        @ObservationIgnored private var displayMap: AgentMap?
+        @ObservationIgnored private var baseTitles: [String: String] = [:]
+        @ObservationIgnored private var epicSummaries: [EpicSummary] = []
         @ObservationIgnored private var resolvedTasksRevision = -1
         @ObservationIgnored private var epics: [EpicMapGeometry.Epic] = []
         @ObservationIgnored private var columns = 0
@@ -56,90 +63,132 @@ struct DenseAgentMap: View {
         @ObservationIgnored private var cachedEpicsMap: AgentMap?
         @ObservationIgnored private var cachedEpicsProjects: [String: String]?
         @ObservationIgnored private var cachedEpics: [EpicMapGeometry.Epic] = []
+        @ObservationIgnored private var cachedMapSessions: [MapSession] = []
         @ObservationIgnored private var cachedMapSessionIDs: Set<String> = []
+        @ObservationIgnored private var cachedLineage: [String: String] = [:]
 
         @discardableResult
-        func resolveTasks(_ input: TaskInput) -> Bool {
-            guard input != taskInput else { return false }
-            let tasks = EpicMapTasks(epics: input.epics, issues: input.issues, book: input.book,
-                sessions: input.sessions, results: input.results, map: input.map)
-            let sessions = Dictionary(input.map.sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            var titles: [String: String] = [:]
-            titles.reserveCapacity(tasks.tickets.count + input.book.chains.count + input.map.chains.count)
-            var ticketStatuses: [String: String] = [:]
-            ticketStatuses.reserveCapacity(tasks.tickets.count)
-            for (id, ticket) in tasks.tickets {
-                titles[id] = ticket.issue.title
-                ticketStatuses[id] = ticket.issue.blocked ? "Blocked" : BeadsColumn.of(ticket.issue).title
-            }
-            for chain in input.book.chains {
-                let key = "chain:" + chain.slug
-                if titles[key] == nil { titles[key] = chain.name }
-            }
-            for chain in input.map.chains {
-                let key = "chain:" + chain.slug
-                if titles[key] == nil { titles[key] = chain.name }
-            }
-            let roots = EpicMapBranch.roots(tasks.epics)
-            let byEpic = Dictionary(tasks.epics.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let byRoot = Dictionary(roots.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            var meta: [String: ClusterMeta] = [:]
-            meta.reserveCapacity(tasks.epics.count)
-            for epic in tasks.epics {
-                guard meta[epic.id] == nil, let root = byRoot[epic.id] else { continue }
-                var ids = Set<String>()
-                func collect(_ node: EpicMapGeometry.Node) {
-                    if let id = node.sessionID { ids.insert(id) }
-                    node.children.forEach(collect)
+        func resolveTasks(_ input: TaskInput, map: AgentMap, precomputedSessions: [MapSession]? = nil) -> Bool {
+            let tasksChanged = input != taskInput
+            let mapChanged = map != displayMap
+            guard tasksChanged || mapChanged else { return false }
+
+            if tasksChanged {
+                let tasks = EpicMapTasks(input)
+                var baseTitles: [String: String] = [:]
+                baseTitles.reserveCapacity(tasks.tickets.count + input.book.chains.count)
+                var ticketStatuses: [String: String] = [:]
+                ticketStatuses.reserveCapacity(tasks.tickets.count)
+                for (id, ticket) in tasks.tickets {
+                    baseTitles[id] = ticket.issue.title
+                    ticketStatuses[id] = ticket.issue.blocked ? "Blocked" : BeadsColumn.of(ticket.issue).title
                 }
-                epic.lead.map(collect); epic.agents.forEach(collect)
+                for chain in input.book.chains {
+                    let key = "chain:" + chain.slug
+                    if baseTitles[key] == nil { baseTitles[key] = chain.name }
+                }
+                let roots = EpicMapBranch.roots(tasks.epics)
+                let byEpic = Dictionary(tasks.epics.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let byRoot = Dictionary(roots.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                var summaries: [EpicSummary] = []
+                summaries.reserveCapacity(tasks.epics.count)
+                var seen = Set<String>()
+                for epic in tasks.epics {
+                    guard seen.insert(epic.id).inserted, let root = byRoot[epic.id] else { continue }
+                    var ids = Set<String>()
+                    func collect(_ node: EpicMapGeometry.Node) {
+                        if let id = node.sessionID { ids.insert(id) }
+                        node.children.forEach(collect)
+                    }
+                    epic.lead.map(collect); epic.agents.forEach(collect)
+                    var taskIDs = Set<String>()
+                    func collectTasks(_ node: EpicMapGeometry.Node) {
+                        if tasks.tickets[node.id] != nil { taskIDs.insert(node.id) }
+                        node.children.forEach(collectTasks)
+                    }
+                    epic.agents.forEach(collectTasks)
+                    let completed = taskIDs.filter { tasks.tickets[$0]?.issue.isClosed == true }.count
+                    summaries.append(EpicSummary(
+                        id: epic.id,
+                        projectName: MapProjects.name(epic.project),
+                        rootID: root.id,
+                        rootSessionID: root.sessionID,
+                        sessionIDs: Array(ids),
+                        taskCount: taskIDs.count,
+                        completedTasks: completed,
+                        chainSlug: root.id.hasPrefix("chain:") ? String(root.id.dropFirst(6)) : nil
+                    ))
+                }
+                self.tasks = tasks
+                self.baseTitles = baseTitles
+                self.ticketStatuses = ticketStatuses
+                self.roots = roots
+                self.byEpic = byEpic
+                self.byRoot = byRoot
+                self.epicSummaries = summaries
+                taskInput = input
+                tasksRevision += 1
+            }
+
+            if mapChanged {
+                let mapSessions = precomputedSessions ?? map.sessions
+                var sessions: [String: MapSession] = [:]
+                sessions.reserveCapacity(mapSessions.count)
+                var running = Set<String>()
+                for session in mapSessions {
+                    if sessions[session.id] == nil { sessions[session.id] = session }
+                    if session.status.state.isRunning { running.insert(session.id) }
+                }
+                self.sessions = sessions
+                self.runningSessionIDs = running
+            }
+
+            var titles = baseTitles
+            for chain in map.chains {
+                let key = "chain:" + chain.slug
+                if titles[key] == nil { titles[key] = chain.name }
+            }
+            var meta: [String: ClusterMeta] = [:]
+            meta.reserveCapacity(epicSummaries.count)
+            for summary in epicSummaries {
                 var done = 0, working = 0, rowCount = 0
-                for id in ids {
+                for id in summary.sessionIDs {
                     guard let row = sessions[id] else { continue }
                     rowCount += 1
                     if row.status.state == .done { done += 1 }
                     if row.status.state.isRunning { working += 1 }
                 }
-                var taskIDs = Set<String>()
-                func collectTasks(_ node: EpicMapGeometry.Node) {
-                    if tasks.tickets[node.id] != nil { taskIDs.insert(node.id) }
-                    node.children.forEach(collectTasks)
-                }
-                epic.agents.forEach(collectTasks)
-                let completed = taskIDs.filter { tasks.tickets[$0]?.issue.isClosed == true }.count
-                let progress = taskIDs.isEmpty ? (done, rowCount) : (completed, taskIDs.count)
-                let detail = taskIDs.isEmpty ? "\(working) running · \(rowCount) sessions"
-                    : "\(taskIDs.count) tasks · \(working) running"
-                let clusterTitle = titles[root.id] ?? root.sessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
-                meta[epic.id] = ClusterMeta(
+                let progress = summary.taskCount == 0 ? (done, rowCount) : (summary.completedTasks, summary.taskCount)
+                let detail = summary.taskCount == 0 ? "\(working) running · \(rowCount) sessions"
+                    : "\(summary.taskCount) tasks · \(working) running"
+                let clusterTitle = titles[summary.rootID] ?? summary.rootSessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
+                meta[summary.id] = ClusterMeta(
                     title: clusterTitle,
-                    subtitle: "\(MapProjects.name(epic.project)) · \(progress.0)/\(progress.1) done",
+                    subtitle: "\(summary.projectName) · \(progress.0)/\(progress.1) done",
                     progressFraction: Double(progress.0) / Double(max(1, progress.1)),
                     working: working,
                     detail: detail,
-                    chainSlug: root.id.hasPrefix("chain:") ? String(root.id.dropFirst(6)) : nil
+                    chainSlug: summary.chainSlug
                 )
             }
-            self.tasks = tasks
-            self.sessions = sessions
             self.titles = titles
-            self.ticketStatuses = ticketStatuses
-            self.roots = roots
-            self.byEpic = byEpic
-            self.byRoot = byRoot
             self.clusterMeta = meta
-            taskInput = input
-            tasksRevision += 1
+            displayMap = map
             revision += 1
             return true
         }
 
         @discardableResult
         func syncTasks(map: AgentMap, projects: [String: String], model: AppModel) -> Bool {
-            if cachedEpicsMap != map || cachedEpicsProjects != projects {
+            let mapChanged = cachedEpicsMap != map
+            if mapChanged || cachedEpicsProjects != projects {
                 cachedEpics = EpicMapGeometry.epics(from: map, projects: projects)
-                cachedMapSessionIDs = Set(map.sessions.map(\.id))
-                runningSessionIDs = Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id))
+                if mapChanged {
+                    let mapSessions = map.sessions
+                    cachedMapSessions = mapSessions
+                    cachedMapSessionIDs = Set(mapSessions.map(\.id))
+                    cachedLineage = EpicMapTasks.Input.lineage(from: mapSessions)
+                }
                 cachedEpicsMap = map
                 cachedEpicsProjects = projects
             }
@@ -150,14 +199,15 @@ struct DenseAgentMap: View {
             })
             let wasSynced = isSynced
             isSynced = true
-            let changed = resolveTasks(TaskInput(
+            let input = TaskInput(
                 epics: cachedEpics,
                 issues: issues,
                 book: model.chains,
+                lineage: cachedLineage,
                 sessions: model.sessions,
-                results: model.attentionItems ?? [],
-                map: map
-            ))
+                results: model.attentionItems ?? []
+            )
+            let changed = resolveTasks(input, map: map, precomputedSessions: cachedMapSessions)
             if !changed && !wasSynced { revision += 1 }
             return changed
         }

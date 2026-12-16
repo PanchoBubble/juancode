@@ -159,4 +159,126 @@ import Testing
         #expect(layout.bounds.height.isFinite)
         #expect(layout.anchors.count == 200 * 301)
     }
+
+    @Test func precomputedRunningSortMatchesPriorAlgorithmAndStaysUnder5msAtScale() {
+        // ~350 epics / ~800 sessions across 3 projects with running leads, direct workers, and deep descendants.
+        let projects = ["/work/alpha", "/work/beta", "/work/gamma"]
+        var epics: [G.Epic] = []
+        var running = Set<String>()
+        epics.reserveCapacity(350)
+        for i in 0..<100 {
+            let proj = projects[i % projects.count]
+            let workerCount = i < 57 ? 5 : 4
+            var agents: [G.Node] = []
+            for w in 0..<workerCount {
+                let sid = "c\(i)-w\(w)"
+                let childSid = "c\(i)-w\(w)-sub"
+                let child = G.Node(id: "n-\(childSid)", sessionID: childSid)
+                agents.append(G.Node(id: "n-\(sid)", sessionID: sid, children: w == 2 ? [child] : []))
+                if i % 17 == 0 && w == 3 { running.insert(sid) }
+                if i % 19 == 0 && w == 2 { running.insert(childSid) }
+            }
+            let leadSid = "c\(i)-lead"
+            if i % 23 == 0 { running.insert(leadSid) }
+            let lead = G.Node(id: "n-\(leadSid)", sessionID: leadSid, children: agents)
+            epics.append(G.Epic(id: String(format: "chain:%03d", i), project: proj, lead: lead, agents: agents))
+        }
+        for i in 0..<250 {
+            let proj = projects[i % projects.count]
+            let sid = "solo-\(i)"
+            if i == 240 { running.insert(sid) }
+            epics.append(G.Epic(id: String(format: "session:%03d", i), project: proj,
+                                lead: G.Node(id: "n-\(sid)", sessionID: sid), agents: []))
+        }
+
+        // Reference implementation mirroring the prior recursive sort algorithm.
+        func referenceLayout(_ epics: [G.Epic], in viewport: G.Viewport, runningSessionIDs: Set<String>) -> G.Layout {
+            func isRunning(_ node: G.Node) -> Bool {
+                node.sessionID.map { runningSessionIDs.contains($0) } == true || node.children.contains(where: isRunning)
+            }
+            func isRunningEpic(_ epic: G.Epic) -> Bool {
+                epic.lead.map(isRunning) == true || epic.agents.contains(where: isRunning)
+            }
+            let columns = max(1, Int(max(0, viewport.rect.width - 32) / G.columnWidth))
+            let width = Double(columns) * G.columnWidth
+            let grouped = Dictionary(grouping: epics, by: \.project)
+            var out = G.Layout(clusters: [], projects: [], bounds: .zero, anchors: [:], sessionAnchors: [:])
+            var y = 16.0
+            func remember(_ node: G.Node, at rect: CGRect) {
+                out.anchors[node.id] = rect
+                if let id = node.sessionID { out.sessionAnchors[id] = rect }
+                node.children.forEach { remember($0, at: rect) }
+            }
+            let sortedProjects = grouped.keys.sorted().sorted {
+                grouped[$0]!.contains(where: isRunningEpic) && !grouped[$1]!.contains(where: isRunningEpic)
+            }
+            for project in sortedProjects {
+                let list = grouped[project]!.sorted { $0.id < $1.id }.sorted { isRunningEpic($0) && !isRunningEpic($1) }
+                let start = y
+                let title = CGRect(x: 16, y: y, width: width - 16, height: 20)
+                y += 28
+                var pitch = 0.0
+                for (i, epic) in list.enumerated() {
+                    if i % columns == 0 {
+                        y += pitch
+                        pitch = list[i...].prefix(columns).allSatisfy { $0.agents.isEmpty } ? 112 : G.rowHeight
+                    }
+                    let x = 16 + Double(i % columns) * G.columnWidth
+                    let top = y
+                    let frame = CGRect(x: x, y: top, width: G.columnWidth - 24, height: pitch - 16)
+                    var agents: [G.Agent] = []
+                    func place(_ node: G.Node, x: Double, y: Double, lead: Bool) {
+                        let d = lead ? G.leadDiameter : G.agentDiameter
+                        let rect = CGRect(x: x, y: y, width: d, height: d)
+                        let disclosure = node.children.isEmpty ? nil : CGRect(x: x, y: y + d + 2, width: d, height: 18)
+                        node.children.forEach { remember($0, at: disclosure ?? rect) }
+                        out.anchors[node.id] = rect
+                        if let id = node.sessionID { out.sessionAnchors[id] = rect }
+                        agents.append(G.Agent(node: node, frame: rect, isLead: lead, disclosure: disclosure))
+                    }
+                    if let lead = epic.lead { place(lead, x: x, y: top, lead: true) }
+                    let siblings = epic.agents.sorted {
+                        let a = $0.sessionID.map { runningSessionIDs.contains($0) } == true
+                        let b = $1.sessionID.map { runningSessionIDs.contains($0) } == true
+                        if a != b { return a }
+                        return isRunning($0) && !isRunning($1)
+                    }
+                    for (j, node) in siblings.prefix(G.visibleAgents).enumerated() {
+                        place(node, x: x + Double(j) * 38, y: top + 76, lead: false)
+                    }
+                    let count = max(0, epic.agents.count - G.visibleAgents)
+                    let overflow: CGRect? = count > 0 ? CGRect(x: x + 190, y: top + 76, width: 30, height: 30) : nil
+                    if let overflow { siblings.dropFirst(G.visibleAgents).forEach { remember($0, at: overflow) } }
+                    out.clusters.append(G.Cluster(id: epic.id, project: project, frame: frame,
+                        title: CGRect(x: x + 60, y: top, width: frame.width - 60, height: 48),
+                        metadata: CGRect(x: x, y: frame.maxY - 22, width: frame.width, height: 22),
+                        agents: agents, overflow: overflow, overflowCount: count))
+                }
+                y += pitch
+                out.projects.append(G.Project(id: project, frame: CGRect(x: 16, y: start, width: width - 24, height: y - start), title: title))
+            }
+            if !out.clusters.isEmpty {
+                out.bounds = out.clusters.reduce(CGRect.null) { $0.union($1.frame) }.insetBy(dx: -12, dy: -12)
+            }
+            return out
+        }
+
+        let expected = referenceLayout(epics, in: viewport, runningSessionIDs: running)
+        let actual = G.layout(epics, in: viewport, runningSessionIDs: running)
+        #expect(actual == expected)
+
+        // Warmup + measure median of 5 runs to avoid one-off JIT/scheduler jitter.
+        let clock = ContinuousClock()
+        var samplesMs: [Double] = []
+        for _ in 0..<5 {
+            let elapsed = clock.measure {
+                _ = G.layout(epics, in: viewport, runningSessionIDs: running)
+            }
+            let c = elapsed.components
+            samplesMs.append(Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1e15)
+        }
+        samplesMs.sort()
+        let medianMs = samplesMs[samplesMs.count / 2]
+        #expect(medianMs < 5.0, "Expected EpicMapGeometry.layout <5ms on 350 epics, got \(medianMs)ms")
+    }
 }
