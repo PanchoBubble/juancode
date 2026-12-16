@@ -303,11 +303,8 @@ private struct WindowBackground: NSViewRepresentable {
 extension NSHostingView: SizingOptionsHost {}
 extension NSHostingController: SizingOptionsHost {}
 
-/// An `NSScrollView` that keeps its scroll wheel events to itself: within bounds it
-/// scrolls natively, but once pinned at the top/bottom it swallows the gesture instead
-/// of forwarding it up the responder chain to an enclosing scroll view. Nesting a
-/// plain SwiftUI `ScrollView` inside the sidebar `List` bubbled overscroll to the List,
-/// which yanked the whole sidebar ("pushes content in a weird way"). It also sizes
+/// An `NSScrollView` that scrolls within bounds and forwards edge gestures to the
+/// enclosing sidebar List. It also sizes
 /// itself: intrinsic height = content height, capped at `maxContentHeight`, so a short
 /// folder stays short and a long one scrolls internally.
 final class ContainingScrollView: NSScrollView {
@@ -554,7 +551,10 @@ private struct FolderGroup: Identifiable {
     var chainSections: [ChainSection] = []
     /// The N in "SESSIONS · N": every loose session here, listed or behind "N more".
     var sessionsCount = 0
-    /// Sessions of this project past the load limit, behind "N older" (juancode-bknf).
+    var hiddenHistoryCount = 0
+    /// Full done bucket, including history pages that have not been displayed.
+    var allDone: [SessionMeta] = []
+    /// Sessions of this project past the persisted load limit.
     var olderCount = 0
     /// Something is open here (a live session or a pending create), or a filter is on;
     /// otherwise the project lists after the active ones as a dim idle row.
@@ -1155,6 +1155,7 @@ struct SidebarView: View {
     @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
     /// The done sessions "Close N done" is asking to delete.
     @State private var confirmingDoneClose: [SessionMeta] = []
+    @State private var historyLimits: [String: Int] = [:]
     /// Level-2 chain rows the user opened past the two-level fold (juancode-i2hv.4).
     @State private var openFolds: Set<String> = []
     /// The folder header currently under a drag (by cwd), for the drop highlight.
@@ -1580,7 +1581,7 @@ struct SidebarView: View {
                 // A filter hit never folds away.
                 keep: { showingHistory || filterActive || keepsRow($0) },
                 done: isDone,
-                floor: filterActive ? 0 : rowFloor, recency: \.updatedAt)
+                floor: 0, recency: \.updatedAt)
             let chainSections = body.chains.compactMap { c -> ChainSection? in
                 guard let chain = model.chains[c.slug] else { return nil }
                 // Closed rows (not live, nothing live below) tuck behind "N closed".
@@ -1589,9 +1590,13 @@ struct SidebarView: View {
                 return ChainSection(chain: chain, listed: listed, closed: split.closed.count)
             }
             // Loose nested rows fold like a chain's members; a filter hit never hides in one.
-            let shownRows = foldChains(body.loose)
-            let idleRows = foldChains(body.more.filter { !isDone($0.item) })
-            let doneRows = foldChains(body.more.filter { isDone($0.item) })
+            let loose = DispatchTree.nest((body.loose + body.more).map(\.item), id: \.id, parent: parentOf)
+            let split = DispatchTree.splitClosed(loose, keep: { showingHistory || filterActive || keepsRow($0) })
+            let shownRows = foldChains(split.shown)
+            let page = SidebarProjectLayout.historyPage(split.closed, id: \.id,
+                limit: historyLimits[cwd] ?? 3, recency: \.updatedAt)
+            let idleRows = foldChains(page.shown)
+            let doneRows: [ChainFold.Row<SessionMeta>] = []
             let nested = shownRows + idleRows + doneRows
             return FolderGroup(
                 cwd: cwd,
@@ -1609,6 +1614,8 @@ struct SidebarView: View {
                                         uniquingKeysWith: { a, _ in a }),
                 chainSections: chainSections,
                 sessionsCount: body.sessionsCount,
+                hiddenHistoryCount: page.remaining,
+                allDone: body.more.map(\.item).filter(isDone),
                 olderCount: showingHistory ? 0 : Set(sessions.map { projectCwd(for: $0.cwd) })
                     .reduce(0) { $0 + (model.olderSessionCounts[$1] ?? 0) },
                 isOpen: showingHistory || filterActive || sessions.contains { model.isLive($0.id) }
@@ -1932,6 +1939,9 @@ struct SidebarView: View {
             }
             for meta in group.idle + group.done where !model.isExternal(meta.id) {
                 rows.append(sessionNavigationRow(meta))
+            }
+            if group.hiddenHistoryCount > 0 || group.olderCount > 0 {
+                rows.append(PanelNavigationRow(id: "more:" + group.cwd, open: { loadMoreHistory(group) }))
             }
         }
         return rows
@@ -2491,34 +2501,43 @@ struct SidebarView: View {
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true,
                       railTop: railTop && lines.isEmpty && meta.id == group.sessions.first?.id)
         }
-        let idleGuides = elbowGuides(group.idle, in: group)
-        ForEach(group.idle, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: idleGuides[meta.id] ?? [], railed: true,
-                      railTop: railTop && lines.isEmpty && group.sessions.isEmpty && meta.id == group.idle.first?.id)
-        }
-        if !group.done.isEmpty {
-            foldHeader("DONE · \(group.done.count)") {
-                Button("Archive all") {
-                    for meta in group.done { model.setArchived(meta.id, true) }
-                }
-                Button("Close done") {
-                    confirmingDoneClose = group.done.filter {
-                        !model.isExternal($0.id) && model.workAtRisk(forSession: $0) == nil
+        if !group.idle.isEmpty || !group.allDone.isEmpty {
+            ContainedScroll(maxHeight: 220) {
+                VStack(spacing: 0) {
+                    let guides = elbowGuides(group.idle, in: group)
+                    ForEach(group.idle, id: \.id) { meta in
+                        nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
+                    }
+                    if !group.allDone.isEmpty {
+                        foldHeader("DONE · \(group.allDone.count)") {
+                            Button("Archive all") {
+                                for meta in group.allDone { model.setArchived(meta.id, true) }
+                            }
+                            Button("Close done") {
+                                confirmingDoneClose = group.allDone.filter {
+                                    !model.isExternal($0.id) && model.workAtRisk(forSession: $0) == nil
+                                }
+                            }
+                        }
                     }
                 }
             }
-            .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty && group.idle.isEmpty)
             .modifier(SidebarListRow()).selectionDisabled()
         }
-        let doneGuides = elbowGuides(group.done, in: group)
-        ForEach(group.done, id: \.id) { meta in
-            nativeRow(meta, in: group, guides: doneGuides[meta.id] ?? [], railed: true)
+        if group.hiddenHistoryCount > 0 || group.olderCount > 0 {
+            MoreRow(count: group.hiddenHistoryCount + group.olderCount) {
+                loadMoreHistory(group)
+            }
+            .id("more:" + group.cwd).panelRowFocus(.sessions, id: "more:" + group.cwd)
+            .modifier(SidebarListRow()).selectionDisabled()
         }
-        if group.olderCount > 0 {
-            ProgressView()
-                .bodyRail(top: railTop && lines.isEmpty && group.sessions.isEmpty && group.idle.isEmpty && group.done.isEmpty)
-                .modifier(SidebarListRow()).selectionDisabled()
-                .onAppear { model.showOlderSessions(cwds: group.allSessions.map(\.cwd)) }
+    }
+
+    private func loadMoreHistory(_ group: FolderGroup) {
+        historyLimits[group.cwd] = (historyLimits[group.cwd] ?? 3) + 3
+        groupsCache.key = nil
+        if group.hiddenHistoryCount == 0 {
+            model.showOlderSessions(cwds: group.allSessions.map(\.cwd))
         }
     }
 
@@ -2701,7 +2720,8 @@ struct SidebarView: View {
             .pointerCursor(enabled: !external)
             .id(meta.id).panelRowFocus(.sessions, id: meta.id)
             .background {
-                SidebarBrowseScrollAnchor(focused: model.panelNavigation.isFocused(.sessions, row: meta.id))
+                SidebarBrowseScrollAnchor(focused: model.panelNavigation.isFocused(.sessions, row: meta.id)
+                    || isRowSelected(meta.id))
                     .allowsHitTesting(false)
             }
             .onTapGesture {

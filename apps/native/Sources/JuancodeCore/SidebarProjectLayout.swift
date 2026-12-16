@@ -75,6 +75,20 @@ public enum SidebarProjectLayout {
         return out
     }
 
+    /// Page individual history rows, retaining ancestor context without exposing siblings.
+    public static func historyPage<T>(_ rows: [(item: T, depth: Int)], id: (T) -> String,
+                                      limit: Int, recency: (T) -> Int)
+        -> (shown: [(item: T, depth: Int)], remaining: Int) {
+        let newest = rows.indices.sorted {
+            (recency(rows[$0].item), -$0) > (recency(rows[$1].item), -$1)
+        }
+        let picked = Set(newest.prefix(max(0, limit)).map { id(rows[$0].item) })
+        let split = DispatchTree.splitClosed(rows, keep: { picked.contains(id($0)) })
+        // Sort whole trees by newest member; retain parent-before-child order within each.
+        let ordered = DispatchTree.ordered(split.shown, rank: { -recency($0) })
+        return (ordered, split.closed.count)
+    }
+
     /// A chain card drawn inside another's (juancode-l4im.53, frame "Chains in sidebar").
     public struct NestedCard: Equatable, Sendable {
         public var slug: String

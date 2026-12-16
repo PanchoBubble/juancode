@@ -22,6 +22,22 @@ import Testing
 
     private func ids(_ rows: [(item: S, depth: Int)]) -> [String] { rows.map(\.item.id) }
 
+    @Test func historyPagesIncludeDoneAndRetainContext() {
+        let rows = DispatchTree.nest((0..<11).map { S("s\($0)", done: true, r: $0) },
+                                     id: \.id, parent: \.parent)
+        for limit in [3, 6, 9, 12] {
+            let page = SidebarProjectLayout.historyPage(rows, id: \.id, limit: limit, recency: \.r)
+            #expect(ids(page.shown) == (0..<11).reversed().prefix(limit).map { "s\($0)" })
+            #expect(page.remaining == max(0, 11 - limit))
+        }
+        let tree = DispatchTree.nest([S("parent"), S("new", parent: "parent", r: 20),
+                                      S("sibling", parent: "parent")], id: \.id, parent: \.parent)
+        let page = SidebarProjectLayout.historyPage(tree, id: \.id, limit: 1, recency: \.r)
+        #expect(ids(page.shown) == ["parent", "new"])
+        #expect(page.remaining == 1)
+        #expect(SidebarProjectLayout.historyPage(rows, id: \.id, limit: 0, recency: \.r).shown.isEmpty)
+    }
+
     @Test func chainsComeFirstAndMembersNeverLoose() {
         let out = body([S("a", live: true), S("m1", chain: "c", live: true), S("idle"),
                         S("m2", chain: "c")])

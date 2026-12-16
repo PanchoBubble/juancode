@@ -162,7 +162,7 @@ struct MoreRow: View {
 
     var body: some View {
         Button(action: action) {
-            Text("\(count) more")
+            Text("Load more (\(count))")
                 .font(.system(size: 10))
                 .foregroundStyle(SidebarStyle.waiting.opacity(hovering ? 1 : 0.9))
                 .underline(hovering)
