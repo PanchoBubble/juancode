@@ -50,6 +50,7 @@ export const assistantMutationSchema = z.discriminatedUnion("type", [
       until: z.string().datetime().optional(),
     })
     .strict(),
+  z.object({ ...base, type: z.literal("markRead"), ids: z.array(id).min(1).max(1000) }).strict(),
   z.object({ ...base, type: z.literal("refresh"), timezone: timezoneSchema }).strict(),
   z
     .object({
@@ -786,7 +787,7 @@ export class AssistantService {
     }
     // Card actions are one synchronous write: queued behind a poll, triage or plan refresh
     // (model calls, up to minutes) they left the Today card hanging (juancode-c41p).
-    if (action.type === "item" || action.type === "notification") {
+    if (action.type === "item" || action.type === "notification" || action.type === "markRead") {
       if (existingReceipt) return { ...this.snapshot(), requestState: existingReceipt.state };
       return this.store.transaction(() => {
         this.validate(action);
@@ -804,7 +805,14 @@ export class AssistantService {
       const previous = this.store.serviceState(key, receiptSchema);
       if (previous) {
         if (previous.digest !== hash) throw new Error("Idempotency key conflict");
-        return { ...this.snapshot(), requestState: previous.state };
+        // Retry only an unanswered last message with no outstanding generation fence.
+        if (
+          action.type !== "message" ||
+          previous.state !== "interrupted" ||
+          this.store.generationState(action.conversationId).turnId ||
+          this.store.messages(action.conversationId).at(-1)?.id !== `chat-${digest(action.key)}`
+        )
+          return { ...this.snapshot(), requestState: previous.state };
       }
       this.operation = new AbortController();
       const cancel = () => this.operation.abort();
@@ -817,46 +825,47 @@ export class AssistantService {
         if (action.type === "message") {
           const at = this.now();
           const messageId = `chat-${digest(action.key)}`;
-          this.store.transaction(() => {
-            this.store.putServiceState(key, { digest: hash, state: "pending" });
-            this.store.appendMessage({
-              version: 1,
-              id: messageId,
-              conversationId: action.conversationId,
-              role: "user",
-              text: action.text,
-              createdAt: at,
-            });
-            this.store.ingest({
-              sources: [
-                {
+          if (!previous)
+            this.store.transaction(() => {
+              this.store.putServiceState(key, { digest: hash, state: "pending" });
+              this.store.appendMessage({
+                version: 1,
+                id: messageId,
+                conversationId: action.conversationId,
+                role: "user",
+                text: action.text,
+                createdAt: at,
+              });
+              this.store.ingest({
+                sources: [
+                  {
+                    version: 1,
+                    sourceKind: "chat",
+                    accountId: "owner",
+                    externalId: messageId,
+                    revision: "1",
+                    threadId: action.conversationId,
+                    authorId: "owner",
+                    occurredAt: at,
+                    fetchedAt: at,
+                    uri: `juancode://assistant/chat/${messageId}`,
+                    text: action.text,
+                    ownerAuthored: true,
+                  },
+                ],
+                coverage: {
                   version: 1,
                   sourceKind: "chat",
                   accountId: "owner",
-                  externalId: messageId,
-                  revision: "1",
-                  threadId: action.conversationId,
-                  authorId: "owner",
-                  occurredAt: at,
-                  fetchedAt: at,
-                  uri: `juancode://assistant/chat/${messageId}`,
-                  text: action.text,
-                  ownerAuthored: true,
+                  scope: action.conversationId,
+                  lastSuccessAt: at,
+                  coveredFrom: null,
+                  coveredTo: null,
+                  ...CHAT_COVERAGE,
                 },
-              ],
-              coverage: {
-                version: 1,
-                sourceKind: "chat",
-                accountId: "owner",
-                scope: action.conversationId,
-                lastSuccessAt: at,
-                coveredFrom: null,
-                coveredTo: null,
-                ...CHAT_COVERAGE,
-              },
-              cursor: "",
+                cursor: "",
+              });
             });
-          });
           await this.context.turn(action.conversationId, action.text, false, messageId);
           await this.memory.runPending(10);
         } else if (action.type === "refresh") {
@@ -1020,6 +1029,9 @@ export class AssistantService {
   }
   private apply(action: AssistantMutation) {
     switch (action.type) {
+      case "markRead":
+        this.notifications.markRead(new Set(action.ids));
+        break;
       case "notification":
         this.notifications.act(action.notificationId, action.action, (itemId) => {
           if (

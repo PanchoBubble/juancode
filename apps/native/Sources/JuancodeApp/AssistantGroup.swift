@@ -261,40 +261,38 @@ struct AssistantGroup: View {
     private var briefRow: some View {
         let assistant = oracle.assistant
         let selected = model.showingBrief || (model.showingAgentMap && model.agentMapActivePanel == .assistant && !model.agentMapAssistantOpen)
-        return Button {
+        func open(_ section: AssistantModel.BriefSection) {
+            assistant.briefSection = section
             if model.showingAgentMap { model.agentMap(.brief) }
             else { model.showingBrief = true }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "sun.max")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Self.amber)
-                // A pinned entry, not a chat: bold label, amber tint.
-                Text("Assistant").fontWeight(.bold)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                Text("Daily brief").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary)
-                Spacer(minLength: 4)
-                let status = Self.briefStatus(assistant.snapshot)
-                if let at = status.at {
-                    Text(at).font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
-                }
-                if assistant.unreadNotificationCount > 0 {
+        }
+        return HStack(spacing: 6) {
+            Button { open(.brief) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sun.max").font(.system(size: 10, weight: .semibold)).foregroundStyle(Self.amber)
+                    Text("Assistant").font(.system(size: 12, weight: .bold)).lineLimit(1)
+                    Text("Daily brief").font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let at = Self.briefStatus(assistant.snapshot).at {
+                        Text(at).font(.system(size: 10).monospacedDigit()).foregroundStyle(SidebarStyle.textDim)
+                    }
+                }.frame(height: 24).contentShape(Rectangle())
+            }
+            if assistant.unreadNotificationCount > 0 {
+                Button {
+                    open(.inbox)
+                } label: {
                     Text("\(assistant.unreadNotificationCount) unread")
                         .font(.system(size: 9, weight: .bold).monospacedDigit())
                         .foregroundStyle(AgentMapStyle.badgeInk)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill(Self.amber))
-                        .help("Unread Assistant notifications; open Daily brief to review or mark read")
-                }
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Capsule().fill(Self.amber)).fixedSize()
+                }.help("Open Assistant inbox")
             }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            // Fable v3 warm amber: #E8C254 at 7% fill, 33% border.
-            .background(RoundedRectangle(cornerRadius: 5).fill(Self.amber.opacity(selected ? 0.18 : 0.071)))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Self.amber.opacity(selected ? 0.55 : 0.333), lineWidth: 1))
-            .contentShape(Rectangle())
         }
+        .padding(.horizontal, 8)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Self.amber.opacity(selected ? 0.18 : 0.071)))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Self.amber.opacity(selected ? 0.55 : 0.333), lineWidth: 1))
         .buttonStyle(.plain)
         .padding(.horizontal, 2).padding(.bottom, 2)
         .clickCursor()

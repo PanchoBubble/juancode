@@ -174,6 +174,7 @@ struct AssistantSnapshot: Codable {
 }
 
 enum AssistantAction: Equatable {
+    case markRead(ids: [String])
     case notification(id: String, action: String, until: String?)
     case refresh(timezone: String)
     case source(kind: String, accountId: String, enabled: Bool, purge: Bool)
@@ -232,7 +233,7 @@ extension AssistantService {
         var snapshot = try await load()
         switch action {
         case .refresh: return snapshot
-        case .notification, .source, .schedule, .quietHours, .importCall, .reconcile: throw AssistantFailure.invalidAction
+        case .markRead, .notification, .source, .schedule, .quietHours, .importCall, .reconcile: throw AssistantFailure.invalidAction
         case let .message(conversationId, text):
             guard conversationId == snapshot.conversationId, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AssistantFailure.invalidAction
@@ -349,6 +350,9 @@ enum AssistantFailure: LocalizedError {
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
         var payload: [String: Any] = ["version": 1]
         switch action {
+        case let .markRead(ids):
+            payload["type"] = "markRead"
+            payload["ids"] = ids
         case let .notification(id, action, until):
             payload.merge(["type": "notification", "notificationId": id, "action": action]) { _, new in new }; payload["until"] = until
         case let .message(id, text): payload.merge(["type": "message", "conversationId": id, "text": text]) { _, new in new }

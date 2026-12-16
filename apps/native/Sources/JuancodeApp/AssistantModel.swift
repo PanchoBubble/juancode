@@ -9,6 +9,12 @@ import JuancodeCore
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
     private(set) var refreshing = false
     var draft = ""
+    enum BriefSection { case brief, inbox, activity }
+    var briefSection = BriefSection.brief
+    private(set) var failedMessage: String?
+    private(set) var sendingText: String?
+    private(set) var inboxUpdating = false
+    private(set) var sendError: String?
     var openedItemId: String?
     var reviewingItemId: String?
     @ObservationIgnored private var service: any AssistantService
@@ -292,7 +298,8 @@ import JuancodeCore
     }
     var fixtureMode = false
     func selectFixture(_ fixture: Bool) async {
-        guard !busy else { return }
+        guard !busy, sendingText == nil, !inboxUpdating else { return }
+        sendError = nil
         selectProject(nil)
         projects = []
         projectsError = nil
@@ -353,8 +360,7 @@ import JuancodeCore
     }
     /// A chip: sends its words as if typed, keeping whatever is in the composer.
     func say(_ text: String) async {
-        guard let id = snapshot?.conversationId else { return }
-        await perform(.message(conversationId: id, text: text))
+        await submit(text, fromDraft: false)
     }
     var activeItems: [AssistantItem] {
         snapshot?.items.filter { !["dismissed", "completed"].contains($0.state) } ?? []
@@ -367,20 +373,27 @@ import JuancodeCore
     }
     var unreadNotificationCount: Int { unreadNotifications.count }
 
-    /// Read actions must not disappear behind a background reload's busy flag.
     func markNotification(_ id: String, read: Bool) async {
-        mutationEpoch += 1
-        do {
-            let fresh = try await service.perform(.notification(id: id, action: read ? "read" : "unread", until: nil))
-            mutationEpoch += 1
-            snapshot = fresh
-            error = nil
-        } catch { self.error = error.localizedDescription }
+        await updateInbox(.notification(id: id, action: read ? "read" : "unread", until: nil))
     }
 
     func markAllNotificationsRead() async {
         let ids = unreadNotifications.map(\.id)
-        for id in ids { await markNotification(id, read: true) }
+        guard !ids.isEmpty else { return }
+        await updateInbox(.markRead(ids: ids))
+    }
+
+    private func updateInbox(_ action: AssistantAction) async {
+        guard !inboxUpdating else { return }
+        inboxUpdating = true
+        defer { inboxUpdating = false }
+        mutationEpoch += 1
+        do {
+            let fresh = try await service.perform(action)
+            mutationEpoch += 1
+            snapshot?.notifications = fresh.notifications
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
     /// Delivered morning-brief receipts (no item), for the bell. The sidecar only keeps the latest
@@ -421,7 +434,6 @@ import JuancodeCore
             switch action {
             case let .open(id): openedItemId = id
             case let .reviewDispatch(id): reviewingItemId = id
-            case let .message(_, text): if draft == text && (updated.requestState == nil || updated.requestState == "done") { draft = "" }
             case let .source(kind, _, enabled, _):
                 if kind == "call" && !enabled {
                     for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("assistant.call.bookmark.") { UserDefaults.standard.removeObject(forKey: key) }
@@ -430,9 +442,34 @@ import JuancodeCore
             }
         } catch { self.error = error.localizedDescription }
     }
-    func send() async {
-        guard let id = snapshot?.conversationId, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        await perform(.message(conversationId: id, text: draft))
+    func send() async { await submit(draft, fromDraft: true) }
+
+    private func submit(_ text: String, fromDraft: Bool) async {
+        guard let id = snapshot?.conversationId, sendingText == nil,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard text.utf16.count <= 1600 else {
+            sendError = "Shorten this message to 1,600 characters."
+            return
+        }
+        sendingText = text
+        sendError = nil
+        failedMessage = nil
+        error = nil
+        if fromDraft { draft = "" }
+        defer { sendingText = nil }
+        do {
+            let updated = try await service.perform(.message(conversationId: id, text: text))
+            mutationEpoch += 1
+            snapshot = updated
+            guard updated.requestState == nil || updated.requestState == "done" else {
+                throw AssistantFailure.invalidAction
+            }
+        } catch {
+            if fromDraft && draft.isEmpty { draft = text }
+            else { failedMessage = text }
+            sendError = "No reply confirmed. Try again."
+            self.error = error.localizedDescription
+        }
     }
 
     // MARK: Today feed (juancode-la7e)

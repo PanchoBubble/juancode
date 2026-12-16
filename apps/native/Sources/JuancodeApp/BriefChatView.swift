@@ -2,9 +2,6 @@ import SwiftUI
 import MarkdownUI
 import JuancodeCore
 
-/// The pinned Assistant chat in the main pane (juancode-i2hv.11, juancode-la7e): today's
-/// messages, the written brief first among them (juancode-a4u7.9), interleaved with the live
-/// notification feed (everything the notify router routes toward Telegram), chips and a composer.
 struct BriefChatView: View {
     @Bindable var assistant: AssistantModel
     var close: (() -> Void)? = nil
@@ -12,6 +9,7 @@ struct BriefChatView: View {
     @Environment(OracleModel.self) private var oracle
     @FocusState private var composerFocused: Bool
     @State private var dropTargeted = false
+    @State private var showingSources = false
     @State private var selectedDay: Date?
     @State private var replying: ChainHandoff?
     @State private var project: String?
@@ -32,57 +30,50 @@ struct BriefChatView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if let error = assistant.error {
-                        Text(error).font(.system(size: 12)).foregroundStyle(.red)
-                    }
-                    HStack {
-                        Text("Daily brief").font(.system(size: 17, weight: .semibold))
-                        Spacer()
-                        Picker("Brief", selection: $selectedDay) {
-                            Text("Today").tag(Date?.none)
-                            ForEach(days.filter { !Calendar.current.isDateInToday($0) }, id: \.self) { date in
-                                Text(date.formatted(date: .abbreviated, time: .omitted)).tag(Optional(date))
-                            }
-                        }.fixedSize()
-                    }
-                    if Calendar.current.isDateInToday(day) {
-                        AssistantInboxView(assistant: assistant)
-                        BriefTaskList(assistant: assistant, draft: draftInAgentChat)
-                    }
-                    Picker("Notifications", selection: $project) {
-                        Text("All projects").tag(String?.none)
-                        ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in
-                            Text(MapProjects.name(path)).tag(Optional(path))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if let error = assistant.error, assistant.sendError == nil {
+                            Text(error).font(.callout).foregroundStyle(.red)
                         }
-                    }.pickerStyle(.menu)
-                    Text("Daily brief covers all projects; notification scope: \(project.map(MapProjects.name) ?? "All projects")")
-                        .font(.caption).foregroundStyle(WorkspaceTheme.secondary)
-                    if assistant.snapshot != nil && !shownMessages.contains(where: \.isBrief) {
-                        Text("No written brief for this day.").font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                    ForEach(timeline) { row in
-                        switch row {
-                        case let .message(m): message(for: m)
-                        case let .notice(entry): feedRow(entry)
+                        if assistant.briefSection != .inbox { dayPicker }
+                        switch assistant.briefSection {
+                        case .brief:
+                            conversation
+                        case .inbox:
+                            AssistantInboxView(assistant: assistant) { selectedDay = nil; assistant.briefSection = .brief }
+                        case .activity:
+                            activity
                         }
+                        Color.clear.frame(height: 1).id("end")
                     }
-                    if assistant.busy && !assistant.refreshing {
-                        ProgressView().controlSize(.small)
-                    }
+                    .frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
-                .padding(20)
+                .id(assistant.briefSection)
+                .onChange(of: assistant.sendingText) { _, _ in
+                    if assistant.briefSection == .brief { proxy.scrollTo("end", anchor: .bottom) }
+                }
+            }
+            if assistant.briefSection == .brief {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let error = assistant.sendError {
+                        HStack {
+                            Text(error).font(.callout).foregroundStyle(WorkspaceTheme.attention)
+                            if let failed = assistant.failedMessage {
+                                Button("Retry") { Task { await assistant.say(failed) } }.help(failed)
+                            }
+                        }
+                    }
+                    chips
+                    composer
+                }
+                .frame(maxWidth: AssistantChatView.columnWidth)
+                .padding(.horizontal, 20).padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
+                .onAppear { composerFocused = true }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                chips
-                composer
-            }
-            .frame(maxWidth: AssistantChatView.columnWidth)
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
         }
         .background(WorkspaceTheme.field)
         .sheet(item: $replying) { WorkspaceReplyModal(question: $0, openSession: model.revealSession) }
@@ -107,7 +98,6 @@ struct BriefChatView: View {
                 await Nap.duration(.seconds(3))
             }
         }
-        .onAppear { composerFocused = true }
         .onExitCommand { if let close { close() } else { model.showingBrief = false } }
         .assistantItemSheet(assistant)
     }
@@ -126,44 +116,68 @@ struct BriefChatView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "sun.max").foregroundStyle(.orange)
-            Text("Assistant").font(.system(size: 14, weight: .semibold))
-            Spacer()
-            Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            if !shownFeed.isEmpty {
-                Button("Mark notifications read") { let ids = shownFeed.map(\.id); Task { await assistant.clearFeed(ids) } }
-                    .controlSize(.small).help("Clear notifications in this day and project; none of them will go to Telegram").clickCursor()
+            Picker("Assistant", selection: $assistant.briefSection) {
+                Text("Brief").tag(AssistantModel.BriefSection.brief)
+                Text(assistant.unreadNotificationCount == 0 ? "Inbox" : "Inbox (\(assistant.unreadNotificationCount))").tag(AssistantModel.BriefSection.inbox)
+                Text("Activity").tag(AssistantModel.BriefSection.activity)
+            }.pickerStyle(.segmented).labelsHidden()
+            Button { showingSources = true } label: { Image(systemName: "slider.horizontal.3") }
+                .help("Manage sources").accessibilityLabel("Manage sources")
+                .popover(isPresented: $showingSources) {
+                    AssistantSourcesView(assistant: assistant).padding(16).frame(width: 420)
+                }
+            if close == nil {
+                Button { model.showingBrief = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).help("Close").clickCursor()
             }
-            Button { model.showingBrief = false } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless).help("Close").clickCursor()
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    private var summary: String {
-        guard let next = assistant.nextDue else { return "" }
-        return "next: \(TodayText.card(next.item).title) \(next.at.formatted(date: .omitted, time: .shortened))"
-    }
-
-    // MARK: Brief, messages and the feed
-
-    private enum Row: Identifiable {
-        case message(AssistantMessage)
-        case notice(NotifyFeedEntry)
-        var id: String {
-            switch self {
-            case let .message(m): "m:\(m.id)"
-            case let .notice(e): "n:\(e.id)"
-            }
+    private var dayPicker: some View {
+        HStack {
+            Text(assistant.briefSection == .brief ? "Daily brief" : "Session activity").font(.headline)
+            Spacer()
+            Picker("Day", selection: $selectedDay) {
+                Text("Today").tag(Date?.none)
+                ForEach(days.filter { !Calendar.current.isDateInToday($0) }, id: \.self) { date in
+                    Text(date.formatted(date: .abbreviated, time: .omitted)).tag(Optional(date))
+                }
+            }.labelsHidden().fixedSize()
         }
     }
 
-    /// Today's messages and the feed, in time order.
-    private var timeline: [Row] {
-        let dated = shownMessages.map { (AssistantModel.date($0.createdAt) ?? .distantPast, Row.message($0)) }
-            + shownFeed.map { (Date(timeIntervalSince1970: $0.at / 1000), Row.notice($0)) }
-        // Stable for equal times: messages keep their order.
-        return dated.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
+    @ViewBuilder private var conversation: some View {
+        if Calendar.current.isDateInToday(day) {
+            BriefTaskList(assistant: assistant, draft: draftInAgentChat)
+        }
+        if assistant.snapshot != nil && !shownMessages.contains(where: \.isBrief) {
+            Text("No written brief for this day.").font(.callout).foregroundStyle(.secondary)
+        }
+        ForEach(shownMessages) { message(for: $0) }
+        if let text = assistant.sendingText, Calendar.current.isDateInToday(day) {
+            if shownMessages.last?.role != "user" || shownMessages.last?.text != text {
+                bubble(text)
+            }
+            HStack { ProgressView().controlSize(.small); Text("Waiting for a reply…").foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder private var activity: some View {
+        HStack {
+            Picker("Project", selection: $project) {
+                Text("All projects").tag(String?.none)
+                ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in
+                    Text(MapProjects.name(path)).tag(Optional(path))
+                }
+            }.pickerStyle(.menu)
+            if !shownFeed.isEmpty {
+                Button("Clear activity") { let ids = shownFeed.map(\.id); Task { await assistant.clearFeed(ids) } }
+                    .help("Clear this day and project and stop pending Telegram alerts")
+            }
+        }
+        if shownFeed.isEmpty { Text("No session activity for this day.").foregroundStyle(.secondary) }
+        ForEach(shownFeed.reversed()) { feedRow($0) }
     }
 
     /// The session a feed row is about, by its pane title.
@@ -224,18 +238,22 @@ struct BriefChatView: View {
 
     @ViewBuilder private func message(for m: AssistantMessage) -> some View {
         if m.role == "user" {
-            HStack {
-                Spacer(minLength: 60)
-                Text(m.text).font(.system(size: 13)).textSelection(.enabled)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
-            }
+            bubble(m.text)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 stamp(m.isBrief ? "Brief" : "Today", AssistantModel.date(m.createdAt))
                 Markdown(m.text).markdownTheme(.assistantChat).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private func bubble(_ text: String) -> some View {
+        HStack {
+            Spacer(minLength: 60)
+            Text(text).font(.system(size: 13)).textSelection(.enabled)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
         }
     }
 
@@ -260,12 +278,19 @@ struct BriefChatView: View {
     }
 
     private func chip(_ label: String, _ action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
+        Button { selectedDay = nil; Task { await action() } } label: {
             Text(label).font(.system(size: 11))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .overlay(Capsule().strokeBorder(Color.appDivider))
         }
-        .buttonStyle(.plain).disabled(assistant.busy).clickCursor()
+        .buttonStyle(.plain).disabled(assistant.sendingText != nil || assistant.snapshot == nil).clickCursor()
+    }
+
+    private func send() {
+        guard assistant.sendingText == nil, !assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        selectedDay = nil
+        composerFocused = true
+        Task { await assistant.send() }
     }
 
     private var composer: some View {
@@ -273,11 +298,12 @@ struct BriefChatView: View {
             TextField("Ask about your day…", text: $assistant.draft, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
                 .focused($composerFocused)
-                .multilineSubmit { Task { await assistant.send() } }
+                .multilineSubmit(send)
                 .disabled(assistant.snapshot == nil)
-            Button("Send") { Task { await assistant.send() } }
+            Button("Send  ⌘↩", action: send)
+                .keyboardShortcut(composerFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .buttonStyle(WorkspaceButtonStyle(role: .primary))
-                .disabled(assistant.snapshot == nil || assistant.busy || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(assistant.snapshot == nil || assistant.sendingText != nil || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .help("Send (⌘Return)")
         }
         .padding(10)

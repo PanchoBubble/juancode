@@ -304,3 +304,14 @@ it("keeps sourced Assistant work and ordinary cards even with design wording", (
   expect(isDesignNotification({ ...item, kind: "reminder" })).toBe(false);
   expect(isDesignNotification({ ...item, whyNow: "Review Design canvas was updated" })).toBe(false);
 });
+
+it("marks only captured inbox IDs in one durable mutation without resolving the task", async () => {
+  const f = fixture();
+  await f.service.scheduler.tick();
+  const receipt = f.service.snapshot().notifications[0]!;
+  const action = { version: 1, type: "markRead", key: "old", ids: ["gone"] };
+  expect((await f.service.mutate(action)).unreadCount).toBe(1);
+  await f.service.mutate({ ...action, key: "visible", ids: [receipt.id] });
+  expect(f.open().service.snapshot().unreadCount).toBe(0);
+  expect(f.store.getItem(receipt.itemId!)?.state).toBe("proposed");
+});

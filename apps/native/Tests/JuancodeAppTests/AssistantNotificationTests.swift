@@ -30,7 +30,9 @@ import UserNotifications
         func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
             if fail { throw AssistantFailure.invalidAction }
             actions.append(action)
-            if case let .notification(_, verb, _) = action {
+            if case let .markRead(ids) = action {
+                if ids.contains("synthetic-receipt") { value.notifications?[0].read = true }
+            } else if case let .notification(_, verb, _) = action {
                 if verb == "submitted" || verb == "inbox" { value.notifications?[0].state = verb }
                 if verb == "read" || verb == "unread" { value.notifications?[0].read = verb == "read" }
             } else { Issue.record("Reconciliation may only read or send receipt actions") }
@@ -63,6 +65,7 @@ import UserNotifications
         await model.load()
         #expect(model.unreadNotificationCount == 1)
         await model.markAllNotificationsRead()
+        #expect(service.actions == [.markRead(ids: ["synthetic-receipt"])])
         #expect(model.unreadNotificationCount == 0)
         #expect(service.value.notifications?[0].read == true)
         await model.markNotification("synthetic-receipt", read: false)

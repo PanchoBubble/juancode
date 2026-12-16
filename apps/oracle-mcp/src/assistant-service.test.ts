@@ -1445,3 +1445,25 @@ it("continues to later sources after an earlier source exhausts its poll deadlin
     timeout.mockRestore();
   }
 });
+
+it("can retry a saved preflight failure without duplicating its message", async () => {
+  const s = setup();
+  await enable(s);
+  for (let i = 0; i < 80; i++)
+    s.store.putItem({
+      version: 1,
+      id: "work-" + i,
+      assistantId: "owner",
+      state: "accepted",
+      kind: "reminder",
+      whyNow: "test",
+      sourceRefs: [],
+      dueAt: null,
+    });
+  await expect(s.mutate(chat())).rejects.toThrow();
+  expect(s.snapshot().recovery).toBeNull();
+  for (const item of s.store.items("owner")) s.store.putItem({ ...item, state: "completed" });
+  expect((await s.mutate(chat())).requestState).toBe("done");
+  await s.mutate(chat());
+  expect(s.snapshot().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+});

@@ -772,3 +772,26 @@ it("restoring permission cannot revive redacted questions, history or an in-flig
     })(r, schema);
   }).turn(conversation, "continue", true);
 });
+
+it("keeps confirmed work and answers chat with a large backlog of proposals and uncertain claims", async () => {
+  const { s, conversation } = setup();
+  memory(s);
+  items(s);
+  for (let i = 0; i < 140; i++) {
+    s.putItem({ ...s.getItem("pending")!, id: "proposal-" + i, state: "proposed" });
+    s.putMemory({
+      ...s.getMemory("memory")!,
+      id: "claim-" + i,
+      state: "uncertain",
+      kind: "commitment",
+    });
+  }
+  const result = await context(s, async (r, schema) => {
+    expect(seed(r).pending).toContainEqual(expect.objectContaining({ id: "pending" }));
+    expect(seed(r).coverage.omittedProposals).toBeGreaterThan(0);
+    expect(seed(r).user).toBe("Where do I enable Calendar?");
+    return createFakeAssistantGenerator(output)(r, schema);
+  }).turn(conversation, "Where do I enable Calendar?");
+  expect(result.diagnostics.omittedMemories).toBeGreaterThan(0);
+  expect(s.items("owner")).toHaveLength(142);
+});

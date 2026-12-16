@@ -148,6 +148,19 @@ export class AssistantNotifications {
     });
   }
 
+  markRead(ids: Set<string>) {
+    for (const { id, itemId, revision, state, read } of this.pending()) {
+      if (!read && ids.has(id))
+        this.store.putServiceState(`notification:${id}`, {
+          id,
+          itemId,
+          revision,
+          state,
+          read: true,
+        });
+    }
+  }
+
   markItemRead(itemId: string) {
     for (const receipt of this.pending().filter((r) => r.itemId === itemId))
       this.act(receipt.id, "read", () => {});

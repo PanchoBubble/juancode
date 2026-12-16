@@ -275,7 +275,7 @@ export class AssistantContext {
           state: a.dispatchId ? "dispatched" : "confirmed-not-reconciled",
           dispatchId: a.dispatchId ?? null,
         }));
-      const pending = this.store
+      const work = this.store
         .items(this.options.assistantId)
         .filter((i) => ["proposed", "accepted", "snoozed", "dispatched"].includes(i.state))
         .map((i) => ({ id: i.id, state: i.state, kind: i.kind, dispatchId: i.dispatchId ?? null }));
@@ -285,12 +285,13 @@ export class AssistantContext {
         checkpoint,
         pendingQuestions: questions.map(({ id, text }) => ({ id, text })),
         actions,
-        pending,
+        pending: work.filter((item) => item.state !== "proposed"),
         user: text,
         memories: [] as unknown[],
         recent: [] as unknown[],
         evidence: [] as unknown[],
         coverage: {
+          omittedProposals: work.filter((item) => item.state === "proposed").length,
           omittedMessages: messages.length,
           omittedMemories: snapshot.memories.length,
           omittedEvidence: snapshot.sources.length,
@@ -315,10 +316,9 @@ export class AssistantContext {
         seed[section].pop();
         return false;
       };
-      for (const m of [...snapshot.memories].sort(
-        (a, b) => Number(b.kind === "commitment") - Number(a.kind === "commitment"),
-      )) {
-        // Commitments are mandatory: refuse rather than silently omit them.
+      const committed = (m: (typeof snapshot.memories)[number]) =>
+        m.kind === "commitment" && (m.state === "active" || m.ownerOverride);
+      const addMemory = (m: (typeof snapshot.memories)[number]) => {
         const value = {
           id: m.id,
           kind: m.kind,
@@ -328,13 +328,15 @@ export class AssistantContext {
           sourceRefs: m.sourceRefs,
         };
         if (add("memories", value)) seed.coverage.omittedMemories--;
-        else if (m.kind === "commitment")
+        else if (committed(m))
           throw new ContextRefused("budget", {
             section: "commitment",
             requiredBytes: Buffer.byteLength(JSON.stringify(value)),
             budgetBytes: taskBudget,
           });
-      }
+      };
+      for (const m of snapshot.memories) if (committed(m)) addMemory(m);
+      for (const m of snapshot.memories) if (m.ownerOverride && !committed(m)) addMemory(m);
       for (const m of messages.slice(-6).reverse()) {
         if (add("recent", { id: m.id, role: m.role, text: m.text }))
           seed.coverage.omittedMessages--;
@@ -360,6 +362,17 @@ export class AssistantContext {
           seed.coverage.omittedEvidence--;
           if (excerpt.length < s.text.length) seed.coverage.cappedEvidence++;
         }
+      }
+      // Suggestions and uncertain claims must not crowd out the conversation or confirmed work.
+      for (const m of snapshot.memories) if (!committed(m) && !m.ownerOverride) addMemory(m);
+      for (const item of work.reverse()) {
+        if (item.state !== "proposed") continue;
+        seed.pending.push(item);
+        if (!fits()) {
+          seed.pending.pop();
+          break;
+        }
+        seed.coverage.omittedProposals--;
       }
       const task = render();
       if (
