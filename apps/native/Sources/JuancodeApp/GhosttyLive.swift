@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Observation
+import os
 import GhosttyTerminal
 import JuancodeClient
 import JuancodeCore
@@ -448,10 +449,24 @@ struct GhosttyRepresentable: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, TerminalSurfaceGridResizeDelegate, TerminalSurfaceBellDelegate,
                              TerminalSurfaceLifecycleDelegate {
+        private static let resumeDeltaLimit = 64 * 1024
         private let session: any LiveSession
         private weak var view: TerminalView?
         private var gsession: InMemoryTerminalSession?
         private var cancel: (() -> Void)?
+        private var subscription: ModelStreamSubscription?
+        private var suspendedCheckpoint: ModelStreamCheckpoint?
+        private var hasDeliveredInitialFeed = false
+        private let feedAccounting = OSAllocatedUnfairLock<(queued: UInt64, pendingRepaint: Bool)>(
+            initialState: (0, false)
+        )
+        private var deliveredBytes: UInt64 = 0
+        /// True between `setHidden(false)` and `completeReveal()` so the reveal's
+        /// forced `applySize` updates `lastSurfaceGrid` without arming heal or sending
+        /// a duplicate `resizeLocal`.
+        private var revealing = false
+        private(set) var lastResumeMode: ModelStreamResumeMode?
+        var onFeed: (([UInt8]) -> Void)?
         /// Device-query duty, held for exactly as long as `streaming` (juancode-roi0).
         /// An occluded pane's surface stops seeing the child's queries, so the core's
         /// headless model has to answer them again — which is what releasing this on
@@ -595,34 +610,24 @@ struct GhosttyRepresentable: NSViewRepresentable {
 
         /// Surface is live — now it's safe to seed history + stream live output.
         func terminalDidAttachSurface(_: TerminalSurface) {
-            guard !streaming else { return }
-            streaming = true
-            // Ghostty normally measures after this callback. Establish the pane grid before replay.
             syncZoom()
+            guard !sizingFrozen, !streaming else { return }
+            // Ghostty normally measures after this callback. Establish the pane grid before replay.
             view?.fitToSize()
-            // Seed from the shared headless model, then stream live output into the
-            // surface. The seed is a clean VT repaint synthesized from PARSED state
-            // (`SessionTerminalModel.seedBytes()`), encoded at the model's grid — so
-            // unlike a raw byte replay it can't land mis-wrapped when the pane's width
-            // has moved since those bytes were written, and it carries no partial
-            // escapes or stale alt-screen frames (juancode-a2h.2 / juancode-8llo).
-            // The pty callback is on a background queue; surface writes must be on main.
-            // Coalesce bursts into one receive() per runloop turn (juancode-kdn) so N
-            // mounted, streaming sessions don't each reflow per chunk on main.
-            let coalescer = TerminalFeedCoalescer { [weak self, weak gsession] bytes in
-                gsession?.receive(Data(bytes))
-                self?.heal.noteOutput()
-            }
-            feedCoalescer = coalescer
-            // Claim before subscribing, so no chunk is ever answered by both this
-            // surface and the headless model (`Session.attachLiveView`).
-            deviceQueries = session.attachLiveView()
             if Config.useModelSeed {
-                // Seed and subscribe atomically on the session workQueue: the clean
+                // Seed and subscribe atomically under the session's model lock: the clean
                 // seed and the live stream partition with no gap, so a brand-new
                 // session's boot burst can't be dropped between the two.
-                cancel = session.subscribeFromModelSeed { bytes in coalescer.append(bytes) }
+                startModelStream(from: nil, expectedGrid: lastSurfaceGrid)
             } else {
+                streaming = true
+                let coalescer = TerminalFeedCoalescer { [weak self, weak gsession] bytes in
+                    gsession?.receive(Data(bytes))
+                    self?.onFeed?(bytes)
+                    self?.heal.noteOutput()
+                }
+                feedCoalescer = coalescer
+                deviceQueries = session.attachLiveView()
                 cancel = session.subscribeOutput(replay: true) { bytes in
                     coalescer.append(bytes)
                 }
@@ -691,15 +696,18 @@ struct GhosttyRepresentable: NSViewRepresentable {
             // Occlusion also stops render-tick scheduling — a hidden pane running
             // a streaming agent stops Metal-drawing on every output burst.
             host.terminal.setSurfaceVisible(!hidden)
-            guard hidden else { return true }
+            guard hidden else {
+                revealing = true
+                return true
+            }
+            revealing = false
             // Stop feeding a surface we just occluded (juancode-o9h2). Occlusion parks
             // Ghostty's renderer/io loops, and a write that lands while they're parked
             // can wedge inside libghostty and never complete — it then holds the
             // in-memory backend's active-operation count forever, so tearing this
             // surface down later blocked the MAIN thread and froze the whole app. The
-            // reveal re-seeds from the headless model instead of relying on the
-            // surface having kept up (`resumeStreaming`), which is why this is safe to
-            // cut mid-stream.
+            // reveal resumes from the checkpoint delta (or re-seeds on grid/overflow)
+            // in `resumeStreaming`, which is why this is safe to cut mid-stream.
             suspendStreaming()
             resizeWork?.cancel(); resizeWork = nil
             heal.disarm()
@@ -711,77 +719,114 @@ struct GhosttyRepresentable: NSViewRepresentable {
             return false
         }
 
-        /// Reveal recovery, run after the host re-applied its live bounds: flush
-        /// the surface grid to the pty unconditionally (`lastSent` cleared — a
-        /// remote viewer may have driven the pty to its own size while we were
-        /// hidden, which a dedup would wrongly skip), re-claiming local grid
-        /// ownership in the same call. A genuine size change delivers the SIGWINCH
-        /// that makes the CLI repaint at our grid; an unchanged size is a no-op at
-        /// the kernel, so a clean reveal never disturbs the TUI. The delayed pass
-        /// is the take-back repair (juancode-slz): a settled-frame repaint plus a
-        /// drift-only pty verification — `repairWakeDrift` reads the grid the pty
-        /// actually applied and nudges only on true drift, so a take-back from a
-        /// same-sized remote never makes a clean TUI re-lay-out.
-        /// Cut the pty → surface feed while this pane is occluded (juancode-o9h2).
-        /// Ghostty's own terminal state stops advancing, which is what `resumeStreaming`
-        /// repairs from the headless model on reveal.
+        /// Start (or resume) the model-backed stream into `gsession` via a fresh coalescer.
+        @discardableResult
+        private func startModelStream(from checkpoint: ModelStreamCheckpoint?,
+                                      expectedGrid: (cols: Int, rows: Int)?) -> ModelStreamResumeMode {
+            streaming = true
+            feedAccounting.withLock { $0 = (0, false) }
+            deliveredBytes = 0
+            let coalescer = TerminalFeedCoalescer { [weak self, weak gsession] bytes in
+                gsession?.receive(Data(bytes))
+                guard let self else { return }
+                let delivered = self.deliveredBytes &+ UInt64(bytes.count)
+                self.deliveredBytes = delivered
+                self.hasDeliveredInitialFeed = true
+                self.feedAccounting.withLock {
+                    if $0.queued == delivered { $0.pendingRepaint = false }
+                }
+                self.onFeed?(bytes)
+                self.heal.noteOutput()
+            }
+            feedCoalescer = coalescer
+            // Claim before subscribing, so no chunk is ever answered by both this
+            // surface and the headless model (`Session.attachLiveView`).
+            deviceQueries = session.attachLiveView()
+            let accounting = feedAccounting
+            let sub = session.resumeModelStream(from: checkpoint,
+                                                expectedGrid: expectedGrid,
+                                                maxDeltaBytes: Self.resumeDeltaLimit) { bytes in
+                guard !bytes.isEmpty else { return }
+                accounting.withLock { $0.queued &+= UInt64(bytes.count) }
+                coalescer.append(bytes)
+            }
+            subscription = sub
+            lastResumeMode = sub.mode
+            if sub.mode == .reseeded {
+                hasDeliveredInitialFeed = false
+            }
+            return sub.mode
+        }
+
+        /// Cut the pty → surface feed while this pane is occluded (juancode-o9h2),
+        /// recording the exact model checkpoint of the last byte delivered to Ghostty.
         private func suspendStreaming() {
             guard streaming else { return }
+            let cp = subscription?.suspend()
+            subscription = nil
             cancel?(); cancel = nil
             deviceQueries?(); deviceQueries = nil
             feedCoalescer = nil
             streaming = false
+            let (queued, pendingRepaint) = feedAccounting.withLock { $0 }
+            if hasDeliveredInitialFeed, !pendingRepaint, let cp, queued >= deliveredBytes {
+                let undelivered = queued - deliveredBytes
+                if undelivered <= cp.outputOffset {
+                    suspendedCheckpoint = ModelStreamCheckpoint(
+                        outputOffset: cp.outputOffset - undelivered,
+                        gridGeneration: cp.gridGeneration,
+                        cols: cp.cols,
+                        rows: cp.rows
+                    )
+                } else {
+                    suspendedCheckpoint = nil
+                }
+            } else {
+                suspendedCheckpoint = nil
+            }
         }
 
-        /// Resume feeding after a reveal. `subscribeFromModelSeed` (juancode-a2h.2)
-        /// hands us one clean repaint built from the headless model's parsed rows and
-        /// then every byte that lands after it — no gap and no overlap, because both
-        /// happen in one block on the session's serial workQueue. That beats replaying
-        /// raw pty bytes: the seed is well-formed by construction and is encoded at the
-        /// model's current grid, so it can't land mis-wrapped the way a raw replay at a
-        /// changed width does.
-        private func resumeStreaming() {
-            guard !streaming, let gsession else { return }
-            streaming = true
-            let coalescer = TerminalFeedCoalescer { [weak self, weak gsession] bytes in
-                gsession?.receive(Data(bytes))
-                self?.heal.noteOutput()
-            }
-            feedCoalescer = coalescer
-            deviceQueries = session.attachLiveView()
-            cancel = session.subscribeFromModelSeed { bytes in coalescer.append(bytes) }
+        /// Resume feeding after a reveal: zero bytes on an unchanged idle pane, bounded
+        /// delta bytes on a same-grid streaming pane, or a full `seedBytes()` repaint
+        /// when the grid changed, the stream reset, or output exceeded the delta cap.
+        @discardableResult
+        private func resumeStreaming(allowDelta: Bool) -> ModelStreamResumeMode {
+            guard !streaming, gsession != nil else { return .unchanged }
+            let checkpoint = allowDelta ? suspendedCheckpoint : nil
+            suspendedCheckpoint = nil
+            return startModelStream(from: checkpoint, expectedGrid: lastSurfaceGrid)
         }
 
         func completeReveal() {
-            // Assert the grid BEFORE seeding. `Session.resize` writes the pty winsize
-            // and the model's grid in the same synchronous call, so once the flush
-            // returns the seed is encoded at the grid this surface is at. Seeding
-            // first meant seeding at whatever grid the pty had while we were hidden —
-            // the grid was released on hide, so a remote viewer (web / phone) may have
-            // driven it to its own size — and the seed paints the model's rows at
-            // absolute positions. The flush then takes the grid back, but the CLI only
-            // redraws the regions it owns and leaves every row it believes is already
-            // correct exactly as the mis-placed seed left it: fragments of older rows
-            // spliced through the input box.
+            // Assert the grid BEFORE seeding only when it drifted or is denied: when
+            // `appliedGrid()` already matches `lastSurfaceGrid` and local grid ownership
+            // is intact, skip the redundant `resizeLocal` wire frame and delayed repaint.
+            revealing = false
             resizeWork?.cancel(); resizeWork = nil
             if view?.window?.isKeyWindow == true { session.reclaimGrid() }
-            lastSent = nil
-            let gridChanged = flushSurfaceGrid()
-            resumeStreaming()
-            // A CLI that is streaming through the reveal keeps emitting for the grid it
-            // had before the flush, which lands mis-wrapped exactly like a drag that
-            // hits mid-stream — so heal the same way: one clean repaint from the model
-            // once its output goes quiet.
+            let applied = session.appliedGrid()
+            let gridMatches = !session.isGridDenied
+                && lastSurfaceGrid.map { g in applied.map { $0.cols == g.cols && $0.rows == g.rows } ?? false } ?? false
+            let gridChanged: Bool
+            if gridMatches, let g = lastSurfaceGrid {
+                lastSent = g
+                if remembersSize { TerminalGrid.remember(cols: g.cols, rows: g.rows) }
+                gridChanged = false
+            } else {
+                lastSent = nil
+                gridChanged = flushSurfaceGrid()
+            }
+            let mode = resumeStreaming(allowDelta: gridMatches)
+            if mode == .reseeded {
+                DispatchQueue.main.async { [weak view] in
+                    view?.requestRedraw()
+                }
+            }
+            guard !gridMatches else { return }
             if gridChanged { heal.arm() }
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
                 guard let self, !self.sizingFrozen else { return }
                 self.repairWakeDrift()
-                // Unconditionally, in every branch: a reveal whose surface grid never
-                // changed arms no heal and fires no drift nudge, so nothing else would
-                // ever replace a seed encoded at the grid the pty had while we were
-                // hidden. The model's rows are the frame the CLI actually drew, and
-                // the repaint clears the visible screen before painting them, so it
-                // also wipes rows below the model's screen that no CLI redraw touches.
                 if let g = self.lastSurfaceGrid {
                     self.scheduleRepaint(matching: g, afterMs: self.nudgeSettleMs)
                 }
@@ -820,8 +865,13 @@ struct GhosttyRepresentable: NSViewRepresentable {
             if let z = zoomObserver { NotificationCenter.default.removeObserver(z); zoomObserver = nil }
             activeObservers.forEach { NotificationCenter.default.removeObserver($0) }
             activeObservers.removeAll()
+            revealing = false
             resizeWork?.cancel(); resizeWork = nil
             heal.disarm()
+            _ = subscription?.suspend(); subscription = nil
+            suspendedCheckpoint = nil
+            hasDeliveredInitialFeed = false
+            feedCoalescer = nil
             cancel?(); cancel = nil
             deviceQueries?(); deviceQueries = nil
             cancelGrid?(); cancelGrid = nil
@@ -864,11 +914,9 @@ struct GhosttyRepresentable: NSViewRepresentable {
         func terminalDidResize(columns: Int, rows: Int) {
             guard columns > 0, rows > 0 else { return }
             lastSurfaceGrid = (columns, rows)
-            // Pool-hidden pane (juancode-073): record the grid, never forward it —
-            // the host's layout freeze should prevent reflows entirely, but an
-            // in-flight resize can still land here after the hide. The reveal
-            // recovery re-measures and flushes once.
-            guard !sizingFrozen else { return }
+            // Pool-hidden pane (juancode-073) or mid-reveal applySize: record the grid,
+            // never forward it here — `completeReveal()` decides whether to flush/heal.
+            guard !sizingFrozen, !revealing else { return }
             resizeWork?.cancel()
             if LayoutTransitionGate.shared.active {
                 scheduleTransitionSettle()
@@ -921,7 +969,15 @@ struct GhosttyRepresentable: NSViewRepresentable {
         private func repaintFromModel(matching grid: (cols: Int, rows: Int)) {
             guard Config.useModelSeed, streaming, !sizingFrozen else { return }
             guard let coalescer = feedCoalescer else { return }
-            session.repaintFromModel(matching: grid) { bytes in coalescer.append(bytes) }
+            let accounting = feedAccounting
+            session.repaintFromModel(matching: grid) { bytes in
+                guard !bytes.isEmpty else { return }
+                accounting.withLock {
+                    $0.queued &+= UInt64(bytes.count)
+                    $0.pendingRepaint = true
+                }
+                coalescer.append(bytes)
+            }
         }
 
         /// Repaint after the grid work has certainly landed — longer than `nudge`'s

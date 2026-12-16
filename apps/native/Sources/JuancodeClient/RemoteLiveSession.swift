@@ -75,6 +75,12 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     private var activeModel: SessionTerminalModel
     private var modelListeners: [Int: OutputListener] = [:]
     private var nextModelToken = 1
+    /// Total output bytes fed into `terminalModel` (guarded by `modelLock`).
+    private var modelOutputOffset: UInt64 = 0
+    /// Bounded recent-output ring for same-grid pooled-surface delta resume (`modelLock`).
+    private var deltaRing: ByteRing
+    /// Monotonic counter bumped on grid resizes, remote takeovers, and attached resets (`lock`).
+    private var gridGeneration: UInt64 = 0
     /// The CLI's last DECTCEM (`ESC[?25l`/`h`). TUIs hide the cursor once at startup,
     /// so trimming the ring drops it and a replay showed a stray block cursor.
     private var cursorHidden = false
@@ -108,6 +114,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     /// Whether this connection is the owner, resolved against `serverInfo.clientId`.
     private let clientId: String?
 
+    static let resumeDeltaLimit = 64 * 1024
     private static let parseChunkSize = 8 * 1024
     private static let modelResetPrefix: [UInt8] = Array("\u{1b}c\u{1b}[3J".utf8)
     // Header emitted by `juancoded-vt`'s `seed()`: already resets the terminal,
@@ -124,6 +131,7 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         self.transport = transport
         self.clientId = clientId
         self.scrollback = ByteRing(limit: scrollbackLimit)
+        self.deltaRing = ByteRing(limit: min(scrollbackLimit, Self.resumeDeltaLimit))
         self.activeModel = self.terminalModel
     }
 
@@ -233,6 +241,9 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             requested = (cols, rows)
             let first = running && !attachAsked
             if first { attachAsked = true }
+            if !deniedGrid, (activeModel.cols != cols || activeModel.rows != rows) {
+                gridGeneration &+= 1
+            }
             return (deniedGrid, first, activeModel)
         }
         if !denied { model.resize(cols: cols, rows: rows) }
@@ -259,6 +270,8 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
     func releaseGrid(owner: String) {}
 
     func gridOwner() -> String? { lock.withLock { owner } }
+
+    var isGridDenied: Bool { lock.withLock { deniedGrid } }
 
     @discardableResult
     func onGridChange(_ listener: @escaping GridChangeListener) -> Cancel {
@@ -304,6 +317,58 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
             guard let self else { return }
             self.modelLock.withLock { self.modelListeners[token] = nil }
         }
+    }
+
+    @discardableResult
+    func resumeModelStream(from checkpoint: ModelStreamCheckpoint?,
+                           expectedGrid: (cols: Int, rows: Int)?,
+                           maxDeltaBytes: Int,
+                           _ onBytes: @escaping OutputListener) -> ModelStreamSubscription {
+        let (token, mode): (Int, ModelStreamResumeMode) = modelLock.withLock {
+            let token = nextModelToken
+            nextModelToken += 1
+            modelListeners[token] = onBytes
+
+            let currentGen = lock.withLock { gridGeneration }
+            let modelCols = terminalModel.cols
+            let modelRows = terminalModel.rows
+            let gridMatchesExpected = expectedGrid.map { $0.cols == modelCols && $0.rows == modelRows } ?? true
+
+            if let checkpoint,
+               checkpoint.gridGeneration == currentGen,
+               checkpoint.cols == modelCols,
+               checkpoint.rows == modelRows,
+               gridMatchesExpected,
+               modelOutputOffset >= checkpoint.outputOffset {
+                let missed = modelOutputOffset - checkpoint.outputOffset
+                if missed == 0 {
+                    return (token, .unchanged)
+                }
+                let cap = max(0, maxDeltaBytes)
+                if missed <= UInt64(cap), missed <= UInt64(deltaRing.count) {
+                    let delta = deltaRing.suffix(Int(missed))
+                    onBytes(delta)
+                    return (token, .delta(byteCount: delta.count))
+                }
+            }
+
+            onBytes(Self.modelResetPrefix + terminalModel.seedBytes())
+            return (token, .reseeded)
+        }
+        let suspend: @Sendable () -> ModelStreamCheckpoint? = { [weak self] in
+            guard let self else { return nil }
+            return self.modelLock.withLock {
+                guard self.modelListeners.removeValue(forKey: token) != nil else { return nil }
+                let gen = self.lock.withLock { self.gridGeneration }
+                return ModelStreamCheckpoint(
+                    outputOffset: self.modelOutputOffset,
+                    gridGeneration: gen,
+                    cols: self.terminalModel.cols,
+                    rows: self.terminalModel.rows
+                )
+            }
+        }
+        return ModelStreamSubscription(mode: mode, suspend: suspend)
     }
 
     func repaintFromModel(matching grid: (cols: Int, rows: Int)?, _ onBytes: @escaping OutputListener) {
@@ -452,8 +517,10 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
 
         let outListeners: [OutputListener] = modelLock.withLock {
             terminalModel = newModel
+            deltaRing.replace(with: [])
             let listeners: [OutputListener] = lock.withLock {
                 activeModel = newModel
+                gridGeneration &+= 1
                 cursorHidden = hidden
                 scrollback.replace(with: bytes)
                 storedMeta = meta
@@ -486,6 +553,8 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         }
         modelLock.withLock {
             Self.feedChunked(bytes, into: terminalModel)
+            modelOutputOffset &+= UInt64(bytes.count)
+            deltaRing.append(bytes)
             for listener in modelListeners.values { listener(bytes) }
         }
         for l in outListeners { l(bytes) }
@@ -536,7 +605,11 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
                 deniedGrid = denied
                 if let owner { self.owner = owner }
                 guard applied else { return (false, []) }
+                let prev = acked
                 acked = (cols, rows)
+                let changed = prev.map { $0.cols != cols || $0.rows != rows }
+                    ?? (activeModel.cols != cols || activeModel.rows != rows)
+                if changed { gridGeneration &+= 1 }
                 return (true, Array(gridListeners.values))
             }
             if shouldResize { terminalModel.resize(cols: cols, rows: rows) }
@@ -549,11 +622,15 @@ final class RemoteLiveSession: LiveSession, @unchecked Sendable {
         let (listeners, reclaim): ([GridChangeListener], (cols: Int, rows: Int)?) = modelLock.withLock {
             let result: ([GridChangeListener], (cols: Int, rows: Int)?) = lock.withLock {
                 let lost = deniedGrid
+                let prev = held ?? acked
                 self.owner = owner
                 deniedGrid = owner != nil && owner != clientId
                 // Another client (the phone) resized the pty: that is the grid it has now, so a
                 // pane coming back to the front sees the drift and takes it back.
                 held = deniedGrid ? (cols, rows) : nil
+                let changed = prev.map { $0.cols != cols || $0.rows != rows }
+                    ?? (activeModel.cols != cols || activeModel.rows != rows)
+                if changed || deniedGrid { gridGeneration &+= 1 }
                 // The phone let go of a grid it took from us: claim it back at our size.
                 let reclaim = owner == nil && lost ? requested : nil
                 return (Array(gridListeners.values), reclaim)

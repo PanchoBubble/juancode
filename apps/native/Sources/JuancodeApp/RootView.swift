@@ -4482,7 +4482,7 @@ struct SessionContainer: View {
                         // rewrites `bottomHeight` now — no window resize.
                         DragResizeHandle(axis: .horizontal, value: $bottomHeight,
                                          min: 120, max: 720, previewOnly: true)
-                        BottomTerminalPanel(cwd: meta.cwd, hidden: !model.bottomTerminalShown)
+                        BottomTerminalPanel(cwd: meta.cwd, hidden: !chromeShown || !model.bottomTerminalShown)
                     }
                     .frame(height: CGFloat(bottomHeight))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -4617,8 +4617,9 @@ struct SessionContainer: View {
                     let isPartner = partnerSession != nil && entry.session === partnerSession
                     // The map's session panel or a popped-out window hosting this session hides it
                     // here (juancode-l4im.7, juancode-l4im.25).
-                    let visible = ((entry.session === current && agentShown)
-                                    || (isPartner && model.editorTabs.isShown(.agent, for: entry.sessionId)))
+                    let visible = chromeShown
+                        && ((entry.session === current && agentShown)
+                            || (isPartner && model.editorTabs.isShown(.agent, for: entry.sessionId)))
                         && model.sessionPopOuts.owner(of: entry.sessionId, mapPanelHost: model.agentMapTerminalHost) == .pool
                     let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
                     // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
@@ -4732,7 +4733,7 @@ struct SessionContainer: View {
         ForEach(model.sessionTerminalPanes, id: \.pty.id) { pane in
             let tab = SessionPaneTab.terminal(pane.pty.id)
             let member = pair?.contains(pane.sessionId) ?? (pane.sessionId == meta.id)
-            let visible = member && model.editorTabs.isShown(tab, for: pane.sessionId)
+            let visible = chromeShown && member && model.editorTabs.isShown(tab, for: pane.sessionId)
             let rect = pairFrames.map { layout in
                 var r = pane.sessionId == pair?.first ? layout.first : layout.second
                 r.size.height = layout.divider.height
@@ -4843,7 +4844,7 @@ struct SessionContainer: View {
         if !panes.isEmpty {
             ZStack {
                 ForEach(panes, id: \.entry.id) { pane in
-                    let visible = pane.entry.sessionId == meta.id && editorShown
+                    let visible = chromeShown && pane.entry.sessionId == meta.id && editorShown
                     Group {
                         if TerminalBackend.shared.useGhostty {
                             GhosttyEphemeral(pty: pane.pty, hidden: !visible,

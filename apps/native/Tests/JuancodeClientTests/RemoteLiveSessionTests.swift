@@ -690,6 +690,99 @@ final class RemoteLiveSessionTests: XCTestCase {
         XCTAssertEqual(group.wait(timeout: .now() + 10), .success,
                        "concurrent parse-locked resizeLocal and frame intake deadlocked")
     }
+
+    /// Pooled surface resume decisions: unchanged -> 0 bytes / no seed, small same-grid
+    /// delta -> delta bytes only (no ESC c ESC[3J), overflow / grid change / remote
+    /// takeover / attached reset -> full model re-seed.
+    func testResumeModelStreamUnchangedDeltaOverflowGridAndAttachReset() {
+        let transport = FakeTransport()
+        let session = handle(transport)
+        let resetPrefix = "\u{1b}c\u{1b}[3J"
+
+        // Establish 40x8 grid and initial content.
+        _ = session.resizeLocal(cols: 40, rows: 8)
+        session.apply(resizeAck: 40, rows: 8, applied: true, denied: false, owner: "c1")
+        session.apply(output: Array("initial-line\r\n".utf8))
+        XCTAssertFalse(session.isGridDenied)
+
+        // Initial attach with nil checkpoint always re-seeds.
+        let initial = Recorder<String>()
+        var sub = session.resumeModelStream(from: nil, expectedGrid: (40, 8), maxDeltaBytes: 64) {
+            initial.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .reseeded)
+        XCTAssertTrue(initial.all.joined().hasPrefix(resetPrefix))
+
+        // Suspend and resume with 0 missed bytes at same grid -> .unchanged, 0 bytes fed.
+        let cpIdle = sub.suspend()
+        XCTAssertNotNil(cpIdle)
+        let idle = Recorder<String>()
+        sub = session.resumeModelStream(from: cpIdle, expectedGrid: (40, 8), maxDeltaBytes: 64) {
+            idle.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .unchanged)
+        XCTAssertTrue(idle.all.isEmpty, "idle same-grid resume must emit 0 bytes (no seedBytes)")
+        session.apply(output: Array("live-after-idle\r\n".utf8))
+        XCTAssertEqual(idle.all, ["live-after-idle\r\n"])
+
+        // Suspend, emit small delta within cap, resume -> .delta with exact missed bytes only.
+        let cpDelta = sub.suspend()
+        session.apply(output: Array("missed-1\r\n".utf8))
+        session.apply(output: Array("missed-2\r\n".utf8))
+        let delta = Recorder<String>()
+        sub = session.resumeModelStream(from: cpDelta, expectedGrid: (40, 8), maxDeltaBytes: 64) {
+            delta.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .delta(byteCount: 20))
+        XCTAssertEqual(delta.all, ["missed-1\r\nmissed-2\r\n"])
+        XCTAssertFalse(delta.all.joined().contains(resetPrefix), "delta resume must not wipe scrollback")
+        session.apply(output: Array("post-delta\r\n".utf8))
+        XCTAssertEqual(delta.all, ["missed-1\r\nmissed-2\r\n", "post-delta\r\n"])
+
+        // Suspend, exceed delta cap -> falls back to full .reseeded.
+        let cpOverflow = sub.suspend()
+        session.apply(output: Array(String(repeating: "x", count: 80).utf8))
+        let overflow = Recorder<String>()
+        sub = session.resumeModelStream(from: cpOverflow, expectedGrid: (40, 8), maxDeltaBytes: 64) {
+            overflow.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .reseeded)
+        XCTAssertTrue(overflow.all.joined().hasPrefix(resetPrefix))
+
+        // Suspend, phone takes grid at different size and releases back to 40x8 -> gridGeneration
+        // bumped across the A -> B -> A round trip, so resume still cleanly re-seeds.
+        let cpRemote = sub.suspend()
+        session.apply(gridOwner: "phone", cols: 24, rows: 12)
+        XCTAssertTrue(session.isGridDenied)
+        session.apply(gridOwner: nil, cols: 24, rows: 12)
+        XCTAssertFalse(session.isGridDenied)
+        session.apply(resizeAck: 40, rows: 8, applied: true, denied: false, owner: "c1")
+        let afterRemote = Recorder<String>()
+        sub = session.resumeModelStream(from: cpRemote, expectedGrid: (40, 8), maxDeltaBytes: 64) {
+            afterRemote.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .reseeded)
+        XCTAssertTrue(afterRemote.all.joined().hasPrefix(resetPrefix))
+
+        // Suspend, attachedScrollback replaces model -> gridGeneration bumped -> .reseeded.
+        let cpAttach = sub.suspend()
+        session.apply(attachedScrollback: Array("reset-screen".utf8), meta: meta(), grid: (40, 8))
+        let afterAttach = Recorder<String>()
+        sub = session.resumeModelStream(from: cpAttach, expectedGrid: (40, 8), maxDeltaBytes: 64) {
+            afterAttach.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .reseeded)
+        XCTAssertTrue(afterAttach.all.joined().hasPrefix(resetPrefix))
+
+        // Mismatched expectedGrid forces .reseeded even with 0 output.
+        let cpGridMismatch = sub.suspend()
+        let mismatch = Recorder<String>()
+        sub = session.resumeModelStream(from: cpGridMismatch, expectedGrid: (60, 8), maxDeltaBytes: 64) {
+            mismatch.record(text($0))
+        }
+        XCTAssertEqual(sub.mode, .reseeded)
+        _ = sub.suspend()
+    }
 }
 
 /// Collects what a listener was handed, off whatever thread it ran on.

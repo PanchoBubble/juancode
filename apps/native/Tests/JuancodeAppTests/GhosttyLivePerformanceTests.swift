@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 @testable import GhosttyTerminal
-import JuancodeClient
+@testable import JuancodeClient
 import JuancodeCore
 import JuancodeWire
 import os
@@ -343,5 +343,180 @@ struct GhosttyLivePerformanceTests {
         app.questionsWindow.close()
         #expect(!app.questionsWindow.isDocked)
         #expect(LayoutTransitionGate.shared.active)
+    }
+
+    private final class StubRemoteTransport: RemoteSessionTransport, @unchecked Sendable {
+        let backendName = "rust"
+        let resizes = OSAllocatedUnfairLock<[(cols: Int, rows: Int, take: Bool)]>(initialState: [])
+        func supports(_ capability: CoreCapability) -> Bool { true }
+        func sendInput(sessionId: String, text: String) {}
+        func sendResize(sessionId: String, cols: Int, rows: Int, take: Bool) -> Int {
+            resizes.withLock {
+                $0.append((cols, rows, take))
+                return $0.count
+            }
+        }
+        func sendAttach(sessionId: String, cols: Int, rows: Int) {}
+        func sendKill(sessionId: String) {}
+        func sendSleep(sessionId: String) -> Bool { true }
+        @discardableResult
+        func sendSetMeta(sessionId: String, title: String?, archived: Bool?) -> Bool { true }
+        func persist(_ meta: SessionMeta, scrollback: [UInt8]?) {}
+    }
+
+    @Test
+    func `GhosttyLive pooled reveal skips resize and seedBytes when idle, feeds delta on small output, and re-seeds on grid change`() async throws {
+        while LayoutTransitionGate.shared.active { await Nap.ms(20) }
+
+        let transport = StubRemoteTransport()
+        let meta = SessionMeta(id: "pool-reveal-test", provider: .claude, cwd: "/tmp", title: "Pool Test",
+                               status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                               cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let session = RemoteLiveSession(meta: meta, running: true, transport: transport, clientId: "mac-1")
+
+        let initialSize = CGSize(width: 480, height: 320) // 60 cols x 20 rows at 2x / 16x32px
+        let tv = TerminalView(frame: CGRect(origin: .zero, size: initialSize))
+        let coordinator = GhosttyLive.Coordinator(session: session, remembersSize: false)
+        var fedBatches: [String] = []
+        coordinator.onFeed = { bytes in
+            fedBatches.append(String(decoding: bytes, as: UTF8.self))
+        }
+        coordinator.attach(to: tv)
+        installTestSurface(on: tv)
+        let host = GhosttyHostView(terminal: tv)
+        defer {
+            host.cancelGateSettle()
+            coordinator.detach()
+        }
+
+        // Initial mount + surface attach + core acking the 60x20 grid.
+        host.applySize(initialSize)
+        session.apply(resizeAck: 60, rows: 20, applied: true, denied: false, owner: "mac-1")
+        session.apply(output: Array("scrollback-line-1\r\nscrollback-line-2\r\n".utf8))
+        coordinator.terminalDidAttachSurface(try #require(tv.core.surface))
+        await Nap.ms(30)
+        #expect(coordinator.lastResumeMode == .reseeded)
+        #expect(!fedBatches.isEmpty)
+
+        // 1) Idle hide -> reveal at same grid: 0 resizes, 0 seedBytes / 0 bytes fed, 0 delayed repaints.
+        let resizesBeforeIdle = transport.resizes.withLock { $0.count }
+        fedBatches.removeAll()
+
+        #expect(!coordinator.setHidden(true, host: host))
+        // Occluded surface must refuse Metal redraw ticks.
+        let ticksWhileOccluded = tv.renderTickCount
+        tv.requestRedraw()
+        #expect(tv.renderTickCount == ticksWhileOccluded)
+
+        #expect(coordinator.setHidden(false, host: host))
+        host.applySize(initialSize, force: true)
+        coordinator.completeReveal()
+        #expect(coordinator.lastResumeMode == .unchanged)
+        #expect(transport.resizes.withLock { $0.count } == resizesBeforeIdle)
+
+        // Wait past the old 250ms + 140ms delayed repaint window: still 0 bytes fed and 0 resizes.
+        await Nap.ms(450)
+        #expect(fedBatches.isEmpty)
+        #expect(transport.resizes.withLock { $0.count } == resizesBeforeIdle)
+
+        // 2) Hide -> small delta at same grid -> reveal: feeds only delta without ESC c ESC[3J wipe, 0 resizes.
+        // Also cover a chunk queued in the coalescer right before hide (before drain) so zero bytes are lost.
+        session.apply(output: Array("pre-hide-queued\r\n".utf8))
+        #expect(!coordinator.setHidden(true, host: host))
+        session.apply(output: Array("small-delta-1\r\n".utf8))
+        session.apply(output: Array("small-delta-2\r\n".utf8))
+        #expect(coordinator.setHidden(false, host: host))
+        host.applySize(initialSize, force: true)
+        coordinator.completeReveal()
+        await Nap.ms(30)
+        #expect(coordinator.lastResumeMode == .delta(byteCount: 47))
+        #expect(transport.resizes.withLock { $0.count } == resizesBeforeIdle)
+        #expect(fedBatches == ["pre-hide-queued\r\nsmall-delta-1\r\nsmall-delta-2\r\n"])
+        #expect(!fedBatches.joined().contains("\u{1b}c\u{1b}[3J"))
+
+        // 3) Hide -> panel width changes while hidden -> reveal: sends 1 resize and cleanly re-seeds.
+        fedBatches.removeAll()
+        let resizesBeforeChange = transport.resizes.withLock { $0.count }
+        #expect(!coordinator.setHidden(true, host: host))
+        let widerSize = CGSize(width: 640, height: 320) // 80 cols x 20 rows
+        #expect(coordinator.setHidden(false, host: host))
+        host.applySize(widerSize, force: true)
+        coordinator.completeReveal()
+        await Nap.ms(30)
+        #expect(coordinator.lastResumeMode == .reseeded)
+        #expect(transport.resizes.withLock { $0.count } == resizesBeforeChange + 1)
+        #expect(transport.resizes.withLock { $0.last?.cols } == 80)
+        #expect(fedBatches.joined().contains("\u{1b}c\u{1b}[3J"))
+    }
+
+    @Test
+    func `SessionContainer occludes pooled Ghostty surfaces when chromeShown is false while preserving popout ownership`() async throws {
+        _ = NSApplication.shared
+        let prevGhostty = TerminalBackend.shared.useGhostty
+        TerminalBackend.shared.setUseGhostty(true)
+        defer { TerminalBackend.shared.setUseGhostty(prevGhostty) }
+
+        let meta = SessionMeta(id: "s-occlude", provider: .claude, cwd: "/tmp", title: "Occlude Test",
+                               status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                               cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let core = FakeOracleCore([meta], liveIds: [meta.id])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        app.selection = meta.id
+        app.noteLivePaneVisible(meta.id)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 640, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let hosting = NSHostingView(
+            rootView: SessionContainer(meta: meta, chromeShown: true)
+                .environment(app)
+                .environment(oracle)
+                .frame(width: 640, height: 420)
+        )
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        await Nap.ms(50)
+
+        let host = try #require(findHost(in: hosting))
+        installTestSurface(on: host.terminal)
+        #expect(!host.isHidden)
+        #expect(!host.layoutFrozen)
+
+        // Covering SessionContainer (map, PRs, Tickets, DiffReview, Designs) sets chromeShown=false -> occludes surface.
+        hosting.rootView = SessionContainer(meta: meta, chromeShown: false)
+            .environment(app)
+            .environment(oracle)
+            .frame(width: 640, height: 420)
+        hosting.layoutSubtreeIfNeeded()
+        await Nap.ms(30)
+        #expect(host.isHidden)
+        #expect(host.layoutFrozen)
+        let occludedTicks = host.terminal.renderTickCount
+        host.terminal.requestRedraw()
+        #expect(host.terminal.renderTickCount == occludedTicks)
+
+        // Ownership preserved: while mapPanelHost owns the session, even chromeShown=true keeps pooled host hidden.
+        app.agentMapTerminalHost = meta.id
+        hosting.rootView = SessionContainer(meta: meta, chromeShown: true)
+            .environment(app)
+            .environment(oracle)
+            .frame(width: 640, height: 420)
+        hosting.layoutSubtreeIfNeeded()
+        await Nap.ms(30)
+        #expect(host.isHidden)
+
+        // Returning ownership to pool reveals the pooled host.
+        app.agentMapTerminalHost = nil
+        hosting.layoutSubtreeIfNeeded()
+        await Nap.ms(30)
+        #expect(!host.isHidden)
+        #expect(!host.layoutFrozen)
     }
 }

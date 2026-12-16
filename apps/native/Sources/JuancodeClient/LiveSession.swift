@@ -20,6 +20,45 @@ import JuancodeCore
 /// only `created`/`attached` snapshots), `gridOwner`/`onGridChange`'s owner
 /// (`resizeAck` carries applied/denied but never who owns the grid) and
 /// `childPid` (a pid is meaningless across a process boundary anyway).
+/// Position in a session's model output stream captured at `suspendStreaming()`.
+/// Lets a pooled surface resume without re-encoding `seedBytes()` when the grid
+/// never changed and missed output fits inside the bounded delta window.
+public struct ModelStreamCheckpoint: Equatable, Sendable {
+    public let outputOffset: UInt64
+    public let gridGeneration: UInt64
+    public let cols: Int
+    public let rows: Int
+
+    public init(outputOffset: UInt64, gridGeneration: UInt64, cols: Int, rows: Int) {
+        self.outputOffset = outputOffset
+        self.gridGeneration = gridGeneration
+        self.cols = cols
+        self.rows = rows
+    }
+}
+
+/// How `resumeModelStream` caught a re-attaching surface up to live output.
+public enum ModelStreamResumeMode: Equatable, Sendable {
+    /// Grid unchanged and 0 bytes arrived while suspended; no bytes fed.
+    case unchanged
+    /// Grid unchanged and missed bytes fit inside the delta cap; only the delta was fed.
+    case delta(byteCount: Int)
+    /// Grid changed, stream reset, or missed bytes exceeded the cap; full model seed fed.
+    case reseeded
+}
+
+/// Active model-stream subscription whose `suspend` atomically unsubscribes and
+/// returns the exact checkpoint at the last delivered byte.
+public struct ModelStreamSubscription: Sendable {
+    public let mode: ModelStreamResumeMode
+    public let suspend: @Sendable () -> ModelStreamCheckpoint?
+
+    public init(mode: ModelStreamResumeMode, suspend: @escaping @Sendable () -> ModelStreamCheckpoint?) {
+        self.mode = mode
+        self.suspend = suspend
+    }
+}
+
 public protocol LiveSession: AnyObject, Sendable {
 
     /// Cancel handles and listener shapes, structurally identical to `Session`'s
@@ -91,6 +130,9 @@ public protocol LiveSession: AnyObject, Sendable {
     /// Who owns the shared grid, or nil when it is unclaimed.
     func gridOwner() -> String?
 
+    /// Whether another client currently owns the grid (so local resizes are denied).
+    var isGridDenied: Bool { get }
+
     /// Watch arbitrated grid changes: every granted resize and every real release.
     @discardableResult
     func onGridChange(_ listener: @escaping GridChangeListener) -> Cancel
@@ -110,6 +152,16 @@ public protocol LiveSession: AnyObject, Sendable {
     /// rather than replaying the whole history. Returns a cancel handle.
     @discardableResult
     func subscribeFromModelSeed(_ onBytes: @escaping OutputListener) -> Cancel
+
+    /// Subscribe to the model byte stream, resuming from `checkpoint` when the grid
+    /// is unchanged and missed bytes fit within `maxDeltaBytes`; otherwise emits a
+    /// full model seed. Calling `suspend()` on the returned subscription atomically
+    /// unsubscribes and captures the next checkpoint.
+    @discardableResult
+    func resumeModelStream(from checkpoint: ModelStreamCheckpoint?,
+                           expectedGrid: (cols: Int, rows: Int)?,
+                           maxDeltaBytes: Int,
+                           _ onBytes: @escaping OutputListener) -> ModelStreamSubscription
 
     /// Re-emit the model's current screen, dropped if the model has already moved
     /// off `grid`. The width guard is what keeps a repaint from being parsed at one
@@ -162,6 +214,20 @@ public protocol LiveSession: AnyObject, Sendable {
 public extension LiveSession {
     // Legacy in-process handles are not used by the native launch flow.
     func reclaimGrid() {}
+
+    var isGridDenied: Bool { false }
+
+    @discardableResult
+    func resumeModelStream(from checkpoint: ModelStreamCheckpoint?,
+                           expectedGrid: (cols: Int, rows: Int)?,
+                           maxDeltaBytes: Int,
+                           _ onBytes: @escaping OutputListener) -> ModelStreamSubscription {
+        let cancel = subscribeFromModelSeed(onBytes)
+        return ModelStreamSubscription(mode: .reseeded) {
+            cancel()
+            return nil
+        }
+    }
 
     /// Protocol requirements cannot carry default arguments, so the fire-and-forget
     /// forms `Session` gets for free are spelled out here.
