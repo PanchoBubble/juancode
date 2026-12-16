@@ -43,6 +43,7 @@ struct DenseAgentMap: View {
         @ObservationIgnored var clusterMeta: [String: ClusterMeta] = [:]
         @ObservationIgnored var queuedCounts: [String: Int] = [:]
         @ObservationIgnored var runningSessionIDs: Set<String> = []
+        @ObservationIgnored var failedSessionIDs: Set<String> = []
         @ObservationIgnored var runningPhases: [String: Double] = [:]
         @ObservationIgnored var viewport = EpicMapGeometry.Viewport(size: .zero)
         @ObservationIgnored private(set) var isSynced = false
@@ -54,6 +55,8 @@ struct DenseAgentMap: View {
         @ObservationIgnored private(set) var tasksRevision = 0
         /// Incremented only when EpicMapGeometry.layout recomputes the column grid.
         @ObservationIgnored private(set) var layoutRevision = 0
+        /// True when the latest layout recomputation came solely from a column-count resize.
+        @ObservationIgnored private(set) var lastLayoutWasResizeOnly = false
 
         @ObservationIgnored private var taskInput: TaskInput?
         @ObservationIgnored private var displayMap: AgentMap?
@@ -138,16 +141,20 @@ struct DenseAgentMap: View {
                 var sessions: [String: MapSession] = [:]
                 sessions.reserveCapacity(mapSessions.count)
                 var running = Set<String>()
+                var failed = Set<String>()
                 var phases: [String: Double] = [:]
                 for session in mapSessions {
                     if sessions[session.id] == nil { sessions[session.id] = session }
                     if session.status.state.isRunning {
                         running.insert(session.id)
                         phases[session.id] = Self.phase(for: session.seatKey)
+                    } else if session.status.state == .failed {
+                        failed.insert(session.id)
                     }
                 }
                 self.sessions = sessions
                 self.runningSessionIDs = running
+                self.failedSessionIDs = failed
                 self.runningPhases = phases
             }
 
@@ -260,8 +267,10 @@ struct DenseAgentMap: View {
         func resolveLayout(in layoutViewport: EpicMapGeometry.Viewport,
                            visibleViewport: EpicMapGeometry.Viewport? = nil) -> EpicMapGeometry.Layout {
             let count = max(1, Int(max(0, layoutViewport.rect.width - 32) / EpicMapGeometry.columnWidth))
-            if layout == nil || resolvedTasksRevision != tasksRevision || count != columns
-                || runningSessionIDs != layoutRunningSessionIDs {
+            let tasksChanged = resolvedTasksRevision != tasksRevision
+            let runningChanged = runningSessionIDs != layoutRunningSessionIDs
+            if layout == nil || tasksChanged || count != columns || runningChanged {
+                lastLayoutWasResizeOnly = layout != nil && count != columns && !tasksChanged && !runningChanged
                 layout = EpicMapGeometry.layout(tasks.epics, in: layoutViewport, runningSessionIDs: runningSessionIDs)
                 epics = tasks.epics; columns = count
                 layoutRunningSessionIDs = runningSessionIDs
@@ -342,8 +351,116 @@ struct DenseAgentMap: View {
         }
     }
 
+    /// Non-observed transition engine with a narrow settle counter observed only by
+    /// `MapCanvasView` and `MapRunningAgentsView` so animation ticks and settle never re-run `DenseAgentMap.body`.
+    @MainActor @Observable final class TransitionAnimator {
+        @ObservationIgnored private var engine = EpicMapTransition()
+        @ObservationIgnored private var syncedLayoutRevision = -1
+        @ObservationIgnored private var syncedFailedIDs: Set<String> = []
+        @ObservationIgnored private var previousSessions: [String: MapSession] = [:]
+        @ObservationIgnored private(set) var departingSessions: [String: MapSession] = [:]
+        @ObservationIgnored private(set) var isTransitioning = false
+        @ObservationIgnored private var settleTask: Task<Void, Never>?
+        @ObservationIgnored let clock: () -> Double
+        /// Bumped once when an in-flight transition settles so Canvas pauses at 0 fps and CA resumes.
+        private(set) var settleRevision = 0
+
+        init(clock: @escaping () -> Double = CACurrentMediaTime) {
+            self.clock = clock
+        }
+
+        func sync(
+            latest: Latest,
+            layout: EpicMapGeometry.Layout,
+            layoutViewport: EpicMapGeometry.Viewport,
+            reduceMotion: Bool,
+            allowAnimation: Bool
+        ) {
+            guard latest.isSynced, !layoutViewport.rect.isEmpty else { return }
+
+            let layoutChanged = latest.layoutRevision != syncedLayoutRevision
+            let failedChanged = latest.failedSessionIDs != syncedFailedIDs
+            guard layoutChanged || failedChanged else {
+                if (!allowAnimation || reduceMotion) && isTransitioning {
+                    cancelWithoutBump()
+                }
+                return
+            }
+
+            let now = clock()
+            let priorSessions = previousSessions
+            previousSessions = latest.sessions
+            syncedLayoutRevision = latest.layoutRevision
+            syncedFailedIDs = latest.failedSessionIDs
+
+            let shouldAnimate = allowAnimation && !reduceMotion && !(layoutChanged && latest.lastLayoutWasResizeOnly)
+            engine.update(
+                to: layout,
+                at: now,
+                failedSessionIDs: latest.failedSessionIDs,
+                reduceMotion: reduceMotion,
+                animate: shouldAnimate
+            )
+
+            if engine.isActive(at: now) {
+                let snap = engine.snapshot(at: now)
+                if !snap.departing.isEmpty {
+                    var retained = departingSessions
+                    for dep in snap.departing {
+                        if let sid = dep.node.sessionID, let s = priorSessions[sid] ?? latest.sessions[sid] {
+                            retained[sid] = s
+                        }
+                    }
+                    departingSessions = retained
+                }
+                isTransitioning = true
+                scheduleSettle()
+            } else {
+                cancelWithoutBump()
+            }
+        }
+
+        func snapshot(at time: Double? = nil) -> EpicMapTransition.Snapshot {
+            engine.snapshot(at: time ?? clock())
+        }
+
+        func stop() {
+            settleTask?.cancel()
+            settleTask = nil
+        }
+
+        private func cancelWithoutBump() {
+            settleTask?.cancel()
+            settleTask = nil
+            engine.cancel()
+            departingSessions = [:]
+            isTransitioning = false
+        }
+
+        private func scheduleSettle() {
+            settleTask?.cancel()
+            settleTask = Task { @MainActor [weak self] in
+                while let self, let remaining = self.engine.remainingDuration(at: self.clock()), remaining > 0 {
+                    let ms = max(16, Int(ceil(remaining * 1000)) + 4)
+                    await Nap.ms(ms)
+                    if Task.isCancelled { return }
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.departingSessions = [:]
+                self.settleTask = nil
+                if self.isTransitioning {
+                    self.isTransitioning = false
+                    self.settleRevision += 1
+                }
+            }
+        }
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var latest = Latest()
     @State private var cameraState = CameraState()
+    @State private var animator = TransitionAnimator()
     /// A pebble's Hand Off… / Delete… awaiting the same confirmation the sidebar asks.
     @State private var handingOff: MapSession?
     @State private var deleting: SessionMeta?
@@ -372,10 +489,20 @@ struct DenseAgentMap: View {
             let layoutViewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
             let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: trailingInset, top: 16, bottom: 48)
             let layout = latest.resolveLayout(in: layoutViewport, visibleViewport: viewport)
+            let allowAnimation = !reduceMotion && !covered && scenePhase == .active
+            let _ = animator.sync(
+                latest: latest,
+                layout: layout,
+                layoutViewport: layoutViewport,
+                reduceMotion: reduceMotion,
+                allowAnimation: allowAnimation
+            )
+            let transitionActive = animator.isTransitioning && allowAnimation
             let fitZoom = layout.fit(in: viewport).zoom
             ZStack(alignment: .topLeading) {
-                MapCanvasView(latest: latest, cameraState: cameraState, selected: selected,
-                              revision: revision, viewport: viewport)
+                MapCanvasView(latest: latest, cameraState: cameraState, animator: animator,
+                              selected: selected, revision: revision, viewport: viewport,
+                              transitionActive: transitionActive)
                     .accessibilityRepresentation {
                         VStack {
                             ForEach(map.sessions) { session in
@@ -386,7 +513,7 @@ struct DenseAgentMap: View {
                             }
                         }
                     }
-                MapRunningAgentsView(latest: latest, cameraState: cameraState,
+                MapRunningAgentsView(latest: latest, cameraState: cameraState, animator: animator,
                                      revision: revision, viewport: viewport, size: proxy.size,
                                      covered: covered)
                     .allowsHitTesting(false).accessibilityHidden(true)
@@ -437,6 +564,7 @@ struct DenseAgentMap: View {
             .onDisappear {
                 panZoom.remove()
                 cameraState.dragTranslation = .zero
+                animator.stop()
             }
             .onChange(of: model.agentMapFocusScope) { _, scope in
                 if case let .chains(slugs) = scope, let slug = slugs.sorted().first {
@@ -685,16 +813,6 @@ struct DenseAgentMap: View {
         defer { PerfMonitor.end(.mapLayerDraw, perf) }
         let bounds = CGRect(origin: .zero, size: size)
         guard !bounds.isEmpty else { return 0 }
-        func label(_ text: String, in rect: CGRect, size: Double = 11, color: Color = WorkspaceTheme.text) {
-            let fontSize = size * cam.zoom
-            guard fontSize >= 2.5 else { return }
-            let r = cam.screen(rect)
-            guard bounds.intersects(r) else { return }
-            let resolved = ctx.resolve(Text(text).font(.system(size: fontSize)).foregroundColor(color))
-            var clipped = ctx
-            clipped.clip(to: Path(r))
-            clipped.draw(resolved, in: r)
-        }
         let tasks = latest.tasks.tickets
         let bySession = latest.sessions
         let clusterMeta = latest.clusterMeta
@@ -704,39 +822,169 @@ struct DenseAgentMap: View {
             guard bounds.intersects(cam.screen(cluster.frame)) else { continue }
             guard let meta = clusterMeta[cluster.id] else { continue }
             drawn += 1
-            label(meta.title, in: cluster.title, size: 12)
-            label(meta.subtitle, in:
-                    CGRect(x: cluster.title.minX, y: cluster.title.minY + 33, width: cluster.title.width, height: 16),
-                  size: 10, color: WorkspaceTheme.secondary)
-            let track = cam.screen(CGRect(x: cluster.title.minX, y: cluster.title.maxY + 4, width: cluster.title.width, height: 2))
-            ctx.fill(Path(track), with: .color(WorkspaceTheme.border))
-            ctx.fill(Path(CGRect(x: track.minX, y: track.minY, width: track.width * meta.progressFraction, height: track.height)), with: .color(WorkspaceTheme.inProgress))
+            drawClusterChrome(&ctx, bounds: bounds, cam: cam, meta: meta,
+                              title: cluster.title, metadata: cluster.metadata,
+                              overflow: cluster.overflow, overflowCount: cluster.overflowCount,
+                              queuedCounts: queuedCounts)
             for agent in cluster.agents {
-                let r = cam.screen(agent.frame)
-                if let s = agent.node.sessionID.flatMap({ bySession[$0] }) {
-                    if s.id == selected {
-                        let halo = Path(ellipseIn: r.insetBy(dx: -3, dy: -3))
-                        ctx.fill(halo, with: .color(WorkspaceTheme.focus.opacity(0.16)))
-                        ctx.stroke(halo, with: .color(WorkspaceTheme.focus), lineWidth: 1.5)
-                    }
-                    if !s.status.state.isRunning {
-                        PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
-                                       at: CGPoint(x: r.midX, y: r.midY), diameter: r.width, marks: marks)
-                    }
-                } else {
-                    ctx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)
-                    label(tasks[agent.node.id] == nil ? "O" : "◇", in: agent.frame.insetBy(dx: 9, dy: 7))
-                }
-                if let disclosure = agent.disclosure {
-                    label("\(agent.node.children.count) ›", in: disclosure, size: 10, color: WorkspaceTheme.accent)
-                }
+                drawAgent(&ctx, bounds: bounds, cam: cam, node: agent.node, frame: agent.frame,
+                          disclosure: agent.disclosure, scale: 1, opacity: 1,
+                          highlightProgress: nil, shake: nil,
+                          bySession: bySession, tasks: tasks, latest: latest,
+                          selected: selected, marks: marks, drawRunning: false, time: nil)
             }
-            if let overflow = cluster.overflow { label("+\(cluster.overflowCount)", in: overflow, size: 12) }
-            let queued = meta.chainSlug.map { queuedCounts[$0, default: 0] } ?? 0
-            label(queued > 0 ? "\(meta.working) running · \(queued) queued" : meta.detail,
-                  in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
         }
         return drawn
+    }
+
+    @discardableResult
+    static func draw(_ ctx: inout GraphicsContext, size: CGSize, snapshot: EpicMapTransition.Snapshot,
+                     camera cam: EpicMapGeometry.Camera, latest: Latest, selected: String?,
+                     queuedCounts: [String: Int], departingSessions: [String: MapSession] = [:],
+                     drawRunning: Bool = true, time: Double? = nil) -> Int {
+        let perf = PerfMonitor.begin(.mapLayerDraw)
+        defer { PerfMonitor.end(.mapLayerDraw, perf) }
+        let bounds = CGRect(origin: .zero, size: size)
+        guard !bounds.isEmpty else { return 0 }
+        let tasks = latest.tasks.tickets
+        let bySession = latest.sessions
+        let clusterMeta = latest.clusterMeta
+        let marks = EpicMapGeometry.leadDiameter * cam.zoom >= PebbleArt.markTier ? PebbleArt.resolveMarks(ctx) : [:]
+        var drawn = 0
+        for cluster in snapshot.clusters {
+            guard bounds.intersects(cam.screen(cluster.cullFrame)) else { continue }
+            guard let meta = clusterMeta[cluster.id] else { continue }
+            drawn += 1
+            if let hp = cluster.highlightProgress {
+                let eased = EpicMapTransition.easeOutCubic(hp)
+                let borderRect = cam.screen(cluster.frame).insetBy(dx: -4 * cam.zoom, dy: -4 * cam.zoom)
+                ctx.stroke(
+                    Path(roundedRect: borderRect, cornerRadius: max(4, 8 * cam.zoom)),
+                    with: .color(WorkspaceTheme.accent.opacity((1 - eased) * 0.65)),
+                    lineWidth: max(1, 1.5 * cam.zoom)
+                )
+            }
+            var clusterCtx = ctx
+            if cluster.opacity < 1 { clusterCtx.opacity *= cluster.opacity }
+            drawClusterChrome(&clusterCtx, bounds: bounds, cam: cam, meta: meta,
+                              title: cluster.title, metadata: cluster.metadata,
+                              overflow: cluster.overflow, overflowCount: cluster.overflowCount,
+                              queuedCounts: queuedCounts)
+            for agent in cluster.agents {
+                drawAgent(&clusterCtx, bounds: bounds, cam: cam, node: agent.node, frame: agent.frame,
+                          disclosure: agent.disclosure, scale: agent.scale, opacity: agent.opacity,
+                          highlightProgress: agent.highlightProgress, shake: agent.shake,
+                          bySession: bySession, tasks: tasks, latest: latest,
+                          selected: selected, marks: marks, drawRunning: drawRunning, time: time)
+            }
+        }
+        for dep in snapshot.departing {
+            guard dep.opacity > 0.001 else { continue }
+            let r = cam.screen(dep.frame)
+            guard bounds.intersects(r) else { continue }
+            let center = CGPoint(x: r.midX, y: r.midY)
+            var depCtx = ctx
+            depCtx.opacity *= dep.opacity
+            if dep.scale != 1 {
+                depCtx.translateBy(x: center.x, y: center.y)
+                depCtx.scaleBy(x: dep.scale, y: dep.scale)
+                depCtx.translateBy(x: -center.x, y: -center.y)
+            }
+            if let s = dep.node.sessionID.flatMap({ bySession[$0] ?? departingSessions[$0] }) {
+                let runningTime = (drawRunning && s.status.state.isRunning) ? time : nil
+                PebbleArt.draw(&depCtx, status: s.status, provider: s.provider,
+                               at: center, diameter: r.width, time: runningTime,
+                               phase: latest.runningPhases[s.id] ?? 0, marks: marks)
+            } else {
+                depCtx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)
+            }
+        }
+        return drawn
+    }
+
+    private static func drawLabel(_ ctx: inout GraphicsContext, bounds: CGRect, cam: EpicMapGeometry.Camera,
+                                  _ text: String, in rect: CGRect, size: Double = 11,
+                                  color: Color = WorkspaceTheme.text) {
+        let fontSize = size * cam.zoom
+        guard fontSize >= 2.5 else { return }
+        let r = cam.screen(rect)
+        guard bounds.intersects(r) else { return }
+        let resolved = ctx.resolve(Text(text).font(.system(size: fontSize)).foregroundColor(color))
+        var clipped = ctx
+        clipped.clip(to: Path(r))
+        clipped.draw(resolved, in: r)
+    }
+
+    private static func drawClusterChrome(_ ctx: inout GraphicsContext, bounds: CGRect, cam: EpicMapGeometry.Camera,
+                                          meta: ClusterMeta, title: CGRect, metadata: CGRect,
+                                          overflow: CGRect?, overflowCount: Int, queuedCounts: [String: Int]) {
+        drawLabel(&ctx, bounds: bounds, cam: cam, meta.title, in: title, size: 12)
+        drawLabel(&ctx, bounds: bounds, cam: cam, meta.subtitle,
+                  in: CGRect(x: title.minX, y: title.minY + 33, width: title.width, height: 16),
+                  size: 10, color: WorkspaceTheme.secondary)
+        let track = cam.screen(CGRect(x: title.minX, y: title.maxY + 4, width: title.width, height: 2))
+        ctx.fill(Path(track), with: .color(WorkspaceTheme.border))
+        ctx.fill(Path(CGRect(x: track.minX, y: track.minY, width: track.width * meta.progressFraction, height: track.height)),
+                 with: .color(WorkspaceTheme.inProgress))
+        if let overflow {
+            drawLabel(&ctx, bounds: bounds, cam: cam, "+\(overflowCount)", in: overflow, size: 12)
+        }
+        let queued = meta.chainSlug.map { queuedCounts[$0, default: 0] } ?? 0
+        drawLabel(&ctx, bounds: bounds, cam: cam,
+                  queued > 0 ? "\(meta.working) running · \(queued) queued" : meta.detail,
+                  in: metadata, size: 10, color: WorkspaceTheme.secondary)
+    }
+
+    private static func drawAgent(_ ctx: inout GraphicsContext, bounds: CGRect, cam: EpicMapGeometry.Camera,
+                                  node: EpicMapGeometry.Node, frame: CGRect, disclosure: CGRect?,
+                                  scale: Double, opacity: Double, highlightProgress: Double?, shake: Double?,
+                                  bySession: [String: MapSession], tasks: [String: EpicMapTasks.Ticket],
+                                  latest: Latest, selected: String?,
+                                  marks: [ProviderId: GraphicsContext.ResolvedImage],
+                                  drawRunning: Bool, time: Double?) {
+        let r = cam.screen(frame)
+        let center = CGPoint(x: r.midX, y: r.midY)
+        if let hp = highlightProgress {
+            let eased = EpicMapTransition.easeOutCubic(hp)
+            let ringR = r.width * (0.5 + 0.42 * eased)
+            let ring = Path(ellipseIn: CGRect(x: center.x - ringR, y: center.y - ringR,
+                                              width: 2 * ringR, height: 2 * ringR))
+            ctx.stroke(ring, with: .color(WorkspaceTheme.accent.opacity((1 - eased) * 0.85)),
+                       lineWidth: max(1, 1.8 * cam.zoom))
+        }
+        var agentCtx = ctx
+        if opacity < 1 { agentCtx.opacity *= opacity }
+        var discCtx = agentCtx
+        if scale != 1 {
+            agentCtx.translateBy(x: center.x, y: center.y)
+            agentCtx.scaleBy(x: scale, y: scale)
+            agentCtx.translateBy(x: -center.x, y: -center.y)
+        }
+        if let s = node.sessionID.flatMap({ bySession[$0] }) {
+            if s.id == selected {
+                let halo = Path(ellipseIn: r.insetBy(dx: -3, dy: -3))
+                agentCtx.fill(halo, with: .color(WorkspaceTheme.focus.opacity(0.16)))
+                agentCtx.stroke(halo, with: .color(WorkspaceTheme.focus), lineWidth: 1.5)
+            }
+            if s.status.state.isRunning {
+                if drawRunning {
+                    PebbleArt.draw(&agentCtx, status: s.status, provider: s.provider,
+                                   at: center, diameter: r.width, time: time,
+                                   phase: latest.runningPhases[s.id] ?? 0, marks: marks)
+                }
+            } else {
+                PebbleArt.draw(&agentCtx, status: s.status, provider: s.provider,
+                               at: center, diameter: r.width, shake: shake, marks: marks)
+            }
+        } else {
+            agentCtx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)
+            drawLabel(&agentCtx, bounds: bounds, cam: cam, tasks[node.id] == nil ? "O" : "◇",
+                      in: frame.insetBy(dx: 9, dy: 7))
+        }
+        if let disclosure {
+            drawLabel(&discCtx, bounds: bounds, cam: cam, "\(node.children.count) ›",
+                      in: disclosure, size: 10, color: WorkspaceTheme.accent)
+        }
     }
 }
 
@@ -779,30 +1027,48 @@ private struct MapModelSync: View {
     }
 }
 
-/// Draws the static map Canvas; observes CameraState so pan/zoom redraw only this view.
+/// Draws the map Canvas; observes CameraState and TransitionAnimator.settleRevision so pan/zoom
+/// and transition ticks/settle never re-run DenseAgentMap.body.
 private struct MapCanvasView: View {
     let latest: DenseAgentMap.Latest
     let cameraState: DenseAgentMap.CameraState
+    let animator: DenseAgentMap.TransitionAnimator
     let selected: String?
     let revision: Int
     let viewport: EpicMapGeometry.Viewport
+    let transitionActive: Bool
 
     var body: some View {
         let _ = revision
+        let _ = animator.settleRevision
         let layout = latest.layout ?? latest.resolveLayout(in: viewport)
         let cam = cameraState.effective(layout: layout, viewport: viewport)
         let queuedCounts = latest.queuedCounts
-        Canvas { context, size in
-            DenseAgentMap.draw(&context, size: size, layout: layout, camera: cam,
-                               latest: latest, selected: selected, queuedCounts: queuedCounts)
+        let animating = transitionActive && animator.isTransitioning
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !animating)) { timeline in
+            let _ = timeline.date
+            Canvas { context, size in
+                if animating {
+                    let now = animator.clock()
+                    let snap = animator.snapshot(at: now)
+                    DenseAgentMap.draw(&context, size: size, snapshot: snap, camera: cam,
+                                       latest: latest, selected: selected, queuedCounts: queuedCounts,
+                                       departingSessions: animator.departingSessions,
+                                       drawRunning: true, time: now)
+                } else {
+                    DenseAgentMap.draw(&context, size: size, layout: layout, camera: cam,
+                                       latest: latest, selected: selected, queuedCounts: queuedCounts)
+                }
+            }
         }
     }
 }
 
 /// Renders visible running pebbles (.working / .starting) on their own layer so the static map
 /// stays off any animation clock. Active motion uses per-pebble Core Animation layers (zero
-/// main-thread ticks); covered pauses/unmounts completely; Reduce Motion or inactive windows
-/// paint the still form once with no clock.
+/// main-thread ticks); during layout transitions `MapCanvasView` paints running pebbles at their
+/// interpolated frames and hands back to CA on settle; covered pauses/unmounts completely;
+/// Reduce Motion or inactive windows paint the still form once with no clock.
 struct MapRunningAgentsView: View {
     struct Item: Identifiable {
         var id: String { session.id }
@@ -815,6 +1081,7 @@ struct MapRunningAgentsView: View {
     @Environment(\.scenePhase) private var scenePhase
     let latest: DenseAgentMap.Latest
     let cameraState: DenseAgentMap.CameraState
+    let animator: DenseAgentMap.TransitionAnimator
     let revision: Int
     let viewport: EpicMapGeometry.Viewport
     let size: CGSize
@@ -853,7 +1120,9 @@ struct MapRunningAgentsView: View {
 
     var body: some View {
         let _ = revision
-        if !covered, !latest.runningSessionIDs.isEmpty, let layout = latest.layout {
+        let _ = animator.settleRevision
+        let canvasOwnsRunning = animator.isTransitioning && !reduceMotion && !covered && scenePhase == .active
+        if !covered, !canvasOwnsRunning, !latest.runningSessionIDs.isEmpty, let layout = latest.layout {
             let cam = cameraState.effective(layout: layout, viewport: viewport)
             let visible = Self.visibleItems(latest: latest, layout: layout, camera: cam,
                                             viewport: viewport, size: size)

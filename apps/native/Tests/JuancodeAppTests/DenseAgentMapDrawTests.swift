@@ -14,6 +14,23 @@ import JuancodeWire
     var scenePhase: ScenePhase = .active
 }
 
+@MainActor @Observable final class DenseMapLiveTransitionState {
+    var map: AgentMap
+    var branch = EpicMapBranch()
+    init(map: AgentMap) { self.map = map }
+}
+
+@MainActor private struct DenseMapLiveTransitionHost: View {
+    let state: DenseMapLiveTransitionState
+    var body: some View {
+        DenseAgentMap(map: state.map, projects: [:], selected: .constant(nil),
+                      openTerminal: { _ in }, browseTerminal: { _ in },
+                      covered: false,
+                      branch: Binding(get: { state.branch }, set: { state.branch = $0 }))
+            .environment(\.scenePhase, .active)
+    }
+}
+
 @MainActor private struct DenseMapDrawHost: View {
     let map: AgentMap
     let projects: [String: String]
@@ -812,6 +829,150 @@ import JuancodeWire
         // Flush the 1-shot transition bucket, then confirm 0 draws/s while covered.
         await Nap.ms(1100)
         await Nap.ms(1100)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] == 0)
+    }
+
+    @Test func transitionSnapshotCullsOffscreenClustersAndAnimatorRespectsReduceMotionAndResize() throws {
+        let fixture = Self.ownerSizedFixture()
+        let latest = DenseAgentMap.Latest()
+        latest.resolveTasks(.init(
+            epics: EpicMapGeometry.epics(from: fixture.map, projects: fixture.projects),
+            issues: [:], book: ChainBook(fixture.chains),
+            sessions: fixture.metas, results: [], map: fixture.map
+        ), map: fixture.map)
+        let canvasSize = CGSize(width: 1200, height: 800)
+        let viewport = EpicMapGeometry.Viewport(size: canvasSize, trailing: 0, top: 16, bottom: 48)
+        let l0 = latest.resolveLayout(in: viewport)
+
+        // Simulate a running-state reorder across all 350 clusters.
+        var l1 = l0
+        let lastRunning = Set(["solo-249"])
+        l1 = EpicMapGeometry.layout(latest.tasks.epics, in: viewport, runningSessionIDs: lastRunning)
+
+        var transition = EpicMapTransition()
+        transition.update(to: l0, at: 0.0)
+        transition.update(to: l1, at: 1.0)
+        #expect(transition.isActive(at: 1.0 + EpicMapTransition.moveDuration * 0.5))
+        let midSnap = transition.snapshot(at: 1.0 + EpicMapTransition.moveDuration * 0.5)
+
+        func renderSnapshot(camera: EpicMapGeometry.Camera) -> Int {
+            var drawn = -1
+            let renderer = ImageRenderer(content: Canvas { ctx, _ in
+                drawn = DenseAgentMap.draw(&ctx, size: canvasSize, snapshot: midSnap, camera: camera,
+                                           latest: latest, selected: nil, queuedCounts: [:],
+                                           drawRunning: true, time: 1.16)
+            }.frame(width: canvasSize.width, height: canvasSize.height))
+            renderer.scale = 1
+            _ = renderer.cgImage
+            return drawn
+        }
+
+        let firstCluster = try #require(midSnap.clusters.first)
+        let zoomed = renderSnapshot(camera: EpicMapGeometry.Camera(zoom: 1.5).focused(on: firstCluster.frame, in: viewport))
+        #expect(zoomed > 0 && zoomed < 30)
+
+        // TransitionAnimator snaps on initial paint, pure column resize, and Reduce Motion.
+        var now = 10.0
+        let animator = DenseAgentMap.TransitionAnimator(clock: { now })
+        let app = AppModel(core: FakeOracleCore([]))
+        let mapA = AgentMap(chains: [], unchained: [
+            AgentMapLowZoomTests.session("a", .idle),
+            AgentMapLowZoomTests.session("b", .idle),
+        ], links: [])
+        let latestAnim = DenseAgentMap.Latest()
+        latestAnim.syncTasks(map: mapA, projects: [:], model: app)
+        let wideVP = EpicMapGeometry.Viewport(size: CGSize(width: 960, height: 680), trailing: 0, top: 16, bottom: 48)
+        let initialLayout = latestAnim.resolveLayout(in: wideVP)
+        animator.sync(latest: latestAnim, layout: initialLayout, layoutViewport: wideVP,
+                      reduceMotion: false, allowAnimation: true)
+        #expect(!animator.isTransitioning)
+
+        // Pure column-count resize must snap (no transition).
+        let narrowVP = EpicMapGeometry.Viewport(size: CGSize(width: 320, height: 680), trailing: 0, top: 16, bottom: 48)
+        let resizedLayout = latestAnim.resolveLayout(in: narrowVP)
+        #expect(latestAnim.lastLayoutWasResizeOnly)
+        animator.sync(latest: latestAnim, layout: resizedLayout, layoutViewport: narrowVP,
+                      reduceMotion: false, allowAnimation: true)
+        #expect(!animator.isTransitioning)
+
+        // Running-state reorder with Reduce Motion ON must snap immediately.
+        let mapB = AgentMap(chains: [], unchained: [
+            AgentMapLowZoomTests.session("a", .idle),
+            AgentMapLowZoomTests.session("b", .working),
+        ], links: [])
+        latestAnim.syncTasks(map: mapB, projects: [:], model: app)
+        let reorderedLayout = latestAnim.resolveLayout(in: narrowVP)
+        #expect(!latestAnim.lastLayoutWasResizeOnly)
+        now = 11.0
+        animator.sync(latest: latestAnim, layout: reorderedLayout, layoutViewport: narrowVP,
+                      reduceMotion: true, allowAnimation: true)
+        #expect(!animator.isTransitioning)
+
+        // Running-state reorder with Reduce Motion OFF activates smooth transition.
+        let mapC = AgentMap(chains: [], unchained: [
+            AgentMapLowZoomTests.session("a", .working),
+            AgentMapLowZoomTests.session("b", .idle),
+        ], links: [])
+        latestAnim.syncTasks(map: mapC, projects: [:], model: app)
+        let reorderedAgain = latestAnim.resolveLayout(in: narrowVP)
+        now = 12.0
+        animator.sync(latest: latestAnim, layout: reorderedAgain, layoutViewport: narrowVP,
+                      reduceMotion: false, allowAnimation: true)
+        #expect(animator.isTransitioning)
+        animator.stop()
+    }
+
+    @Test func layoutTransitionAnimatesInCanvasWithZeroBodyChurnAndHandsBackToCAOnSettle() async throws {
+        func findRunningViews(in view: NSView) -> [RunningPebbleNSView] {
+            var out: [RunningPebbleNSView] = []
+            if let v = view as? RunningPebbleNSView { out.append(v) }
+            for sub in view.subviews { out.append(contentsOf: findRunningViews(in: sub)) }
+            return out
+        }
+
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let initialMap = AgentMap(chains: [], unchained: [
+            AgentMapLowZoomTests.session("alpha", .idle),
+            AgentMapLowZoomTests.session("beta", .idle),
+        ], links: [])
+        let state = DenseMapLiveTransitionState(map: initialMap)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: CGSize(width: 960, height: 680)),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: DenseMapLiveTransitionHost(state: state).environment(app))
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        await Nap.ms(180)
+        #expect(findRunningViews(in: host).isEmpty)
+
+        // Trigger a new running session + reorder (beta -> working, gamma appears).
+        // Initial update runs body once; during the ~0.70s animation frames, running pebbles are
+        // drawn by Canvas (0 CA views) and DenseAgentMap.body must stay quiet.
+        state.map = AgentMap(chains: [], unchained: [
+            AgentMapLowZoomTests.session("alpha", .idle),
+            AgentMapLowZoomTests.session("beta", .working),
+            AgentMapLowZoomTests.session("gamma", .working),
+        ], links: [])
+        // Let the single prop-change body pass finish, then measure mid-flight animation frames.
+        await Nap.ms(120)
+        #expect(findRunningViews(in: host).isEmpty)
+
+        PerfMonitor.shared.visible = true
+        defer { PerfMonitor.shared.visible = false }
+        // Wait through the remainder of the 0.70s transition + settle into the PerfMonitor sample.
+        await Nap.ms(1050)
+        // During the animation window (after the initial prop change), DenseAgentMap.body stays 0
+        // while Canvas rendered the transition frames.
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] == 0)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] > 0)
+
+        // Once settled, CA RunningPebbleNSViews remount at final positions and layer draws drop to 0.
+        #expect(findRunningViews(in: host).count == 2)
+        await Nap.ms(1150)
+        #expect(PerfMonitor.shared.counterRates[PerfCounter.mapBody.rawValue] == 0)
         #expect(PerfMonitor.shared.counterRates[PerfCounter.mapLayerDraw.rawValue] == 0)
     }
 }
