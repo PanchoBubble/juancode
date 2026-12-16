@@ -1136,9 +1136,9 @@ struct SidebarView: View {
     /// Combine as OR, so "Waiting on me + Work at risk" is one list of everything
     /// with a claim on you rather than the empty intersection of the two.
     @State private var facets: Set<SessionFacet> = []
-    /// Project folders the user has collapsed (by cwd); their session rows are hidden.
-    /// Projects start collapsed (minimized by default) — see `seenFolders`.
+    /// Default folds for idle projects; explicit choices take precedence during discovery.
     @State private var collapsedFolders: Set<String> = []
+    @State private var folderCollapseChoices: [String: Bool] = [:]
     /// Project cwds we've already applied the default-collapsed rule to. A folder is
     /// collapsed the first time it appears; afterwards the user's manual expand/collapse
     /// is left untouched even as the group list reshuffles.
@@ -1320,10 +1320,15 @@ struct SidebarView: View {
         !query.trimmingCharacters(in: .whitespaces).isEmpty || !facets.isEmpty
     }
 
-    /// While filtering, every folder shows all its matches: a hit hidden in a
-    /// collapsed folder or past the preview cap reads as no hit at all.
+    /// Discover matches automatically, while respecting explicit header and toolbar choices.
+    static func projectIsCollapsed(_ cwd: String, defaults: Set<String>,
+                                   choices: [String: Bool], discovering: Bool) -> Bool {
+        choices[cwd] ?? (!discovering && defaults.contains(cwd))
+    }
+
     private func isCollapsed(_ cwd: String) -> Bool {
-        !showingHistory && !filterActive && collapsedFolders.contains(cwd)
+        Self.projectIsCollapsed(cwd, defaults: collapsedFolders, choices: folderCollapseChoices,
+                                discovering: showingHistory || filterActive)
     }
 
     /// ⌘⇧N asked for a project's popover: make sure its header can mount, then scroll to it.
@@ -1764,7 +1769,10 @@ struct SidebarView: View {
         Task { @MainActor in
             seenFolders.formUnion(new.map(\.cwd))
             collapsedFolders.formUnion(new.filter { !$0.isOpen }.map(\.cwd))
-            revealSelection()
+            if new.contains(where: { folderCollapseChoices[$0.cwd] == nil
+                && $0.allSessions.contains { $0.id == model.selection } }) {
+                revealSelection()
+            }
         }
     }
 
@@ -1790,6 +1798,7 @@ struct SidebarView: View {
         guard let group = groups.first(where: { $0.allSessions.contains { $0.id == sel } })
         else { return }
         collapsedFolders.remove(group.cwd)
+        folderCollapseChoices[group.cwd] = false
     }
 
     /// Reorder projects by drag-and-drop: drop `dragged`'s header onto `target`'s to
@@ -1935,8 +1944,7 @@ struct SidebarView: View {
 
     private func toggleFolder(_ cwd: String) {
         withAnimation(.easeOut(duration: 0.18)) {
-            if collapsedFolders.contains(cwd) { collapsedFolders.remove(cwd) }
-            else { collapsedFolders.insert(cwd) }
+            folderCollapseChoices[cwd] = !isCollapsed(cwd)
         }
     }
 
@@ -2232,13 +2240,13 @@ struct SidebarView: View {
             showingSearch = true
             searchFocused = true
         }
-        .onChange(of: groups.contains { !collapsedFolders.contains($0.cwd) }, initial: true) { _, any in
+        .onChange(of: groups.contains { !isCollapsed($0.cwd) }, initial: true) { _, any in
             toolbarBridge.anyExpanded = any
         }
         .onChange(of: toolbarBridge.toggleAllRequests) { _, _ in
-            let anyExpanded = groups.contains { !collapsedFolders.contains($0.cwd) }
+            let anyExpanded = groups.contains { !isCollapsed($0.cwd) }
             withAnimation(.easeOut(duration: 0.18)) {
-                collapsedFolders = anyExpanded ? Set(groups.map(\.cwd)) : []
+                for group in groups { folderCollapseChoices[group.cwd] = anyExpanded }
             }
         }
         .sheet(isPresented: Binding(
@@ -2345,6 +2353,7 @@ struct SidebarView: View {
                 .fill(Color.accentColor)
                 .frame(height: 2)
                 .opacity(dropTarget == group.cwd ? 1 : 0)
+                .allowsHitTesting(false)
         }
         .draggable(group.cwd) {
             Text(group.name)
@@ -3261,13 +3270,9 @@ private struct FolderHeader: View {
     /// Whether this folder has a bd tracker, so the header offers its board.
     private var hasBeads: Bool { model.beads(group.cwd)?.available == true }
 
-    /// Fold or open as ever; with the map open a click focuses (or unfocuses) this project's
-    /// work there instead, opening the header but never folding it away.
+    /// Keep map focus navigation and the header's fold action in sync.
     private func click() {
-        if model.pickOnAgentMap(.project(group.cwd)) {
-            if collapsed { toggle() }
-            return
-        }
+        _ = model.pickOnAgentMap(.project(group.cwd))
         toggle()
     }
 
@@ -3318,6 +3323,7 @@ private struct FolderHeader: View {
             if model.showingAgentMap, model.agentMapFocusScope == .project(group.cwd) {
                 RoundedRectangle(cornerRadius: SidebarStyle.cornerRadius, style: .continuous)
                     .strokeBorder(AgentMapStyle.leadRing.opacity(0.85), lineWidth: 1)
+                    .allowsHitTesting(false)
             }
         }
         .onChange(of: model.newSessionPopover.pending) { _, _ in claimNewSessionPopover() }

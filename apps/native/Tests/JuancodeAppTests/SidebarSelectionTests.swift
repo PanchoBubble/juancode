@@ -2,6 +2,23 @@ import Testing
 @testable import JuancodeApp
 
 @Suite @MainActor struct SidebarSelectionTests {
+    @Test func projectCollapseHonorsManualChoicesDuringDiscoveryAndRefresh() {
+        for discovering in [false, true] {
+            #expect(SidebarView.projectIsCollapsed(
+                "/project", defaults: [], choices: ["/project": true], discovering: discovering))
+            #expect(!SidebarView.projectIsCollapsed(
+                "/project", defaults: ["/project"], choices: ["/project": false], discovering: discovering))
+        }
+        // Filters and history reveal default-folded matches until the user makes a choice.
+        #expect(!SidebarView.projectIsCollapsed(
+            "/project", defaults: ["/project"], choices: [:], discovering: true))
+        #expect(SidebarView.projectIsCollapsed(
+            "/project", defaults: ["/project"], choices: [:], discovering: false))
+        // Discovering another project does not alter this project's explicit collapse.
+        #expect(SidebarView.projectIsCollapsed(
+            "/project", defaults: ["/new"], choices: ["/project": true], discovering: true))
+    }
+
     @Test func highlightsNormalSelectionWhenMapIsClosed() {
         #expect(SidebarView.isRowSelected(
             "s-1", multiSelected: [], showingAgentMap: false,
