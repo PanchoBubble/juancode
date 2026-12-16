@@ -149,7 +149,8 @@ extension AppModel {
     /// handoff (which also catches a handoff the sidecar finished late).
     func handoffSuccessor(of id: String) -> String? {
         if case let .succeeded(successor, _) = handoffOutcomes[id] { return successor }
-        return recordedHandoffSuccessor(of: id)
+        return sessions.filter { $0.successorOf == id }.sorted { $0.createdAt < $1.createdAt }.last?.id
+            ?? recordedHandoffSuccessor(of: id)
     }
 
     private func recordedHandoffSuccessor(of id: String) -> String? {

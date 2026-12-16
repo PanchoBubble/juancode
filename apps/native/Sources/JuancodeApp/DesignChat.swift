@@ -16,19 +16,17 @@ struct DesignDraft: Equatable {
 }
 
 extension AppModel {
-    /// Where Send goes, from the chat or a pin: the session the owner picked, else the design's
-    /// own (the owner's saved pick or the last agent to edit it, juancode-khpn.7) while it runs,
-    /// else the last turn's, else its chain's orchestrator (juancode-rqks).
-    /// Never the sidebar selection (juancode-khpn.1) nor an unrelated running session.
-    func designChatTarget(_ path: String) -> (any LiveSession)? {
-        let lastTo = (designs.chats[path] ?? []).last { $0.kind == "owner" && $0.to != nil }?.to
-        let author = designs.doc(path)?.sessionId
-        let fallback = DesignChatRecipient.fallback(
-            author: author, chain: author.flatMap { chain(forSession: $0) },
-            isRunning: { self.liveSession($0)?.isRunning == true })
-        return [designs.recipients[path], author, lastTo, fallback].compactMap { $0 }
-            .lazy.compactMap { self.liveSession($0) }.first { $0.isRunning }
+    /// Explicit recipients stay separate from the original author attribution.
+    func designSessionId(_ path: String) -> String? {
+        let origin = designs.recipients[path] ?? designs.doc(path)?.recipientId ?? designs.doc(path)?.sessionId
+        return DesignChatRecipient.resolve(origin: origin) { self.handoffSuccessor(of: $0) }
     }
+
+    func designChatTarget(_ path: String) -> (any LiveSession)? {
+        guard let id = designSessionId(path), let session = liveSession(id), session.isRunning else { return nil }
+        return session
+    }
+
 }
 
 extension DesignsStore {
@@ -84,6 +82,10 @@ extension DesignsStore {
     /// Sends the draft as one turn to `session`: the sidecar makes its pins comments and
     /// returns the prompt, the pty gets it, and the outcome is reported back.
     func sendDraft(_ path: String, to session: any LiveSession) async {
+        guard session.isRunning else {
+            chatErrors[path] = "Not sent: recipient is stopped."
+            return
+        }
         draftSaves[path]?.cancel()
         chatErrors[path] = nil
         do {
@@ -110,6 +112,10 @@ extension DesignsStore {
     }
 
     private func deliver(_ path: String, _ sent: DesignChatSent, to session: any LiveSession) async {
+        guard sent.entry.to == session.id else {
+            chatErrors[path] = "Not sent: recipient changed. Reload the chat before retrying."
+            return
+        }
         let outcome = await withCheckedContinuation { c in session.submit(sent.prompt) { c.resume(returning: $0) } }
         var body: [String: Any] = ["path": path, "turn": sent.entry.turn ?? 0, "ok": true]
         switch outcome {
@@ -227,9 +233,9 @@ struct DesignChatPanel: View {
     private var draft: DesignDraft { store.drafts[path] ?? DesignDraft() }
     private var refs: [String: DesignPinRef] { DesignChatPins.sent(entries) }
 
-    /// The session that last ran a design tool on the doc, while it is still in the sidebar.
+    /// The resolved design recipient, including stopped sessions.
     private var docSession: SessionMeta? {
-        store.doc(path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+        model.designSessionId(path).flatMap { id in model.sessions.first { $0.id == id } }
     }
     private var target: (any LiveSession)? { model.designChatTarget(path) }
     /// Who the To menu offers: the design's session, then the project's other running ones.
@@ -263,7 +269,10 @@ struct DesignChatPanel: View {
         .tint(WorkspaceTheme.accent)
         .foregroundStyle(WorkspaceTheme.text)
         .background(WorkspaceTheme.panel)
-        .task(id: path) { await store.loadChat(path) }
+        .task(id: path + "|" + (model.designSessionId(path) ?? "")) {
+            await store.loadChat(path)
+            if let id = model.designSessionId(path) { _ = await model.reactivate(id) }
+        }
     }
 
     // MARK: Header
@@ -332,7 +341,11 @@ struct DesignChatPanel: View {
                 .buttonStyle(.plain).clickCursor()
                 .accessibilityAddTraits(linking == s.id ? .isSelected : [])
             }
-            Button("New session", systemImage: "plus", action: startSession)
+            Menu("New session for this design") {
+                ForEach(ProviderId.allCases, id: \.self) { provider in
+                    Button(provider.rawValue) { startSession(provider: provider) }
+                }
+            }
                 .buttonStyle(.borderless).font(.system(size: 11.5)).clickCursor()
                 .help("Start a session in this project and link it to this design")
             if let id = linking, let s = candidates.first(where: { $0.id == id }) {
@@ -341,14 +354,14 @@ struct DesignChatPanel: View {
                 }
                 .buttonStyle(WorkspaceButtonStyle(role: .primary)).controlSize(.large)
             }
+            Text("Author session unavailable or could not be resumed. Choose a recipient or create a session explicitly.").font(.caption).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
         .padding(12)
     }
 
-    /// Starts a session in the doc's project, with the doc session's agent, and links it.
-    private func startSession() {
-        let provider = docSession?.provider ?? target?.meta.provider ?? .claude
+    /// An explicit provider choice creates a recipient without changing the author.
+    private func startSession(provider: ProviderId) {
         let project = shown.project, path = path
         Task {
             if let s = await model.create(provider: provider, cwd: project, skipPermissions: true,
@@ -694,7 +707,11 @@ struct DesignChatPanel: View {
                 }
                 if candidates.isEmpty { Text("No running session in this project") }
                 Divider()
-                Button("New session", action: startSession)
+                Menu("New session for this design") {
+                    ForEach(ProviderId.allCases, id: \.self) { provider in
+                        Button(provider.rawValue) { startSession(provider: provider) }
+                    }
+                }
             } label: {
                 Text(target?.meta.title ?? "Choose a session").lineLimit(1).truncationMode(.tail)
             }

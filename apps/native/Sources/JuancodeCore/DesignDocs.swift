@@ -11,6 +11,7 @@ public struct DesignDoc: Decodable, Sendable, Equatable, Identifiable {
     public var mtimeMs: Double
     /// The juancode session that last ran a design tool on it with `fromSessionId`.
     public var sessionId: String? = nil
+    public var recipientId: String? = nil
     /// The file's bytes hash; older sidecars omit it.
     public var contentHash: String? = nil
     public var id: String { path }

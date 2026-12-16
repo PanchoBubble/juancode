@@ -15,6 +15,21 @@ import JuancodeWire
             tracked: nil, watcher: watcher, watcherTitle: watcher, chains: [], needsYou: needs)
     }
 
+    @Test func designRoutingFollowsHandoversAndNeverUsesAnUnrelatedSession() {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let path = "/tmp/design-routing.fig"
+        app.designs.recipients[path] = "author"
+        app.handoffOutcomes["author"] = .succeeded(successor: "next", warnings: [])
+        app.handoffOutcomes["next"] = .succeeded(successor: "latest", warnings: [])
+        #expect(app.designSessionId(path) == "latest")
+        #expect(app.designChatTarget(path) == nil)
+        app.designs.recipients[path] = "explicit-provider"
+        #expect(app.designSessionId(path) == "explicit-provider")
+        #expect(app.designChatTarget(path) == nil)
+        #expect(app.designSessionId("/tmp/missing.fig") == nil)
+    }
+
     @Test func projectScopeExcludesOtherProjectsFromFyiAndKeyboardOrder() {
         let sections = MapPrSections(rows: [row(1, watcher: "agent", needs: true), row(2),
             row(3, project: "/tmp/mobile", needs: true), row(4, project: "/tmp/juancode-worktrees/slot-01")], scope: .onMap, sort: .needsYou, project: "/tmp/juancode")

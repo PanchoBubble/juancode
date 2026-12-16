@@ -78,7 +78,7 @@ struct AgentMapDesignsPanel: View {
                         HStack(spacing: 6) {
                             Text("DESIGN CHAT").font(.system(size: 10, weight: .semibold)).kerning(0.6)
                                 .foregroundStyle(WorkspaceTheme.secondary)
-                            if let s = store.doc(shown.path)?.sessionId.flatMap({ onMap[$0]?.title }) {
+                            if let s = model.designSessionId(shown.path).flatMap({ onMap[$0]?.title }) {
                                 Text("with \(s)").font(.system(size: 10.5)).foregroundStyle(WorkspaceTheme.secondary)
                             }
                         }
@@ -114,7 +114,7 @@ struct AgentMapDesignsPanel: View {
 
     /// The map session that last edited the doc (or is editing it now).
     private func owner(_ doc: DesignDoc) -> String? {
-        [store.editing[doc.path]?.sessionId, doc.sessionId].compactMap { $0 }.first { onMap[$0] != nil }
+        model.designSessionId(doc.path)
     }
 
     /// Newest-changed project first.
@@ -190,7 +190,9 @@ struct AgentMapDesignsPanel: View {
                 Text("edited by \(s.title) · \(s.chain ?? "unchained")").font(.system(size: 11))
                     .foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                 Spacer(minLength: 4)
-                Button("Show on map") { showOnMap(id) }
+                Button("Open session") {
+                    Task { if await model.reactivate(id) { showOnMap(id) } }
+                }
                     .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(WorkspaceTheme.accent).clickCursor()
                     .help("Back to the map, travelled to \(s.title)")
             }

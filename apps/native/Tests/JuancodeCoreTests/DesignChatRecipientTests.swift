@@ -4,23 +4,12 @@ import JuancodeWire
 
 /// juancode-rqks: a design whose author is gone must not default to an unrelated session.
 @Suite struct DesignChatRecipientTests {
-    private let chain = Chain(slug: "c", members: [
-        ChainMember(kind: .session, ref: "orch", role: "orchestrator"),
-        ChainMember(kind: .session, ref: "author", role: "implementer"),
-        ChainMember(kind: .session, ref: "other", role: "implementer"),
-    ])
-
-    @Test func authorWinsWhileRunning() {
-        #expect(DesignChatRecipient.fallback(author: "author", chain: chain) { _ in true } == "author")
+    @Test func followsRepeatedHandoversAndRejectsCycles() {
+        let links = ["author": "next", "next": "latest"]
+        #expect(DesignChatRecipient.resolve(origin: "author") { links[$0] } == "latest")
+        #expect(DesignChatRecipient.resolve(origin: "missing") { links[$0] } == "missing")
+        #expect(DesignChatRecipient.resolve(origin: nil) { links[$0] } == nil)
+        #expect(DesignChatRecipient.resolve(origin: "author") { _ in "author" } == nil)
     }
 
-    @Test func goneAuthorFallsBackToOrchestratorNotASibling() {
-        #expect(DesignChatRecipient.fallback(author: "author", chain: chain) { $0 != "author" } == "orch")
-    }
-
-    @Test func noRunningOrchestratorMeansNoDefault() {
-        #expect(DesignChatRecipient.fallback(author: "author", chain: chain) { $0 == "other" } == nil)
-        let noOrch = Chain(slug: "c", members: [ChainMember(kind: .session, ref: "other", role: nil)])
-        #expect(DesignChatRecipient.fallback(author: "gone", chain: noOrch) { $0 != "gone" } == nil)
-    }
 }

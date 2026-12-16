@@ -227,7 +227,6 @@ final class DesignsStore {
         for (project, list) in docs {
             if let i = list.firstIndex(where: { $0.path == e.path }) {
                 docs[project]?[i].mtimeMs = mtime
-                if let sid = e.sessionId { docs[project]?[i].sessionId = sid }
                 found = true
             }
         }
@@ -342,7 +341,7 @@ final class DesignsStore {
     func link(_ path: String, to sessionId: String) {
         recipients[path] = sessionId
         for (project, list) in docs {
-            if let i = list.firstIndex(where: { $0.path == path }) { docs[project]?[i].sessionId = sessionId }
+            if let i = list.firstIndex(where: { $0.path == path }) { docs[project]?[i].recipientId = sessionId }
         }
         Task {
             do { try await post(DesignRoutes.linkSession(base), ["path": path, "sessionId": sessionId]) } catch {
@@ -696,7 +695,7 @@ struct DesignFrameViewer: View {
 
     /// The map stays mounted underneath, so closing the design lands on it exactly as left.
     private var mapBar: some View {
-        let owner = store.doc(shown.path)?.sessionId.flatMap { id in model.sessions.first { $0.id == id } }
+        let owner = model.designSessionId(shown.path).flatMap { id in model.sessions.first { $0.id == id } }
         return HStack(spacing: 8) {
             WorkspaceButton(action: { store.shown = nil }) { Label("Map", systemImage: "arrow.left") }
                 .help("Back to the agents map (Esc)").accessibilityLabel("Back to the agents map")
@@ -706,7 +705,9 @@ struct DesignFrameViewer: View {
                 // The editing session, one click away: back on the map, travelled to and selected.
                 Button {
                     store.shown = nil
-                    _ = model.focusAgentMap(owner.id)
+                    Task {
+                        if await model.reactivate(owner.id) { _ = model.focusAgentMap(owner.id) }
+                    }
                 } label: {
                     Label("\(owner.title) · on map", systemImage: "circle.fill")
                         .labelStyle(.titleAndIcon).foregroundStyle(WorkspaceTheme.accent)

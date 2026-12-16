@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  docRecipient,
   docSession,
   docSessions,
   sessionDocs,
@@ -28,7 +29,8 @@ describe("design doc → session links", () => {
     linkDocSession("/p/designs/b.fig", "s2");
     linkDocSession("/p/designs/a.fig", "s3");
     resetDocSessionsForTest(); // a fresh sidecar reads the file
-    expect(docSession("/p/designs/a.fig")).toBe("s3");
+    expect(docSession("/p/designs/a.fig")).toBe("s1");
+    expect(docSession("/p/designs/a.fig", "editor")).toBe("s1");
     expect(docSessions("/p/designs/a.fig")).toEqual(["s1", "s3"]);
     expect(sessionDocs("s1")).toEqual(["/p/designs/a.fig"]);
     expect(docSession("/p/designs/b.fig")).toBe("s2");
@@ -38,6 +40,7 @@ describe("design doc → session links", () => {
     const file = process.env.JUANCODE_DESIGN_SESSIONS_FILE!;
     mkdirSync(join(dir, "sub"));
     writeFileSync(file, JSON.stringify({ "/p/designs/a.fig": "s1" }));
+    expect(docSession("/p/designs/a.fig", "evidenced-author")).toBe("evidenced-author");
     linkDocSession("/other/designs/a.fig", "s2");
     linkDocSession("/p/designs/../designs/a.fig", "s3");
     linkDocSession("/p/designs/a.fig", "s3");
@@ -45,7 +48,27 @@ describe("design doc → session links", () => {
     expect(docSessions("/p/designs/a.fig")).toEqual(["s1", "s3"]);
     expect(sessionDocs("s2")).toEqual(["/other/designs/a.fig"]);
     linkDocSession("/p/designs/a.fig", "s1");
-    expect(docSessions("/p/designs/a.fig")).toEqual(["s3", "s1"]);
+    expect(docSessions("/p/designs/a.fig")).toEqual(["s1", "s3"]);
+  });
+  it("keeps explicit recipients separate from authors across edits and reloads", () => {
+    linkDocSession("/p/a.fig", "author");
+    linkDocSession("/p/a.fig", "new-provider", true);
+    linkDocSession("/p/a.fig", "editor");
+    resetDocSessionsForTest();
+    expect(docSession("/p/a.fig")).toBe("author");
+    expect(docRecipient("/p/a.fig")).toBe("new-provider");
+    expect(docSessions("/p/a.fig")).toEqual(["author", "new-provider", "editor"]);
+  });
+  it("recovers legacy array authors from evidence without losing editor history", () => {
+    const file = process.env.JUANCODE_DESIGN_SESSIONS_FILE!;
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(file, JSON.stringify({ "/p/a.fig": ["editor", "author"] }));
+    expect(docSession("/p/a.fig")).toBe("editor");
+    expect(docSession("/p/a.fig", "author")).toBe("author");
+    linkDocSession("/p/a.fig", "explicit", true);
+    resetDocSessionsForTest();
+    expect(docSession("/p/a.fig", "author")).toBe("author");
+    expect(docSessions("/p/a.fig")).toEqual(["editor", "author", "explicit"]);
   });
   it("reports save failures without publishing unsaved associations", () => {
     linkDocSession("/p/a.fig", "s1");

@@ -25,7 +25,13 @@ import {
   watchDesignEdits,
 } from "./design-chat.ts";
 import { registerDesignEventRoute } from "./design-events.ts";
-import { docSession, docSessions, sessionDocs, linkDocSession } from "./design-sessions.ts";
+import {
+  docRecipient,
+  docSession,
+  docSessions,
+  sessionDocs,
+  linkDocSession,
+} from "./design-sessions.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import { fail, ok, tool } from "./tool-result.ts";
 
@@ -307,7 +313,7 @@ export function registerDesignRoutes(app: Express): void {
   app.post("/api/designs/session", (req, res) => {
     const body = DocLink.safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: body.error.message });
-    linkDocSession(resolve(body.data.path), body.data.sessionId);
+    linkDocSession(resolve(body.data.path), body.data.sessionId, true);
     res.json({ ok: true });
   });
   app.get("/api/designs", async (req, res) => {
@@ -316,7 +322,20 @@ export function registerDesignRoutes(app: Express): void {
     try {
       const docs = await listDesignDocs(project);
       res.json(
-        docs.map((d) => ({ ...d, sessionId: docSession(d.path), sessionIds: docSessions(d.path) })),
+        await Promise.all(
+          docs.map(async (d) => {
+            const evidence = (await getChat(d.path)).find((e) => e.kind === "edit" && e.sessionId);
+            return {
+              ...d,
+              sessionId: docSession(
+                d.path,
+                evidence && "sessionId" in evidence ? evidence.sessionId : undefined,
+              ),
+              recipientId: docRecipient(d.path),
+              sessionIds: docSessions(d.path),
+            };
+          }),
+        ),
       );
     } catch (e) {
       designErr(res, e);
