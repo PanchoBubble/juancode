@@ -950,6 +950,7 @@ struct AgentMapView: View {
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     @State private var briefOpen = false
+    @State private var panelBeforeAssistant: (tab: MapPanelTab?, brief: Bool)?
     @AppStorage("workspace.outputs.allProjects") private var allOutputProjects = true
     @State private var compactInboxOpen = false
     @FocusState private var inboxToggleFocused: Bool
@@ -1484,6 +1485,7 @@ struct AgentMapView: View {
 
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
         AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, unseenDesigns: model.designs.unseenCount, pick: { t in
+            if t == .assistant, panel != .assistant { panelBeforeAssistant = (panel, briefOpen) }
             panel = t
             // Designs reopens the last design over the map; the other tabs sit beside an open one.
             if t == .designs, model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
@@ -2493,10 +2495,15 @@ struct AgentMapView: View {
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
         case .prs: toggle(.prs)
         case .assistant:
-            if briefOpen { briefOpen = false; panel = .assistant }
-            else { toggle(.assistant) }
+            if panel == .assistant && !briefOpen { closePanel() } else { showAssistant() }
         case .brief: briefOpen = true; panel = .assistant
-        case .showAssistant: briefOpen = false; panel = .assistant
+        case .showAssistant: showAssistant()
+        case .hideAssistant:
+            guard panel == .assistant, !briefOpen else { return }
+            panel = panelBeforeAssistant?.tab
+            briefOpen = panelBeforeAssistant?.brief ?? false
+            panelBeforeAssistant = nil
+            focused = true
         case let .compose(addTask): compose(addTask: addTask)
         case .tickets: toggle(.tickets)
         case let .ticket(key): ticketDetail = key
@@ -2515,6 +2522,12 @@ struct AgentMapView: View {
                 if model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
             }
         }
+    }
+
+    private func showAssistant() {
+        if panel != .assistant || briefOpen { panelBeforeAssistant = (panel, briefOpen) }
+        briefOpen = false
+        panel = .assistant
     }
 
     /// The work composer aimed at what the map shows: Flow A for the focused chain on ⌘⇧N,
@@ -3253,8 +3266,7 @@ enum AgentMapCommand: Equatable {
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
     case go(MapFind.Hit)
-    /// Opens the Assistant tab without toggling it shut (⌃Space and the sidebar's Assistant rows).
-    case showAssistant
+    case showAssistant, hideAssistant
     /// ⌘N / the top bar's + New open the work composer; ⌘⇧N (`addTask`) adds a task to the
     /// focused chain (juancode-tsoj.6).
     case compose(addTask: Bool)

@@ -123,10 +123,19 @@ final class OracleModel {
         return currentOracleProvider(active: nil, oracles: oracleSessions)
     }
 
-    /// ⌃Space: open the last-used chat in the main pane (the map's Assistant panel while
-    /// Agents at work is open) with its composer focused,
-    /// or start one when there is none (juancode-i2hv.12).
-    func openLastChat() {
+    /// Toggle the last-used chat, starting one when there is none.
+    func toggleLastChat() {
+        if app.showingAgentMap {
+            if app.agentMapAssistantOpen {
+                app.agentMap(.hideAssistant)
+                return
+            }
+        } else if let id = app.selection, app.isOracleSession(id), !showTerminal,
+                  !app.showingGitHub, !app.showingBeads, !app.showingBrief, !app.showingDiffReview,
+                  app.chainView == nil, app.designs.shown == nil {
+            app.goBack(clearingSelectionIfExhausted: true)
+            return
+        }
         if let id = oracleSessionId ?? oracleSessions.first?.id {
             openAssistantChat(id)
             focusChat()

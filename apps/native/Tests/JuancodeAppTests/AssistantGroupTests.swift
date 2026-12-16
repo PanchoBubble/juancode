@@ -160,6 +160,29 @@ import JuancodeWire
         #expect(oracle.oracleSessionId == created.first?.id)
     }
 
+    @MainActor @Test func assistantShortcutRestoresPreviousViewAndKeepsChatRunning() {
+        _ = NSApplication.shared
+        let chat = oracleMeta("o-toggle", cwd: OraclePaths.controlDir, createdAt: 100)
+        let worker = meta("worker-toggle")
+        let core = FakeOracleCore([chat, worker], liveIds: [chat.id, worker.id])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        app.selection = worker.id
+        app.showingBeads = true
+
+        performShortcut(.oracle, model: app, oracle: oracle)
+        #expect(app.selection == chat.id)
+        #expect(!app.showingBeads)
+
+        performShortcut(.oracle, model: app, oracle: oracle)
+        #expect(app.selection == worker.id)
+        #expect(app.showingBeads)
+        #expect(core.liveKillIds.withLock { $0 }.isEmpty)
+
+        performShortcut(.oracle, model: app, oracle: oracle)
+        #expect(app.selection == chat.id)
+    }
+
     @MainActor @Test func restartAgentWithNoIdTargetsActiveChat() async {
         _ = NSApplication.shared
         let controlDir = OraclePaths.controlDir

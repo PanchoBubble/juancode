@@ -1313,6 +1313,7 @@ final class AppModel {
         var beadsTicket: String?
         var brief = false
         var agentMap = false
+        var design: ShownDesignFrame?
     }
 
     private var navigationDestination: NavigationDestination {
@@ -1325,7 +1326,7 @@ final class AppModel {
                               chain: chainView,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
                               beadsTicket: showingBeads ? beadsBoard.ticket : nil,
-                              brief: showingBrief, agentMap: showingAgentMap)
+                              brief: showingBrief, agentMap: showingAgentMap, design: designs.shown)
     }
 
     func openBrief() { showingBrief = true }
@@ -1347,8 +1348,8 @@ final class AppModel {
     /// Group nested property changes into one visit, including mutually exclusive
     /// overlays and selection's automatic dismissals.
     func beginNavigationChange() {
-        designs.shown = nil // any navigation leaves the design frame, like the overlays
         if navigationChangeDepth == 0 { navigationBeforeChange = navigationDestination }
+        designs.shown = nil // any navigation leaves the design frame, like the overlays
         navigationChangeDepth += 1
     }
 
@@ -1360,7 +1361,7 @@ final class AppModel {
               previous != navigationDestination else { return }
         // The empty startup window is not a destination to revisit.
         guard previous.session != nil || previous.github || previous.beads || previous.brief || previous.agentMap
-                || previous.review || previous.chain != nil else { return }
+                || previous.review || previous.chain != nil || previous.design != nil else { return }
         navHistory.record(leaving: previous)
     }
 
@@ -1374,8 +1375,12 @@ final class AppModel {
         return true
     }
 
-    func goBack() {
-        navigate(to: navHistory.goBack(from: navigationDestination, exists: navigationDestinationExists))
+    func goBack(clearingSelectionIfExhausted: Bool = false) {
+        if let previous = navHistory.goBack(from: navigationDestination, exists: navigationDestinationExists) {
+            navigate(to: previous)
+        } else if clearingSelectionIfExhausted {
+            selection = nil
+        }
     }
 
     func goForward() {
@@ -1399,6 +1404,7 @@ final class AppModel {
         beadsBoard.ticket = target.beadsTicket
         diffReviewPrId = target.reviewId
         showingDiffReview = target.review
+        designs.shown = target.design
         if target.review, let id = diffReviewTargetId {
             loadDiffReview(id)
             diffReviewFocusToken &+= 1

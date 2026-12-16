@@ -446,7 +446,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
         if let sel = model.selection { model.toggleSplitEditor(sel) }
     case .togglePin:
         if let id = pinShortcutTarget(model: model, oracle: oracle) { model.togglePinned(id) }
-    case .oracle: oracle.openLastChat()
+    case .oracle: oracle.toggleLastChat()
     case .globalIssues: model.openOracleBeads()
     // On the map ⌘F finds in its open terminal, else opens ⌘K, the map's search (juancode-l4im.63).
     case .focusSessionSearch:
