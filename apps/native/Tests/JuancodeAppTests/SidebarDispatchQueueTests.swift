@@ -1,6 +1,8 @@
 import Foundation
 import os
 import Testing
+import JuancodeCore
+import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct SidebarDispatchQueueTests {
@@ -32,6 +34,48 @@ import Testing
         await queue.refresh()
         #expect(queue.unavailable)
     }
+    @Test func largeQueueReusesSnapshotAndInvalidatesEveryJoinInput() async throws {
+        var sessions = (0..<400).map { n in
+            SessionMeta(id: "s\(n)", provider: .codex, cwd: "/p", title: "Session", status: .running,
+                exitCode: nil, createdAt: 1, updatedAt: 2, cliSessionId: "cli-\(n)",
+                skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        let chains = (0..<40).map { n in
+            Chain(slug: "c\(n)", members: [.init(kind: .session, ref: "s\(n)")])
+        }
+        var book = ChainBook(chains)
+        let receipts = (0..<200).map { n in
+            ["dispatchId": "d\(n)", "request": ["project": "/p", "ticket": "t\(n)",
+                "fromSessionId": "cli-\(n % 40)", "outcome": "queued", "at": n]] as [String: Any]
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SidebarDispatchHTTPStub.self]
+        let queue = SidebarDispatchQueue()
+        queue.client = SidebarDispatchClient(base: URL(string: "http://queue.test")!, session: URLSession(configuration: config))
+        let data = try JSONSerialization.data(withJSONObject: receipts)
+        SidebarDispatchHTTPStub.response.withLock { $0 = (200, data) }
+        await queue.refresh()
+        let start = ContinuousClock.now
+        var before: [WorkspaceQueuedTicket] = []
+        for _ in 0..<40 {
+            before = WorkspaceDispatchQueue.rows(queue.statuses, book: book, sessions: sessions)
+        }
+        let baseline = start.duration(to: .now)
+        let cachedStart = ContinuousClock.now
+        var after: [WorkspaceQueuedTicket] = []
+        for _ in 0..<40 { after = queue.rows(book: book, sessions: sessions) }
+        print("Queue fixture: 40 groups, 200 receipts, 400 sessions: repeated joins \(baseline), cached \(cachedStart.duration(to: .now))")
+        #expect(after == before)
+        #expect(after.count == 200)
+        sessions[100].dispatchId = "d0"
+        #expect(queue.rows(book: book, sessions: sessions).first { $0.id == "d0" }?.state == .assigned("s100"))
+        book = ChainBook(Array(chains.dropFirst()))
+        #expect(!queue.rows(book: book, sessions: sessions).contains { $0.chain == "c0" })
+        SidebarDispatchHTTPStub.response.withLock { $0 = (200, Data("[]".utf8)) }
+        await queue.refresh()
+        #expect(queue.rows(book: book, sessions: sessions).isEmpty)
+    }
+
 }
 
 private final class SidebarDispatchHTTPStub: URLProtocol, @unchecked Sendable {

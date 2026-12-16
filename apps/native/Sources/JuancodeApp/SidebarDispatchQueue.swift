@@ -29,6 +29,13 @@ import JuancodeCore
     private(set) var unavailable = false
     var client = SidebarDispatchClient()
     private var refreshGeneration = 0
+    private struct Input: Equatable {
+        var statuses: [WorkspaceDispatchStatus]
+        var book: ChainBook
+        var sessions: [SessionMeta]
+    }
+    @ObservationIgnored private var input: Input?
+    @ObservationIgnored private var cachedRows: [WorkspaceQueuedTicket] = []
 
     func refresh() async {
         refreshGeneration += 1
@@ -36,7 +43,7 @@ import JuancodeCore
         do {
             let fresh = try await client.statuses()
             guard generation == refreshGeneration, !Task.isCancelled else { return }
-            statuses = fresh
+            if statuses != fresh { statuses = fresh }
             unavailable = false
         } catch {
             guard generation == refreshGeneration, !Task.isCancelled else { return }
@@ -52,9 +59,17 @@ import JuancodeCore
         }
     }
 
+    func rows(book: ChainBook, sessions: [SessionMeta]) -> [WorkspaceQueuedTicket] {
+        let next = Input(statuses: statuses, book: book, sessions: sessions)
+        if next != input {
+            cachedRows = WorkspaceDispatchQueue.rows(next.statuses, book: next.book, sessions: next.sessions)
+            input = next
+        }
+        return cachedRows
+    }
+
     func rows(chain: String, model: AppModel) -> [WorkspaceQueuedTicket] {
-        WorkspaceDispatchQueue.rows(statuses, book: model.chains, sessions: model.sessions)
-            .filter { $0.chain == chain }
+        rows(book: model.chains, sessions: model.sessions).filter { $0.chain == chain }
     }
 }
 
@@ -91,10 +106,11 @@ struct SidebarQueuedTickets: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Queued tickets").font(.headline)
                     if queue.unavailable { Text("Queue unavailable. Retry when connected.").foregroundStyle(.secondary) }
+                    let current = Dictionary(uniqueKeysWithValues: queue.rows(chain: chain, model: model).map { ($0.id, $0) })
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             ForEach(inspected) { original in
-                                let row = queue.rows(chain: chain, model: model).first { $0.id == original.id }
+                                let row = current[original.id]
                                 VStack(alignment: .leading, spacing: 5) {
                                     Button(original.key.ticket) { ticket = original.key }
                                     Text(original.key.project).font(.caption).foregroundStyle(.secondary)

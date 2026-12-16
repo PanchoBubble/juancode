@@ -24,6 +24,7 @@ final class BeadsBoardModel {
     private(set) var closedByCwd: [String: [BeadsIssue]] = [:]
     private var details: [String: BeadsIssueDetail] = [:]
     private var missing: Set<String> = []
+    @ObservationIgnored private var closedLoading: Set<String> = []
 
     func openProject(_ cwd: String) {
         willNavigate?()
@@ -42,7 +43,12 @@ final class BeadsBoardModel {
     func closed(_ cwd: String) -> [BeadsIssue] { closedByCwd[cwd] ?? [] }
 
     func loadClosed(_ cwd: String) {
-        Task { closedByCwd[cwd] = await getBeadsRecentlyClosed(cwd) }
+        guard closedLoading.insert(cwd).inserted else { return }
+        Task {
+            defer { closedLoading.remove(cwd) }
+            let fresh = await getBeadsRecentlyClosed(cwd)
+            if closedByCwd[cwd] != fresh { closedByCwd[cwd] = fresh }
+        }
     }
 
     /// Permanently deletes the Done column's issues, then reloads it. False when bd refused.

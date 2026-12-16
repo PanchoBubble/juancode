@@ -23,37 +23,52 @@ public struct WorkspaceTicketLinks: Equatable, Sendable {
 public enum WorkspaceAssociations {
     public static func links(for key: WorkspaceTicketKey, book: ChainBook,
                              sessions: [SessionMeta], results: [AttentionItem]) -> WorkspaceTicketLinks {
-        var links = WorkspaceTicketLinks()
-        let projectSessions = Set(sessions.filter { $0.cwd == key.project }.map(\.id))
-        func changes(_ members: [ChainMember]) -> Set<String> {
-            Set(members.filter { member in
-                guard member.kind == .trackedPr, let split = member.ref.lastIndex(of: "#") else { return false }
-                return String(member.ref[..<split]) == key.project
-            }.map(\.ref))
+        index(book: book, sessions: sessions, results: results)[key] ?? WorkspaceTicketLinks()
+    }
+
+    /// Join each snapshot once, rather than scanning all chains and sessions for every ticket.
+    public static func index(book: ChainBook, sessions: [SessionMeta],
+                             results: [AttentionItem]) -> [WorkspaceTicketKey: WorkspaceTicketLinks] {
+        let metas = Dictionary(grouping: sessions, by: \.id)
+        var indexed: [WorkspaceTicketKey: WorkspaceTicketLinks] = [:]
+        func changes(_ members: [ChainMember]) -> [String: Set<String>] {
+            var refs: [String: Set<String>] = [:]
+            for member in members where member.kind == .trackedPr {
+                guard let split = member.ref.lastIndex(of: "#") else { continue }
+                refs[String(member.ref[..<split]), default: []].insert(member.ref)
+            }
+            return refs
         }
         for chain in book.chains {
-            // A chain may span projects; its epic belongs to its orchestrator's
-            // tracker, not every project represented among the workers.
+            // An epic belongs only to its unambiguous orchestrator project.
             let owners = Set(chain.members.filter { $0.kind == .session && $0.role == "orchestrator" }
-                .compactMap { member in sessions.first { $0.id == member.ref }?.cwd })
-            let isEpic = chain.epic == key.ticket && owners == [key.project]
-            let members = chain.members.filter {
-                $0.kind == .session && projectSessions.contains($0.ref)
-                    && ($0.ticket == key.ticket || isEpic)
+                .compactMap { metas[$0.ref]?.first?.cwd })
+            let refs = changes(chain.members)
+            for member in chain.members where member.kind == .session {
+                for project in Set((metas[member.ref] ?? []).map(\.cwd)) {
+                    var tickets = Set([member.ticket].compactMap { $0 })
+                    if owners == [project], let epic = chain.epic { tickets.insert(epic) }
+                    for ticket in tickets {
+                        let key = WorkspaceTicketKey(project: project, ticket: ticket)
+                        indexed[key, default: WorkspaceTicketLinks()].chainIDs.insert(chain.id)
+                        indexed[key, default: WorkspaceTicketLinks()].sessionIDs.insert(member.ref)
+                        indexed[key, default: WorkspaceTicketLinks()].changeRefs.formUnion(refs[project] ?? [])
+                    }
+                }
             }
-            guard !members.isEmpty else { continue }
-            links.chainIDs.insert(chain.id)
-            links.sessionIDs.formUnion(members.map(\.ref))
-            links.changeRefs.formUnion(changes(chain.members))
         }
         for item in results {
-            guard let result = item.result, result.session.cwd == key.project,
-                  result.ticket == key.ticket || result.epic == key.ticket else { continue }
-            links.resultIDs.insert(item.id)
-            links.sessionIDs.insert(result.session.id)
-            if let id = result.chainId { links.chainIDs.insert(id) }
-            links.changeRefs.formUnion(changes(result.chainMembers ?? []))
+            guard let result = item.result else { continue }
+            let project = result.session.cwd
+            let refs = changes(result.chainMembers ?? [])[project] ?? []
+            for ticket in Set([result.ticket, result.epic].compactMap { $0 }) {
+                let key = WorkspaceTicketKey(project: project, ticket: ticket)
+                indexed[key, default: WorkspaceTicketLinks()].resultIDs.insert(item.id)
+                indexed[key, default: WorkspaceTicketLinks()].sessionIDs.insert(result.session.id)
+                if let id = result.chainId { indexed[key, default: WorkspaceTicketLinks()].chainIDs.insert(id) }
+                indexed[key, default: WorkspaceTicketLinks()].changeRefs.formUnion(refs)
+            }
         }
-        return links
+        return indexed
     }
 }

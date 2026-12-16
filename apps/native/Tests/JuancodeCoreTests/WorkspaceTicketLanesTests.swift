@@ -90,4 +90,53 @@ import JuancodeWire
         #expect(WorkspaceTicketLanes.workers(one.links, map: map) == ["a-next"])
     }
 
+    @Test func largeWorkspacePreservesAllTicketLinksAndUpdates() throws {
+        let sessions = (0..<800).map { session("s\($0)", project: "/p\($0 % 4)") }
+        let chains = (0..<80).map { c in
+            Chain(slug: "c\(c)", id: "c\(c)", members: (0..<10).map { n in
+                ChainMember(kind: .session, ref: "s\(c * 10 + n)", role: n == 0 ? "orchestrator" : nil,
+                            ticket: "t\(c * 10 + n)")
+            }, epic: "epic")
+        }
+        let book = ChainBook(chains)
+        let issues = [issue("epic", type: "epic")] + (0..<1250).map { issue("t\($0)", parent: "epic") }
+        let start = ContinuousClock.now
+        var rows: [WorkspaceLaneTicket] = []
+        for p in 0..<4 {
+            rows += WorkspaceTicketLanes.tickets(project: "/p\(p)", issues: issues, closed: [],
+                book: book, sessions: sessions, results: [])
+        }
+        print("Tickets fixture: 4 trackers, 5000 tickets, 800 sessions, 80 chains: \(start.duration(to: .now))")
+        #expect(rows.count == 5000)
+        #expect(Set(rows.map(\.key)).count == 5000)
+        for row in rows {
+            let n = try #require(Int(row.issue.id.dropFirst()))
+            #expect(row.links.sessionIDs == (n < 800 && row.key.project == "/p\(n % 4)" ? ["s\(n)"] : []))
+        }
+        let changed = WorkspaceTicketLanes.tickets(project: "/p0", issues: [issue("t0", status: "closed")],
+            closed: [], book: ChainBook(), sessions: [], results: [])
+        #expect(changed.first?.lane == .done)
+        #expect(changed.first?.links == WorkspaceTicketLinks())
+    }
+
+    @Test func batchAssociationsKeepAmbiguousEpicsAndForeignChangesOut() {
+        let sessions = [session("a", project: "/p"), session("b", project: "/other")]
+        var chain = Chain(slug: "c", id: "c", members: [
+            .init(kind: .session, ref: "a", role: "orchestrator", ticket: "task"),
+            .init(kind: .session, ref: "b", role: "orchestrator", ticket: "task"),
+            .init(kind: .trackedPr, ref: "/p#7"), .init(kind: .trackedPr, ref: "/other#8"),
+            .init(kind: .trackedPr, ref: "invalid")
+        ], epic: "epic")
+        var indexed = WorkspaceAssociations.index(book: ChainBook([chain]), sessions: sessions, results: [])
+        #expect(indexed[.init(project: "/p", ticket: "epic")] == nil)
+        #expect(indexed[.init(project: "/other", ticket: "epic")] == nil)
+        #expect(indexed[.init(project: "/p", ticket: "task")]?.sessionIDs == ["a"])
+        #expect(indexed[.init(project: "/p", ticket: "task")]?.changeRefs == ["/p#7"])
+        #expect(indexed[.init(project: "/other", ticket: "task")]?.sessionIDs == ["b"])
+        chain.members[1].role = nil
+        indexed = WorkspaceAssociations.index(book: ChainBook([chain]), sessions: sessions, results: [])
+        #expect(indexed[.init(project: "/p", ticket: "epic")]?.sessionIDs == ["a"])
+        #expect(indexed[.init(project: "/other", ticket: "epic")] == nil)
+    }
+
 }

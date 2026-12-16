@@ -23,16 +23,18 @@ public enum WorkspaceTicketLanes {
         let openIDs = Set(issues.map(\.id))
         let all = issues + closed.filter { !openIDs.contains($0.id) }
         let lookup = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let associations = WorkspaceAssociations.index(book: book, sessions: sessions, results: results)
+        let sourceIDs = Set(sessions.filter { $0.cwd == project }.map(\.id))
+            .union(results.compactMap { $0.result }.filter { $0.session.cwd == project }.map { $0.session.id })
+        let questionsByTicket = Dictionary(grouping: handoffs.filter {
+            guard let source = $0.source.sessionId else { return false }
+            return $0.isOpen && $0.isQuestion && sourceIDs.contains(source)
+        }, by: \.beadsIssue)
         return all.filter { $0.issueType != "epic" }.map { issue in
             let key = WorkspaceTicketKey(project: project, ticket: issue.id)
-            let links = WorkspaceAssociations.links(for: key, book: book, sessions: sessions, results: results)
-            // Require project evidence from the source session; a ticket id or chain alone
-            // cannot disambiguate two projects using the same local issue prefix.
-            let questions = handoffs.filter { h in
-                h.isOpen && h.isQuestion && h.beadsIssue == issue.id
-                    && (sessions.contains { $0.id == h.source.sessionId && $0.cwd == project }
-                        || results.contains { $0.result?.session.id == h.source.sessionId && $0.result?.session.cwd == project })
-            }.map(\.summary)
+            let links = associations[key] ?? WorkspaceTicketLinks()
+            // Only sources with original-project evidence can block a local ticket.
+            let questions = (questionsByTicket[issue.id] ?? []).map(\.summary)
             var path: [BeadsIssue] = []
             var seen: Set<String> = [issue.id]
             var parent = issue.parent

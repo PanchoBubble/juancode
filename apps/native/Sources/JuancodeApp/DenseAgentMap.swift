@@ -80,7 +80,8 @@ struct DenseAgentMap: View {
     }
 
     var body: some View {
-        let _ = SidebarDispatchQueue.shared.statuses
+        let queuedCounts = Dictionary(grouping: SidebarDispatchQueue.shared.rows(book: model.chains, sessions: model.sessions)
+            .filter { $0.state == .queued }, by: \.chain).mapValues(\.count)
         GeometryReader { proxy in
             let _ = refreshTasks()
             let viewport = EpicMapGeometry.Viewport(size: proxy.size, trailing: 0, top: 16, bottom: 48)
@@ -88,7 +89,7 @@ struct DenseAgentMap: View {
                 runningSessionIDs: Set(map.sessions.filter { $0.status.state.isRunning }.map(\.id)))
             let cam = camera ?? layout.fit(in: viewport)
             ZStack(alignment: .topLeading) {
-                Canvas { context, _ in draw(&context, layout: layout, camera: cam) }
+                Canvas { context, _ in draw(&context, layout: layout, camera: cam, queuedCounts: queuedCounts) }
                     .accessibilityRepresentation {
                         VStack {
                             ForEach(map.sessions) { session in
@@ -429,7 +430,8 @@ struct DenseAgentMap: View {
         }
     }
 
-    private func draw(_ ctx: inout GraphicsContext, layout: EpicMapGeometry.Layout, camera cam: EpicMapGeometry.Camera) {
+    private func draw(_ ctx: inout GraphicsContext, layout: EpicMapGeometry.Layout, camera cam: EpicMapGeometry.Camera,
+                      queuedCounts: [String: Int]) {
         func label(_ text: String, in rect: CGRect, size: Double = 11, color: Color = WorkspaceTheme.text) {
             let r = cam.screen(rect)
             let resolved = ctx.resolve(Text(text).font(.system(size: size * cam.zoom)).foregroundColor(color))
@@ -491,8 +493,7 @@ struct DenseAgentMap: View {
             let detail = taskIDs.isEmpty ? "\(working) running · \(rows.count) sessions"
                 : "\(taskIDs.count) tasks · \(working) running"
             let queued = root.id.hasPrefix("chain:")
-                ? SidebarDispatchQueue.shared.rows(chain: String(root.id.dropFirst(6)), model: model)
-                    .filter { $0.state == .queued }.count : 0
+                ? queuedCounts[String(root.id.dropFirst(6)), default: 0] : 0
             label(queued > 0 ? "\(working) running · \(queued) queued" : detail,
                   in: cluster.metadata, size: 10, color: WorkspaceTheme.secondary)
         }

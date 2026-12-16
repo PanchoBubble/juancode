@@ -23,6 +23,7 @@ public struct EpicMapTasks: Equatable, Sendable {
             current[session.id] = session.id
             for old in session.predecessors { current[old] = session.id }
         }
+        let associations = WorkspaceAssociations.index(book: book, sessions: sessions, results: results)
         for index in self.epics.indices {
             let epic = self.epics[index]
             guard let chain = book.chains.first(where: { "chain:" + $0.slug == epic.id }), let ticket = chain.epic else { continue }
@@ -36,7 +37,7 @@ public struct EpicMapTasks: Equatable, Sendable {
                 let key = WorkspaceTicketKey(project: cwd, ticket: issue.id)
                 let id = "ticket:\(cwd.utf8.count):\(cwd):\(issue.id)"
                 tickets[id] = Ticket(key: key, issue: issue)
-                let links = WorkspaceAssociations.links(for: key, book: book, sessions: sessions, results: results)
+                let links = associations[key] ?? WorkspaceTicketLinks()
                 let retained = Set(results.filter { links.resultIDs.contains($0.id) }.compactMap { $0.result?.session.id })
                 let candidates = Set(links.sessionIDs.compactMap { current[$0] }).union(retained)
                 // Prefer this ticket's explicit worker over its epic's orchestrator, then the

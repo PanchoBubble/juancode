@@ -30,7 +30,7 @@ struct AgentMapTicketsPanel: View {
 
     private var trackers: [String] { Array(Set(projects + model.beadsTrackers)).sorted() }
     private var tickets: [WorkspaceLaneTicket] {
-        trackers.flatMap { cwd in
+        trackers.filter { selectedProject == nil || $0 == selectedProject }.flatMap { cwd in
             WorkspaceTicketLanes.tickets(project: cwd, issues: model.beads(cwd)?.issues ?? [],
                                         closed: model.beadsBoard.closed(cwd), book: model.chains,
                                         sessions: model.sessions, results: model.savedResults,
@@ -51,19 +51,21 @@ struct AgentMapTicketsPanel: View {
         }
     }
     private var visible: [WorkspaceLaneTicket] {
-        tickets.filter { row in
+        let epicCounts = Dictionary(grouping: epics, by: \.ticket).mapValues(\.count)
+        return tickets.filter { row in
             switch scope ?? .all {
             case .all: true
             case let .project(cwd): row.key.project == cwd
             case let .scopedEpic(key): WorkspaceTicketLanes.contains(row, epic: key)
             case let .epic(id):
                 // Legacy callers pass only an id. Never guess across multiple trackers.
-                epics.filter { $0.ticket == id }.count == 1 && row.ancestors.contains { $0.id == id }
+                epicCounts[id] == 1 && row.ancestors.contains { $0.id == id }
             }
         }
     }
 
     var body: some View {
+        let lanes = Dictionary(grouping: visible, by: \.lane)
         VStack(alignment: .leading, spacing: 0) {
             tabs
             HStack {
@@ -94,11 +96,11 @@ struct AgentMapTicketsPanel: View {
             ScrollView([.horizontal, .vertical]) {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 22) {
-                        lane(.blocked)
-                        lane(.done)
+                        lane(.blocked, rows: lanes[.blocked] ?? [])
+                        lane(.done, rows: lanes[.done] ?? [])
                     }
-                    lane(.working)
-                    lane(.queued)
+                    lane(.working, rows: lanes[.working] ?? [])
+                    lane(.queued, rows: lanes[.queued] ?? [])
                 }.padding(16)
             }
             if !model.trackedIssuesList.isEmpty {
@@ -152,8 +154,7 @@ struct AgentMapTicketsPanel: View {
         case .done: WorkspaceTheme.ready
         }
     }
-    private func lane(_ lane: WorkspaceTicketLane) -> some View {
-        let rows = visible.filter { $0.lane == lane }
+    private func lane(_ lane: WorkspaceTicketLane, rows: [WorkspaceLaneTicket]) -> some View {
         // Group by the complete project-qualified parent path. Every task remains
         // reachable in a lazy list, even in deeply nested or very large epics.
         let groups = Dictionary(grouping: rows) { row in
