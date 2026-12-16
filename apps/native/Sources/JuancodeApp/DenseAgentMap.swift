@@ -466,11 +466,15 @@ struct DenseAgentMap: View {
             for agent in cluster.agents {
                 let r = cam.screen(agent.frame)
                 if let s = agent.node.sessionID.flatMap({ bySession[$0] }) {
+                    if s.id == selected {
+                        let halo = Path(ellipseIn: r.insetBy(dx: -3, dy: -3))
+                        ctx.fill(halo, with: .color(WorkspaceTheme.focus.opacity(0.16)))
+                        ctx.stroke(halo, with: .color(WorkspaceTheme.focus), lineWidth: 1.5)
+                    }
                     if !s.status.state.isRunning {
                         PebbleArt.draw(&ctx, status: s.status, provider: s.provider,
                                        at: CGPoint(x: r.midX, y: r.midY), diameter: r.width)
                     }
-                    if s.id == selected { ctx.stroke(Path(ellipseIn: r.insetBy(dx: -3, dy: -3)), with: .color(WorkspaceTheme.focus), lineWidth: 1.5) }
                 } else {
                     ctx.stroke(Path(ellipseIn: r), with: .color(WorkspaceTheme.secondary), lineWidth: 1)
                     label(tasks[agent.node.id] == nil ? "O" : "◇", in: agent.frame.insetBy(dx: 9, dy: 7))

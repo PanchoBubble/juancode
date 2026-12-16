@@ -6,7 +6,7 @@ import CoreGraphics
 /// render and hit-test the same result, including during any caller-owned layout animation.
 public enum EpicMapGeometry {
     public static let columnWidth = 264.0
-    public static let rowHeight = 200.0
+    public static let rowHeight = 168.0
     public static let leadDiameter = 48.0
     public static let agentDiameter = 30.0
     public static let visibleAgents = 5
@@ -155,10 +155,15 @@ public enum EpicMapGeometry {
             let start = y
             let title = CGRect(x: 16, y: y, width: width - 16, height: 20)
             y += 28
+            var pitch = 0.0
             for (i, epic) in list.enumerated() {
+                if i % columns == 0 {
+                    y += pitch
+                    pitch = list[i...].prefix(columns).allSatisfy { $0.agents.isEmpty } ? 112 : rowHeight
+                }
                 let x = 16 + Double(i % columns) * columnWidth
-                let top = y + Double(i / columns) * rowHeight
-                let frame = CGRect(x: x, y: top, width: columnWidth - 24, height: rowHeight - 24)
+                let top = y
+                let frame = CGRect(x: x, y: top, width: columnWidth - 24, height: pitch - 16)
                 var agents: [Agent] = []
                 func place(_ node: Node, x: Double, y: Double, lead: Bool) {
                     let d = lead ? leadDiameter : agentDiameter
@@ -179,10 +184,10 @@ public enum EpicMapGeometry {
                 if let overflow { epic.agents.dropFirst(visibleAgents).forEach { remember($0, at: overflow) } }
                 out.clusters.append(Cluster(id: epic.id, project: project, frame: frame,
                     title: CGRect(x: x + 60, y: top, width: frame.width - 60, height: 48),
-                    metadata: CGRect(x: x, y: top + 132, width: frame.width, height: 36),
+                    metadata: CGRect(x: x, y: frame.maxY - 22, width: frame.width, height: 22),
                     agents: agents, overflow: overflow, overflowCount: count))
             }
-            y += Double((list.count + columns - 1) / columns) * rowHeight
+            y += pitch
             out.projects.append(Project(id: project, frame: CGRect(x: 16, y: start, width: width - 24, height: y - start), title: title))
         }
         if !epics.isEmpty { out.bounds = CGRect(x: 0, y: 0, width: width + 32, height: y) }

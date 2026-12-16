@@ -208,7 +208,11 @@ public struct AgentMap: Equatable, Sendable {
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
                              stuck: Set<String> = [], acknowledgedFailures: Set<String> = [],
                              pinned: Set<String> = [], results: [AttentionItem] = [], oracleControlDir: String? = nil) -> AgentMap {
-        let completed = Set(results.map(\.sessionId))
+        // Workers report completion even when only their orchestrator saves an inbox reply.
+        let completed = Set(results.compactMap { item in
+            item.result != nil || (item.kind == "completion" && !item.resolved && item.source != "program")
+                ? item.sessionId : nil
+        })
         let roles = Dictionary(results.compactMap { item in item.result?.role.map { (item.sessionId, $0) } },
                                uniquingKeysWith: { a, _ in a })
         let rows = sessions.filter { $0.kind == .agent && !$0.archived }

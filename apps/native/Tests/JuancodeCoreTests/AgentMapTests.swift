@@ -81,6 +81,19 @@ import Testing
         #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: false).state == .idle)
     }
 
+    @Test func workerCompletionWithoutSavedOutputCountsUntilWorkResumes() {
+        let completion = AttentionItem(id: "c", sessionId: "kid", kind: "completion", createdAt: 1,
+                                       updatedAt: 1, acknowledged: true, resolved: false, source: nil, result: nil)
+        func state(_ activity: SessionActivity) -> MapState? {
+            AgentMap.build(sessions: [meta("kid")], activities: ["kid": activity], chains: ChainBook([]),
+                           handoffs: [], trackedPrs: [], questionAskers: [], results: [completion])
+                .sessions.first?.status.state
+        }
+        #expect(state(.idle) == .done)
+        #expect(state(.busy) == .working)
+        #expect(state(.waitingInput) == .needsYou)
+    }
+
     @Test func aSuccessorTakesItsPredecessorsSeatAndChildrenNestByDispatcher() {
         let rows = [meta("lead", .exited, exit: 0, at: 1), meta("kid", parent: "lead", at: 2),
                     meta("lead2", successorOf: "lead", at: 3), meta("loose", at: 4), meta("solo", at: 5)]

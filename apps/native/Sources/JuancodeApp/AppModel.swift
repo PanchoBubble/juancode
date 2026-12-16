@@ -6557,7 +6557,7 @@ final class AppModel {
                                  handoffs: chainHandoffs.handoffs, trackedPrs: Array(tracked.values),
                                  questionAskers: openQuestionAskers, stuck: stuckSessions,
                                  acknowledgedFailures: acknowledgedFailures, pinned: mapPinned.union(unreadResultSessionIds),
-                                 results: savedResults,
+                                 results: attentionItems ?? savedResults,
                                  oracleControlDir: OraclePaths.controlDir)
         return (map, agentMapProjectGroups(map))
     }
