@@ -9,9 +9,12 @@ struct AgentMapToolbar: View {
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            row(compact: false)
-            row(compact: true)
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                row(compact: false)
+                row(compact: true)
+            }
+            AgentMapOpenSessionsBadge()
         }
         .frame(width: max(440, model.workspaceWidth - 100), height: 28)
     }
@@ -32,7 +35,8 @@ struct AgentMapToolbar: View {
                 Text(summary).font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
             }
             Spacer(minLength: 0)
-            action("+ New", key: "⌘N", command: .compose(addTask: false))
+            action(compact ? "+" : "+ New", key: compact ? nil : "⌘N", command: .compose(addTask: false))
+                .accessibilityLabel("New session").help("New session (⌘N)")
             Button { model.showingJumpPalette = true } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -94,6 +98,92 @@ struct AgentMapToolbar: View {
         }
         .buttonStyle(.plain).clickCursor().help([title, key].compactMap { $0 }.joined(separator: " "))
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// Membership comes from the live-session projection; status and scope come from the map.
+@MainActor struct AgentMapOpenSessions {
+    let sessions: [MapSession]
+
+    init(_ model: AppModel) {
+        // Attach/detach can change liveness without changing the stored session rows.
+        _ = model.runningSessionCount
+        let live = Set(model.runningSessionMetas.filter { !$0.archived }.map(\.id))
+        let scoped = MapProjects.showing(model.agentMap, groups: model.mapStore.groups,
+                                        project: model.agentMapProject, origin: model.agentMapOrigin)
+        sessions = scoped.sessions.filter { live.contains($0.id) }
+    }
+
+    var count: Int { sessions.count }
+}
+
+struct AgentMapOpenSessionsBadge: View {
+    @Environment(AppModel.self) private var model
+    @State private var showing = false
+
+    var body: some View {
+        let open = AgentMapOpenSessions(model)
+        Button { showing.toggle() } label: {
+            Label("\(open.count)", systemImage: "rectangle.stack")
+                .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
+                .monospacedDigit()
+                .modifier(MapToolbarChip(on: showing, tint: .white))
+        }
+        .buttonStyle(.plain).fixedSize().clickCursor()
+        .accessibilityLabel("\(open.count) active open sessions")
+        .help("Active open sessions in the current map scope, including idle agents and those needing input")
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Active open sessions · \(open.count)").font(.headline)
+                Text(scope).font(.caption).foregroundStyle(.secondary)
+                Divider()
+                if open.sessions.isEmpty {
+                    Text("No active open sessions in this scope.")
+                        .foregroundStyle(.secondary).padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(open.sessions) { session in
+                                Button {
+                                    showing = false
+                                    model.agentMap(.terminal(session.id))
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Circle().fill(AgentMapStyle.color(session.status.state))
+                                            .frame(width: 7, height: 7)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(session.title).fontWeight(.medium).lineLimit(1)
+                                            Text(detail(session)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                        Text(AgentMapStyle.name(session.status.state))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 8).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain).clickCursor()
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 360)
+                }
+            }
+            .padding(12).frame(width: 360)
+        }
+    }
+
+    private var scope: String {
+        let origin = model.agentMapOrigin.flatMap { filter in
+            MapProjects.origins(model.mapStore.groups).first { $0.filter == filter }?.title
+        }
+        return agentMapProjectChipTitle(project: model.agentMapProject, origin: model.agentMapOrigin,
+                                        originTitle: origin, repoCount: 0)
+    }
+
+    private func detail(_ session: MapSession) -> String {
+        let group = model.mapStore.groups.first { $0.sessions.contains(session.id) }
+        let project = group?.sessionProjects[session.id] ?? group?.project
+        return [project.map(MapProjects.name), session.provider.rawValue].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
