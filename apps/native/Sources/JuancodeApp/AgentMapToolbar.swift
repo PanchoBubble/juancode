@@ -120,14 +120,12 @@ private struct AgentMapToolbarContent: View {
     }
 }
 
-/// Membership comes from the live-session projection; status and scope come from the map.
+/// Membership comes from `MapStore.liveSessionIds`; status and scope come from the map.
 @MainActor struct AgentMapOpenSessions {
     let sessions: [MapSession]
 
     init(_ model: AppModel) {
-        // Attach/detach can change liveness without changing the stored session rows.
-        _ = model.runningSessionCount
-        let live = Set(model.runningSessionMetas.filter { !$0.archived }.map(\.id))
+        let live = model.mapStore.liveSessionIds
         let scoped = MapProjects.showing(model.agentMap, groups: model.mapStore.groups,
                                         project: model.agentMapProject, origin: model.agentMapOrigin)
         sessions = scoped.sessions.filter { live.contains($0.id) }
@@ -140,57 +138,74 @@ struct AgentMapOpenSessionsBadge: View {
     @Environment(AppModel.self) private var model
     @State private var showing = false
 
+    #if DEBUG
+    @MainActor static var bodyEvaluations = 0
+    #endif
+
     var body: some View {
-        let open = AgentMapOpenSessions(model)
+        #if DEBUG
+        let _ = { Self.bodyEvaluations += 1 }()
+        #endif
+        let count = model.mapStore.openSessionCount(project: model.agentMapProject, origin: model.agentMapOrigin)
         Button { showing.toggle() } label: {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.fill").foregroundStyle(AgentMapStyle.color(.working))
-                Text("\(open.count)").monospacedDigit()
+                Text("\(count)").monospacedDigit()
             }
             .font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
             .modifier(MapToolbarChip(on: showing, tint: .white))
         }
         .buttonStyle(.plain).fixedSize().clickCursor()
-        .accessibilityLabel("\(open.count) active open sessions")
+        .accessibilityLabel("\(count) active open sessions")
         .help("Active open sessions in the current map scope, including idle agents and those needing input")
         .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Active open sessions · \(open.count)").font(.headline)
-                Text(scope).font(.caption).foregroundStyle(.secondary)
-                Divider()
-                if open.sessions.isEmpty {
-                    Text("No active open sessions in this scope.")
-                        .foregroundStyle(.secondary).padding(.vertical, 8)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(open.sessions) { session in
-                                Button {
-                                    showing = false
-                                    model.agentMap(.terminal(session.id))
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Circle().fill(AgentMapStyle.color(session.status.state))
-                                            .frame(width: 7, height: 7)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(session.title).fontWeight(.medium).lineLimit(1)
-                                            Text(detail(session)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                        Spacer(minLength: 0)
-                                        Text(AgentMapStyle.name(session.status.state))
-                                            .font(.caption).foregroundStyle(.secondary)
+            AgentMapOpenSessionsPopover(showing: $showing)
+        }
+    }
+}
+
+private struct AgentMapOpenSessionsPopover: View {
+    @Environment(AppModel.self) private var model
+    @Binding var showing: Bool
+
+    var body: some View {
+        let open = AgentMapOpenSessions(model)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Active open sessions · \(open.count)").font(.headline)
+            Text(scope).font(.caption).foregroundStyle(.secondary)
+            Divider()
+            if open.sessions.isEmpty {
+                Text("No active open sessions in this scope.")
+                    .foregroundStyle(.secondary).padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(open.sessions) { session in
+                            Button {
+                                showing = false
+                                model.agentMap(.terminal(session.id))
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Circle().fill(AgentMapStyle.color(session.status.state))
+                                        .frame(width: 7, height: 7)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(session.title).fontWeight(.medium).lineLimit(1)
+                                        Text(detail(session)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
-                                    .padding(.vertical, 8).contentShape(Rectangle())
+                                    Spacer(minLength: 0)
+                                    Text(AgentMapStyle.name(session.status.state))
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.plain).clickCursor()
+                                .padding(.vertical, 8).contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain).clickCursor()
                         }
                     }
-                    .frame(maxHeight: 360)
                 }
+                .frame(maxHeight: 360)
             }
-            .padding(12).frame(width: 360)
         }
+        .padding(12).frame(width: 360)
     }
 
     private var scope: String {

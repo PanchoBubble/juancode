@@ -6587,7 +6587,22 @@ final class AppModel {
                                  acknowledgedFailures: acknowledgedFailures, pinned: mapPinned.union(unreadResultSessionIds),
                                  results: attentionItems ?? savedResults,
                                  oracleControlDir: OraclePaths.controlDir)
-        return (map, agentMapProjectGroups(map))
+        let groups = agentMapProjectGroups(map)
+        // Attach/detach can change liveness without changing the stored session rows.
+        _ = runningSessionCount
+        return (map, groups, liveOpenSessionIds(in: groups))
+    }
+
+    /// Live, non-archived, non-external agent session ids present in `groups` — exact membership
+    /// of `runningSessionMetas.filter { !$0.archived }` on the map, without per-session activity reads.
+    private func liveOpenSessionIds(in groups: [MapProjects.Group]) -> Set<String> {
+        let onMap = Set(groups.lazy.flatMap(\.sessions))
+        guard !onMap.isEmpty else { return [] }
+        let candidates = sessions.compactMap { meta -> GlobalPause.Candidate? in
+            guard onMap.contains(meta.id), !meta.archived, !isExternal(meta.id) else { return nil }
+            return .init(id: meta.id, isLive: isLive(meta.id), isAgent: !isEditorSession(meta.id))
+        }
+        return Set(GlobalPause.targets(candidates))
     }
 
     /// Each map member's seat, kept across relaunches (juancode-l4im.3).
