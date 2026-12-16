@@ -54,6 +54,24 @@ export const mattersSchema = z.record(z.string(), matterStateSchema);
 
 const revision = (item: unknown) => createHash("sha256").update(JSON.stringify(item)).digest("hex");
 
+// shortcut: legacy cards lack channel metadata; match generated titles until old matters are retired.
+export function isDesignNotification(item: {
+  id: string;
+  kind: string;
+  sourceRefs: unknown[];
+  title?: string;
+  whyNow: string;
+}): boolean {
+  return (
+    item.id.startsWith("matter:") &&
+    item.kind === "suggestion" &&
+    item.sourceRefs.length === 0 &&
+    /^Design .+ (?:was updated|has a question for you|needs your review)$/.test(
+      item.title ?? item.whyNow,
+    )
+  );
+}
+
 /** The scheduler commits item + outbox first; receipt is committed before any native send.
  * OS acceptance is not proof of display. Retried sends reuse the same OS identifier. */
 export class AssistantNotifications {
@@ -104,7 +122,7 @@ export class AssistantNotifications {
     const matters = this.store.serviceState(MATTERS_KEY, mattersSchema) ?? {};
     return Object.entries(matters).flatMap(([itemId, matter]) => {
       const item = matter.banner && this.store.getItem(itemId);
-      if (!matter.banner || !item) return [];
+      if (!matter.banner || !item || isDesignNotification(item)) return [];
       const key = `notification:${matter.banner.id}`;
       let receipt = this.store.serviceState(key, receiptSchema);
       if (!receipt) {

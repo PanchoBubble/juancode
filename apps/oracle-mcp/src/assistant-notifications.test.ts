@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { isDesignNotification } from "./assistant-notifications.ts";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
 
@@ -231,4 +233,74 @@ it("persists unread independently of delivery, supports read/unread and direct i
   expect(f.open().service.snapshot().unreadCount).toBe(0);
   expect(f.store.getItem(receipt.itemId!)?.state).toBe("proposed");
   expect(f.generate).not.toHaveBeenCalled();
+});
+
+it("hides historical design cards and receipts without deleting Design or genuine Assistant work", () => {
+  const f = fixture();
+  const titles = [
+    "Design canvas was updated",
+    "Design canvas has a question for you",
+    "Design canvas needs your review",
+    "Review the release",
+  ];
+  const matters = Object.fromEntries(
+    titles.map((title, index) => {
+      const id = `matter:synthetic-${index}`;
+      f.store.putItem({
+        version: 1,
+        id,
+        assistantId: "owner",
+        kind: "suggestion",
+        state: "proposed",
+        sourceRefs: [],
+        whyNow: title,
+        title,
+        dueAt: null,
+      });
+      return [
+        id,
+        {
+          hash: "synthetic",
+          lastNudgeAt: null,
+          pending: null,
+          banner: { id: `receipt-${index}`, high: false },
+        },
+      ];
+    }),
+  );
+  f.store.putServiceState("notifyMatters", matters);
+  // Materialize receipts as an older release would have done.
+  for (let index = 0; index < titles.length; index++) {
+    f.store.putServiceState(`notification:receipt-${index}`, {
+      id: `receipt-${index}`,
+      itemId: `matter:synthetic-${index}`,
+      revision: createHash("sha256")
+        .update(JSON.stringify(f.store.getItem(`matter:synthetic-${index}`)))
+        .digest("hex"),
+      state: "submitted",
+      read: false,
+    });
+  }
+  const snapshot = f.service.snapshot();
+  expect(snapshot.items.map((i) => i.id)).toEqual(["synthetic-item", "matter:synthetic-3"]);
+  expect(snapshot.notifications.map((r) => r.id)).toEqual(["receipt-3"]);
+  expect(snapshot.unreadCount).toBe(1);
+  expect(snapshot.notifications.every((r) => !r.itemId?.match(/synthetic-[012]$/))).toBe(true);
+  expect(f.store.getItem("matter:synthetic-0")).toBeDefined();
+  const restored = f.open().service.snapshot();
+  expect(restored.items.map((i) => i.id)).toEqual(snapshot.items.map((i) => i.id));
+});
+
+it("keeps sourced Assistant work and ordinary cards even with design wording", () => {
+  const item = {
+    id: "matter:legacy",
+    kind: "suggestion",
+    sourceRefs: [],
+    whyNow: "Design canvas was updated",
+  };
+  expect(isDesignNotification(item)).toBe(true);
+  expect(isDesignNotification({ ...item, id: "task:real" })).toBe(false);
+  expect(isDesignNotification({ ...item, sourceRefs: [{}] })).toBe(false);
+  expect(isDesignNotification({ ...item, kind: "reminder" })).toBe(false);
+  expect(isDesignNotification({ ...item, whyNow: "Review Design canvas was updated" })).toBe(false);
 });

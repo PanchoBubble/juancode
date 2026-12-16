@@ -7,6 +7,7 @@ import { AssistantPlan, sameEventThreads } from "./assistant-plan.ts";
 import {
   AssistantNotifications,
   notificationActionSchema,
+  isDesignNotification,
   QUIET_HOURS_KEY,
   quietHoursSchema,
 } from "./assistant-notifications.ts";
@@ -426,7 +427,7 @@ export class AssistantService {
       disclosure: ASSISTANT_DISCLOSURE,
       mode: "connected",
       fyi: this.triageFyi(),
-      items: this.store.items(this.assistantId),
+      items: this.store.items(this.assistantId).filter((item) => !isDesignNotification(item)),
       memories: this.store.memories(this.assistantId),
       // Only cited minimal evidence is exposed; list/status never returns the source corpus.
       sources: this.store

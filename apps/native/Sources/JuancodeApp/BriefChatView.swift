@@ -32,53 +32,49 @@ struct BriefChatView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if let error = assistant.error {
-                            Text(error).font(.system(size: 12)).foregroundStyle(.red)
-                        }
-                        HStack {
-                            Text("Daily brief").font(.system(size: 17, weight: .semibold))
-                            Spacer()
-                            Picker("Brief", selection: $selectedDay) {
-                                Text("Today").tag(Date?.none)
-                                ForEach(days.filter { !Calendar.current.isDateInToday($0) }, id: \.self) { date in
-                                    Text(date.formatted(date: .abbreviated, time: .omitted)).tag(Optional(date))
-                                }
-                            }.fixedSize()
-                        }
-                        if Calendar.current.isDateInToday(day) {
-                            AssistantInboxView(assistant: assistant)
-                            BriefTaskList(assistant: assistant, draft: draftInAgentChat)
-                        }
-                        Picker("Notifications", selection: $project) {
-                            Text("All projects").tag(String?.none)
-                            ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in
-                                Text(MapProjects.name(path)).tag(Optional(path))
-                            }
-                        }.pickerStyle(.menu)
-                        Text("Daily brief covers all projects; notification scope: \(project.map(MapProjects.name) ?? "All projects")")
-                            .font(.caption).foregroundStyle(WorkspaceTheme.secondary)
-                        if assistant.snapshot != nil && !shownMessages.contains(where: \.isBrief) {
-                            Text("No written brief for this day.").font(.system(size: 13)).foregroundStyle(.secondary)
-                        }
-                        ForEach(timeline) { row in
-                            switch row {
-                            case let .message(m): message(for: m)
-                            case let .notice(entry): feedRow(entry)
-                            }
-                        }
-                        if assistant.busy && !assistant.refreshing {
-                            ProgressView().controlSize(.small)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if let error = assistant.error {
+                        Text(error).font(.system(size: 12)).foregroundStyle(.red)
                     }
-                    .frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
-                    .padding(20)
-                    .frame(maxWidth: .infinity)
+                    HStack {
+                        Text("Daily brief").font(.system(size: 17, weight: .semibold))
+                        Spacer()
+                        Picker("Brief", selection: $selectedDay) {
+                            Text("Today").tag(Date?.none)
+                            ForEach(days.filter { !Calendar.current.isDateInToday($0) }, id: \.self) { date in
+                                Text(date.formatted(date: .abbreviated, time: .omitted)).tag(Optional(date))
+                            }
+                        }.fixedSize()
+                    }
+                    if Calendar.current.isDateInToday(day) {
+                        AssistantInboxView(assistant: assistant)
+                        BriefTaskList(assistant: assistant, draft: draftInAgentChat)
+                    }
+                    Picker("Notifications", selection: $project) {
+                        Text("All projects").tag(String?.none)
+                        ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in
+                            Text(MapProjects.name(path)).tag(Optional(path))
+                        }
+                    }.pickerStyle(.menu)
+                    Text("Daily brief covers all projects; notification scope: \(project.map(MapProjects.name) ?? "All projects")")
+                        .font(.caption).foregroundStyle(WorkspaceTheme.secondary)
+                    if assistant.snapshot != nil && !shownMessages.contains(where: \.isBrief) {
+                        Text("No written brief for this day.").font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
+                    ForEach(timeline) { row in
+                        switch row {
+                        case let .message(m): message(for: m)
+                        case let .notice(entry): feedRow(entry)
+                        }
+                    }
+                    if assistant.busy && !assistant.refreshing {
+                        ProgressView().controlSize(.small)
+                    }
                 }
-                .onChange(of: timeline.count) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                .frame(maxWidth: AssistantChatView.columnWidth, alignment: .leading)
+                .padding(20)
+                .frame(maxWidth: .infinity)
             }
             VStack(alignment: .leading, spacing: 8) {
                 chips

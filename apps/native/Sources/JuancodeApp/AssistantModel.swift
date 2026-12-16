@@ -447,7 +447,8 @@ import JuancodeCore
               let (data, response) = try? await URLSession.shared.data(from: Self.feedURL),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let list = try? JSONDecoder().decode(List.self, from: data) else { return }
-        if list.items != feed { feed = list.items }
+        let items = list.items.filter { !$0.isDesignNotification }
+        if items != feed { feed = items }
     }
 
     /// Clears these rows (all when nil). The router resolves each, so none escalates to Telegram.
@@ -493,6 +494,12 @@ struct NotifyFeedEntry: Decodable, Equatable, Identifiable, Sendable {
     /// Handled elsewhere; the row stays until cleared.
     let resolved: Bool
     enum CodingKeys: String, CodingKey { case id, kind = "class", key, title, body, sessionId, at, resolved }
+    /// Old design pings used the general owner router before Design owned its updates.
+    var isDesignNotification: Bool {
+        key.hasPrefix("owner:matter:") && body.components(separatedBy: "\n").first.map {
+            $0.range(of: #"^Design .+ (was updated|has a question for you|needs your review)$"#, options: .regularExpression) != nil
+        } == true
+    }
     /// The trust-gate approval this row is about, if any (router key `approval:<id>`).
     var approvalId: String? { key.hasPrefix("approval:") ? String(key.dropFirst("approval:".count)) : nil }
 }

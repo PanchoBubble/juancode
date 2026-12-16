@@ -1,7 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Express, Request, Response } from "express";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 import { z } from "zod";
+import type { OwnerNotify } from "./assistant-service.ts";
 import {
   addFrameComment,
   callDesignTool,
@@ -11,15 +12,12 @@ import {
   listDesignDocs,
   listFrameComments,
   listFrames,
-  ownerThreadNews,
   renderFrame,
   updateFrameComment,
 } from "./design.ts";
-import type { OwnerNotify } from "./assistant-service.ts";
 import {
   ChatError,
   getChat,
-  isChatPin,
   markDelivery,
   replyTurn,
   saveDraft,
@@ -33,9 +31,9 @@ import { fail, ok, tool } from "./tool-result.ts";
 
 // Core has ~110 tools; registering each would put every schema in every oracle session's
 // context. Agents discover them with design_tools and run them through design_call instead.
-// `notify` is notify_owner's sink: an agent replying to or resolving the owner's comment pings them.
-export function registerDesignTools(server: McpServer, notify?: OwnerNotify): void {
-  registerChatReplyTool(server, notify);
+// Design replies and questions stay in the Design chat and comment threads.
+export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): void {
+  registerChatReplyTool(server);
   server.registerTool(
     "design_docs",
     {
@@ -126,16 +124,6 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
           ? ((await resolveDispatchOrigin(fromSessionId).catch(() => null)) ?? undefined)
           : undefined;
         result = await callDesignTool(path, name, args ?? {}, { sessionId, pins });
-        const failed = (result as { error?: unknown } | null)?.error;
-        // A chat pin's answer reaches the owner through the chat's one ping per turn.
-        const chatThread =
-          /comment/.test(name) &&
-          typeof args?.id === "string" &&
-          (await isChatPin(path, args.id).catch(() => false));
-        if (notify && !failed && !chatThread)
-          void ownerThreadNews(path, name, args ?? {})
-            .then((news) => news && notify(news))
-            .catch(() => {}); // the agent's call succeeded; a lost ping must not fail it
         // Only an edit links the doc: an agent reading another doc for reference must not
         // become the one its comments go to.
         const edits = (await designTools()).find((t) => t.name === name)?.mutates;
@@ -158,8 +146,8 @@ export function registerDesignTools(server: McpServer, notify?: OwnerNotify): vo
   );
 }
 
-/** One owner ping per chat turn; registered next to design_call (juancode-r9e3.6). */
-function registerChatReplyTool(server: McpServer, notify?: OwnerNotify): void {
+/** Save the reply and question pins in Design, alongside design_call. */
+function registerChatReplyTool(server: McpServer): void {
   server.registerTool(
     "design_chat_reply",
     {
@@ -187,15 +175,6 @@ function registerChatReplyTool(server: McpServer, notify?: OwnerNotify): void {
         ? ((await resolveDispatchOrigin(fromSessionId).catch(() => null)) ?? undefined)
         : undefined;
       const entry = await replyTurn(path, { turn, text, pins, sessionId });
-      if (notify) {
-        const abs = resolve(path);
-        const questions = entry.pins.filter((p) => p.status === "question").length;
-        void notify({
-          matterKey: `design-chat:${abs}:${turn}`,
-          title: `Design ${basename(abs, ".fig")} ${questions ? "has a question for you" : "was updated"}`,
-          body: text,
-        }).catch(() => {});
-      }
       return ok(JSON.stringify(entry));
     }),
   );

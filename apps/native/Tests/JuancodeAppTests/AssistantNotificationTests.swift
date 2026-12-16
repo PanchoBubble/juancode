@@ -43,6 +43,17 @@ import UserNotifications
         return (suite, try #require(UserDefaults(suiteName: suite)))
     }
 
+    @Test func historicalDesignFeedIsSeparateFromAssistant() {
+        for title in ["Design canvas was updated", "Design canvas has a question for you", "Design canvas needs your review"] {
+            let design = NotifyFeedEntry(id: "design", kind: "blocking", title: "Assistant", body: title + "\nReply", key: "owner:matter:old", sessionId: nil, at: 0, resolved: false)
+            #expect(design.isDesignNotification)
+        }
+        let genuine = NotifyFeedEntry(id: "assistant", kind: "blocking", title: "Assistant", body: "Review the release\nDesign canvas was updated", key: "owner:matter:real", sessionId: nil, at: 0, resolved: false)
+        #expect(!genuine.isDesignNotification)
+        let session = NotifyFeedEntry(id: "session", kind: "blocking", title: "Session", body: "Design canvas was updated", key: "session:real", sessionId: "real", at: 0, resolved: false)
+        #expect(!session.isDesignNotification)
+    }
+
     @Test func unreadCountsFollowDurableReceiptsAndReadActions() async {
         let service = Service()
         let model = AssistantModel(service: service)
