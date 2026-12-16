@@ -1144,7 +1144,6 @@ struct SidebarView: View {
     /// is left untouched even as the group list reshuffles.
     @State private var seenFolders: Set<String> = []
     /// Folders whose idle and done sessions the user opened with "Show" (by cwd).
-    @State private var expandedFolders: Set<String> = []
     /// Chain fold choices, `ChainFold.encode`d (remembered across launches). Once a
     /// folded-only slug list, which `ChainFold.decode` still reads as folded.
     @AppStorage("sidebar.foldedChains") private var foldedChains = ""
@@ -1152,7 +1151,6 @@ struct SidebarView: View {
     /// Rows each open project shows at least (design B·2); 0 is the pre-floor list.
     @AppStorage(SidebarStyle.floorKey) private var rowFloor = SidebarStyle.defaultFloor
     /// Per folder, the "Filter N more…" text over its opened idle and done rows.
-    @State private var foldQuery: [String: String] = [:]
     /// The done sessions "Close N done" is asking to delete.
     @State private var confirmingDoneClose: [SessionMeta] = []
     /// Level-2 chain rows the user opened past the two-level fold (juancode-i2hv.4).
@@ -1160,7 +1158,6 @@ struct SidebarView: View {
     /// The folder header currently under a drag (by cwd), for the drop highlight.
     @State private var dropTarget: String?
 
-    private let foldCap = SidebarStyle.foldCap
     @State private var managingSessionAlerts: SessionMeta?
     /// The session currently being renamed (drives the rename alert).
     @State private var renaming: SessionMeta?
@@ -1814,23 +1811,13 @@ struct SidebarView: View {
         }
     }
 
-    /// The opened idle and done rows that pass the folder's "Filter N more…" text.
-    private func openedFolded(_ group: FolderGroup) -> (idle: [SessionMeta], done: [SessionMeta]) {
-        let q = (foldQuery[group.cwd] ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return (group.idle, group.done) }
-        let hit = { (m: SessionMeta) in m.title.lowercased().contains(q) || m.cwd.lowercased().contains(q) }
-        return (group.idle.filter(hit), group.done.filter(hit))
-    }
-
     /// A folder's session rows as they sit on screen: the kept rows, then the idle and
     /// done ones once "Show" opened them.
     private func listedSessions(_ group: FolderGroup) -> [SessionMeta] {
         let chained = chainLines(group.chainSections).compactMap { line -> SessionMeta? in
             if case .member(let row) = line.kind { return row.item } else { return nil }
         }
-        guard expandedFolders.contains(group.cwd) else { return chained + group.sessions }
-        let opened = openedFolded(group)
-        return chained + group.sessions + opened.idle + opened.done
+        return chained + group.sessions + group.idle + group.done
     }
 
     /// A chain's rows under option 3 (`ChainFold`): folded once nothing in it waits,
@@ -1924,17 +1911,8 @@ struct SidebarView: View {
             for meta in group.sessions where !model.isExternal(meta.id) {
                 rows.append(sessionNavigationRow(meta))
             }
-            if !group.idle.isEmpty || !group.done.isEmpty {
-                rows.append(PanelNavigationRow(id: "fold:" + group.cwd, open: {
-                    if expandedFolders.contains(group.cwd) { expandedFolders.remove(group.cwd) }
-                    else { expandedFolders.insert(group.cwd) }
-                }))
-                if expandedFolders.contains(group.cwd) {
-                    let opened = openedFolded(group)
-                    for meta in opened.idle + opened.done where !model.isExternal(meta.id) {
-                        rows.append(sessionNavigationRow(meta))
-                    }
-                }
+            for meta in group.idle + group.done where !model.isExternal(meta.id) {
+                rows.append(sessionNavigationRow(meta))
             }
         }
         return rows
@@ -2156,7 +2134,8 @@ struct SidebarView: View {
                         .foregroundStyle(.secondary)
                 }
                 if showingHistory && !model.olderSessionCounts.isEmpty {
-                    Button("Load older history…") { model.showOlderSessions(cwds: model.olderSessionCounts.keys) }
+                    ProgressView()
+                        .onAppear { model.showOlderSessions(cwds: Array(model.olderSessionCounts.keys)) }
                         .modifier(SidebarListRow()).selectionDisabled()
                 }
                 if !showingHistory { trackedIssuesSection }
@@ -2460,10 +2439,7 @@ struct SidebarView: View {
         }
     }
 
-    /// A folder's session rows (juancode-i2hv.5, design A/D/F): live, waiting, pinned
-    /// and selected rows stay; idle and done fold into one "N more" line, which opens
-    /// them under IDLE and DONE headers, in a box that caps at `foldCap` rows, scrolls,
-    /// and gets a filter field and "Close N done" past it.
+    /// Chain cards and loose sessions share the sidebar's scrolling list.
     @ViewBuilder
     private func sessionList(_ group: FolderGroup, railTop: Bool,
                              chainProgress: [String: ChainProgress]) -> some View {
@@ -2502,42 +2478,28 @@ struct SidebarView: View {
         ForEach(group.sessions, id: \.id) { meta in
             nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
         }
-        // Sessions past the load limit (juancode-bknf) count here too, and opening the
-        // fold loads them: one "N more", not a second "N older" row under it.
-        let folded = group.idle.count + group.done.count + group.olderCount
-        if folded > 0 {
-            let opened = expandedFolders.contains(group.cwd)
-            VStack(spacing: 0) {
-                // One toggle in one place, open or not, so its hint letter and click
-                // target never move (juancode-q876 design 1·D).
-                let toggle = {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        if opened {
-                            expandedFolders.remove(group.cwd)
-                            foldQuery[group.cwd] = nil
-                        } else {
-                            expandedFolders.insert(group.cwd)
-                            model.showOlderSessions(cwds: group.allSessions.map(\.cwd))
-                        }
+        if !group.done.isEmpty {
+            foldHeader("DONE · \(group.done.count)") {
+                Button("Archive all") {
+                    for meta in group.done { model.setArchived(meta.id, true) }
+                }
+                Button("Close done") {
+                    confirmingDoneClose = group.done.filter {
+                        !model.isExternal($0.id) && model.workAtRisk(forSession: $0) == nil
                     }
                 }
-                if opened {
-                    SidebarFoldToggle(count: folded, opened: true, toggle: toggle)
-                    foldedBox(group)
-                } else {
-                    MoreRow(count: folded, action: toggle).hintTarget(toggle)
-                }
             }
-            .padding(.horizontal, opened ? 0 : SidebarStyle.margin)
-            .bodyRail()
-            .id("fold:" + group.cwd).panelRowFocus(.sessions, id: "fold:" + group.cwd)
-            .modifier(SidebarListRow())
-            .selectionDisabled()
-            // What splits the fold into IDLE and DONE: the project's merged branches
-            // and each folded session's branch.
-            .onAppear {
-                if !showingHistory { model.loadMergedContext(root: group.cwd, sessions: group.idle + group.done) }
-            }
+            .modifier(SidebarListRow()).selectionDisabled()
+        }
+        let remaining = group.idle + group.done
+        let remainingGuides = elbowGuides(remaining, in: group)
+        ForEach(remaining, id: \.id) { meta in
+            nativeRow(meta, in: group, guides: remainingGuides[meta.id] ?? [], railed: true)
+        }
+        if group.olderCount > 0 {
+            ProgressView()
+                .modifier(SidebarListRow()).selectionDisabled()
+                .onAppear { model.showOlderSessions(cwds: group.allSessions.map(\.cwd)) }
         }
     }
 
@@ -2653,88 +2615,12 @@ struct SidebarView: View {
         }
     }
 
-    /// The opened idle and done rows. Taps set selection by hand (List selection does
-    /// not reach a nested ScrollView); the shared drag modifier still applies.
-    @ViewBuilder
-    private func foldedBox(_ group: FolderGroup) -> some View {
-        let cwd = group.cwd
-        let total = group.idle.count + group.done.count
-        let capped = total > foldCap
-        let opened = openedFolded(group)
-        // Only what a delete cannot lose: a merged session with nothing uncommitted or unpushed.
-        let closable = group.done.filter { !model.isExternal($0.id) && model.workAtRisk(forSession: $0) == nil }
-        VStack(spacing: 0) {
-            if capped {
-                TextField("Filter \(total) more…", text: Binding(
-                    get: { foldQuery[cwd] ?? "" }, set: { foldQuery[cwd] = $0 }))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
-                    .padding(.horizontal, SidebarStyle.margin)
-                    .padding(.vertical, 4)
-            }
-            // Each section scrolls on its own past `sectionCap` rows, its header and the
-            // "+ N older · scroll" hint staying put (design B·2).
-            if !opened.idle.isEmpty {
-                foldHeader("IDLE · \(group.idle.count)")
-                foldSection(opened.idle, in: group, capped: capped, noun: "older")
-            }
-            if !opened.done.isEmpty {
-                foldHeader("DONE · \(group.done.count)") {
-                    Button("Archive all") {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            for meta in group.done { model.setArchived(meta.id, true) }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .pointerCursor()
-                    .help("Archive the \(group.done.count) sessions whose PR merged")
-                }
-                foldSection(opened.done, in: group, capped: capped, noun: "more")
-            }
-            if capped, !closable.isEmpty {
-                Button("Close \(closable.count) done") { confirmingDoneClose = closable }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .pointerCursor()
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .frame(height: SidebarStyle.rowHeight)
-                    .padding(.trailing, SidebarStyle.margin + SidebarStyle.rowPadX)
-                    .help("Delete the done sessions with nothing uncommitted or unpushed")
-            }
-        }
-    }
-
     /// Guide columns for one listed run of rows, by id, from their levels
     /// (`ChainFold.guides`): recomputed over what is listed, so a filtered box still ends
     /// each line at its last shown sibling.
     private func elbowGuides(_ rows: [SessionMeta], in group: FolderGroup) -> [String: [Bool]] {
         Dictionary(zip(rows.map(\.id), ChainFold.guides(rows.map { group.depth[$0.id] ?? 0 })),
                    uniquingKeysWith: { a, _ in a })
-    }
-
-    /// One opened section's rows; in a capped box, past `sectionCap` they scroll and a
-    /// "+ N older · scroll" hint sits under them.
-    @ViewBuilder
-    private func foldSection(_ rows: [SessionMeta], in group: FolderGroup, capped: Bool, noun: String) -> some View {
-        let cap = SidebarStyle.foldSectionCap
-        let scrolls = capped && rows.count > cap
-        let guides = elbowGuides(rows, in: group)
-        ContainedScroll(maxHeight: scrolls ? CGFloat(cap) * (SidebarStyle.rowHeight + SidebarStyle.rowGap) : .greatestFiniteMagnitude) {
-            VStack(spacing: 0) {
-                ForEach(rows, id: \.id) { meta in
-                    scrollRow(meta, in: group, guides: guides[meta.id] ?? [])
-                }
-            }
-        }
-        if scrolls {
-            Text("+ \(rows.count - cap) \(noun) · scroll")
-                .font(.system(size: 11))
-                .foregroundStyle(SidebarStyle.textFaint)
-                .frame(maxWidth: .infinity)
-                .frame(height: SidebarStyle.rowHeight)
-        }
     }
 
     /// "IDLE · N" / "DONE · N": a small caps group label, with an optional action.
