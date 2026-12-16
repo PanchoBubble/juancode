@@ -433,7 +433,7 @@ struct AgentMapSessionPanel: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button("Open session ↗") { model.selectSidebarSession(session.id); model.focusTerminal() }
+                Button("Open session ↗") { model.openSessionFromMap(session.id) }
                 Spacer(minLength: 4)
                 Menu("Session") {
                     if TerminalBackend.shared.useGhostty, model.isLive(session.id) {
@@ -512,7 +512,7 @@ private struct AgentMapTerminal: View {
             VStack(spacing: 10) {
                 Text(model.liveSession(sessionId) == nil ? "This session is not running." : "The map hosts Ghostty terminals only.")
                     .font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-                Button("Open session") { model.selectSidebarSession(sessionId); model.focusTerminal() }.controlSize(.small)
+                Button("Open session") { model.openSessionFromMap(sessionId) }.controlSize(.small)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.opacity(0.25))

@@ -103,6 +103,11 @@ import JuancodeCore
         let publish = try #require(core.attentionListener.withLock { $0 })
         publish([item])
         for _ in 0..<100 where app.savedResults.isEmpty { await Nap.ms(10) }
+        app.mapStore.rebuild()
+        app.showingAgentMap = true
+        #expect(app.canOpenMapTerminal(session.id))
+        app.openSessionFromMap(session.id)
+        #expect(app.agentMapCommand == .terminal(session.id))
         try #require(app.openClosedResult(sessionId: session.id))
         #expect(app.openMapSession(session.id))
         #expect(app.openMapSession(session.id))
@@ -150,6 +155,7 @@ import JuancodeCore
         app.closeSavedOutput()
         #expect(app.unreadResults.map(\.id) == [lead.id])
         #expect(app.sidebarUniverse.contains { $0.id == "solo" })
+        #expect(!app.canOpenMapTerminal("solo"))
         #expect(!app.openMapSession("solo"))
         #expect(app.savedOutput?.result?.output == "Saved solo")
         #expect(core.acknowledgedAttention.withLock { $0 } == [solo.id])

@@ -1,3 +1,4 @@
+import MarkdownUI
 import SwiftUI
 import JuancodeCore
 import JuancodeWire
@@ -172,22 +173,32 @@ struct WorkspaceOutputRail: View {
                 }.padding(.vertical, 10)
             }
             .clickCursor()
-            .accessibilityHint("Show output actions")
+            .help("Show full output and actions")
+            .accessibilityHint("Show full output and actions")
             .popover(isPresented: Binding(get: { outputActions == item.id }, set: { if !$0 { outputActions = nil } }),
                      arrowEdge: .leading) {
-                VStack(spacing: 2) {
-                    if !read {
-                        outputAction("Mark as read", icon: "checkmark") { reads.stage([item]) }
-                            .disabled(reads.committing)
-                    }
-                    outputAction("Open terminal", icon: "terminal") { model.agentMap(.terminal(session.id)) }
-                        .disabled(model.sessionOnAgentMap(session.id) == nil)
-                    outputAction("See ticket", icon: "ticket") {
-                        if let ticket { ticketDetail = WorkspaceTicketKey(project: session.cwd, ticket: ticket) }
-                    }.disabled(ticket == nil)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(session.title).font(.headline).padding(.horizontal, 8)
+                    ScrollView {
+                        Markdown(result.output.isEmpty ? "No output saved." : result.output)
+                            .markdownTheme(.assistantChat).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                    }.frame(height: 280)
                     Divider()
-                    outputAction("Read output", icon: "doc.text") { model.openSavedOutput(id: item.id) }
-                }.padding(6).frame(width: 184).background(WorkspaceTheme.panel)
+                    HStack {
+                        if !read {
+                            outputAction("Mark as read", icon: "checkmark") { reads.stage([item]) }
+                                .disabled(reads.committing)
+                        }
+                        outputAction("Terminal", icon: "terminal") { model.agentMap(.terminal(session.id)) }
+                            .disabled(!model.canOpenMapTerminal(session.id))
+                        outputAction("Ticket", icon: "ticket") {
+                            if let ticket { ticketDetail = WorkspaceTicketKey(project: session.cwd, ticket: ticket) }
+                        }.disabled(ticket == nil)
+                        outputAction("Expand", icon: "doc.text") { model.openSavedOutput(id: item.id) }
+                    }
+                }.padding(12).frame(width: 540).background(WorkspaceTheme.panel)
             }
         }
     }
@@ -197,7 +208,7 @@ struct WorkspaceOutputRail: View {
             outputActions = nil
             action()
         }) {
-            Label(title, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading)
+            Label(title, systemImage: icon).fixedSize()
         }
     }
 

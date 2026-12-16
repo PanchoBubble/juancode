@@ -6639,6 +6639,21 @@ final class AppModel {
     /// The chains that lens lights, for the sidebar's synced outline; the map keeps it current.
     var agentMapFocusChains: Set<String> = []
 
+    func canOpenMapTerminal(_ id: String) -> Bool {
+        guard let target = sessionOnAgentMap(id)?.id else { return false }
+        return core.session(target) != nil || (core.info.has("reopenResult") &&
+            savedResults.contains { $0.sessionId == target && $0.result?.session.cliSessionId != nil })
+    }
+
+    func openSessionFromMap(_ id: String) {
+        guard isLive(id) else {
+            agentMap(.terminal(id))
+            return
+        }
+        selectSidebarSession(id)
+        focusTerminal()
+    }
+
     /// Only explicit opens revive a PTY. Browsing the map must not launch agents.
     func openMapSession(_ id: String) -> Bool {
         savedOutputId = nil

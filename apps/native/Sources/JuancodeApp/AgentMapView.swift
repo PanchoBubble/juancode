@@ -2449,8 +2449,7 @@ struct AgentMapView: View {
     }
 
     private func open(_ id: String) {
-        model.selectSidebarSession(id)
-        model.focusTerminal()
+        model.openSessionFromMap(id)
     }
 
     /// The hollow a pebble sits in, or its own when it dispatched others.
@@ -2504,7 +2503,7 @@ struct AgentMapView: View {
         case let .terminal(sessionId):
             // A successor stands for its lineage, as everywhere on the map.
             guard let id = model.sessionOnAgentMap(sessionId)?.id else { return }
-            showTerminalPanel(id)
+            openTerminal(id)
             if let p = f.byId[id], !f.onScreen(id) { fly(to: f.cam.centred(on: p.center, in: f.size), from: f.cam, in: f.size) }
         case .designs:
             // Open: back to the map. Else the Designs tab, with the last design reopened over the
