@@ -153,9 +153,14 @@ final class DesktopControlHarness: XCTestCase {
               let output = env["JUANCODE_TEST_RESULT_FD"].flatMap(Int32.init) else {
             throw XCTSkip("test-only pipe harness requires inherited control/result descriptors")
         }
-        let home = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("jcd-" + UUID().uuidString.prefix(8))
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+        // Use the account database, never a shadow HOME or writable temporary ancestor.
+        guard let account = getpwuid(geteuid()), let directory = account.pointee.pw_dir else {
+            throw DesktopControlError.unavailable
+        }
+        let realHome = URL(fileURLWithPath: String(cString: directory)).resolvingSymlinksInPath()
+        var template = Array(realHome.appendingPathComponent(".jcd-XXXXXX").path.utf8CString)
+        guard mkdtemp(&template) != nil else { throw DesktopControlError.unavailable }
+        let home = URL(fileURLWithPath: String(cString: template))
         defer { try? FileManager.default.removeItem(at: home) }
         let source = HarnessProcesses()
         let identity = DesktopControlIdentity(root: try source.process(100), source: source, sessions: {

@@ -201,7 +201,8 @@ swift test --package-path apps/native --filter DesktopControlHarness/testPipeHar
 
 The harness skips without both descriptors. A parent launcher must preserve these
 FDs across exec (clear FD_CLOEXEC). The first JSON result line names a temporary
-0700-home AF_UNIX socket. Only this XCTest uses synthetic process/session identity;
+0700 fixture directory under the real account home (from getpwuid, with symlinks
+resolved), containing the AF_UNIX socket. It never overrides HOME/CODEX_HOME. Only this XCTest uses synthetic process/session identity;
 production always uses kernel/daemon authentication. Connect one stdio transport
 client, then send LF-delimited pipe commands `approve`, `count`, `revoke`,
 `permission-loss`, `window-exit`, `session-exit`, `app-exit`, `quit`.
@@ -259,3 +260,27 @@ This supports cancellation/revoke/timeout checks over the real native Unix socke
 REMAINING interactive verification: real ScreenCaptureKit and OS Screen Recording
 prompts, Retina/scaling and selected-window privacy, local picker/focus, real AX,
 and revoke during OS work. Automated results do not claim these passed.
+
+### Actual Oracle stdio harness smoke
+
+From the repository root, build the XCTest bundle and run the opt-in regression:
+
+```sh
+swift test --package-path apps/native --filter DesktopControl
+JUANCODE_DESKTOP_HARNESS="$PWD/apps/native/.build/out/Products/Debug/JuancodeDesktopTests.xctest" pnpm --filter @juancode/oracle-mcp exec vitest run src/desktop-control-client.test.ts
+```
+
+The launcher executes `/usr/bin/xcrun xctest -XCTest
+JuancodeDesktopTests.DesktopControlHarness/testPipeHarness <bundle>` with control
+FD 3 and result FD 4 inherited. Read the first result's `socket`, then launch
+`tsx apps/oracle-mcp/src/desktop-control-main.ts --socket <socket>` through the
+normal MCP SDK StdioClientTransport. This argument only selects an endpoint:
+absolute path/length, ownership, modes, symlink and ancestor checks still apply,
+as does native peer authentication. With no argument the production endpoint is
+unchanged. No identity argument or environment override is supported.
+
+Close the MCP client and control pipe on every exit; EOF runs Swift teardown.
+The harness also bounds its own lifetime. The regression asserts initialize/list,
+ungranted, approve, PNG observation, one fake press, replay rejection and socket
+and fixture-directory removal. This is synthetic identity/AX/capture evidence,
+not proof of production caller identity or interactive desktop permissions.

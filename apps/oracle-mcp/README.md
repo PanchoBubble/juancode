@@ -929,3 +929,11 @@ No bearer-token or HTTP fallback exists. Interactive permission prompts, window
 picker, real AX observation/AXPress, selected-window ScreenCaptureKit capture and
 live revocation still require product verification; fake native socket tests do
 not claim those checks passed.
+
+The stdio entrypoint optionally accepts `--socket /absolute/path/native.sock` for
+an alternate local endpoint. The same strict socket ownership, private-directory,
+non-writable ancestor and symlink checks apply; native kernel-peer authentication
+still decides the session. Omit it for the production default. It carries no
+caller identity and does not change HOME or CLI configuration. The test-only Swift
+harness launch contract and opt-in SDK smoke command are in
+[desktop-control-protocol.md](../../docs/desktop-control-protocol.md#actual-oracle-stdio-harness-smoke).

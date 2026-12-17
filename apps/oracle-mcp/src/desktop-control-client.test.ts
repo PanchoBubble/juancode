@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
+import type { Readable, Writable } from "node:stream";
 import type { Socket } from "node:net";
 import { DesktopClient, validateDesktopSocket } from "./desktop-control-client.ts";
 import {
@@ -405,3 +406,107 @@ describe("separate desktop MCP", () => {
     }
   });
 });
+
+// Build first with swift test; opt in with the absolute JuancodeDesktopTests.xctest bundle.
+it.skipIf(!process.env.JUANCODE_DESKTOP_HARNESS)(
+  "runs actual stdio MCP against the real Swift IPC/grant harness",
+  async () => {
+    const { spawn } = await import("node:child_process");
+    const { createInterface } = await import("node:readline");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const { createRequire } = await import("node:module");
+    const { fileURLToPath } = await import("node:url");
+    const { access } = await import("node:fs/promises");
+    const harness = spawn(
+      "/usr/bin/xcrun",
+      [
+        "xctest",
+        "-XCTest",
+        "JuancodeDesktopTests.DesktopControlHarness/testPipeHarness",
+        process.env.JUANCODE_DESKTOP_HARNESS!,
+      ],
+      {
+        env: { ...process.env, JUANCODE_TEST_CONTROL_FD: "3", JUANCODE_TEST_RESULT_FD: "4" },
+        stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
+      },
+    );
+    const exited = new Promise<number | null>((resolve, reject) => {
+      harness.once("exit", resolve);
+      harness.once("error", reject);
+    });
+    const control = harness.stdio[3]! as Writable;
+    const lines = createInterface({ input: harness.stdio[4]! as Readable });
+    const results = lines[Symbol.asyncIterator]();
+    const reply = async () => {
+      const line = await results.next();
+      if (line.done) throw new Error("Harness ended before reply");
+      return JSON.parse(line.value);
+    };
+    const command = async (text: string) => {
+      control.write(text + "\n");
+      return reply();
+    };
+    const client = new Client({ name: "native-seam-regression", version: "1" });
+    let path: string | undefined;
+    try {
+      path = (await reply()).socket;
+      await validateDesktopSocket(path!);
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [
+            createRequire(import.meta.url).resolve("tsx/cli"),
+            fileURLToPath(new URL("./desktop-control-main.ts", import.meta.url)),
+            "--socket",
+            path!,
+          ],
+          env: Object.fromEntries(
+            Object.entries(process.env).filter(
+              (entry): entry is [string, string] => entry[1] !== undefined,
+            ),
+          ),
+          stderr: "pipe",
+        }),
+      );
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+        "desktop_observe",
+        "desktop_press",
+      ]);
+      expect(await client.callTool({ name: "desktop_observe", arguments: {} })).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "ungranted" } },
+      });
+      expect(await command("approve")).toMatchObject({ count: 0 });
+      const observation = await client.callTool({
+        name: "desktop_observe",
+        arguments: { includeScreenshot: true },
+      });
+      expect(observation.isError).not.toBe(true);
+      expect(observation.content).toEqual(
+        expect.arrayContaining([expect.objectContaining({ type: "image", mimeType: "image/png" })]),
+      );
+      const snapshot = observation.structuredContent as {
+        observation: { targets: { target: string }[] };
+      };
+      const target = snapshot.observation.targets[0]!.target;
+      expect(await client.callTool({ name: "desktop_press", arguments: { target } })).toMatchObject(
+        { structuredContent: { pressed: true } },
+      );
+      expect(await client.callTool({ name: "desktop_press", arguments: { target } })).toMatchObject(
+        { isError: true, structuredContent: { error: { code: "stale_target" } } },
+      );
+      expect(await command("count")).toMatchObject({ count: 1 });
+      expect(await command("quit")).toMatchObject({ count: 1 });
+      expect(await exited).toBe(0);
+      await expect(access(path!)).rejects.toBeDefined();
+    } finally {
+      await client.close();
+      control.end(); // EOF invokes Swift defers, including directory/socket removal.
+      if (harness.exitCode === null && harness.signalCode === null) await exited;
+      lines.close();
+      if (path) await expect(access(join(path, "../../.."))).rejects.toBeDefined();
+    }
+  },
+  30_000,
+);
