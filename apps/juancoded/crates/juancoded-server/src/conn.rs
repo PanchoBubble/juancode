@@ -85,6 +85,8 @@ struct Fanout {
     heavy_sent: Option<Arc<HeavyQueueSnapshot>>,
     /// Last full inbox snapshot sent to this subscriber. None means no subscription.
     attention: Option<Vec<crate::attention::AttentionItem>>,
+    /// The engine revision `attention` was read at: an unchanged book is not re-read.
+    attention_revision: Option<u64>,
     /// Whether this connection asked for the chains. The change stream is received for
     /// the whole connection and only forwarded once this is set, for the reason the
     /// tracked-PR receiver is: one created at subscribe time could miss a change
@@ -129,7 +131,15 @@ fn push_attention(
     outbound: &mut Vec<ServerMessage>,
 ) {
     if let (Some(seen), Some(engine)) = (&mut fanout.attention, engine) {
+        if engine.poll().is_err() {
+            return;
+        }
+        let revision = engine.revision();
+        if fanout.attention_revision == Some(revision) {
+            return;
+        }
         if let Ok(items) = engine.list() {
+            fanout.attention_revision = Some(revision);
             if *seen != items {
                 *seen = items.clone();
                 outbound.push(ServerMessage::Attention { items });
@@ -296,6 +306,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
         heavy: None,
         heavy_sent: None,
         attention: None,
+        attention_revision: None,
         chains: false,
         handoffs: false,
         handoff_preview: false,
@@ -2837,6 +2848,7 @@ mod tests {
             heavy: None,
             heavy_sent: None,
             attention: None,
+            attention_revision: None,
             chains: false,
             handoffs: false,
             handoff_preview: false,

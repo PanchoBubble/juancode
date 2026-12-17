@@ -8,6 +8,7 @@ use juancoded_state::{registry::SessionEvent, SessionsApi};
 use juancoded_vt::program_status::ProgramStatusRecord;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
@@ -81,6 +82,63 @@ fn heal(result: &mut SavedSessionResult, store: &dyn SessionStore) -> anyhow::Re
     Ok(())
 }
 
+// Every live snapshot carries the whole book, so saved results are bounded (juancode-c2a7.1).
+const UNREAD_OUTPUT_BYTES: usize = 32 * 1024;
+const UNREAD_MESSAGE_BYTES: usize = 8 * 1024;
+const UNREAD_MESSAGES_BYTES: usize = 64 * 1024;
+const READ_OUTPUT_BYTES: usize = 1024;
+const READ_RESULTS_KEPT: usize = 100;
+
+/// Keeps the tail within `max` bytes, marker included, so a second pass is a no-op.
+fn keep_tail(text: &mut String, max: usize) {
+    const MARK: &str = "…";
+    if text.len() <= max {
+        return;
+    }
+    let mut start = text.len() - (max - MARK.len());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    *text = format!("{MARK}{}", &text[start..]);
+}
+
+/// Unread results keep a bounded tail of their transcript; read ones a short preview,
+/// and only the newest READ_RESULTS_KEPT of them survive. Idempotent.
+fn bound(items: &mut Vec<AttentionItem>) {
+    let mut read: Vec<(i64, String)> = Vec::new();
+    for item in items.iter_mut() {
+        let Some(result) = &mut item.result else {
+            continue;
+        };
+        if item.acknowledged {
+            result.messages.clear();
+            keep_tail(&mut result.output, READ_OUTPUT_BYTES);
+            read.push((item.created_at, item.id.clone()));
+            continue;
+        }
+        keep_tail(&mut result.output, UNREAD_OUTPUT_BYTES);
+        let mut total = 0;
+        let mut kept = 0;
+        for message in result.messages.iter_mut().rev() {
+            if let Some(serde_json::Value::String(text)) = message.get_mut("text") {
+                keep_tail(text, UNREAD_MESSAGE_BYTES);
+                total += text.len();
+            }
+            if kept > 0 && total > UNREAD_MESSAGES_BYTES {
+                break;
+            }
+            kept += 1;
+        }
+        let drop = result.messages.len() - kept;
+        result.messages.drain(..drop);
+    }
+    if read.len() > READ_RESULTS_KEPT {
+        read.sort_unstable_by(|a, b| b.cmp(a));
+        let gone: HashSet<String> = read.drain(READ_RESULTS_KEPT..).map(|(_, id)| id).collect();
+        items.retain(|i| !gone.contains(&i.id));
+    }
+}
+
 fn owner_reads(role: Option<&str>, session: &SessionMeta, dispatched_children: bool) -> bool {
     match role {
         Some(role) => role == "orchestrator",
@@ -124,6 +182,8 @@ pub struct Attention {
     store: Arc<dyn SessionStore>,
     book: Mutex<Book>,
     chains: Option<Arc<dyn ChainStore>>,
+    /// Bumped on every saved change, so subscribers skip unchanged snapshots cheaply.
+    revision: AtomicU64,
 }
 impl Attention {
     pub fn new(
@@ -150,10 +210,12 @@ impl Attention {
             }) {
                 item.result = None;
             }
-            if let Some(result) = &mut item.result {
+            // A read result keeps only its preview; healing would refill the transcript.
+            if let Some(result) = item.result.as_mut().filter(|_| !item.acknowledged) {
                 heal(result, store.as_ref())?;
             }
         }
+        bound(&mut items);
         let mut book = Book {
             dirty: false,
             items,
@@ -168,14 +230,27 @@ impl Attention {
             store,
             book: Mutex::new(book),
             chains,
+            revision: AtomicU64::new(0),
         }))
     }
     // Drain while holding the same lock as acknowledgements. A delayed activity
     // cannot restore an item behind a successful acknowledgement.
     fn refresh(&self, book: &mut Book) -> anyhow::Result<()> {
-        let before = book.items.clone();
+        // Taken only once an event can change the book: pty output and grid moves cannot.
+        let mut before: Option<Vec<AttentionItem>> = None;
         loop {
-            match book.events.try_recv() {
+            let event = book.events.try_recv();
+            if !matches!(
+                event,
+                Ok(SessionEvent::Output { .. }
+                    | SessionEvent::GridChange { .. }
+                    | SessionEvent::QueueChanged { .. })
+                    | Err(TryRecvError::Empty | TryRecvError::Closed)
+            ) && before.is_none()
+            {
+                before = Some(book.items.clone());
+            }
+            match event {
                 Ok(SessionEvent::ProgramStatusChanged { session_id, .. })
                     if self
                         .sessions
@@ -197,14 +272,15 @@ impl Attention {
                     };
                     book.apply(event);
                     if let Some(id) = &refresh {
-                        for result in book.items.iter_mut().filter_map(|i| i.result.as_mut()) {
-                            if result.session.id == *id {
+                        for item in book.items.iter_mut().filter(|i| !i.acknowledged) {
+                            if let Some(result) =
+                                item.result.as_mut().filter(|r| r.session.id == *id)
+                            {
                                 heal(result, self.store.as_ref())?;
                             }
                         }
                     }
                     if let Some(id) = refresh {
-                        book.dirty |= book.items != before;
                         self.capture_result(book, &id)?;
                     }
                 }
@@ -212,13 +288,30 @@ impl Attention {
                 Err(_) => break,
             }
         }
-        book.dirty |= book.items != before;
+        if let Some(before) = before {
+            bound(&mut book.items);
+            book.dirty |= book.items != before;
+        }
         if book.dirty {
-            self.store
-                .save_attention(&serde_json::to_string(&book.items)?)?;
+            self.save(book)?;
         }
         book.dirty = false;
         Ok(())
+    }
+    fn save(&self, book: &Book) -> anyhow::Result<()> {
+        self.store
+            .save_attention(&serde_json::to_string(&book.items)?)?;
+        self.revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+    /// Changes whenever the book does; read it before `list` so no change is missed.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+    /// Drain pending events without copying the book.
+    pub fn poll(&self) -> anyhow::Result<()> {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh(&mut book)
     }
     // Transcript polling can follow the idle edge; ToolRecords refreshes that same result.
     fn capture_result(&self, book: &mut Book, id: &str) -> anyhow::Result<()> {
@@ -336,8 +429,8 @@ impl Attention {
                 result.session = session;
             }
         }
-        self.store
-            .save_attention(&serde_json::to_string(&book.items)?)
+        bound(&mut book.items);
+        self.save(&book)
     }
     pub fn closed_session(&self, id: &str) -> anyhow::Result<Option<SessionMeta>> {
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,18 +464,30 @@ impl Attention {
         }
         item.acknowledged = true;
         item.updated_at = now_ms();
+        bound(&mut next);
         self.store.save_attention(&serde_json::to_string(&next)?)?;
         book.items = next;
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(())
     }
     pub fn spawn(self: &Arc<Self>) -> AttentionTask {
         let weak = Arc::downgrade(self);
+        // Only a wake-up: the book drains its own receiver. Idle means no ticks (juancode-3rvh.5).
+        let mut wake = self.sessions.subscribe();
         AttentionTask(tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_millis(40));
+            use tokio::sync::broadcast::error::RecvError;
             loop {
-                tick.tick().await;
+                if let Err(RecvError::Closed) = wake.recv().await {
+                    break;
+                }
+                // Coalesce a burst; the book's own receiver holds every event meanwhile.
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                while !matches!(
+                    wake.try_recv(),
+                    Err(TryRecvError::Empty | TryRecvError::Closed)
+                ) {}
                 let Some(engine) = weak.upgrade() else { break };
-                if let Err(e) = engine.list() {
+                if let Err(e) = engine.poll() {
                     tracing::warn!("attention update failed: {e:#}");
                 }
             }
@@ -638,6 +743,89 @@ mod tests {
                 })
                 .collect(),
         });
+    }
+    #[test]
+    fn saved_results_are_bounded_and_bounding_is_stable() {
+        let session = FakeChild::new(false).meta("fake").unwrap();
+        let item = |n: usize, acknowledged: bool| {
+            AttentionItem {
+            id: format!("r{n}"),
+            session_id: "fake".into(),
+            kind: AttentionKind::Completion,
+            created_at: n as i64,
+            updated_at: n as i64,
+            acknowledged,
+            resolved: true,
+            source: None,
+            result: Some(SavedSessionResult {
+                session: session.clone(),
+                chain_id: None,
+                chain_name: None,
+                role: Some("orchestrator".into()),
+                ticket: None,
+                epic: None,
+                chain_parent: None,
+                chain_members: None,
+                messages: (0..100)
+                    .map(|i| serde_json::json!({"role": "assistant", "text": format!("{i}é").repeat(5000)}))
+                    .collect(),
+                output: "é".repeat(200_000) + "RESULT",
+                closed_at: None,
+            }),
+        }
+        };
+        let mut items: Vec<_> = (0..READ_RESULTS_KEPT + 50).map(|n| item(n, true)).collect();
+        items.push(item(10_000, false));
+        bound(&mut items);
+        let bounded = items.clone();
+        bound(&mut items);
+        assert_eq!(items, bounded, "a second pass must not change anything");
+        assert_eq!(items.len(), READ_RESULTS_KEPT + 1);
+        assert!(
+            !items.iter().any(|i| i.id == "r0"),
+            "oldest read results go first"
+        );
+        let unread = items
+            .iter()
+            .find(|i| !i.acknowledged)
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap();
+        assert!(unread.output.ends_with("RESULT") && unread.output.len() <= UNREAD_OUTPUT_BYTES);
+        assert!(!unread.messages.is_empty());
+        assert!(unread.messages.last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("99é"));
+        for item in items.iter().filter(|i| i.acknowledged) {
+            let result = item.result.as_ref().unwrap();
+            assert!(result.messages.is_empty() && result.output.ends_with("RESULT"));
+        }
+        assert!(serde_json::to_string(&items).unwrap().len() < 1024 * 1024);
+    }
+    #[tokio::test]
+    async fn background_task_drains_on_events_and_sleeps_when_idle() {
+        let child = FakeChild::new(false);
+        let path = std::env::temp_dir().join(format!("attention-{}.sqlite", uuid::Uuid::new_v4()));
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        let engine = Attention::new(child.api(), store).unwrap();
+        let _task = engine.spawn();
+        let idle = engine.revision();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(engine.revision(), idle, "no event, no work");
+        activity(&child, SessionActivity::WaitingInput, false);
+        for _ in 0..100 {
+            if engine.revision() != idle {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_ne!(
+            engine.revision(),
+            idle,
+            "an event alone must reach the book"
+        );
     }
     #[test]
     fn only_orchestrator_results_survive_deletion_restart_and_individual_ack() {
