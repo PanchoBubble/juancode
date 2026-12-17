@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use juancoded_cordis::Service;
+use juancoded_persistence::analytics_store::AnalyticsStore;
 use juancoded_persistence::chain_store::ChainStore;
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_persistence::{QueuedMessage, SearchHit, SessionStore};
@@ -314,6 +315,16 @@ pub struct ChainStoreService;
 impl Service for ChainStoreService {
     const KEY: &'static str = "chain-store";
     type Api = dyn ChainStore;
+}
+
+/// `ctx.resolve::<AnalyticsStoreService>()` yields `Arc<dyn AnalyticsStore>` — the local
+/// usage events and their summaries. Keyed apart from `store` for the same reason
+/// `chain-store` is: it is not what a session is.
+pub struct AnalyticsStoreService;
+
+impl Service for AnalyticsStoreService {
+    const KEY: &'static str = "analytics-store";
+    type Api = dyn AnalyticsStore;
 }
 
 impl SessionsApi for SessionRegistry {
