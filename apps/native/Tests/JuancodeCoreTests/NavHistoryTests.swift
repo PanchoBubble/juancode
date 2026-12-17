@@ -90,4 +90,24 @@ import Testing
         #expect(history.goBack(from: "c", exists: { _ in true }) == "b")
         #expect(history.forward == ["d", "c"])
     }
+
+    @Test func skippingTransientPreviousClearsForwardAndAvoidsNoOpBack() {
+        var history = NavHistory()
+        history.record(leaving: "a")
+        history.record(leaving: "b")
+        #expect(history.goBack(from: "c", exists: { _ in true }) == "b")
+        #expect(history.canGoForward)
+
+        // Leaving a transient empty state for "d" discards forward without pushing the transient state.
+        history.recordSkippingPrevious(entering: "d")
+        #expect(!history.canGoForward)
+        #expect(history.back == ["a"])
+
+        // Closing "d" pushed "d"; reopening "d" via the transient state drops that trailing duplicate.
+        history.record(leaving: "d")
+        #expect(history.back == ["a", "d"])
+        history.recordSkippingPrevious(entering: "d")
+        #expect(history.back == ["a"])
+        #expect(history.goBack(from: "d", exists: { _ in true }) == "a")
+    }
 }

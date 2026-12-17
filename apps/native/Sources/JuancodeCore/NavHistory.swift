@@ -35,6 +35,15 @@ public struct NavigationHistory<Destination: Equatable>: Equatable {
         trim(&back)
     }
 
+    /// Record a user-initiated move to `current` without pushing the transient state
+    /// being left behind (e.g. an empty map overview between two map sessions). Still
+    /// clears forward, and drops a trailing `back` entry equal to `current` so reopening
+    /// a just-closed session never leaves a no-op Back step.
+    public mutating func recordSkippingPrevious(entering current: Destination) {
+        forward.removeAll()
+        if back.last == current { back.removeLast() }
+    }
+
     /// The destination to go back to from `current`, or nil when there's nowhere to go.
     /// Entries that no longer exist (deleted sessions) are skipped, not surfaced.
     /// `current` moves onto the forward stack so a forward returns to it.

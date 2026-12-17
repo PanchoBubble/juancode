@@ -177,8 +177,12 @@ struct AgentMapView: View {
         var frame: Frame?
     }
     @State private var latest = Latest()
-    // Selection and navigation (juancode-l4im.6).
-    @State private var selected: String?
+    // Selection and navigation (juancode-l4im.6). Backed by `AppModel.agentMapLastSession`
+    // so Back/Forward history and leaving/returning to the map share the same selection.
+    private var selected: String? {
+        get { model.agentMapLastSession }
+        nonmutating set { model.agentMapLastSession = newValue }
+    }
     @State private var epicBranch = EpicMapBranch()
     private var hovered: String? {
         get { model.agentMapHoveredSession }
@@ -345,7 +349,8 @@ struct AgentMapView: View {
                 ZStack(alignment: .topTrailing) {
                     if total > 0 {
                         ZStack(alignment: .topLeading) {
-                            DenseAgentMap(map: shown, projects: attribution, selected: $selected,
+                            DenseAgentMap(map: shown, projects: attribution,
+                                          selected: Binding(get: { selected }, set: { selected = $0 }),
                                           openTerminal: openTerminal, browseTerminal: showTerminalPanel,
                                           trailingInset: mapTrailingInset, covered: mapCovered || denseList, branch: $epicBranch,
                                           clearSelection: mapBackgroundTap)
@@ -548,25 +553,34 @@ struct AgentMapView: View {
         // Follow the live seat when its occupant changes; explicit history opens stay put.
         .onChange(of: map) { old, next in
             if let successor = next.replacementSelection(for: selected, previous: old.sessions) {
-                selected = successor
+                model.replaceAgentMapSession(with: successor)
             }
         }
         // The sidebar's Needs you row highlights with its pebble (juancode-l4im.15).
-        .onChange(of: selected) { _, id in
-            model.agentMapLastSession = id
+        .onChange(of: selected, initial: true) { _, id in
             // An open session is off the edge, however it was opened.
             if let id {
                 tucks.close(id)
                 focused = false
                 model.suppressTerminalAutoFocus = false
             }
+            model.agentMapSelection = selectedSession.map { Set([$0.id] + $0.predecessors) } ?? []
+        }
+        .onChange(of: model.agentMapNavigationToken) { _, _ in
+            guard model.designs.shown == nil, !model.showingDiffReview else { return }
+            compactInboxOpen = false
+            if let id = selected {
+                panel = nil
+                sessionTabOf = id
+                sessionTab = .terminal
+                panelWidth = .work
+            } else {
+                focused = true
+            }
         }
         // The sidebar outlines the chains the lens lights, not a hover preview.
         .onChange(of: focusLens?.chains, initial: true) { _, chains in
             model.agentMapFocusChains = chains ?? []
-        }
-        .onChange(of: selected, initial: true) { _, _ in
-            model.agentMapSelection = selectedSession.map { Set([$0.id] + $0.predecessors) } ?? []
         }
         .onChange(of: panel ?? (model.designs.shown != nil ? .designs : nil), initial: true) { _, tab in
             model.agentMapActivePanel = tab
@@ -1000,10 +1014,9 @@ struct AgentMapView: View {
         if model.openClosedResult(sessionId: id) { return }
         model.savedOutputId = nil
         guard f.shownById[id] != nil else { return }
-        if model.designs.shown != nil {
-            model.designs.shown = nil
-            if panel == .designs { panel = nil }
-        }
+        model.beginNavigationChange()
+        defer { model.endNavigationChange() }
+        if panel == .designs { panel = nil }
         if panel == .assistant { panel = nil } // the session replaces the Assistant (juancode-m3mt.8)
         if panelWidth == .focus { panelWidth = .work }
         selected = id
@@ -1017,10 +1030,11 @@ struct AgentMapView: View {
 
     /// Browsing can show a stopped session without reviving it.
     private func showTerminalPanel(_ id: String) {
+        model.beginNavigationChange()
+        defer { model.endNavigationChange() }
         compactInboxOpen = false
         model.savedOutputId = nil
         panel = nil
-        model.designs.shown = nil
         sessionTabOf = id
         sessionTab = .terminal
         model.noteLivePaneVisible(id)
@@ -1048,6 +1062,8 @@ struct AgentMapView: View {
     /// Reopens a tucked session as it was left; an open session panel takes its place on the edge.
     private func resume(_ id: String) {
         guard let remembered = tucks.resume(id) else { return }
+        model.beginNavigationChange()
+        defer { model.endNavigationChange() }
         if selected != nil, selected != id { tuckSelected() }
         // The Assistant and Designs take the session panel's place; make room for it.
         if panel == .assistant || panel == .designs || (panel == nil && model.designs.shown != nil) { closePanel() }
@@ -1069,8 +1085,9 @@ struct AgentMapView: View {
             // panel opens a session the project, origin or live-only filter hides (juancode-wqwy).
             if panelWidth == .focus { panelWidth = .work }
             // The session panel with its terminal, over any open tab or design (owner, 2026-12-13).
+            model.beginNavigationChange()
+            defer { model.endNavigationChange() }
             panel = nil
-            model.designs.shown = nil
             openTerminal(id)
         case let .chain(slug):
             let ids = MapNavigation.members(ofChain: slug, in: f.map)
@@ -1099,8 +1116,9 @@ struct AgentMapView: View {
             selectedPr = id
             focused = true
         case let .offMap(id, _):
+            model.beginNavigationChange()
+            defer { model.endNavigationChange() }
             panel = nil
-            model.designs.shown = nil
             selected = id
             focused = true
         }

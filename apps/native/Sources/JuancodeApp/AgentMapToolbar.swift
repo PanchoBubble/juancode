@@ -5,9 +5,18 @@ import SwiftUI
 struct AgentMapToolbar: View {
     @Environment(AppModel.self) private var model
 
+    /// Available width for the map toolbar after accounting for the always-visible
+    /// Back/Forward buttons, ToolsMenu, and (when collapsed) sidebar titlebar controls.
+    static func width(workspaceWidth: CGFloat, sidebarVisible: Bool) -> CGFloat {
+        let chrome: CGFloat = sidebarVisible ? 168 : 380
+        return max(360, workspaceWidth - chrome)
+    }
+
     var body: some View {
         AgentMapToolbarContent()
-            .frame(width: max(440, model.workspaceWidth - 100), height: 28)
+            .frame(width: Self.width(workspaceWidth: model.workspaceWidth,
+                                     sidebarVisible: model.projectsSidebarVisible),
+                   height: 28)
     }
 }
 
@@ -23,6 +32,7 @@ private struct AgentMapToolbarContent: View {
         HStack(spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 row(compact: false)
+                    .fixedSize(horizontal: true, vertical: false)
                 row(compact: true)
             }
             Spacer(minLength: 0)
@@ -31,7 +41,7 @@ private struct AgentMapToolbarContent: View {
     }
 
     private func row(compact: Bool) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: compact ? 6 : 8) {
             if !compact {
                 Text("Agents at work").font(.system(size: 14, weight: .semibold))
             }
@@ -47,6 +57,7 @@ private struct AgentMapToolbarContent: View {
             }
             Spacer(minLength: 0)
             action(compact ? "+" : "+ New", key: compact ? nil : "⌘N", command: .compose(addTask: false))
+                .fixedSize()
                 .accessibilityLabel("New session").help("New session (⌘N)")
             Button { model.showingJumpPalette = true } label: {
                 HStack(spacing: 6) {
@@ -55,11 +66,12 @@ private struct AgentMapToolbarContent: View {
                 }
                 .modifier(MapToolbarChip(on: false, tint: .white))
             }
-            .buttonStyle(.plain).help("Search sessions, chains, PRs and History (⌘K)")
+            .buttonStyle(.plain).fixedSize().help("Search sessions, chains, PRs and History (⌘K)")
             .accessibilityLabel("Search sessions, chains, PRs and History")
             let asks = model.agentMap.tally[.needsYou] ?? 0
             action("Needs you \(asks)", command: .needsYou,
                    on: asks > 0, tint: AgentMapStyle.color(.needsYou))
+                .fixedSize()
             if compact {
                 Menu {
                     Button("Pull requests (⌘P)") { model.agentMap(.prs) }
@@ -67,7 +79,7 @@ private struct AgentMapToolbarContent: View {
                     Button("Tickets (⌘⇧T)") { model.agentMap(.tickets) }
                     Button("Oracle (⌘J)") { model.agentMap(.assistant) }
                 } label: { Image(systemName: "ellipsis") }
-                .menuIndicator(.hidden).help("Map panels")
+                .menuIndicator(.hidden).fixedSize().help("Map panels")
             } else {
                 action("PRs \(model.viewerPrs.rows.count)", key: "⌘P", command: .prs,
                        on: model.agentMapActivePanel == .prs)
@@ -80,7 +92,6 @@ private struct AgentMapToolbarContent: View {
             }
         }
         .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var summary: String {

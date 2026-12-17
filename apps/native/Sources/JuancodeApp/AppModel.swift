@@ -1331,11 +1331,12 @@ final class AppModel {
         var beadsTicket: String?
         var brief = false
         var agentMap = false
+        var agentMapSession: String?
         var design: ShownDesignFrame?
     }
 
     private var navigationDestination: NavigationDestination {
-        NavigationDestination(session: selection, github: showingGitHub,
+        NavigationDestination(session: showingAgentMap ? nil : selection, github: showingGitHub,
                               githubRow: showingGitHub && github.selectedKey != nil
                                 ? github.selectedRow : nil,
                               githubScope: showingGitHub ? githubScope : nil,
@@ -1344,7 +1345,9 @@ final class AppModel {
                               chain: chainView,
                               beadsProject: showingBeads ? beadsBoard.project : nil,
                               beadsTicket: showingBeads ? beadsBoard.ticket : nil,
-                              brief: showingBrief, agentMap: showingAgentMap, design: designs.shown)
+                              brief: showingBrief, agentMap: showingAgentMap,
+                              agentMapSession: showingAgentMap ? agentMapLastSession : nil,
+                              design: designs.shown)
     }
 
     func openBrief() { showingBrief = true }
@@ -1375,19 +1378,35 @@ final class AppModel {
         navigationChangeDepth -= 1
         guard navigationChangeDepth == 0 else { return }
         defer { navigationBeforeChange = nil }
+        let current = navigationDestination
         guard !navigatingHistory, let previous = navigationBeforeChange,
-              previous != navigationDestination else { return }
+              previous != current else { return }
         // The empty startup window is not a destination to revisit.
         guard previous.session != nil || previous.github || previous.beads || previous.brief || previous.agentMap
                 || previous.review || previous.chain != nil || previous.design != nil else { return }
+        // Opening a session from the plain map overview (e.g. startup or after closing a panel)
+        // skips pushing the empty overview between session visits so Back steps session-to-session.
+        if previous.agentMap && current.agentMap
+            && previous.agentMapSession == nil && !previous.review && previous.design == nil
+            && current.agentMapSession != nil {
+            navHistory.recordSkippingPrevious(entering: current)
+            return
+        }
         navHistory.record(leaving: previous)
     }
 
-    var canGoBack: Bool { navHistory.canGoBack }
-    var canGoForward: Bool { navHistory.canGoForward }
+    var canGoBack: Bool {
+        let current = navigationDestination
+        return navHistory.back.reversed().contains { $0 != current && navigationDestinationExists($0) }
+    }
+    var canGoForward: Bool {
+        let current = navigationDestination
+        return navHistory.forward.reversed().contains { $0 != current && navigationDestinationExists($0) }
+    }
 
     private func navigationDestinationExists(_ target: NavigationDestination) -> Bool {
         if let id = target.session, !sessionExists(id) { return false }
+        if let id = target.agentMapSession, !sessionExists(id) && sessionOnAgentMap(id) == nil { return false }
         if let chain = target.chain, chains[chain.slug] == nil { return false }
         if let id = target.reviewId, diffReview.prTarget(id) == nil { return false }
         return true
@@ -1409,7 +1428,7 @@ final class AppModel {
         guard let target else { return }
         navigatingHistory = true
         defer { navigatingHistory = false }
-        selection = target.session
+        if !target.agentMap { selection = target.session }
         chainView = target.chain
         if let row = target.githubRow { github.select(cwd: row.cwd, pr: row.pr) }
         else { github.selectedKey = nil }
@@ -1418,6 +1437,14 @@ final class AppModel {
         showingBeads = target.beads
         showingBrief = target.brief
         showingAgentMap = target.agentMap
+        if target.agentMap {
+            agentMapLastSession = target.agentMapSession
+            if let id = target.agentMapSession {
+                savedOutputId = nil
+                noteLivePaneVisible(id)
+            }
+            agentMapNavigationToken &+= 1
+        }
         beadsBoard.project = target.beadsProject
         beadsBoard.ticket = target.beadsTicket
         diffReviewPrId = target.reviewId
@@ -1426,6 +1453,8 @@ final class AppModel {
         if target.review, let id = diffReviewTargetId {
             loadDiffReview(id)
             diffReviewFocusToken &+= 1
+        } else if target.agentMap {
+            if target.agentMapSession != nil { focusTerminal() }
         } else if !(target.session.map(isOracleSession) ?? false) {
             // An assistant chat focuses its own composer.
             focusTerminal()
@@ -6843,8 +6872,24 @@ final class AppModel {
     /// The map's selected pebble and the sessions it took over from (juancode-l4im.15), so
     /// the sidebar's Needs you row for it highlights too. Empty while the map is closed.
     var agentMapSelection: Set<String> = []
-    /// The panel to restore when Back returns from Sessions; closing the panel clears it.
-    var agentMapLastSession: String?
+    /// The map's selected session panel; stored on the model so Back/Forward history
+    /// and leaving/returning to the map restore the visited session.
+    var agentMapLastSession: String? {
+        willSet { beginNavigationChange() }
+        didSet { endNavigationChange() }
+    }
+    /// Bumped when Back/Forward navigates to a map destination so `AgentMapView` clears
+    /// covering drawers and surfaces the restored session panel.
+    var agentMapNavigationToken = 0
+
+    /// Update the map's selected session without recording a history step (handoff
+    /// replacement or deleting the currently open map session).
+    func replaceAgentMapSession(with id: String?) {
+        let wasNavigating = navigatingHistory
+        navigatingHistory = true
+        defer { navigatingHistory = wasNavigating }
+        agentMapLastSession = id
+    }
 
     /// Preview only: never changes selection, camera, terminal ownership or read state.
     var agentMapHoveredSession: String?
@@ -7371,9 +7416,20 @@ final class AppModel {
         if let editorId = editorTabs.remove(session: id) { editorPtys.removeValue(forKey: editorId)?.kill() }
         sessionPairs.remove(session: id)
         pinnedSessions.remove(id)
-        if selection == id { selection = editorParent ?? neighbor }
+        if selection == id {
+            if showingAgentMap {
+                let wasNavigating = navigatingHistory
+                navigatingHistory = true
+                defer { navigatingHistory = wasNavigating }
+                selection = nil
+                showingAgentMap = true
+            } else {
+                selection = editorParent ?? neighbor
+            }
+        }
+        if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
         clearUnread(id)
-        navHistory.prune(keeping: { $0.session != id })
+        navHistory.prune(keeping: { $0.session != id && $0.agentMapSession != id })
         refresh()
         // Nothing to reap from here: the core that CUT the tree is the core that
         // reaps it, and `deleteSession` removes the directory as part of forgetting

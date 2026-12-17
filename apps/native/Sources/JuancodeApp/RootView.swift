@@ -35,15 +35,12 @@ struct RootView: View {
 }
 
 private struct SessionHistoryButtons: View {
-    @Environment(AppModel.self) private var model
     var body: some View {
-        if !model.showingAgentMap {
-            HStack(spacing: 0) {
-                SessionBackButton()
-                SessionForwardButton()
-            }
-            .buttonStyle(TitlebarIconStyle())
+        HStack(spacing: 0) {
+            SessionBackButton()
+            SessionForwardButton()
         }
+        .buttonStyle(TitlebarIconStyle())
     }
 }
 

@@ -95,6 +95,7 @@ struct AgentMapProjectPicker: View {
                     .font(.system(size: 12, weight: isFiltered ? .semibold : .regular))
                     .foregroundStyle(AgentMapStyle.label)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(AgentMapStyle.labelDim)
@@ -103,7 +104,6 @@ struct AgentMapProjectPicker: View {
             .frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 6).fill(chipTint.opacity(isFiltered ? 0.14 : 0.05)))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(chipTint.opacity(isFiltered ? 0.45 : 0.1)))
-            .fixedSize()
         }
         .buttonStyle(.plain)
         .clickCursor()
