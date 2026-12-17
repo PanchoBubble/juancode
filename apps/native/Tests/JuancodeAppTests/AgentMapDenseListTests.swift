@@ -123,4 +123,53 @@ import JuancodeWire
         #expect(opened == ["solo"])
         #expect(tucks == 1)
     }
+
+    @Test func olderChainAndSoloCardsOpenLeadAndSession() async throws {
+        _ = NSApplication.shared
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let orch = SessionMeta(id: "old-orch", provider: .codex, cwd: "/tmp/one", title: "Lead",
+                               status: .exited, exitCode: 0, createdAt: now - 300_000, updatedAt: now - 120_000,
+                               cliSessionId: "cli-1", skipPermissions: false, worktreePath: nil, usage: nil)
+        let worker = SessionMeta(id: "old-worker", provider: .claude, cwd: "/tmp/one", title: "Worker",
+                                 status: .exited, exitCode: 0, createdAt: now - 250_000, updatedAt: now - 100_000,
+                                 cliSessionId: "cli-2", skipPermissions: false, worktreePath: nil, usage: nil,
+                                 parentSessionId: "old-orch")
+        let solo = SessionMeta(id: "old-solo", provider: .claude, cwd: "/tmp/one", title: "Old solo",
+                               status: .exited, exitCode: 0, createdAt: now - 200_000, updatedAt: now - 60_000,
+                               cliSessionId: "cli-3", skipPermissions: false, worktreePath: nil, usage: nil)
+        let chain = Chain(slug: "old-chain", name: "Closed chain", state: .inactive,
+                          createdAt: now - 300_000, closedAt: now - 90_000,
+                          members: [
+                              ChainMember(kind: .session, ref: "old-worker"),
+                              ChainMember(kind: .session, ref: "old-orch", role: "orchestrator"),
+                          ])
+        let rows = [orch, worker, solo]
+        let model = AppModel(core: FakeOracleCore(rows, chains: [chain]))
+        let savedProject = model.agentMapProject
+        model.agentMapProject = nil
+        model.agentMapOrigin = nil
+        defer { model.agentMapProject = savedProject }
+        model.sessions = rows
+        let map = AgentMap.build(sessions: rows, activities: [:], chains: ChainBook([chain]),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        let groups = MapProjects.groups(map) { _ in "/tmp/one" }
+        var opened: [String] = []
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: "old-worker",
+                                                             openSession: { opened.append($0) }).environment(model))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+
+        // Targets in reading order: History button, older solo card (newest), older chain card body, chain chevron.
+        let targets = HintRegistry.shared.targets(in: window)
+        #expect(targets.count == 4)
+        targets[1].activate()
+        targets[2].activate()
+        #expect(opened == ["old-solo", "old-orch"])
+    }
 }
