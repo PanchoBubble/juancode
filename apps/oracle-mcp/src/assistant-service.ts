@@ -8,6 +8,7 @@ import {
   AssistantNotifications,
   notificationActionSchema,
   isDesignNotification,
+  ownerQuietNow,
   QUIET_HOURS_KEY,
   quietHoursSchema,
 } from "./assistant-notifications.ts";
@@ -122,6 +123,8 @@ const receiptSchema = z.object({
 /** How long a Do-it card may sit accepted before it returns to To do. */
 const ACCEPT_TIMEOUT_MS = 30 * 60_000;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const sourceLabel = (kind: string) =>
+  kind === "gmail" ? "Mail" : kind === "slack" ? "Slack" : "Calendar";
 const accountKey = (kind: string, account: string) => `source:${JSON.stringify([kind, account])}`;
 const TRIAGE_PENDING = "triagePending";
 const TRIAGE_FYI = "triageFyi";
@@ -135,6 +138,17 @@ const failureSchema = z.object({ tries: z.number(), retryAt: z.number() });
 const TRIAGE_BACKLOG = 200;
 // A failed batch stays pending and is retried after 1, 2, 4... minutes (capped at 30); after this many tries it is dropped so one poison batch cannot block the queue.
 const TRIAGE_MAX_TRIES = 5;
+// Between briefs, new triage verdicts wait here and reach the chat as one line at most hourly.
+const CHAT_UPDATE = "chatUpdate";
+const CHAT_UPDATE_EVERY = 60 * 60_000;
+const chatUpdateSchema = z.object({
+  lastAt: z.number(),
+  pending: z.array(
+    z.object({ key: z.string(), line: z.string(), needsOwner: z.boolean(), at: z.string() }),
+  ),
+  // Thread/event keys already posted; a revision of the same thread never posts again.
+  sent: z.array(z.string()),
+});
 /** Owner nudge sink (notify_owner): one card and at most one ping per matterKey. */
 export type OwnerNotify = (input: {
   matterKey: string;
@@ -571,6 +585,45 @@ export class AssistantService {
   /** Small-model triage of records first seen since the last pass: needs-owner nudges once
    *  per thread (notify_owner dedupes by matterKey), fyi waits for the next brief. */
   async triageNew(): Promise<void> {
+    await this.triageBatch();
+    this.postChatUpdate();
+  }
+
+  /** One chat line when new needs-owner threads (or several fyi) arrived since the last one:
+   *  at most hourly, never in quiet hours, each thread or event once. */
+  private postChatUpdate() {
+    const state = this.store.serviceState(CHAT_UPDATE, chatUpdateSchema);
+    const now = Date.parse(this.now());
+    if (
+      !state?.pending.length ||
+      !this.enabled("chat", "owner") ||
+      now - state.lastAt < CHAT_UPDATE_EVERY ||
+      ownerQuietNow(this.store, this.assistantId, now) ||
+      (!state.pending.some((p) => p.needsOwner) && state.pending.length < 3)
+    )
+      return;
+    const timezone =
+      this.store.briefs(this.assistantId).at(-1)?.timezone ??
+      this.store.schedules(this.assistantId)[0]?.timezone ??
+      "UTC";
+    const items = [...state.pending].sort((a, b) => Number(b.needsOwner) - Number(a.needsOwner));
+    const since = clock(items.map((p) => p.at).sort()[0]!, timezone);
+    this.store.appendMessage({
+      version: 1,
+      id: `update:${this.now()}`,
+      conversationId: this.conversationId,
+      role: "assistant",
+      text: `Since ${since}: ${items.map((p) => p.line).join("; ")}.`,
+      createdAt: this.now(),
+    });
+    this.store.putServiceState(CHAT_UPDATE, {
+      lastAt: now,
+      pending: [],
+      sent: [...state.sent, ...items.map((p) => p.key)].slice(-500),
+    });
+  }
+
+  private async triageBatch(): Promise<void> {
     const pending = this.store.serviceState(TRIAGE_PENDING, keysSchema) ?? [];
     if (!pending.length || !this.enabled("chat", "owner")) return;
     const failure = this.store.serviceState(TRIAGE_FAILURE, failureSchema) ?? {
@@ -595,13 +648,27 @@ export class AssistantService {
       let fyi = this.store.serviceState(TRIAGE_FYI, fyiSchema) ?? [];
       // A Gmail invite counts as its calendar event, so the meeting is listed once.
       const sameEvent = sameEventThreads(records);
+      const update = this.store.serviceState(CHAT_UPDATE, chatUpdateSchema) ?? {
+        lastAt: 0,
+        pending: [],
+        sent: [],
+      };
       for (const v of result.verdicts) {
         const record = records.find((r) => r.threadId === v.threadId)!;
+        const key = threadKey(sameEvent.get(threadKey(record)) ?? record);
+        if (v.verdict !== "ignore" && !update.sent.includes(key)) {
+          update.pending = update.pending.filter((p) => p.key !== key);
+          update.pending.push({
+            key,
+            line: `${v.why.trim().slice(0, 200)} (${sourceLabel(record.sourceKind)})`,
+            needsOwner: v.verdict === "needs-owner",
+            at: this.now(),
+          });
+        }
         // "kind time: why": Today shows the time (message time, or the event's start) and a
         // source icon; the brief seed reads it as is. A later revision of the same thread or
         // event replaces its line instead of adding a second one.
         if (v.verdict === "fyi") {
-          const key = threadKey(sameEvent.get(threadKey(record)) ?? record);
           fyi = fyi.filter((e) => typeof e === "string" || e.key !== key);
           fyi.push({
             key,
@@ -612,14 +679,13 @@ export class AssistantService {
           await this.notify?.({
             matterKey: `${record.sourceKind}:${record.accountId}:${record.threadId}`,
             // The card's title is the action the owner owes; the body says who and what.
-            title:
-              v.why.trim().slice(0, 200) ||
-              `${record.sourceKind === "gmail" ? "Mail" : record.sourceKind === "slack" ? "Slack" : "Calendar"} needs you`,
+            title: v.why.trim().slice(0, 200) || `${sourceLabel(record.sourceKind)} needs you`,
             body: matterLine(record),
             link: record.uri,
           });
       }
       this.store.putServiceState(TRIAGE_FYI, fyi.slice(-20));
+      this.store.putServiceState(CHAT_UPDATE, { ...update, pending: update.pending.slice(-20) });
     } catch (error) {
       const tries = failure.tries + 1;
       failed = tries < TRIAGE_MAX_TRIES;

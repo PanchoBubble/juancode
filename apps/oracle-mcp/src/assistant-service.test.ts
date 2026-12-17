@@ -1313,6 +1313,92 @@ it("triages only new source records in one model call and nudges the needs-owner
   expect(s.snapshot().fyi).toEqual([fyiLine]);
 });
 
+it("posts one hourly chat update naming only the new needs-owner thread, never twice, never in quiet hours", async () => {
+  const store = storeAt();
+  const base = generator(store);
+  let clock = Date.parse(time);
+  const slack: SourceRecord[] = [];
+  const mail: SourceRecord[] = [];
+  const mailCoverage = { ...coverage, sourceKind: "gmail" as const, scope: "inbox" };
+  const adapter = (cov: typeof coverage | typeof mailCoverage, records: SourceRecord[]) => ({
+    ...createFixtureSourceAdapter({ version: 1, coverage: cov, records }),
+    includesRecord: () => true,
+    readPage: (request: Parameters<ReturnType<typeof createFixtureSourceAdapter>["readPage"]>[0]) =>
+      createFixtureSourceAdapter({ version: 1, coverage: cov, records }).readPage(request),
+  });
+  const s = setup(store, {
+    notify: async () => "ok",
+    now: () => new Date(clock).toISOString(),
+    generate: async (request, schema, options) => {
+      const r = request as { task: string; evidence: SourceRecord[] };
+      if (r.task.startsWith("Extract")) return schema.parse({ version: 1, claims: [] });
+      if (!r.task.startsWith("Triage")) return base(request, schema, options);
+      return schema.parse({
+        version: 1,
+        threads: r.evidence.map((e) =>
+          e.sourceKind === "slack"
+            ? {
+                threadId: e.threadId,
+                verdict: "needs-owner",
+                why: "Chris asks about Etisalat pricing",
+              }
+            : { threadId: e.threadId, verdict: "ignore", why: "Newsletter" },
+        ),
+      });
+    },
+    sources: () => [adapter(coverage, slack), adapter(mailCoverage, mail)],
+  });
+  await enable(s);
+  for (const [kind, scope] of [
+    ["slack", "slack"],
+    ["gmail", "gmail"],
+  ])
+    await s.mutate({
+      version: 1,
+      key: `${scope}-consent`,
+      type: "source",
+      sourceKind: kind,
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+  const updates = () =>
+    store.messages("owner-assistant-chat").filter((m) => m.id.startsWith("update:"));
+  const msg = { ...source, authorId: "chris", ownerAuthored: false };
+  slack.push({ ...msg, externalId: "s1", threadId: "slack-t1", text: "Etisalat pricing?" });
+  await s.mutate(refresh("r1"));
+  await s.triageNew();
+  mail.push({ ...msg, sourceKind: "gmail", externalId: "g1", threadId: "mail-t1", text: "Sale!" });
+  clock += 60_000;
+  await s.mutate(refresh("r2"));
+  await s.triageNew();
+  expect(updates().map((m) => m.text)).toEqual([
+    "Since 12:00: Chris asks about Etisalat pricing (Slack).",
+  ]);
+  // A poll with nothing new posts nothing.
+  clock += 60_000;
+  await s.mutate(refresh("r3"));
+  await s.triageNew();
+  expect(updates()).toHaveLength(1);
+  // A revision of the same thread within the hour (and after it) posts nothing.
+  slack.push({ ...slack[0]!, revision: "2", text: "Etisalat pricing? Any news?" });
+  clock += 60_000;
+  await s.mutate(refresh("r4"));
+  await s.triageNew();
+  clock += 2 * 60 * 60_000;
+  await s.triageNew();
+  expect(updates()).toHaveLength(1);
+  // A new thread during quiet hours waits for them to end.
+  store.putServiceState("quietHours", { start: "00:00", end: "23:59", timezone: "UTC" });
+  slack.push({ ...msg, externalId: "s2", threadId: "slack-t2", text: "Contract?" });
+  await s.mutate(refresh("r5"));
+  await s.triageNew();
+  expect(updates()).toHaveLength(1);
+  store.putServiceState("quietHours", null);
+  await s.triageNew();
+  expect(updates()).toHaveLength(2);
+});
+
 it("keeps the 200 newest untriaged records and counts the dropped ones for the next brief", async () => {
   const store = storeAt();
   const records = Array.from({ length: 205 }, (_, i) => ({
