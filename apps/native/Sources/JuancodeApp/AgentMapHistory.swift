@@ -1,5 +1,6 @@
 import Foundation
 import JuancodeCore
+import JuancodeServices
 import JuancodeWire
 import MarkdownUI
 import SwiftUI
@@ -96,7 +97,7 @@ struct AgentMapHistoryView: View {
     var body: some View {
         let all = entries
         let filtered = all.filter { entry in
-            entry.matches(project: project, kind: kind, projectOf: model.repoRoot(forSession:))
+            entry.matches(project: project, kind: kind, projectOf: historyProject)
         }
         let days = Dictionary(grouping: filtered) { entry in
             Int(Calendar.current.startOfDay(for: Date(timeIntervalSince1970: Double(entry.updatedAt) / 1000)).timeIntervalSince1970 * 1000)
@@ -111,7 +112,7 @@ struct AgentMapHistoryView: View {
             HStack {
                 Picker("Project", selection: $project) {
                     Text("All projects").tag(String?.none)
-                    ForEach(Array(Set(all.flatMap { $0.sessions.map { model.repoRoot(forSession: $0) } })).sorted(), id: \.self) { path in
+                    ForEach(Array(Set(all.flatMap { $0.sessions.map(historyProject).filter { !$0.isEmpty } })).sorted(), id: \.self) { path in
                         Text(MapProjects.name(path)).tag(Optional(path))
                     }
                 }.labelsHidden()
@@ -187,8 +188,13 @@ struct AgentMapHistoryView: View {
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.05)))
     }
 
+    private func historyProject(_ session: SessionMeta) -> String {
+        guard !MapProjects.isControlPath(session.cwd, controlDir: OraclePaths.controlDir) else { return "" }
+        return model.repoRoot(forSession: session)
+    }
+
     private func detail(_ entry: AgentMapHistory.Entry) -> String {
-        let projects = Set(entry.sessions.map { MapProjects.name(model.repoRoot(forSession: $0)) }).sorted().joined(separator: ", ")
+        let projects = Set(entry.sessions.map(historyProject).filter { !$0.isEmpty }.map(MapProjects.name)).sorted().joined(separator: ", ")
         return projects + " · " + (entry.swarm ? "\(entry.sessions.count) sessions" : "Solo · \(entry.sessions.first?.provider.rawValue ?? "")")
     }
 }

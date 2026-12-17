@@ -10,6 +10,50 @@ import JuancodeWire
                     worktreePath: nil, usage: nil, parentSessionId: parent)
     }
 
+    @Test func oracleOnlyOriginsStayDiscoverableWithoutDuplicateCards() {
+        let control = "/tmp/oracle-control"
+        for chained in [false, true] {
+            for exited in [false, true] {
+                var row = session("chat", project: control)
+                if exited { row.status = .exited; row.exitCode = 0 }
+                let book = ChainBook(chained ? [Chain(slug: "chat-chain", members: [ChainMember(kind: .session, ref: "chat")])] : [])
+                let map = AgentMap.build(sessions: [row], activities: [:], chains: book,
+                                         handoffs: [], trackedPrs: [], questionAskers: [], oracleControlDir: control)
+                let groups = MapProjects.groups(map, controlDir: control) { _ in control }
+                if !exited {
+                    #expect(map.sessions.map(\.id) == ["chat"])
+                    #expect(MapProjects.origins(groups).map(\.filter) == [.assistant("chat")])
+                    #expect(MapProjects.counts(groups).isEmpty)
+                }
+                func older(_ origin: MapProjects.OriginFilter) -> [DenseMapList.Card] {
+                    DenseMapList.olderCards(map: map, sessions: [row], chains: book, origin: origin, controlDir: control)
+                }
+                #expect(older(.assistant("chat")).count == (exited ? 1 : 0))
+                #expect(older(.assistant("unrelated")).isEmpty)
+                #expect(older(.byHand).isEmpty)
+                #expect(DenseMapList.cards(map).count + older(.assistant("chat")).count == 1)
+            }
+        }
+    }
+
+    @Test func oracleLedTwoRepoChainStaysWholeInEachRepo() {
+        let control = "/tmp/oracle-control"
+        let rows = [session("chat", project: control), session("a", project: "/repo/a", parent: "chat"),
+                    session("b", project: "/repo/b", parent: "chat")]
+        let book = ChainBook([Chain(slug: "work", members: rows.map { ChainMember(kind: .session, ref: $0.id) })])
+        let map = AgentMap.build(sessions: rows, activities: [:], chains: book,
+                                 handoffs: [], trackedPrs: [], questionAskers: [], oracleControlDir: control)
+        let groups = MapProjects.groups(map, controlDir: control) { id in rows.first { $0.id == id }?.cwd }
+        #expect(MapProjects.counts(groups).map(\.count) == [1, 1])
+        for repo in ["/repo/a", "/repo/b"] {
+            let scoped = MapProjects.showing(map, groups: groups, project: repo, origin: .assistant("chat"))
+            #expect(DenseMapList.cards(scoped).count == 1)
+            #expect(Set(scoped.sessions.map(\.id)) == ["chat", "a", "b"])
+            #expect(scoped.sessions.count == 3)
+        }
+        #expect(map.unchained.isEmpty)
+    }
+
     @Test func crossProjectSwarmOpensOnlyItsOwnSessionsIncludingNestedWork() {
         let rows = [session("lead"), session("child", project: "/w/two", parent: "lead"),
                     session("nested", parent: "child"), session("other"), session("solo")]
@@ -261,7 +305,7 @@ import JuancodeWire
 
         let fromChat = DenseMapList.olderCards(map: map, sessions: rows, chains: chains,
                                                origin: .assistant("oracle-1"), controlDir: controlDir, projectOf: \.cwd)
-        #expect(fromChat.map(\.id) == ["session:a-work"])
+        #expect(fromChat.map(\.id) == ["session:oracle-1", "session:a-work"])
 
         let byHand = DenseMapList.olderCards(map: map, sessions: rows, chains: chains,
                                              origin: .byHand, controlDir: controlDir, projectOf: \.cwd)

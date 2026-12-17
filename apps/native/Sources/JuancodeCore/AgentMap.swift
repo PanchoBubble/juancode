@@ -414,11 +414,8 @@ public struct AgentMap: Equatable, Sendable {
             let nameLead = workLead ?? lead
             let name = ChainFold.displayName(chain.name, project: main ?? leadProject ?? "",
                                              firstMemberTitle: nameLead?.title)
-            let hasWork = workLead != nil || subchains.contains { !$0.project.isEmpty }
-            let origin: MapAssistantOrigin? = hasWork
-                ? (roots.lazy.compactMap { assistantOrigin(ofSession: $0.id) }.first
-                    ?? sessionMembers.lazy.compactMap { assistantOrigin(ofSession: $0.ref) }.first)
-                : nil
+            let origin = roots.lazy.compactMap { assistantOrigin(ofSession: $0.id) }.first
+                ?? sessionMembers.lazy.compactMap { assistantOrigin(ofSession: $0.ref) }.first
             return MapChain(slug: chain.slug, name: name, project: main ?? "", roots: roots,
                             subchains: subchains, origin: origin)
         }
@@ -443,16 +440,12 @@ public struct AgentMap: Equatable, Sendable {
             hidden.append(s)
             return nil
         }
-        func hasNonOracle(_ s: MapSession) -> Bool {
-            !isOracle(s.id) || s.children.contains(where: hasNonOracle)
-                || s.subchains.contains { $0.roots.contains(where: hasNonOracle) }
-        }
         let free = rows.filter { !chained.contains(head($0.id)) }
         let solo = tree(free.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }.map(\.id), member: [:], chainsUnder: [:])
             .compactMap(visible)
         let unchained = (solo + promoted).map { root -> MapSession in
             var s = root
-            if hasNonOracle(s) { s.origin = assistantOrigin(ofSession: s.id) }
+            s.origin = assistantOrigin(ofSession: s.id)
             return s
         }
 

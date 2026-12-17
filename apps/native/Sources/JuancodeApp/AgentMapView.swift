@@ -1030,6 +1030,10 @@ struct AgentMapView: View {
 
     /// Browsing can show a stopped session without reviving it.
     private func showTerminalPanel(_ id: String) {
+        if model.isOracleSession(id) {
+            model.openAssistantChat?(id)
+            return
+        }
         model.beginNavigationChange()
         defer { model.endNavigationChange() }
         compactInboxOpen = false

@@ -378,10 +378,8 @@ private struct OlderContext {
         let isAssistantOnly = !card.sessions.isEmpty && oracleCount == card.sessions.count
         if let project, !projects.contains(project) { return false }
         if let origin {
-            let cardOrigin: MapAssistantOrigin? = isAssistantOnly
-                ? nil
-                : (card.sessions.lazy.compactMap(\.origin).first
-                    ?? card.sessions.lazy.compactMap { assistantOrigin(ofSession: $0.id) }.first)
+            let cardOrigin = card.sessions.lazy.compactMap(\.origin).first
+                ?? card.sessions.lazy.compactMap { assistantOrigin(ofSession: $0.id) }.first
             switch origin {
             case let .assistant(chatId):
                 if cardOrigin?.id != chatId { return false }

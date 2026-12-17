@@ -95,7 +95,7 @@ import Testing
         // Standalone Assistant chats have no repo project and are marked assistant-only.
         let standalone = groups.filter(\.isAssistantOnly)
         #expect(standalone.map(\.sessions) == [["o1"], ["o3"]])
-        #expect(standalone.allSatisfy { $0.project == nil && $0.origin == nil })
+        #expect(standalone.allSatisfy { $0.project == nil && $0.origin?.id == $0.sessions.first })
     }
 
     @Test func projectCwdFoldsWorktreePathsWithoutTouchingTheDisk() {
@@ -221,14 +221,14 @@ import Testing
         let cwds = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.cwd) })
         let groups = MapProjects.groups(map, controlDir: controlDir) { cwds[$0] }
 
-        // "Started from" lists Assistant chats with spawned work + By hand, excluding idle o3.
+        // "Started from" lists Assistant chats with spawned work + By hand, including standalone o3.
         let origins = MapProjects.origins(groups)
-        #expect(origins.map(\.filter) == [.assistant("o1"), .assistant("o2"), .byHand])
-        #expect(origins[0].title == "Plan v3")
-        #expect(origins[0].chainCount == 1 && origins[0].soloCount == 1 && origins[0].sessionCount == 2)
-        #expect(origins[0].repos == ["/w/juancode", "/w/luma-core"])
-        #expect(origins[2].title == "By hand")
-        #expect(origins[2].chainCount == 1 && origins[2].soloCount == 1 && origins[2].sessionCount == 2)
+        #expect(origins.map(\.filter) == [.assistant("o2"), .assistant("o1"), .assistant("o3"), .byHand])
+        #expect(origins[1].title == "Plan v3")
+        #expect(origins[1].chainCount == 1 && origins[1].soloCount == 1 && origins[1].sessionCount == 2)
+        #expect(origins[1].repos == ["/w/juancode", "/w/luma-core"])
+        #expect(origins[3].title == "By hand")
+        #expect(origins[3].chainCount == 1 && origins[3].soloCount == 1 && origins[3].sessionCount == 2)
 
         // The exited chat stays in History and still identifies both live groups.
         #expect(MapProjects.showing(map, groups: groups, project: nil, origin: .assistant("o1")).sessions.map(\.id) == ["c1a", "u1"])
@@ -239,6 +239,9 @@ import Testing
         // Composing repo + origin filters: only o1's juancode work shows.
         #expect(MapProjects.showing(map, groups: groups, project: "/w/juancode", origin: .assistant("o1")).sessions.map(\.id) == ["c1a"])
         #expect(MapProjects.sessionCount(in: groups, project: "/w/juancode", origin: .assistant("o1")) == 1)
+
+        #expect(MapProjects.showing(map, groups: groups, project: nil, origin: .assistant("o3")).sessions.map(\.id) == ["o3"])
+        #expect(MapProjects.showing(map, groups: groups, project: "/w/juancode", origin: .assistant("o3")).sessions.isEmpty)
 
         // Repo summary subtitle notes Assistant-started groups.
         let juancodeSummary = MapProjects.summaries(groups).first { $0.project == "/w/juancode" }

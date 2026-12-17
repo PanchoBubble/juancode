@@ -954,7 +954,9 @@ final class AppModel {
 
     /// Is this one of Oracle's own sessions (rooted in its control dir)?
     func isOracleSession(_ id: String) -> Bool {
-        (liveSession(id)?.meta.cwd ?? sessions.first { $0.id == id }?.cwd) == OraclePaths.controlDir
+        (liveSession(id)?.meta ?? resultSessions.first { $0.id == id }).map {
+            MapProjects.isControlPath($0.cwd, controlDir: OraclePaths.controlDir)
+        } ?? false
     }
 
     /// Reflect the unread count on the Dock tile — a number badge, hidden at zero.
@@ -6959,6 +6961,10 @@ final class AppModel {
     /// Only explicit opens revive a PTY. Browsing the map must not launch agents.
     /// `savedOutput: false` (dense-list cards) keeps a closed, unreopenable session on its terminal panel.
     func openMapSession(_ id: String, savedOutput: Bool = true) -> Bool {
+        if isOracleSession(id) {
+            openAssistantChat?(id)
+            return false
+        }
         savedOutputId = nil
         guard !isLive(id), !isActivating(id) else { return true }
         let stored = core.session(id)

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import JuancodeApp
 @testable import JuancodeCore
+import JuancodeServices
 import JuancodeWire
 
 @MainActor @Suite struct AgentMapAssistantPanelTests {
@@ -30,6 +31,26 @@ import JuancodeWire
         let roots = ["orch": control, "a": "/r/juancode", "b": "/r/juancode", "c": "/r/luma", "x": "/r/luma", "s": "/r/luma"]
         let groups = MapProjects.groups(map, controlDir: control) { roots[$0] }
         return (map, groups)
+    }
+
+    @Test func explicitOracleOpensSelectExistingChatWithoutSpawning() {
+        func meta(_ id: String, cwd: String, status: SessionStatus = .running) -> SessionMeta {
+            SessionMeta(id: id, provider: .codex, cwd: cwd, title: id, status: status, exitCode: nil,
+                        createdAt: 1, updatedAt: 1, cliSessionId: nil, skipPermissions: false,
+                        worktreePath: nil, usage: nil)
+        }
+        let core = FakeOracleCore([meta("chat", cwd: OraclePaths.controlDir),
+                                   meta("closed", cwd: OraclePaths.controlDir, status: .exited),
+                                   meta("worker", cwd: "/repo")])
+        let model = AppModel(core: core)
+        var opened: [String] = []
+        model.openAssistantChat = { opened.append($0) }
+        #expect(!model.openMapSession("chat", savedOutput: false))
+        #expect(!model.openMapSession("closed"))
+        #expect(opened == ["chat", "closed"])
+        #expect(core.created.withLock { $0.isEmpty })
+        #expect(model.openMapSession("worker"))
+        #expect(opened == ["chat", "closed"])
     }
 
     @Test func rollsUpAChatsChainsAcrossReposWithoutTheControlDir() {

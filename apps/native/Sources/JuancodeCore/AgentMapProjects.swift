@@ -240,9 +240,7 @@ public enum MapProjects {
             }
             let primary = ordered.first
             let assistantOnly = !members.isEmpty && oracleCount == members.count
-            let origin: MapAssistantOrigin? = assistantOnly
-                ? nil
-                : (recordedOrigin ?? originOf.flatMap { lookup in members.lazy.compactMap(lookup).first })
+            let origin = recordedOrigin ?? originOf.flatMap { lookup in members.lazy.compactMap(lookup).first }
             var group = Group(
                 project: primary,
                 projects: ordered,
@@ -316,7 +314,7 @@ public enum MapProjects {
         var assistant: [String: Acc] = [:]
         var byHand = Acc(title: "By hand")
 
-        for g in groups where !g.isAssistantOnly {
+        for g in groups {
             let count = g.workSessions.isEmpty ? g.sessions.count : g.workSessions.count
             if let origin = g.origin {
                 var acc = assistant[origin.id] ?? Acc(title: origin.title)
