@@ -70,7 +70,30 @@ import JuancodeWire
             let session = MapSession(id: "s", seatKey: "s", title: "s", status: MapStatus(state: state, processGone: true),
                                      predecessors: [], children: [], subchains: [])
             #expect(DenseMapList.isFinished(session) == (state == .done || state == .exited))
+            #expect(DenseMapList.isWorking(session) == (state == .working || state == .starting))
         }
+    }
+
+    @Test func childrenPutWorkingFirstLeadStateFollowsAnyWorkerAndChildSlotsClamps() {
+        func pebble(_ id: String, _ state: MapState) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
+                       predecessors: [], children: [], subchains: [])
+        }
+        let workingSwarm = DenseMapList.Card(
+            id: "swarm:w", title: "W", chain: "w",
+            sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .working), pebble("idle", .idle), pebble("w2", .starting)]
+        )
+        #expect(workingSwarm.children.map(\.id) == ["w1", "w2", "done", "idle"])
+        #expect(workingSwarm.leadState == .working)
+
+        let idleSwarm = DenseMapList.Card(
+            id: "swarm:i", title: "I", chain: "i",
+            sessions: [pebble("lead", .needsYou), pebble("done", .done)]
+        )
+        #expect(idleSwarm.leadState == .needsYou)
+
+        #expect(DenseMapList.childSlots(width: 100, progressWidth: 80) == 0)
+        #expect(DenseMapList.childSlots(width: 22 + 6 + 50 + 3 * 17, progressWidth: 50) == 3)
     }
 
     private func closedSession(

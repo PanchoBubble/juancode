@@ -801,7 +801,7 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             lock.withLock { hostInfoWaiters[requestId] = c }
             connection.send(["type": "hostInfo", "requestId": requestId])
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
+                await Nap.ms(Int(timeout * 1000))
                 guard let self else { return }
                 let late = self.lock.withLock { self.hostInfoWaiters.removeValue(forKey: requestId) }
                 late?.resume(returning: nil)

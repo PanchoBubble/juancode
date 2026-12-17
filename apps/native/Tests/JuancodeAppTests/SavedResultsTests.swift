@@ -193,10 +193,11 @@ import JuancodeCore
         #expect(core.reopenedIds.withLock { $0 }.isEmpty)
         #expect(core.created.withLock { $0 }.isEmpty)
         if !finished {
-            // The explicit Inbox preview remains an output action.
+            // The Inbox preview opens the swarm's orchestrator, like the card title, not the saved transcript.
             let output = try #require(targets.dropFirst(2).first)
             output.activate()
-            #expect(app.savedOutputId == workerResult.id)
+            #expect(opened == [lead.id, lead.id, lead.id])
+            #expect(app.savedOutputId == nil)
         }
     }
 

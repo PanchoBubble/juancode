@@ -16,6 +16,7 @@ struct AgentMapDenseList: View {
     @State private var browser: DenseMapList.Card?
     @State private var replying: QuestionItem?
     @State private var olderLimit = DenseMapList.defaultOlderLimit
+    @Namespace private var cardLayout
 
     var body: some View {
         let sessions = model.resultSessions
@@ -49,28 +50,17 @@ struct AgentMapDenseList: View {
                         Spacer()
                         AgentMapHistoryButton(title: "History")
                     }.padding(.bottom, 4)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: columns), alignment: .leading, spacing: 8) {
-                        ForEach(sections[false] ?? []) { card in
-                            cardView(card, width: width, updatedById: updatedById)
-                        }
-                        if let completed = sections[true], !completed.isEmpty {
-                            Section {
-                                ForEach(completed) { card in
-                                    cardView(card, width: width, updatedById: updatedById, forceCompact: true)
-                                }
-                            } header: {
-                                sectionHeader("Completed")
-                            }
-                        }
-                        if !layout.older.isEmpty {
-                            Section {
-                                ForEach(layout.older) { card in
-                                    cardView(card, width: width, updatedById: updatedById, forceCompact: true)
-                                }
-                            } header: {
-                                sectionHeader("Older")
-                            }
-                        }
+                    let active = sections[false] ?? []
+                    // Solo cards are slim: give them their own rows so they never pair with a tall swarm card.
+                    rows(active.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById)
+                    rows(active.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById)
+                    if let completed = sections[true], !completed.isEmpty {
+                        sectionHeader("Completed")
+                        rows(completed, columns: columns, width: width, updatedById: updatedById, forceCompact: true)
+                    }
+                    if !layout.older.isEmpty {
+                        sectionHeader("Older")
+                        rows(layout.older, columns: columns, width: width, updatedById: updatedById, forceCompact: true)
                     }
                     if layout.remainingOlder > 0 {
                         Button("Show more (\(layout.remainingOlder) remaining)") {
@@ -85,6 +75,8 @@ struct AgentMapDenseList: View {
                         Text("No sessions in this view").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 24)
                     }
                 }.padding(12).padding(.top, 30)
+                    // Reorders and state changes move the live cards instead of jumping.
+                    .animation(.snappy, value: layout.live.map { [$0.id] + $0.sessions.map { "\($0.id):\($0.status.state)" } })
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
                     // Behind the cards, so they keep their own clicks.
                     .background {
@@ -155,20 +147,35 @@ struct AgentMapDenseList: View {
             .max { $0.createdAt < $1.createdAt }
     }
 
+    static func isSolo(_ card: DenseMapList.Card) -> Bool { card.chain == nil && card.sessions.count == 1 }
+
+    /// Cards in a row share the tallest card's height; a short last row stretches across the width.
+    private func rows(_ cards: [DenseMapList.Card], columns: Int, width: Double,
+                      updatedById: [String: Int], forceCompact: Bool = false) -> some View {
+        ForEach(Array(stride(from: 0, to: cards.count, by: columns)), id: \.self) { start in
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(cards[start..<min(start + columns, cards.count)]) { card in
+                    // Rows are rebuilt on reorder; this lets a card slide to its new row instead of popping.
+                    cardView(card, width: width, updatedById: updatedById, forceCompact: forceCompact)
+                        .matchedGeometryEffect(id: card.id, in: cardLayout)
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     @ViewBuilder private func cardView(_ card: DenseMapList.Card, width: Double,
                                        updatedById: [String: Int], forceCompact: Bool = false) -> some View {
         let pending = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
         let needs = !forceCompact && (pending != nil || card.sessions.contains { $0.status.state == .needsYou })
         let isSelected = card.contains(sessionId: selected)
-        let solo = card.chain == nil && card.sessions.count == 1
-        if solo, let session = card.sessions.first {
+        if Self.isSolo(card), let session = card.sessions.first {
             let dimmed = (forceCompact || DenseMapList.isFinished(session)) && !isSelected
             Button { openSession(session.id) } label: {
                 HStack(spacing: 7) {
                     AgentMapListSessionIcon(session: session, size: 22, interactive: false, open: { openSession(session.id) })
                     Text(session.title).fontWeight(.medium).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     age(card, updatedById: updatedById)
-                }.padding(8).contentShape(Rectangle())
+                }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain).mapHintTarget(card.id) { openSession(session.id) }
             .background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 7))
@@ -189,7 +196,7 @@ struct AgentMapDenseList: View {
                             Text("\(card.finished.count)/\(card.sessions.count) · Closed").lineLimit(1)
                             age(card, updatedById: updatedById)
                         }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).contentShape(Rectangle())
                 }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
                 Button { browser = card } label: {
                     Image(systemName: "chevron.right")
@@ -204,6 +211,7 @@ struct AgentMapDenseList: View {
                 .mapHintTarget("swarm-sessions:\(card.chain ?? card.sessions.first?.id ?? card.id)") { browser = card }
             }
             .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(cardBackground(false), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge,
                                                              lineWidth: isSelected ? 1.5 : 1))
@@ -213,7 +221,9 @@ struct AgentMapDenseList: View {
                 Button { openCard(card) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 3) {
-                            Text(origin(card)).lineLimit(1)
+                            let running = card.sessions.filter(DenseMapList.isWorking).count
+                            (Text(origin(card)) + Text(running > 0 ? (origin(card).isEmpty ? "\(running)" : " · \(running)") : "").foregroundColor(AgentMapStyle.color(.working)))
+                                .lineLimit(1)
                             Spacer(minLength: 0)
                             age(card, updatedById: updatedById)
                         }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
@@ -234,21 +244,23 @@ struct AgentMapDenseList: View {
                         .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
                         .mapHintTarget("terminal-prompt:\(terminal.id)") { openSession(terminal.id) }
                 } else if let item = latestReply(card), let result = item.result {
-                    Button { model.openSavedOutput(id: item.id) } label: {
+                    // The inbox line opens the swarm's orchestrator, like the card title, not the saved transcript.
+                    Button { openCard(card) } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Inbox · \(Providers.spec(for: result.session.provider).label)").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
                             Text(OutputInbox.orPlaceholder(OutputInbox.preview(result.output))).lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                         }.padding(6).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
-                    }.buttonStyle(.plain).mapHintTarget("output:\(item.id)") { model.openSavedOutput(id: item.id) }
+                    }.buttonStyle(.plain).mapHintTarget("output:\(item.id)") { openCard(card) }
                 } else {
                     let running = card.active.filter { $0.status.state == .working || $0.status.state == .starting }.count
                     Text(running > 0 ? "\(running) running" : "\(card.active.count) active")
                         .foregroundStyle(AgentMapStyle.labelDim)
                 }
+                Spacer(minLength: 0)
                 footer(card, width: width - 20)
             }
-            .padding(10).background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 8))
+            .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected
                 ? AgentMapStyle.leadRing : needs ? AgentMapStyle.color(.needsYou).opacity(0.3) : AgentMapStyle.cellEdge,
                 lineWidth: isSelected ? 1.5 : 1))
@@ -264,15 +276,14 @@ struct AgentMapDenseList: View {
     private func footer(_ card: DenseMapList.Card, width: Double) -> some View {
         let progress = "\(card.finished.count)/\(card.sessions.count) done"
         let progressWidth = ((progress + " ›") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width
-        let fits = DenseMapList.fits(sessionCount: card.sessions.count, width: width, progressWidth: progressWidth)
+        // Children are working-first, so the ones cut for room are never the running ones.
+        let shown = card.children.prefix(DenseMapList.childSlots(width: width, progressWidth: progressWidth))
         return HStack(spacing: 3) {
             if let lead = card.sessions.first {
-                AgentMapListSessionIcon(session: lead, size: 22, open: { openSession(lead.id) })
+                AgentMapListSessionIcon(session: lead, size: 22, ringState: card.leadState, open: { openSession(lead.id) })
             }
-            if fits {
-                ForEach(Array(card.sessions.dropFirst())) { session in
-                    AgentMapListSessionIcon(session: session, size: 14, open: { openSession(session.id) })
-                }
+            ForEach(Array(shown)) { session in
+                AgentMapListSessionIcon(session: session, size: 14, open: { openSession(session.id) })
             }
             Spacer(minLength: 3)
             Button { browser = card } label: {
@@ -287,9 +298,8 @@ struct AgentMapDenseList: View {
     private func origin(_ card: DenseMapList.Card) -> String {
         let count = Set(card.sessions.compactMap { projects[$0.id] }).count
         let group = groups.first { group in card.sessions.first.map { group.sessions.contains($0.id) } ?? false }
-        let source = group?.origin != nil ? "Oracle" : group?.project.map(MapProjects.name) ?? "Swarm"
-        let running = card.sessions.filter { $0.status.state == .working || $0.status.state == .starting }.count
-        return count > 1 ? "\(source) · \(count) projects · \(running) running" : "\(source) · Swarm · \(running) running"
+        let source = group?.origin != nil ? "Oracle" : group?.project.map(MapProjects.name)
+        return [source, count > 1 ? "\(count) projects" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func age(_ card: DenseMapList.Card, updatedById: [String: Int]) -> some View {
@@ -318,6 +328,8 @@ struct AgentMapListSessionIcon: View {
     let session: MapSession
     var size: Double = 14
     var interactive = true
+    /// The ring's state when it stands for more than this session (a swarm lead shows its card's state).
+    var ringState: MapState?
     var open: () -> Void
     @Environment(AppModel.self) private var model
 
@@ -329,7 +341,7 @@ struct AgentMapListSessionIcon: View {
         let mark = ProviderIcon(provider: session.provider, size: size * 0.57, tint: AgentMapStyle.providerInk, help: tooltip)
                 .frame(width: size, height: size)
                 .background(AgentMapStyle.core, in: Circle())
-                .overlay(Circle().stroke(AgentMapStyle.color(session.status.state), lineWidth: size > 14 ? 2 : 1.5))
+                .overlay(Circle().stroke(AgentMapStyle.color(ringState ?? session.status.state), lineWidth: size > 14 ? 2 : 1.5))
         if interactive {
             Button(action: open) { mark }
                 .buttonStyle(.plain).help(tooltip)

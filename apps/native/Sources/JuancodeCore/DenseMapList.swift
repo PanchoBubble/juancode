@@ -25,6 +25,15 @@ public enum DenseMapList {
 
         public var finished: [MapSession] { sessions.filter { DenseMapList.isFinished($0) } }
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
+        /// The footer's children after the lead: working ones first, then map order.
+        public var children: [MapSession] {
+            let rest = sessions.dropFirst()
+            return rest.filter(DenseMapList.isWorking) + rest.filter { !DenseMapList.isWorking($0) }
+        }
+        /// The lead's ring: working while any session works, else the lead's own state.
+        public var leadState: MapState? {
+            sessions.contains(where: DenseMapList.isWorking) ? .working : sessions.first?.status.state
+        }
 
         public func contains(sessionId: String?) -> Bool {
             guard let sessionId else { return false }
@@ -37,6 +46,10 @@ public enum DenseMapList {
         public var older: [Card]
         public var totalOlder: Int
         public var remainingOlder: Int { max(0, totalOlder - older.count) }
+    }
+
+    public static func isWorking(_ session: MapSession) -> Bool {
+        session.status.state == .working || session.status.state == .starting
     }
 
     public static func isFinished(_ session: MapSession) -> Bool {
@@ -143,9 +156,9 @@ public enum DenseMapList {
         return Layout(live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
     }
 
-    /// Reserve the lead's 22pt circle and the progress chip before fitting 14pt children.
-    public static func fits(sessionCount: Int, width: Double, progressWidth: Double) -> Bool {
-        sessionCount <= 1 || 22 + Double(sessionCount - 1) * 17 + 6 + progressWidth <= width
+    /// How many 14pt children fit beside the lead's 22pt circle and the progress chip.
+    public static func childSlots(width: Double, progressWidth: Double) -> Int {
+        max(0, Int((width - 22 - 6 - progressWidth) / 17))
     }
 }
 
