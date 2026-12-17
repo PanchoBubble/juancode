@@ -53,6 +53,13 @@ final class WorkspaceEntryModel {
         focusToken &+= 1
     }
 
+    func chooseCheckout(_ path: String?, for project: String, choices: [String]) {
+        // A picker from the previous project can still deliver a selection update.
+        guard self.project == project, path.map(choices.contains) ?? true else { return }
+        existingCheckout = path
+        checkoutMode = path == nil ? .current : .existing
+    }
+
     func searchChains(_ searching: Bool) {
         searchingChains = searching
         focusToken &+= 1
@@ -278,7 +285,7 @@ private struct WorkspaceLauncherView: View {
 
     private var projectSearch: some View {
         @Bindable var entry = entry
-        let results = entry.query.isEmpty ? Array(projects.prefix(3)) : projects
+        let results = projects
         return VStack(alignment: .leading, spacing: 8) {
             PickerPromptField(text: $entry.query, placeholder: "Search projects…", focusToken: entry.focusToken,
                               onSubmit: {
@@ -289,7 +296,7 @@ private struct WorkspaceLauncherView: View {
                                   projectHighlight = max(0, min(results.count - 1, projectHighlight + $0))
                               }, projectSearchFocus: $searchFocused)
                 .frame(height: 17).padding(10).workspaceField(isFocused: searchFocused)
-                .onChange(of: entry.query) { _, _ in projectHighlight = entry.query.isEmpty ? -1 : 0 }
+                .onChange(of: entry.query) { _, _ in projectHighlight = 0 }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 4) {
@@ -332,7 +339,7 @@ private struct WorkspaceLauncherView: View {
                 }
             }
         }
-        .onAppear { projectHighlight = entry.query.isEmpty ? -1 : 0 }
+        .onAppear { projectHighlight = 0 }
     }
 
     private func chooseProject(_ path: String?) {
@@ -445,8 +452,7 @@ private struct WorkspaceLauncherView: View {
                     Picker("Checkout", selection: Binding(
                         get: { entry.existingCheckout },
                         set: {
-                            entry.existingCheckout = $0
-                            entry.checkoutMode = $0 == nil ? .current : .existing
+                            entry.chooseCheckout($0, for: project, choices: trees.map(\.path))
                         }
                     )) {
                         Text("Current · \(project)").tag(String?.none)

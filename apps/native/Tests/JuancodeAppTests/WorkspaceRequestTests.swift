@@ -122,6 +122,28 @@ private actor WorkspaceTransportFixture {
         #expect(entry.existingCheckout == nil)
     }
 
+    @MainActor @Test func projectChangeRejectsPreviousCheckoutPickerUpdates() {
+        let entry = WorkspaceEntryModel { $0 == "/one" }
+        entry.chooseProject("/one")
+        entry.chooseCheckout("/trees/one", for: "/one", choices: ["/trees/one"])
+        #expect(entry.checkout == WorkspaceCheckout(mode: .existing, path: "/trees/one"))
+        entry.branch = "old-branch"
+        entry.base = "old-base"
+        entry.chooseProject("/two")
+        entry.chooseCheckout("/trees/one", for: "/one", choices: ["/trees/one"])
+        #expect(entry.checkout == WorkspaceCheckout(mode: .current))
+        entry.chooseCheckout("/trees/one", for: "/two", choices: ["/trees/two"])
+        #expect(entry.checkout == WorkspaceCheckout(mode: .current))
+        #expect(entry.existingCheckout == nil)
+        #expect(entry.branch.isEmpty && entry.base.isEmpty)
+        entry.chooseCheckout("/trees/two", for: "/two", choices: ["/trees/two"])
+        #expect(entry.checkout == WorkspaceCheckout(mode: .existing, path: "/trees/two"))
+        entry.chooseProject(nil)
+        entry.query = "one"
+        entry.chooseProject(entry.matches(["/two", "/one"]).first)
+        #expect(entry.checkout == WorkspaceCheckout(mode: .new))
+    }
+
     @MainActor @Test func queuedRequestRetainsCheckoutUntilNativeSessionConfirmation() async throws {
         let defaults = try #require(UserDefaults(suiteName: "WorkspaceRequestTests-\(UUID())"))
         let input = WorkspaceRequestInput(project: "/tmp/project", text: "new work", provider: .codex, worktree: false,
@@ -185,6 +207,56 @@ private actor WorkspaceTransportFixture {
     }
     private final class FixtureTerminal: NSView, JuancodeTerminalResponder {
         override var acceptsFirstResponder: Bool { true }
+    }
+
+    @Test(arguments: [
+        ("", 0, "/recent"),
+        ("", 3, "/z/juancode"),
+        ("juan", 0, "/z/juancode"),
+        ("juan", 1, "/b/juancode-tools"),
+        ("missing", 1, "")
+    ]) func projectSearchKeysConfirmHighlightedResult(query: String, down: Int, expected: String) async throws {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        app.projectOrder = ["/a/my-juancode", "/b/juancode-tools", "/z/juancode"]
+        app.sessions = [SessionMeta(id: "recent", provider: .codex, cwd: "/recent", title: "Recent",
+            status: .running, exitCode: nil, createdAt: 0, updatedAt: 100, cliSessionId: nil,
+            skipPermissions: false, worktreePath: nil, usage: nil)]
+        let window = FixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: WorkspaceEntryHost().environment(app).environment(oracle))
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        app.workspaceEntry.open(.launcher)
+        let deadline = Date().addingTimeInterval(2)
+        while !(window.firstResponder is NSTextView), Date() < deadline { await Nap.ms(15) }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        if !query.isEmpty || down > 0 {
+            // Clearing a previous search must also preselect the most recent project.
+            editor.insertText("stale", replacementRange: editor.selectedRange())
+            await Nap.ms(30)
+            editor.insertText(query, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            await Nap.ms(30)
+        }
+        func key(_ code: UInt16, _ chars: String) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        if down > 0 {
+            // Up clamps at the first result; Down then Up restores the highlight.
+            try key(126, "\u{f700}")
+            try key(125, "\u{f701}")
+            try key(126, "\u{f700}")
+            for _ in 0..<down { try key(125, "\u{f701}") }
+        }
+        try key(36, "\r")
+        #expect(app.workspaceEntry.project == (expected.isEmpty ? nil : expected))
+        #expect(core.created.withLock { $0.isEmpty })
     }
 
     @Test(arguments: [false, true]) func actualWindowKeysPreserveQuickDraftAndLaunchProjectWithAnOpeningMessage(attachmentOnly: Bool) async throws {
