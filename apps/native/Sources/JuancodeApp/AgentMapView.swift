@@ -356,9 +356,7 @@ struct AgentMapView: View {
                                 .accessibilityHidden(denseList)
                             if denseList {
                                 AgentMapDenseList(map: shown, groups: groups, selected: selected,
-                                                  openSession: { id in
-                                                      if !model.openClosedResult(sessionId: id) { showTerminalPanel(id) }
-                                                  }, backgroundTap: mapBackgroundTap)
+                                                  openSession: openTerminal, backgroundTap: mapBackgroundTap)
                                     .padding(.trailing, mapTrailingInset)
                                     .frame(width: stableMapWidth, height: panelHeight)
                                     .clipped()

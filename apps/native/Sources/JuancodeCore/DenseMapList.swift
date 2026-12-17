@@ -7,6 +7,7 @@ public enum DenseMapList {
         public var title: String
         public var chain: String?
         public var sessions: [MapSession]
+        public var terminalSessionId: String?
 
         public var finished: [MapSession] { sessions.filter { DenseMapList.isFinished($0) } }
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
@@ -23,8 +24,15 @@ public enum DenseMapList {
         func flatten(_ chain: MapChain) -> [MapSession] {
             chain.roots.flatMap(flatten) + chain.subchains.flatMap(flatten)
         }
-        return map.chains.map { Card(id: "swarm:\($0.slug)", title: $0.name, chain: $0.slug, sessions: flatten($0)) }
-            + map.unchained.map { Card(id: "session:\($0.id)", title: $0.title, sessions: flatten($0)) }
+        // Search only this chain's sessions; nested chains have their own orchestrators.
+        func ownSessions(_ session: MapSession) -> [MapSession] {
+            [session] + session.children.flatMap(ownSessions)
+        }
+        return map.chains.map { chain in
+            let lead = chain.roots.flatMap(ownSessions).first { $0.role == "orchestrator" } ?? chain.roots.first
+            return Card(id: "swarm:\(chain.slug)", title: chain.name, chain: chain.slug,
+                        sessions: flatten(chain), terminalSessionId: lead?.id)
+        } + map.unchained.map { Card(id: "session:\($0.id)", title: $0.title, sessions: flatten($0), terminalSessionId: $0.id) }
     }
 
     /// Reserve the lead's 22pt circle and the progress chip before fitting 14pt children.

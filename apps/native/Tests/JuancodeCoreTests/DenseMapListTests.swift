@@ -29,6 +29,31 @@ import JuancodeWire
         #expect(DenseMapList.cards(map).flatMap(\.sessions).map(\.id).count == Set(rows.map(\.id)).count)
     }
 
+    @Test func cardTargetUsesOwnOrchestratorSuccessorBeforeLeadFallback() throws {
+        let worker = session("worker")
+        let old = session("lead", parent: "worker")
+        var successor = session("successor", parent: "worker")
+        successor.successorOf = old.id
+        let nested = session("nested", parent: "worker")
+        let chains = ChainBook([
+            Chain(slug: "parent", members: [ChainMember(kind: .session, ref: worker.id),
+                                           ChainMember(kind: .session, ref: old.id, role: "orchestrator")]),
+            Chain(slug: "nested", members: [ChainMember(kind: .session, ref: nested.id, role: "orchestrator")], parent: "parent"),
+        ])
+        let map = AgentMap.build(sessions: [worker, old, successor, nested], activities: [:], chains: chains,
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        var chain = try #require(map.chains.first)
+        #expect(DenseMapList.cards(map).first?.terminalSessionId == "successor")
+        chain.roots = chain.roots.map { root in
+            var root = root
+            root.children = root.children.filter { $0.id != "successor" }
+            return root
+        }
+        #expect(DenseMapList.cards(AgentMap(chains: [chain], unchained: [], links: [])).first?.terminalSessionId == "worker")
+        chain.roots = []
+        #expect(DenseMapList.cards(AgentMap(chains: [chain], unchained: [], links: [])).first?.terminalSessionId == nil)
+    }
+
     @Test func openRequestsAndFailuresNeverCountAsFinished() {
         for state in MapState.allCases {
             let session = MapSession(id: "s", seatKey: "s", title: "s", status: MapStatus(state: state, processGone: true),

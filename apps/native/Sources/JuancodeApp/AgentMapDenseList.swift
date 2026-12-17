@@ -112,7 +112,7 @@ struct AgentMapDenseList: View {
             .background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(card.sessions.contains { $0.id == selected } ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge))
         } else if card.active.isEmpty && !needs {
-            Button { openFinished(card) } label: {
+            Button { openCard(card) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(card.title, systemImage: "checkmark").font(.system(size: 12, weight: .medium)).lineLimit(1)
                     HStack(spacing: 3) {
@@ -120,11 +120,11 @@ struct AgentMapDenseList: View {
                         age(card.sessions)
                     }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            }.buttonStyle(.plain).mapHintTarget(card.id) { openFinished(card) }
+            }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
                 .background(cardBackground(false), in: RoundedRectangle(cornerRadius: 8)).opacity(0.65)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Button { if let lead = card.sessions.first { openSession(lead.id) } } label: {
+                Button { openCard(card) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 3) {
                             Text(origin(card)).lineLimit(1)
@@ -134,7 +134,7 @@ struct AgentMapDenseList: View {
                         Text(card.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
                     }
-                }.buttonStyle(.plain).mapHintTarget(card.id) { if let lead = card.sessions.first { openSession(lead.id) } }
+                }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
                 if let question = pending {
                     Button { reply(question) } label: {
                         HStack(alignment: .top, spacing: 6) {
@@ -217,9 +217,8 @@ struct AgentMapDenseList: View {
         }
     }
 
-    private func openFinished(_ card: DenseMapList.Card) {
-        if let item = latestReply(card) { model.openSavedOutput(id: item.id) }
-        else if let lead = card.sessions.first { openSession(lead.id) }
+    private func openCard(_ card: DenseMapList.Card) {
+        if let id = card.terminalSessionId { openSession(id) }
     }
 }
 
