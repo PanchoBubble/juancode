@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { AssistantStore } from "./assistant-store.ts";
 import {
@@ -467,6 +468,32 @@ describe("assistant SQLite contract", () => {
     });
     expect(store.getItem(item.id)).toMatchObject({ state: "dismissed", whyNow: "" });
     expect(() => store.putMemory(memory)).toThrow("cannot be overwritten");
+  });
+
+  it("lifts legacy purge suppression keys that have no tombstone, keeps owner forgets", () => {
+    const file = path();
+    const initial = make(file);
+    seed(initial);
+    const plain = { ...source, externalId: "plain", text: "Lunch on Friday" };
+    initial.putSource(plain);
+    initial.forgetMemory(memory.id); // owner forget: key + tombstone on email-1
+    close(initial);
+    // What a pre-79n2.1 purge left on a record with no derived memory: blank text + its key.
+    const db = new DatabaseSync(file);
+    const key = createHash("sha256")
+      .update(JSON.stringify(["gmail", "owner", "plain"]))
+      .digest("hex");
+    db.prepare("INSERT INTO forgotten_keys(id) VALUES (?)").run(key);
+    db.prepare("UPDATE sources SET body=json_set(body,'$.text','') WHERE id=?").run(
+      sourceKey(plain),
+    );
+    db.exec("DELETE FROM assistant_service_state WHERE key='legacy-purge-keys-lifted'");
+    db.close();
+    const store = make(file);
+    expect(store.isSuppressed(plain)).toBe(false);
+    expect(store.putSource(plain).text).toBe(plain.text);
+    expect(store.isSuppressed(source)).toBe(true);
+    expect(store.putSource(source).text).toBe("");
   });
 
   it("atomically forgets shared evidence, purges revisions and suppresses re-extraction", () => {

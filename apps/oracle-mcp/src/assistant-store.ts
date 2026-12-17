@@ -225,6 +225,43 @@ export class AssistantStore {
           )
           .run();
       });
+      // Disconnect purges before juancode-79n2.1 wrote a per-record suppression key for every
+      // cached record. Forgets leave a tombstone beside the key; those records have none, so lift
+      // the key and mark the blank rows refillable. Records that did have derived memories keep
+      // theirs (indistinguishable from an owner forget): restoreMemory lifts those (juancode-79n2.6).
+      this.transaction(() => {
+        if (
+          this.db
+            .prepare("SELECT 1 FROM assistant_service_state WHERE key='legacy-purge-keys-lifted'")
+            .get()
+        )
+          return;
+        const tombstoned = new Set(
+          this.db
+            .prepare("SELECT source_id FROM tombstones")
+            .all()
+            .map((r) => String(r.source_id)),
+        );
+        const revisions = new Map<string, SourceRecord[]>();
+        for (const source of this.sources()) {
+          const key = this.sourceSuppressionKey(source);
+          revisions.set(key, [...(revisions.get(key) ?? []), source]);
+        }
+        for (const [suppressionKey, records] of revisions) {
+          if (records.some((r) => tombstoned.has(sourceKey(r)))) continue;
+          if (!this.db.prepare("DELETE FROM forgotten_keys WHERE id=?").run(suppressionKey).changes)
+            continue;
+          for (const record of records)
+            this.db
+              .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+              .run("purged:" + sourceKey(record));
+        }
+        this.db
+          .prepare(
+            "INSERT INTO assistant_service_state(key,body) VALUES ('legacy-purge-keys-lifted','true')",
+          )
+          .run();
+      });
       this.transaction(() => {
         for (const row of this.db.prepare("SELECT id FROM checkpoints").all())
           this.adoptCheckpointQuestions(this.getCheckpoint(String(row.id))!);
