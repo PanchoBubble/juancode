@@ -41,10 +41,10 @@ public struct MapStatus: Equatable, Sendable {
     /// - memberDone: its chain marked it done.
     public static func of(_ meta: SessionMeta?, activity: SessionActivity?, openQuestion: Bool,
                           stalledHandoff: Bool = false, stuck: Bool = false, memberDone: Bool = false) -> MapStatus {
-        let gone = meta == nil || meta?.status == .exited
+        let gone = meta.map { $0.status != .running || $0.dormant } ?? true
         if openQuestion { return MapStatus(state: .needsYou, processGone: gone) }
-        guard let meta else { return MapStatus(state: .exited, processGone: true) }
-        let running = meta.status == .running && !meta.dormant
+        guard let meta else { return MapStatus(state: memberDone ? .done : .exited, processGone: true) }
+        let running = !gone
         let delivery = meta.promptDelivery?.state
         if delivery == "refused" || delivery == "failed" { return MapStatus(state: .failed, processGone: gone) }
         // A reaped (dormant) session was put to sleep on purpose; only a real crash is a failure.
@@ -214,10 +214,11 @@ public struct AgentMap: Equatable, Sendable {
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
                              stuck: Set<String> = [], acknowledgedFailures: Set<String> = [],
                              pinned: Set<String> = [], results: [AttentionItem] = [], oracleControlDir: String? = nil) -> AgentMap {
-        // Workers report completion even when only their orchestrator saves an inbox reply.
-        let completed = Set(results.compactMap { item in
-            item.result != nil || (item.kind == "completion" && !item.resolved && item.source != "program")
-                ? item.sessionId : nil
+        // Saved results persist across turns and reactivation; unresolved turn-end completions
+        // only mark non-orchestrator workers until work resumes.
+        let savedResults = Set(results.compactMap { $0.result != nil ? $0.sessionId : nil })
+        let unresolvedCompletions = Set(results.compactMap { item in
+            item.kind == "completion" && !item.resolved && item.source != "program" ? item.sessionId : nil
         })
         let roles = Dictionary(results.compactMap { item in item.result?.role.map { (item.sessionId, $0) } },
                                uniquingKeysWith: { a, _ in a })
@@ -284,31 +285,54 @@ public struct AgentMap: Equatable, Sendable {
             return lead.flatMap { dispatchedBy(head($0.ref)) }
         }
 
+        let liveDispatchers = Set(rows.compactMap { r -> String? in
+            let h = head(r.id)
+            guard meta[h]?.status == .running, meta[h]?.dormant == false,
+                  let p = dispatchedBy(h), p != h else { return nil }
+            return p
+        })
+        func hasLiveSession(_ s: MapSession) -> Bool {
+            !s.status.processGone || s.children.contains(where: hasLiveSession)
+                || s.subchains.contains(where: hasLiveChain)
+        }
+        func hasLiveChain(_ c: MapChain) -> Bool {
+            c.roots.contains(where: hasLiveSession) || c.subchains.contains(where: hasLiveChain)
+        }
         var placed = Set<String>()
         func pebble(_ headId: String, member: [String: ChainMember], childrenOf: [String: [String]],
                     chainsUnder: [String: [Chain]]) -> MapSession {
             placed.insert(headId)
             let line = lineage(headId)
             let row = meta[headId]
-            var status = MapStatus.of(row, activity: activities[headId],
-                                      openQuestion: line.contains(where: questionAskers.contains),
-                                      stalledHandoff: stalledOwners.contains(headId),
-                                      stuck: stuck.contains(headId),
-                                      memberDone: member[headId]?.done == true || line.contains(where: completed.contains))
-            if status.state == .failed, acknowledgedFailures.contains(headId) {
-                status = MapStatus(state: status.processGone ? .exited : .idle, processGone: status.processGone)
-            }
             var kids: [MapSession] = []
             for kid in childrenOf[headId] ?? [] where !placed.contains(kid) {
                 kids.append(pebble(kid, member: member, childrenOf: childrenOf, chainsUnder: chainsUnder))
             }
+            let subchains = (chainsUnder[headId] ?? []).map(mapChain)
+            // A lead's successor may not be a chain member itself; it inherits the lineage's role.
+            let role = line.reversed().lazy.compactMap { member[$0]?.role ?? roles[$0] }.first
+            let running = row?.status == .running && row?.dormant == false
+            let hasSavedResult = line.contains(where: savedResults.contains)
+            let isOrchestratorOrDispatcher = role == "orchestrator" || hasSavedResult
+                || liveDispatchers.contains(headId)
+                || kids.contains(where: hasLiveSession) || subchains.contains(where: hasLiveChain)
+            let completionDone = running
+                ? (!isOrchestratorOrDispatcher && line.contains(where: unresolvedCompletions.contains))
+                : (hasSavedResult || line.contains(where: unresolvedCompletions.contains))
+            var status = MapStatus.of(row, activity: activities[headId],
+                                      openQuestion: line.contains(where: questionAskers.contains),
+                                      stalledHandoff: stalledOwners.contains(headId),
+                                      stuck: stuck.contains(headId),
+                                      memberDone: member[headId]?.done == true || completionDone)
+            if status.state == .failed, acknowledgedFailures.contains(headId) {
+                status = MapStatus(state: status.processGone ? .exited : .idle, processGone: status.processGone)
+            }
             return MapSession(
                 id: headId, seatKey: line[0],
                 title: MapSession.shownTitle([row?.title, member[headId]?.title], role: line.reversed().lazy.compactMap { member[$0]?.role }.first, cwd: row?.cwd),
-                // A lead's successor may not be a chain member itself; it inherits the lineage's role.
-                role: line.reversed().lazy.compactMap { member[$0]?.role ?? roles[$0] }.first, status: status,
+                role: role, status: status,
                 predecessors: Array(line.dropLast()), children: kids,
-                subchains: (chainsUnder[headId] ?? []).map(mapChain),
+                subchains: subchains,
                 provider: row?.provider ?? .claude, exitCode: row?.exitCode)
         }
 

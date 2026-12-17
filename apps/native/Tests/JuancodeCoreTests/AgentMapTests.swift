@@ -81,6 +81,15 @@ import Testing
         #expect(MapStatus.of(meta("a"), activity: .idle, openQuestion: false).state == .idle)
     }
 
+    private func savedResult(_ session: SessionMeta, role: String? = nil, resolved: Bool = true,
+                             id: String = "r") -> AttentionItem {
+        let saved = SavedSessionResult(session: session, chainId: nil, chainName: nil, role: role,
+                                       ticket: nil, epic: nil, chainParent: nil, chainMembers: nil,
+                                       messages: [], output: "Saved \(session.id)", closedAt: nil)
+        return AttentionItem(id: id, sessionId: session.id, kind: "completion", createdAt: 1,
+                             updatedAt: 2, acknowledged: resolved, resolved: resolved, source: nil, result: saved)
+    }
+
     @Test func workerCompletionWithoutSavedOutputCountsUntilWorkResumes() {
         let completion = AttentionItem(id: "c", sessionId: "kid", kind: "completion", createdAt: 1,
                                        updatedAt: 1, acknowledged: true, resolved: false, source: nil, result: nil)
@@ -92,6 +101,86 @@ import Testing
         #expect(state(.idle) == .done)
         #expect(state(.busy) == .working)
         #expect(state(.waitingInput) == .needsYou)
+    }
+
+    @Test func liveSessionOrOrchestratorWithHistoricalSavedResultsIsNeverDone() {
+        let orch = meta("orch", at: 1)
+        let solo = meta("solo", at: 2)
+        let chain = Chain(slug: "c", members: [ChainMember(kind: .session, ref: "orch", role: "orchestrator")])
+        let history = [savedResult(orch, role: "orchestrator", resolved: true, id: "r1"),
+                       savedResult(solo, role: "solo", resolved: true, id: "r2")]
+
+        let waking = AgentMap.build(sessions: [orch, solo], activities: [:], chains: ChainBook([chain]),
+                                    handoffs: [], trackedPrs: [], questionAskers: [], results: history)
+        #expect(waking.sessions.first { $0.id == "orch" }?.status == MapStatus(state: .starting, processGone: false))
+        #expect(waking.sessions.first { $0.id == "solo" }?.status == MapStatus(state: .starting, processGone: false))
+
+        let betweenTurns = AgentMap.build(sessions: [orch, solo], activities: ["orch": .idle, "solo": .idle],
+                                          chains: ChainBook([chain]), handoffs: [], trackedPrs: [],
+                                          questionAskers: [], results: history)
+        #expect(betweenTurns.sessions.first { $0.id == "orch" }?.status == MapStatus(state: .idle, processGone: false))
+        #expect(betweenTurns.sessions.first { $0.id == "solo" }?.status == MapStatus(state: .idle, processGone: false))
+    }
+
+    @Test func liveOrchestratorOrDispatcherWithUnresolvedCompletionAndLiveChildrenStaysActive() {
+        let orch = meta("orch", at: 1)
+        let kid = meta("kid", parent: "orch", at: 2)
+        let unroled = meta("disp", at: 3)
+        let subLead = meta("subLead", parent: "disp", at: 4)
+        let mainChain = Chain(slug: "main", members: [
+            ChainMember(kind: .session, ref: "orch", role: "orchestrator"),
+            ChainMember(kind: .session, ref: "kid"),
+            ChainMember(kind: .session, ref: "disp"),
+        ])
+        let subChain = Chain(slug: "sub", members: [ChainMember(kind: .session, ref: "subLead")], parent: "main")
+        let results = [
+            savedResult(orch, role: "orchestrator", resolved: false, id: "orch-saved"),
+            AttentionItem(id: "orch-turn", sessionId: "orch", kind: "completion", createdAt: 2,
+                          updatedAt: 2, acknowledged: false, resolved: false, source: nil, result: nil),
+            AttentionItem(id: "disp-turn", sessionId: "disp", kind: "completion", createdAt: 2,
+                          updatedAt: 2, acknowledged: false, resolved: false, source: nil, result: nil),
+            AttentionItem(id: "kid-turn", sessionId: "kid", kind: "completion", createdAt: 2,
+                          updatedAt: 2, acknowledged: true, resolved: false, source: nil, result: nil),
+        ]
+
+        let idle = AgentMap.build(sessions: [orch, kid, unroled, subLead],
+                                  activities: ["orch": .idle, "kid": .idle, "disp": .idle, "subLead": .busy],
+                                  chains: ChainBook([mainChain, subChain]), handoffs: [], trackedPrs: [],
+                                  questionAskers: [], results: results)
+        #expect(idle.sessions.first { $0.id == "orch" }?.status == MapStatus(state: .idle, processGone: false))
+        #expect(idle.sessions.first { $0.id == "disp" }?.status == MapStatus(state: .idle, processGone: false))
+        // Non-orchestrator worker completion still marks the worker done while idle.
+        #expect(idle.sessions.first { $0.id == "kid" }?.status == MapStatus(state: .done, processGone: false))
+
+        let starting = AgentMap.build(sessions: [orch, kid, unroled, subLead],
+                                      activities: ["kid": .busy, "subLead": .busy],
+                                      chains: ChainBook([mainChain, subChain]), handoffs: [], trackedPrs: [],
+                                      questionAskers: [], results: results)
+        #expect(starting.sessions.first { $0.id == "orch" }?.status == MapStatus(state: .starting, processGone: false))
+        #expect(starting.sessions.first { $0.id == "disp" }?.status == MapStatus(state: .starting, processGone: false))
+    }
+
+    @Test func exitedDormantAndSavedOnlyOrchestratorsWithSavedResultsReportDone() {
+        let exited = meta("exited-orch", .exited, exit: 0, at: 1)
+        let dormant = meta("dormant-orch", .running, dormant: true, at: 2)
+        let savedOnly = meta("saved-only", .exited, exit: 0, at: 3)
+        let chain = Chain(slug: "c", members: [
+            ChainMember(kind: .session, ref: "exited-orch", role: "orchestrator"),
+            ChainMember(kind: .session, ref: "dormant-orch", role: "orchestrator"),
+            ChainMember(kind: .session, ref: "saved-only", role: "orchestrator"),
+        ])
+        let results = [
+            savedResult(exited, role: "orchestrator", resolved: true, id: "r-exited"),
+            savedResult(dormant, role: "orchestrator", resolved: true, id: "r-dormant"),
+            savedResult(savedOnly, role: "orchestrator", resolved: true, id: "r-saved-only"),
+        ]
+
+        let map = AgentMap.build(sessions: [exited, dormant], activities: [:], chains: ChainBook([chain]),
+                                 handoffs: [], trackedPrs: [], questionAskers: [],
+                                 pinned: ["exited-orch", "dormant-orch", "saved-only"], results: results)
+        #expect(map.sessions.first { $0.id == "exited-orch" }?.status == MapStatus(state: .done, processGone: true))
+        #expect(map.sessions.first { $0.id == "dormant-orch" }?.status == MapStatus(state: .done, processGone: true))
+        #expect(map.sessions.first { $0.id == "saved-only" }?.status == MapStatus(state: .done, processGone: true))
     }
 
     @Test func aSuccessorTakesItsPredecessorsSeatAndChildrenNestByDispatcher() {
