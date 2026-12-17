@@ -334,11 +334,15 @@ struct AgentMapListSessionIcon: View {
     @State private var hovering = false
     @Environment(AppModel.self) private var model
 
-    var body: some View {
-        let meta = model.sessions.first { $0.id == session.id }
+    static func tooltip(_ session: MapSession, metadata: [SessionMeta]) -> String {
+        let meta = metadata.first { $0.id == session.id }
         let provider = Providers.spec(for: session.provider).label
         let modelName = meta?.usage?.model ?? meta?.pinnedModel
-        let tooltip = "\(provider)\(modelName.map { " · " + $0 } ?? "") · \(AgentMapStyle.name(session.status.state))\n\(session.title)"
+        return "\(provider)\(modelName.map { " · " + $0 } ?? "") · \(AgentMapStyle.name(session.status.state))\n\(session.title)"
+    }
+
+    var body: some View {
+        let tooltip = Self.tooltip(session, metadata: model.resultSessions)
         let mark = ProviderIcon(provider: session.provider, size: size * 0.57, tint: AgentMapStyle.providerInk, help: tooltip)
                 .frame(width: size, height: size)
                 .background(AgentMapStyle.core, in: Circle())

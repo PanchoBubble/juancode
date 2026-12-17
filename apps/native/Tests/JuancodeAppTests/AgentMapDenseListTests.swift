@@ -6,6 +6,43 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct AgentMapDenseListTests {
+    @Test func tooltipUsesRetainedMetadataWithLivePrecedence() async throws {
+        _ = NSApplication.shared
+        var saved = SessionMeta(id: "saved", provider: .codex, cwd: "/tmp", title: "Saved task",
+                                status: .exited, exitCode: 0, createdAt: 1, updatedAt: 2,
+                                cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        saved.pinnedModel = "pinned-model"
+        saved.usage = SessionUsage(inputTokens: 1, outputTokens: 1, cacheReadTokens: 0,
+                                   cacheWriteTokens: 0, totalTokens: 2, costUsd: nil, model: "saved-model")
+        let snapshot = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved))
+        let item = try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: [
+            "id": "result-saved", "sessionId": "saved", "kind": "completion", "createdAt": 1,
+            "updatedAt": 2, "acknowledged": false, "resolved": true,
+            "result": ["session": snapshot, "messages": [], "output": "Done", "closedAt": 2, "role": "solo"],
+        ]))
+        let core = FakeOracleCore([])
+        let model = AppModel(core: core)
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([item])
+        for _ in 0..<100 where model.savedResults.isEmpty { await Nap.ms(10) }
+        let session = MapSession(id: "saved", seatKey: "saved", title: "Saved task",
+                                 status: MapStatus(state: .done, processGone: true),
+                                 predecessors: [], children: [], subchains: [])
+        let base = "\(Providers.spec(for: session.provider).label)"
+        let suffix = " · \(AgentMapStyle.name(session.status.state))\nSaved task"
+        #expect(AgentMapListSessionIcon.tooltip(session, metadata: model.resultSessions) == base + " · saved-model" + suffix)
+        #expect(model.sessions.isEmpty)
+        var live = saved
+        live.usage?.model = "live-model"
+        model.sessions = [live]
+        #expect(AgentMapListSessionIcon.tooltip(session, metadata: model.resultSessions) == base + " · live-model" + suffix)
+        saved.usage = nil
+        #expect(AgentMapListSessionIcon.tooltip(session, metadata: [saved]) == base + " · pinned-model" + suffix)
+        saved.pinnedModel = nil
+        #expect(AgentMapListSessionIcon.tooltip(session, metadata: [saved]) == base + suffix)
+        #expect(AgentMapListSessionIcon.tooltip(session, metadata: []) == base + suffix)
+    }
+
     @Test func newestQuestionStaysScopedToTheCardAndFollowsTheSessionLineage() throws {
         let session = MapSession(id: "new", seatKey: "old", title: "Work", status: MapStatus(state: .needsYou, processGone: false),
                                  predecessors: ["old"], children: [], subchains: [])
