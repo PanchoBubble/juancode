@@ -1,4 +1,5 @@
 import AppKit
+import Vision
 import Foundation
 import Testing
 import SwiftUI
@@ -375,5 +376,47 @@ private actor WorkspaceTransportFixture {
         #expect(app.workspaceEntry.surface == nil)
         #expect(app.workspaceEntry.firstMessage.isEmpty)
         #expect(app.workspaceEntry.attachments.isEmpty)
+    }
+
+    /// The rows drawn after typing, read off the window: the bug was in what SwiftUI drew, not in `matches`.
+    private func drawnText(_ view: NSView) throws -> [String] {
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let request = VNRecognizeTextRequest()
+        try VNImageRequestHandler(cgImage: try #require(rep.cgImage)).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    }
+
+    @Test func typedProjectSearchRedrawsRowsForTheQuery() async throws {
+        _ = NSApplication.shared
+        let app = AppModel(core: FakeOracleCore([]))
+        let oracle = OracleModel(app: app)
+        app.projectOrder = []
+        app.sessions = [("a", "/w/juancode", 30), ("b", "/w/luma-desktop", 20), ("c", "/w/luma-core", 10)].map {
+            SessionMeta(id: $0.0, provider: .codex, cwd: $0.1, title: $0.0, status: .exited, exitCode: nil,
+                        createdAt: 0, updatedAt: $0.2, cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        let window = FixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: WorkspaceEntryHost().environment(app).environment(oracle))
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        app.workspaceEntry.open(.launcher)
+        let deadline = Date().addingTimeInterval(2)
+        while !(window.firstResponder is NSTextView), Date() < deadline { await Nap.ms(15) }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(try drawnText(host).contains("juancode"))
+        // One key at a time, as typed: each keystroke re-renders the list.
+        for key in "luma-de" {
+            editor.insertText(String(key), replacementRange: editor.selectedRange())
+            await Nap.ms(30)
+        }
+        #expect(app.workspaceEntry.query == "luma-de")
+        let drawn = try drawnText(host)
+        #expect(drawn.contains("luma-desktop"))
+        #expect(!drawn.contains("juancode"))
+        #expect(!drawn.contains("luma-core"))
     }
 }

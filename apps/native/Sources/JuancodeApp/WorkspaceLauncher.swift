@@ -322,12 +322,15 @@ private struct WorkspaceLauncherView: View {
                             .buttonStyle(.plain)
                             .background(projectHighlight == index ? WorkspaceTheme.selection : .clear,
                                         in: RoundedRectangle(cornerRadius: 7))
-                            .id(index)
                         }
                     }
                 }
                 .frame(maxHeight: 150)
-                .onChange(of: projectHighlight) { _, index in proxy.scrollTo(index) }
+                // Scroll by the ForEach's own path id: a second `.id(index)` on the row made the
+                // LazyVStack keep drawing old rows for reused indices (juancode-r2uf).
+                .onChange(of: projectHighlight) { _, index in
+                    if results.indices.contains(index) { proxy.scrollTo(results[index]) }
+                }
             }
             if entry.query.isEmpty {
                 if routing {
