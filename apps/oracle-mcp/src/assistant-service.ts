@@ -143,6 +143,8 @@ export type OwnerNotify = (input: {
   link?: string;
 }) => Promise<unknown>;
 
+const SELECTION_CHANGED =
+  "Source selection changed; turn off and purge saved evidence, then enable with analysis consent";
 const AWAITING_READ = "Enabled with analysis consent; awaiting scoped read";
 const CHAT_COVERAGE = {
   status: "ok",
@@ -351,8 +353,7 @@ export class AssistantService {
       this.store.putCoverage({
         ...current,
         status: "disabled",
-        reason:
-          "Source selection changed; turn off and purge saved evidence, then enable with analysis consent",
+        reason: SELECTION_CHANGED,
       });
     }
     this.scopes.push({
@@ -1098,17 +1099,16 @@ export class AssistantService {
         }
         const previous = this.store.serviceState(key, settingSchema);
         const scope = this.adapters.get(key)?.scope ?? this.conversationId;
-        if (
-          action.enabled &&
-          previous?.scope &&
+        const blockedByChange =
+          !!previous?.scope &&
           previous.scope !== scope &&
           this.store
             .sources()
             .some(
               (s) =>
                 s.sourceKind === action.sourceKind && s.accountId === action.accountId && !!s.text,
-            )
-        )
+            );
+        if (action.enabled && blockedByChange)
           throw new Error(
             "Disconnect and purge old account evidence before authorizing a changed selection",
           );
@@ -1128,7 +1128,11 @@ export class AssistantService {
           this.store.putCoverage({
             ...c,
             status: action.enabled ? "partial" : "disabled",
-            reason: action.enabled ? AWAITING_READ : "Disconnected; analysis inactive",
+            reason: action.enabled
+              ? AWAITING_READ
+              : blockedByChange && !action.purge
+                ? SELECTION_CHANGED // keep the purge path visible to API/older clients
+                : "Disconnected; analysis inactive",
             // Owner chat has no poll to replace "awaiting read": it is read in full locally.
             ...(action.enabled && action.sourceKind === "chat" ? CHAT_COVERAGE : {}),
           });

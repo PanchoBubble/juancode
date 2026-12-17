@@ -1385,6 +1385,38 @@ it("shows only current source scope and explains consent blocked by a changed se
   expect(s.snapshot().settings.find((s) => s.sourceKind === "slack")?.enabled).toBe(false);
 });
 
+it("keeps the changed-selection reason when a changed selection is turned off without purge", async () => {
+  const store = storeAt();
+  store.ingest({
+    sources: [source],
+    coverage: { ...coverage, scope: "old-selection" },
+    cursor: "",
+  });
+  store.putServiceState('source:["slack","synthetic"]', {
+    enabled: true,
+    scope: "old-selection",
+    nextPollAt: 0,
+  });
+  const s = setup(store, {
+    sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [] })],
+  });
+  await s.mutate({
+    version: 1,
+    key: "slack-off-changed",
+    type: "source",
+    sourceKind: "slack",
+    accountId: "synthetic",
+    enabled: false,
+    purge: false,
+  });
+  const rows = s.snapshot().coverage.filter((c) => c.sourceKind === "slack");
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    expect(row.status).toBe("disabled");
+    expect(row.reason).toContain("Source selection changed");
+  }
+});
+
 it("automatically polls consented mail/Slack and revisits meetings on the background tick", async () => {
   vi.useFakeTimers();
   const store = storeAt();
