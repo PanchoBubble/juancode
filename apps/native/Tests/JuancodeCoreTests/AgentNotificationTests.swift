@@ -12,6 +12,13 @@ import Testing
                                         isSelected: false, appActive: true) == .turnFinished)
     }
 
+    @Test func workerCompletionIsSilentButApprovalStillNotifies() {
+        #expect(agentNotificationEffect(prev: .busy, next: .idle, notify: true,
+                                        isSelected: false, appActive: false, hasOrchestrator: true) == nil)
+        #expect(agentNotificationEffect(prev: .busy, next: .waitingInput, notify: true,
+                                        isSelected: false, appActive: false, hasOrchestrator: true) == .waitingForInput)
+    }
+
     @Test func watchedSessionNeverNotifies() {
         // App frontmost and this is the session you're looking at — no surprise.
         #expect(agentNotificationEffect(prev: .busy, next: .idle, notify: true,

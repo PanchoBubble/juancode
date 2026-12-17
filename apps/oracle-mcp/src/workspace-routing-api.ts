@@ -75,6 +75,21 @@ export function registerWorkspaceRoutes(app: Express): void {
     });
   };
   post("/api/workspace/requests", requestSchema, (input) => workspaceRouter().submit(input));
+  post(
+    "/api/workspace/decisions/prose",
+    z
+      .object({
+        sessionId: z.string().min(1),
+        text: z.string().trim().min(1),
+        since: z.number().int().nonnegative(),
+        restored: z.boolean(),
+      })
+      .strict(),
+    async (input) => {
+      await workspaceDecisions().routeProse(input);
+      return { recorded: true };
+    },
+  );
   post("/api/workspace/decisions/reply", replySchema, async (input) => {
     await workspaceDecisions().reply(input);
     return { recorded: true };

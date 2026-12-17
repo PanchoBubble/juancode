@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import {
   chains,
+  handoffs,
+  type Handoff,
   createHandoff,
   closeHandoff,
   type Chain,
@@ -43,6 +45,7 @@ export interface WorkspaceDecision {
 export interface DecisionDeps {
   sessions: () => Promise<SessionSummary[]>;
   chains: () => Chain[] | null;
+  handoffs: () => Handoff[] | null;
   create: (handoff: HandoffInput) => Promise<HandoffResult>;
   close: (id: string, answer: string) => Promise<HandoffResult>;
   deliver: (session: string, text: string) => Promise<void>;
@@ -88,6 +91,42 @@ export class WorkspaceDecisions {
     return record.value as WorkspaceDecision;
   }
 
+  /** Prose is a fallback, never a second decision or an implicit human escalation. */
+  async routeProse(
+    input: Omit<DecisionRequest, "requestId" | "escalationOf"> & {
+      since: number;
+      restored: boolean;
+    },
+  ): Promise<void> {
+    const book = this.deps.chains();
+    const history = this.deps.handoffs();
+    if (!book || !history) throw new Error("Question routing snapshot unavailable");
+    const { owner } = decisionOwner(input.sessionId, book);
+    if (!owner) throw new Error("Prose routing requires an orchestrator");
+    const covered = history.some(
+      (h) =>
+        h.source.kind === "session" &&
+        h.source.sessionId === input.sessionId &&
+        (h.summary.startsWith("❓ ") || this.journal.read(`decision:${h.id}`)) &&
+        (h.state !== "closed" ||
+          (input.since > 0 && h.createdAt >= input.since) ||
+          ((input.restored || input.since === 0) && input.text.includes(h.summary))),
+    );
+    if (!covered) {
+      // Bind retries across app windows/relaunches to daemon history, not a UI clock.
+      const previous = history.findLast(
+        (h) =>
+          h.source.kind === "session" &&
+          h.source.sessionId === input.sessionId &&
+          h.state === "closed",
+      )?.id;
+      await this.ask({
+        ...input,
+        requestId: `prose:${JSON.stringify([previous ?? null, input.text])}`,
+      });
+    }
+  }
+
   async ask(input: DecisionRequest): Promise<WorkspaceDecision> {
     if (!input.sessionId?.trim() || !input.text?.trim())
       throw new Error("Decision source and text are required");
@@ -118,7 +157,7 @@ export class WorkspaceDecisions {
         JSON.stringify([
           project,
           source.id,
-          input.requestId ?? input.text,
+          input.escalationOf ?? input.requestId ?? input.text,
           input.escalationOf ?? null,
         ]),
       )
@@ -147,6 +186,9 @@ export class WorkspaceDecisions {
       );
       return decision;
     });
+    if (input.escalationOf) {
+      await this.journal.run(`decision-escalation:${input.escalationOf}`, { id }, async () => id);
+    }
     await this.journal.run(`decision-notify:${id}`, saved, async () => {
       if (owner)
         await this.deps.deliver(
@@ -192,6 +234,15 @@ export class WorkspaceDecisions {
     }
     await this.journal.run(`answer:${input.id}`, input, async () => {
       checked(await this.deps.close(decision.id, input.answer));
+      let resolved = decision.id;
+      for (;;) {
+        const escalation = this.journal.read(`decision-escalation:${resolved}`);
+        if (escalation?.state !== "done") break;
+        resolved = String(escalation.value);
+        const closed = await this.deps.close(resolved, `Answered by orchestrator: ${input.answer}`);
+        // A human may already have answered the escalation; its answer is immutable.
+        if (closed.error !== "handoff-closed") checked(closed);
+      }
       if (decision.target !== "human")
         await this.deps.deliver(
           decision.source,
@@ -206,6 +257,7 @@ export const workspaceDecisions = () =>
   new WorkspaceDecisions(workspaceJournal(), {
     sessions: async () => parseSessionList(await sessionsSnapshot()),
     chains,
+    handoffs,
     create: createHandoff,
     close: closeHandoff,
     deliver: deliverSessionNotification,

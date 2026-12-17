@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   submit: vi.fn(),
+  routeProse: vi.fn(),
   reply: vi.fn(),
   read: vi.fn(),
   get: vi.fn(),
@@ -14,7 +15,7 @@ vi.mock("./workspace-routing.ts", () => ({
   workspaceJournal: () => ({ read: mocks.read }),
 }));
 vi.mock("./workspace-decisions.ts", () => ({
-  workspaceDecisions: () => ({ reply: mocks.reply, get: mocks.get }),
+  workspaceDecisions: () => ({ reply: mocks.reply, get: mocks.get, routeProse: mocks.routeProse }),
 }));
 vi.mock("./dispatch-status.ts", () => ({ getDispatchStatus: mocks.status }));
 import { registerWorkspaceRoutes } from "./workspace-routing-api.ts";
@@ -91,6 +92,23 @@ describe("workspace caller API", () => {
       ok: false,
       error: expect.stringContaining("uncertain"),
     });
+  });
+  it("routes fallback questions through the same service and rejects invalid payloads", async () => {
+    const base = await endpoint();
+    const input = {
+      sessionId: "child",
+      text: "Which origin?",
+      since: 50,
+      restored: false,
+    };
+    const response = await post(base, "/api/workspace/decisions/prose", input);
+    expect(response.status).toBe(200);
+    expect(mocks.routeProse).toHaveBeenCalledWith(input);
+    expect(
+      (await post(base, "/api/workspace/decisions/prose", { ...input, since: -1 })).status,
+    ).toBe(400);
+    mocks.routeProse.mockRejectedValue(new Error("Orchestrator unavailable"));
+    expect((await post(base, "/api/workspace/decisions/prose", input)).status).toBe(409);
   });
   it("scopes decision inspection to its project", async () => {
     const base = await endpoint();

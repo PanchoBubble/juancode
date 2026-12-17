@@ -27,6 +27,7 @@
 // is the allowlist of Telegram user ids permitted to talk to it (anyone else is
 // ignored). Replies are chunked to Telegram's 4096-char per-message limit.
 
+import { decisionOwner } from "./workspace-decisions.ts";
 import { withTicketTitles } from "./ticket-titles.ts";
 import { telegramChat } from "./telegram-chat.ts";
 import { fetchMessages } from "./session-reads.ts";
@@ -1395,6 +1396,17 @@ export async function notifySessionEvent(
   if (ev.state === "busy") forgetNotified(state, ev.sessionId);
   const kind = classifyActivity(ev.state, ev.notify);
   if (!kind) return;
+  // Workers report turn results to their orchestrator; approvals still need the human.
+  if (kind === "finished") {
+    const book = deps.chains.book();
+    if (book?.some((c) => c.members.some((m) => m.kind === "session" && m.ref === ev.sessionId))) {
+      try {
+        if (decisionOwner(ev.sessionId, book).owner) return;
+      } catch {
+        return; // Broken ownership must not silently escalate a worker.
+      }
+    }
+  }
   const chats = [...(await deps.observers.chatsFor(ev.sessionId))];
   if (ev.dispatchId) {
     const origin = await deps.originChat(ev.dispatchId);

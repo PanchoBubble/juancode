@@ -609,6 +609,32 @@ describe("notifySessionEvent", () => {
     chatsFor: vi.fn(async () => chats),
   });
 
+  it("keeps worker completions with the orchestrator but still notifies genuine approvals", async () => {
+    const deps = makeDeps({ observers: observers([100]) });
+    deps.chains.book = () => [
+      {
+        slug: "work",
+        name: "Work",
+        state: "active",
+        createdAt: 0,
+        closedAt: null,
+        members: [
+          { kind: "session", ref: "aaaa-1111", role: "implementer", addedAt: 0 },
+          { kind: "session", ref: "owner", role: "orchestrator", addedAt: 0 },
+        ],
+      },
+    ];
+    const state = newBridgeState();
+    await notifySessionEvent({ sessionId: "aaaa-1111", state: "idle", notify: true }, deps, state);
+    expect(deps.send).not.toHaveBeenCalled();
+    await notifySessionEvent(
+      { sessionId: "aaaa-1111", state: "waiting_input", notify: true },
+      deps,
+      state,
+    );
+    expect(deps.send).toHaveBeenCalledTimes(1);
+  });
+
   it("notifies observer chats on a needs-input transition and records the outbound ref", async () => {
     const deps = makeDeps({ observers: observers([100, 200]) });
     const state = newBridgeState();

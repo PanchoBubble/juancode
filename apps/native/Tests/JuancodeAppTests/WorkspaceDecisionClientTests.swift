@@ -26,6 +26,17 @@ import Testing
         }
     }
 
+    @Test func fallbackRequiresConfirmedDecisionReceipt() async throws {
+        try await client(body: #"{"ok":true,"result":{"recorded":true}}"#)
+            .routeProse(sessionId: "worker", text: "Which origin?", since: 50, restored: false)
+        for body in [#"{"ok":false,"error":"owner unavailable"}"#,
+                     #"{"ok":true,"result":{"recorded":false}}"#] {
+            await #expect(throws: (any Error).self) {
+                try await client(body: body).routeProse(sessionId: "worker", text: "Which origin?", since: 50, restored: false)
+            }
+        }
+    }
+
     @Test func acceptsRecordedReceiptAndRejectsErrorsOrDeliveryOnlyResponses() async throws {
         try await client(body: #"{"ok":true,"result":{"recorded":true}}"#)
             .reply(id: "q", project: "/project", answer: "Keep")

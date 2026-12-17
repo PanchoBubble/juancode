@@ -1770,7 +1770,8 @@ final class AppModel {
                 // teardown resets, non-boundary edges).
                 if let kind = agentNotificationEffect(
                     prev: prev, next: st, notify: notify,
-                    isSelected: self.isWatchingSession(s.id), appActive: NSApp.isActive) {
+                    isSelected: self.isWatchingSession(s.id), appActive: NSApp.isActive,
+                    hasOrchestrator: ProseQuestionRouting.requiresOrchestrator(s.id, chains: self.chains)) {
                     self.postAgentNotification(sessionId: s.id, kind: kind)
                 }
                 // The agent stays `busy` through a turn (including any file edits) and
@@ -2200,6 +2201,7 @@ final class AppModel {
     /// one session you're already watching (app frontmost + selected).
     private func notifyTurnEnd(sessionId: String, state: SessionActivity) {
         guard notifyOnTurnEnd else { return }
+        if state == .idle, ProseQuestionRouting.requiresOrchestrator(sessionId, chains: chains) { return }
         if NSApp.isActive, selection == sessionId { return }
         // Only a session blocked on you goes in the bell/unread list; a finished turn keeps
         // just its green done-unseen check (`unseenCompletions`).
@@ -6451,7 +6453,17 @@ final class AppModel {
     /// Questions a finished turn asked in prose rather than through chain_ask
     /// (juancode-245v), by session; held until that session starts its next turn.
     /// Rebuilt on relaunch from each idle session's last reply (see `watch`), so nothing is stored.
-    private(set) var proseQuestions: [String: ProseQuestion] = [:] { didSet { notifyNeedsYouAsks() } }
+    private var detectedProseQuestions: [String: ProseQuestion] = [:] { didSet { notifyNeedsYouAsks() } }
+    @ObservationIgnored private var proseTurnStarts: [String: Int] = [:]
+
+    /// Every map, rail and Needs-you surface reads this same ownership projection.
+    var proseQuestions: [String: ProseQuestion] {
+        detectedProseQuestions.filter { id, q in
+            !ProseQuestionRouting.requiresOrchestrator(id, chains: chains) &&
+            !ProseQuestionRouting.covered(id, questions: q.questions, since: proseTurnStarts[id],
+                                          handoffs: chainHandoffs.handoffs)
+        }
+    }
 
     struct ProseQuestion: Equatable {
         var questions: [String]
@@ -6490,7 +6502,8 @@ final class AppModel {
 
     private func trackProseQuestion(_ id: String, prev: SessionActivity?, next: SessionActivity) {
         if next == .busy {
-            if proseQuestions[id] != nil { proseQuestions[id] = nil }
+            if prev != .busy { proseTurnStarts[id] = nowMs() }
+            if detectedProseQuestions[id] != nil { detectedProseQuestions[id] = nil }
             return
         }
         guard prev == .busy, next == .idle else { return }
@@ -6499,11 +6512,25 @@ final class AppModel {
 
     /// Lists `id`'s last reply if it asks something and the session is still idle on it.
     private func readProseQuestion(_ id: String, restored: Bool = false) {
+        let since = proseTurnStarts[id]
         Task { @MainActor in
             guard let reply = try? await core.lastReply(sessionId: id),
                   let questions = ProseQuestions.extract(reply),
-                  activities[id] == .idle else { return }
-            proseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs(), restored: restored)
+                  activities[id] == .idle, proseTurnStarts[id] == since else { return }
+            guard !ProseQuestionRouting.covered(id, questions: questions, since: since,
+                                                handoffs: chainHandoffs.handoffs) else { return }
+            if ProseQuestionRouting.requiresOrchestrator(id, chains: chains) {
+                do {
+                    try await WorkspaceDecisionClient().routeProse(
+                        sessionId: id,
+                        text: "❓ " + questions.joined(separator: "\n") + "\n\nWorker reply:\n" + reply,
+                        since: since ?? 0, restored: restored)
+                } catch {
+                    errorMessage = "Could not confirm question routing to the orchestrator for \(core.session(id)?.title ?? id): \(error.localizedDescription)"
+                }
+                return
+            }
+            detectedProseQuestions[id] = ProseQuestion(questions: questions, reply: reply, at: nowMs(), restored: restored)
         }
     }
 
@@ -6524,7 +6551,7 @@ final class AppModel {
         if let reason = await replyBlocker(sessionId) { throw ReplyBlocked(message: reason) }
         _ = try await core.queueMessageConfirmed(sessionId, text: text)
         liveSession(sessionId)?.kickQueue()
-        proseQuestions[sessionId] = nil
+        detectedProseQuestions[sessionId] = nil
     }
 
     struct ReplyBlocked: LocalizedError {
@@ -6903,7 +6930,14 @@ final class AppModel {
     }
 
     private func applyChains(_ book: ChainBook) {
-        if chains != book { chains = book }
+        if chains != book {
+            chains = book
+            notifyNeedsYouAsks()
+            for id in detectedProseQuestions.keys where ProseQuestionRouting.requiresOrchestrator(id, chains: chains) {
+                detectedProseQuestions[id] = nil
+                readProseQuestion(id, restored: true)
+            }
+        }
         reconcileChainView()
         if let slug = chainDetail, chains[slug] == nil { chainDetail = nil }
     }

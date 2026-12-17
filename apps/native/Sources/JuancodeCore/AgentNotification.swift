@@ -29,12 +29,12 @@ public enum AgentNotificationKind: Sendable, Equatable {
 /// - `turnFinished` fires only on the busy → idle boundary (a real turn end).
 public func agentNotificationEffect(
     prev: SessionActivity?, next: SessionActivity, notify: Bool,
-    isSelected: Bool, appActive: Bool
+    isSelected: Bool, appActive: Bool, hasOrchestrator: Bool = false
 ) -> AgentNotificationKind? {
     guard notify else { return nil }
     if isSelected, appActive { return nil }
     if next == .waitingInput { return .waitingForInput }
-    if prev == .busy, next == .idle { return .turnFinished }
+    if prev == .busy, next == .idle, !hasOrchestrator { return .turnFinished }
     return nil
 }
 

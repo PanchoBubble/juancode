@@ -33,6 +33,20 @@ import Foundation
         return details
     }
 
+    func routeProse(sessionId: String, text: String, since: Int, restored: Bool) async throws {
+        var request = URLRequest(url: base.appendingPathComponent("api/workspace/decisions/prose"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "sessionId": sessionId, "text": text, "since": since, "restored": restored,
+        ])
+        let (data, response) = try await session.data(for: request)
+        struct Receipt: Decodable { struct Result: Decodable { var recorded: Bool }; var ok: Bool; var result: Result? }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              receipt.ok, receipt.result?.recorded == true else { throw Failure.unavailable }
+    }
+
     func reply(id: String, project: String, answer: String) async throws {
         var request = URLRequest(url: base.appendingPathComponent("api/workspace/decisions/reply"))
         request.httpMethod = "POST"

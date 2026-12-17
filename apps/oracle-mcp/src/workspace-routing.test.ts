@@ -19,7 +19,7 @@ import {
 import { WorkspaceDecisions, type DecisionDeps } from "./workspace-decisions.ts";
 import { createIssue } from "./oracle.ts";
 import type { OracleIssue } from "./beads-read.ts";
-import type { Chain } from "./native-events.ts";
+import type { Chain, Handoff } from "./native-events.ts";
 import type { SessionSummary } from "./telegram-format.ts";
 
 const dirs: string[] = [];
@@ -102,6 +102,7 @@ function decisions(over: Partial<DecisionDeps> = {}) {
   const deps: DecisionDeps = {
     sessions: vi.fn(async () => [session("owner"), session("child")]),
     chains: () => [chain()],
+    handoffs: () => [],
     create: vi.fn(async () => ({ ok: true, op: "create" })),
     close: vi.fn(async () => ({ ok: true, op: "close" })),
     deliver: vi.fn(async () => {}),
@@ -312,6 +313,122 @@ describe("orchestrated decisions", () => {
     requestId: "question-1",
     text: "Keep partial lines?\nKeep / discard\nBlocked: recovery",
   };
+  it("routes fallback prose through the existing decision queue once and never notifies the human", async () => {
+    const f = decisions();
+    const prose = { ...ask, text: "❓ Which origin?", since: 50, restored: false };
+    await f.service.routeProse(prose);
+    await f.restart().routeProse({ ...prose, since: 51 });
+    expect(f.deps.create).toHaveBeenCalledTimes(1);
+    expect(f.deps.deliver).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      expect.stringContaining(prose.text),
+    );
+    expect(f.deps.notify).not.toHaveBeenCalled();
+  });
+  it.each(["pending", "closed"] as const)(
+    "does not duplicate a %s structured question as prose",
+    async (state) => {
+      const f = decisions({
+        handoffs: () => [
+          {
+            id: "structured",
+            chainSlug: "work",
+            source: { kind: "session", sessionId: "child" },
+            target: { kind: "session", sessionId: "owner" },
+            summary: "❓ Which origin?",
+            state,
+            createdAt: 100,
+            updatedAt: 100,
+            delivery: "sent",
+          },
+        ],
+      });
+      await f.service.routeProse({ ...ask, since: 50, restored: false });
+      expect(f.deps.create).not.toHaveBeenCalled();
+      expect(f.deps.deliver).not.toHaveBeenCalled();
+      expect(f.deps.notify).not.toHaveBeenCalled();
+      await f.service.routeProse({ ...ask, text: "❓ Which origin?", since: 0, restored: true });
+      expect(f.deps.create).not.toHaveBeenCalled();
+    },
+  );
+  it("keeps genuinely new fallback questions after a closed earlier question", async () => {
+    const f = decisions({
+      handoffs: () => [
+        {
+          id: "old",
+          chainSlug: "work",
+          source: { kind: "session", sessionId: "child" },
+          target: { kind: "session", sessionId: "owner" },
+          summary: "❓ Earlier?",
+          state: "closed",
+          createdAt: 20,
+          updatedAt: 30,
+          delivery: "sent",
+        },
+      ],
+    });
+    await f.service.routeProse({ ...ask, since: 0, restored: true });
+    expect(f.deps.deliver).toHaveBeenCalledTimes(1);
+  });
+  it("routes the same fallback text as a fresh question after the previous decision was answered", async () => {
+    const history: Handoff[] = [];
+    const f = decisions({ handoffs: () => history });
+    const input = { ...ask, text: "❓ Which origin?", since: 50, restored: false };
+    await f.service.routeProse(input);
+    const first = vi.mocked(f.deps.create).mock.calls[0]![0];
+    history.push({ ...first, state: "closed", createdAt: 100, updatedAt: 110, delivery: "sent" });
+    await f.service.routeProse({ ...input, since: 200 });
+    expect(f.deps.create).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(f.deps.create).mock.calls[1]![0].id).not.toBe(first.id);
+    expect(f.deps.notify).not.toHaveBeenCalled();
+  });
+  it("never turns unavailable fallback ownership into a direct human question", async () => {
+    for (const over of [
+      { chains: () => [chain(false)] },
+      { handoffs: () => null },
+      { sessions: async () => [session("child")] },
+    ]) {
+      const f = decisions(over);
+      await expect(f.service.routeProse({ ...ask, since: 50, restored: false })).rejects.toThrow();
+      expect(f.deps.create).not.toHaveBeenCalled();
+      expect(f.deps.notify).not.toHaveBeenCalled();
+    }
+  });
+  it("escalates a decision once even if the orchestrator changes its retry ID, and clears it after answering", async () => {
+    const f = decisions();
+    const child = await f.service.ask(ask);
+    const input = {
+      sessionId: "owner",
+      requestId: "one",
+      escalationOf: child.id,
+      text: "Owner policy needed",
+    };
+    const escalated = await f.service.ask(input);
+    await f.restart().ask({ ...input, requestId: "two" });
+    expect(f.deps.notify).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      expect.stringContaining(ask.text),
+      escalated.id,
+    );
+    await f.service.reply({ id: child.id, project: child.project, actor: "owner", answer: "Keep" });
+    expect(f.deps.close).toHaveBeenCalledWith(escalated.id, "Answered by orchestrator: Keep");
+  });
+  it("delivers the worker answer when the human has already closed its escalation", async () => {
+    const f = decisions();
+    const child = await f.service.ask(ask);
+    const escalated = await f.service.ask({
+      sessionId: "owner",
+      escalationOf: child.id,
+      text: "Policy needed",
+    });
+    vi.mocked(f.deps.close).mockImplementation(async (id) =>
+      id === escalated.id
+        ? { ok: false, op: "close", error: "handoff-closed" }
+        : { ok: true, op: "close" },
+    );
+    await f.service.reply({ id: child.id, project: child.project, actor: "owner", answer: "Keep" });
+    expect(f.deps.deliver).toHaveBeenLastCalledWith("child", expect.stringContaining("Keep"));
+  });
   it("routes child decisions to the orchestrator without human notification, once across restart", async () => {
     const f = decisions();
     const d = await f.service.ask(ask);
