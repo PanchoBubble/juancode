@@ -9,7 +9,7 @@ struct AssistantSourcesView: View {
     @State private var enabling: AssistantCoverage?
     @State private var disabling: AssistantCoverage?
 
-    private static let order = ["gmail", "calendar", "slack", "call", "chat"]
+    private static let order = ["gmail", "calendar", "slack", "github", "beads", "call", "chat"]
 
     private var rows: [AssistantCoverage] {
         assistant.sources.enumerated().sorted { a, b in
@@ -34,17 +34,28 @@ struct AssistantSourcesView: View {
         .sheet(item: $enabling) { coverage in
             TurnOnSheet(assistant: assistant, coverage: coverage) { enabling = nil }
         }
-        .confirmationDialog("Turn off \(disabling.map { Self.name($0.sourceKind) } ?? "")?",
+        .confirmationDialog(disabling?.reason?.hasPrefix("Source selection changed") == true
+                            ? "Reset saved evidence for changed selection?"
+                            : "Turn off \(disabling.map { Self.name($0.sourceKind) } ?? "")?",
                             isPresented: Binding(get: { disabling != nil }, set: { if !$0 { disabling = nil } }),
                             titleVisibility: .visible) {
             if let source = disabling {
-                Button("Turn off, keep what was saved") { turnOff(source, purge: false) }
-                Button("Turn off and delete what was saved", role: .destructive) { turnOff(source, purge: true) }
+                if source.reason?.hasPrefix("Source selection changed") == true {
+                    Button("Delete old saved evidence and review…", role: .destructive) {
+                        disabling = nil
+                        Task {
+                            if await assistant.resetSourceConsent(source) { enabling = source }
+                        }
+                    }
+                } else {
+                    Button("Turn off, keep what was saved") { turnOff(source, purge: false) }
+                    Button("Turn off and delete what was saved", role: .destructive) { turnOff(source, purge: true) }
+                }
             }
             Button("Cancel", role: .cancel) { disabling = nil }
         } message: {
             Text(disabling?.reason?.hasPrefix("Source selection changed") == true
-                 ? "The source selection changed. Turn off and delete saved evidence, then turn this source on to approve the new selection. Your account is not changed."
+                 ? "The source selection changed. Delete saved evidence from the previous selection, then review consent for the new selection. Your account is not changed."
                  : "The assistant stops reading it. Your account is not changed.")
         }
     }
@@ -137,6 +148,8 @@ struct AssistantSourcesView: View {
         case "gmail": "Gmail"
         case "calendar": "Google Calendar"
         case "slack": "Slack"
+        case "github": "GitHub"
+        case "beads": "Beads"
         case "call": "Call notes"
         case "chat": "Assistant chat"
         default: kind.capitalized
@@ -148,6 +161,8 @@ struct AssistantSourcesView: View {
         case "gmail": "envelope"
         case "calendar": "calendar"
         case "slack": "number"
+        case "github": "chevron.left.forwardslash.chevron.right"
+        case "beads": "checklist"
         case "call": "phone"
         case "chat": "bubble.left"
         default: "circle"

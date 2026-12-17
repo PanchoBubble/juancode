@@ -6,6 +6,29 @@ import JuancodeWire
 @testable import JuancodeApp
 
 @Suite @MainActor struct AssistantTests {
+    @Test func changedSelectionPurgesBeforeFreshConsentAndStopsOnFailure() async {
+        let service = RecordingAssistantService()
+        let model = AssistantModel(service: service)
+        let source = AssistantCoverage(sourceKind: "gmail", accountId: "owner@example.com",
+                                       scope: "new selection", status: "disabled",
+                                       reason: "Source selection changed; consent required")
+        #expect(await model.resetSourceConsent(source))
+        #expect(service.actions == [.source(kind: "gmail", accountId: source.accountId, enabled: false, purge: true)])
+        await model.perform(.source(kind: "gmail", accountId: source.accountId, enabled: true, purge: false))
+        #expect(service.actions.last == .source(kind: "gmail", accountId: source.accountId, enabled: true, purge: false))
+        service.fail = true
+        #expect(await model.resetSourceConsent(source) == false)
+        #expect(model.error != nil)
+        let gated = GatedAssistantService()
+        let busyModel = AssistantModel(service: gated)
+        let first = Task { await busyModel.resetSourceConsent(source) }
+        await gated.arrived()
+        #expect(await busyModel.resetSourceConsent(source) == false)
+        #expect(gated.actions.count == 1)
+        gated.release(.success(FixtureAssistantClient.seed))
+        #expect(await first.value)
+    }
+
     @Test func sidecarInjectedTextIsANoteNotYourMessage() {
         let injected = "[Session notification 7406e78e-b2ba-4bb6-872a-2a458c74bbef]\n"
             + #"{"sessionId":"ac700b31","state":"idle","output":"RESULT\nstatus: done"}"#

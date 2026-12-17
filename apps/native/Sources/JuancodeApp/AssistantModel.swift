@@ -423,6 +423,13 @@ import JuancodeCore
         do { try await reloadUnlessMutated(); error = nil }
         catch { self.error = error.localizedDescription }
     }
+    /// Only proceed to fresh consent after the old selection's evidence was deleted.
+    func resetSourceConsent(_ source: AssistantCoverage) async -> Bool {
+        guard !busy else { return false }
+        await perform(.source(kind: source.sourceKind, accountId: source.accountId, enabled: false, purge: true))
+        return error == nil
+    }
+
     func perform(_ action: AssistantAction) async {
         guard !busy else { return }
         busy = true
