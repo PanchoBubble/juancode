@@ -13,6 +13,44 @@ public enum OutputInbox {
         let start = min(max(0, index), max(0, (items.count - 1) / size)) * size
         return Array(items.dropFirst(start).prefix(size))
     }
+
+    // CSI (`ESC [ … final`), OSC (`ESC ] … BEL | ESC \`), then any other two-byte escape.
+    private static let ansi = try! NSRegularExpression(
+        pattern: "\u{1B}\\[[0-?]*[ -/]*[@-~]|\u{1B}\\[[0-?]*[ -/]*\\z|\u{1B}\\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\\\)|\u{1B}[@-Z\\\\-_]")
+
+    /// Terminal scrapes and legacy saved output can carry raw escape sequences; drop them
+    /// (and any other control byte) so the text is safe to show. `\r\n` and a lone `\r` become `\n`.
+    public static func stripANSI(_ text: String) -> String {
+        let range = NSRange(text.startIndex..., in: text)
+        let bare = ansi.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        return String(String.UnicodeScalarView(bare.unicodeScalars.filter {
+            $0 == "\n" || $0 == "\t" || ($0.value >= 0x20 && $0.value != 0x7F)
+        }))
+    }
+
+    public static func orPlaceholder(_ text: String) -> String { text.isEmpty ? "No output saved." : text }
+
+    /// One flowing line of plain prose for a card preview: no ANSI, no markdown markers, no blank lines.
+    public static func preview(_ text: String) -> String {
+        // Cards render on every layout pass and saved output can be hundreds of KB.
+        let head = stripANSI(String(text.prefix(4000)))
+        var fenced = false
+        var parts: [String] = []
+        for raw in head.split(separator: "\n", omittingEmptySubsequences: true) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") { fenced.toggle(); continue }
+            if !fenced {
+                line = String(line.drop { $0 == "#" || $0 == ">" || $0 == " " })
+                for marker in ["- ", "* ", "+ "] where line.hasPrefix(marker) { line.removeFirst(2); break }
+                line = (try? AttributedString(markdown: line, options: .init(interpretedSyntax: .inlineOnly)))
+                    .map { String($0.characters) } ?? line
+            }
+            line = line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !line.isEmpty { parts.append(line) }
+        }
+        return parts.joined(separator: " ")
+    }
 }
 
 /// A bounded Undo window reserves exact result versions before acknowledging them.

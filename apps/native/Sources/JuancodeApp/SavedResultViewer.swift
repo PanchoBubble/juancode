@@ -51,7 +51,8 @@ struct SavedResultViewer: View {
                         if !transcript && !result.messages.isEmpty {
                             Markdown(result.output.isEmpty ? "No output saved." : result.output).markdownTheme(.assistantChat)
                         } else if result.messages.isEmpty {
-                            Text(result.output).font(.system(size: 12, design: .monospaced))
+                            Text(OutputInbox.orPlaceholder(OutputInbox.stripANSI(result.output)))
+                                .font(.system(size: 12, design: .monospaced))
                         } else {
                             ForEach(result.messages) { message in
                                 VStack(alignment: .leading, spacing: 8) {

@@ -166,7 +166,8 @@ struct WorkspaceOutputRail: View {
                         ProviderIcon(provider: session.provider, size: 14, tint: WorkspaceTheme.text)
                     }
                     HStack(alignment: .bottom, spacing: 8) {
-                        Text(result.output).font(.system(size: 11)).lineLimit(2)
+                        Text(OutputInbox.orPlaceholder(OutputInbox.preview(result.output)))
+                            .font(.system(size: 11)).lineLimit(2)
                             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                         Text(shortAge(Int(item.createdAt))).font(.system(size: 10)).fixedSize()
                     }.foregroundStyle(WorkspaceTheme.secondary)
@@ -180,10 +181,18 @@ struct WorkspaceOutputRail: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(session.title).font(.headline).padding(.horizontal, 8)
                     ScrollView {
-                        Markdown(result.output.isEmpty ? "No output saved." : result.output)
-                            .markdownTheme(.assistantChat).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8)
+                        Group {
+                            if result.messages.isEmpty {
+                                Text(OutputInbox.orPlaceholder(OutputInbox.stripANSI(result.output)))
+                                    .font(.system(size: 12, design: .monospaced))
+                            } else {
+                                Markdown(result.output.isEmpty ? "No output saved." : result.output)
+                                    .markdownTheme(.assistantChat)
+                            }
+                        }
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
                     }.frame(height: 280)
                     Divider()
                     HStack {
