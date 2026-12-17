@@ -154,7 +154,9 @@ it("100 synthetic turns with large evidence stay within measured full-seed budge
     if (calls > 1) expect(current.checkpoint.openQuestions).toEqual(["Which day?"]);
     const task = (request as AssistantGenerationRequest).task;
     expect(Buffer.byteLength(task)).toBeLessThanOrEqual(
-      CONTEXT_LIMITS.unknownWindow / 2 - CONTEXT_LIMITS.outputTokens - CONTEXT_LIMITS.overheadTokens,
+      CONTEXT_LIMITS.unknownWindow / 2 -
+        CONTEXT_LIMITS.outputTokens -
+        CONTEXT_LIMITS.overheadTokens,
     );
     expect(estimateContextTokens(task) + CONTEXT_LIMITS.outputTokens).toBeLessThanOrEqual(8000);
     return createFakeAssistantGenerator(output)(request, schema);
