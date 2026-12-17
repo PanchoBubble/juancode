@@ -143,11 +143,14 @@ struct AssistantViews: View {
     private var activeMemories: [AssistantMemory] { assistant.snapshot?.memories.filter { $0.state != "forgotten" } ?? [] }
 
     private var memories: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if activeMemories.isEmpty {
+        // Thousands of rows: lazy so only visible ones are built, and the source index is built once, not per row.
+        let active = activeMemories
+        let sources = AssistantEvidence.index(assistant.snapshot)
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            if active.isEmpty {
                 Text("The assistant hasn't remembered anything yet.").font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(Array(activeMemories.enumerated()), id: \.element.id) { index, memory in
+            ForEach(Array(active.enumerated()), id: \.element.id) { index, memory in
                 if index > 0 { Rectangle().fill(Color.appHairline(0.08)).frame(height: 1) }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -155,7 +158,7 @@ struct AssistantViews: View {
                             .font(.system(size: 13)).textSelection(.enabled)
                         Text(memory.ownerOverride ? "You corrected this" : "From your sources")
                             .font(.caption).foregroundStyle(.secondary)
-                        AssistantEvidence(assistant: assistant, refs: memory.sourceRefs, inSheet: false)
+                        AssistantEvidence(assistant: assistant, sources: sources, refs: memory.sourceRefs, inSheet: false)
                     }
                     Spacer(minLength: 8)
                     HStack(spacing: 4) {
@@ -223,11 +226,17 @@ struct AssistantActivityView: View {
 /// In a sheet a source the snapshot no longer carries is mentioned; in a row it is skipped.
 struct AssistantEvidence: View {
     var assistant: AssistantModel
+    /// `index(snapshot)`, built once by the caller: a per-row scan of the sources is O(rows x sources).
+    var sources: [AssistantSourceRef: AssistantSource]
     var refs: [AssistantSourceRef]
     var inSheet: Bool
 
+    static func index(_ snapshot: AssistantSnapshot?) -> [AssistantSourceRef: AssistantSource] {
+        Dictionary((snapshot?.sources ?? []).map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     var body: some View {
-        let found = refs.map { ref in (ref, assistant.snapshot?.sources.first { $0.ref == ref }) }
+        let found = refs.map { ref in (ref, sources[ref]) }
         HStack(spacing: 10) {
             ForEach(found, id: \.0) { ref, source in
                 let name = AssistantSourcesView.name(ref.sourceKind)
@@ -297,7 +306,7 @@ extension View {
                         Link(TodayText.openLabel(link), destination: url).help(link)
                     }
                     AssistantViews.meta(item)
-                    AssistantEvidence(assistant: assistant, refs: item.sourceRefs, inSheet: true)
+                    AssistantEvidence(assistant: assistant, sources: AssistantEvidence.index(assistant.snapshot), refs: item.sourceRefs, inSheet: true)
                     if item.kind == "dispatch" {
                         Text("This is a preview. Starting agents from here isn't available yet.")
                             .font(.caption).foregroundStyle(.secondary)
