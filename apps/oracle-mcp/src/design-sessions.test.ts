@@ -59,6 +59,29 @@ describe("design doc → session links", () => {
     expect(docRecipient("/p/a.fig")).toBe("new-provider");
     expect(docSessions("/p/a.fig")).toEqual(["author", "new-provider", "editor"]);
   });
+  it("records the first editor as author after an explicit recipient was picked", () => {
+    linkDocSession("/p/a.fig", "recipient", true);
+    linkDocSession("/p/a.fig", "author");
+    linkDocSession("/p/a.fig", "later-editor");
+    resetDocSessionsForTest();
+    expect(docSession("/p/a.fig")).toBe("author");
+    expect(docRecipient("/p/a.fig")).toBe("recipient");
+  });
+  it("recovers missing authors from durable edit evidence after a reload", () => {
+    const file = process.env.JUANCODE_DESIGN_SESSIONS_FILE!;
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(
+      file,
+      JSON.stringify({ "/p/a.fig": { ids: ["recipient"], recipient: "recipient" } }),
+    );
+    resetDocSessionsForTest();
+    expect(docSession("/p/a.fig", "original-author")).toBe("original-author");
+    expect(docRecipient("/p/a.fig")).toBe("recipient");
+    linkDocSession("/p/a.fig", "later-editor", false, "original-author");
+    resetDocSessionsForTest();
+    expect(docSession("/p/a.fig")).toBe("original-author");
+    expect(docRecipient("/p/a.fig")).toBe("recipient");
+  });
   it("recovers legacy array authors from evidence without losing editor history", () => {
     const file = process.env.JUANCODE_DESIGN_SESSIONS_FILE!;
     mkdirSync(join(dir, "sub"));

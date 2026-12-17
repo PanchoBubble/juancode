@@ -349,12 +349,15 @@ struct DesignChatPanel: View {
                 .buttonStyle(.borderless).font(.system(size: 11.5)).clickCursor()
                 .help("Start a session in this project and link it to this design")
             if let id = linking, let s = candidates.first(where: { $0.id == id }) {
-                Button { store.link(path, to: s.id) } label: {
+                Button { Task { await store.link(path, to: s.id) } } label: {
                     Text("Link \(s.title)").lineLimit(1).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(WorkspaceButtonStyle(role: .primary)).controlSize(.large)
             }
             Text("Author session unavailable or could not be resumed. Choose a recipient or create a session explicitly.").font(.caption).foregroundStyle(.secondary)
+            if let error = store.chatErrors[path] {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
             Spacer(minLength: 0)
         }
         .padding(12)
@@ -366,7 +369,7 @@ struct DesignChatPanel: View {
         Task {
             if let s = await model.create(provider: provider, cwd: project, skipPermissions: true,
                                           isolateWorktree: model.worktreeDefault(forProject: project)) {
-                store.link(path, to: s.id)
+                await store.link(path, to: s.id)
             }
         }
     }
@@ -702,7 +705,7 @@ struct DesignChatPanel: View {
             Menu {
                 ForEach(candidates, id: \.id) { s in
                     Button(s.id == docSession?.id ? "\(s.title) (this design's session)" : s.title) {
-                        store.link(path, to: s.id)
+                        Task { await store.link(path, to: s.id) }
                     }
                 }
                 if candidates.isEmpty { Text("No running session in this project") }

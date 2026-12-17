@@ -57,7 +57,7 @@ export function docSessions(path: string): string[] {
 /** The author; legacy history uses its earliest retained association. */
 export function docSession(path: string, evidence?: string): string | undefined {
   const record = load().get(resolve(path));
-  return (record?.legacy ? evidence : undefined) ?? record?.author;
+  return (record?.legacy ? evidence : undefined) ?? record?.author ?? evidence;
 }
 
 /** Includes documents no longer on disk: a removed design must not erase its output link.
@@ -70,7 +70,12 @@ export function sessionDocs(sessionId: string): string[] {
 }
 
 /** Atomic save before publishing in memory; failures are reported to the caller. */
-export function linkDocSession(path: string, sessionId: string, explicit = false): void {
+export function linkDocSession(
+  path: string,
+  sessionId: string,
+  explicit = false,
+  evidence?: string,
+): void {
   if (!sessionId.trim()) throw new Error("sessionId required");
   const key = resolve(path);
   const map = load();
@@ -79,7 +84,7 @@ export function linkDocSession(path: string, sessionId: string, explicit = false
   const next = new Map(map);
   next.set(key, {
     ids: [...new Set([...ids, sessionId])],
-    author: record ? record.author : explicit ? undefined : sessionId,
+    author: record?.author ?? (explicit ? undefined : (evidence ?? sessionId)),
     recipient: explicit ? sessionId : record?.recipient,
     legacy: record?.legacy,
   });

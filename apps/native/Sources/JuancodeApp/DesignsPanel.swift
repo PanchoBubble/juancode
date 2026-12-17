@@ -86,6 +86,9 @@ final class DesignsStore {
     @ObservationIgnored private var refreshPending = false
     @ObservationIgnored var draftSaves: [String: Task<Void, Never>] = [:]
     let base = NativeAssistantClient.ownerLocalURL
+    @ObservationIgnored private let session: URLSession
+
+    init(session: URLSession = .shared) { self.session = session }
 
     func frameVersion(_ path: String, _ frame: String) -> Double {
         max(docStamps[path] ?? 0, frameStamps[path + "|" + frame] ?? 0)
@@ -338,15 +341,16 @@ final class DesignsStore {
 
     /// The owner links the doc to a session (juancode-khpn.7): it gets the doc's messages now,
     /// and after a relaunch, because the sidecar keeps the link like an agent's edit link.
-    func link(_ path: String, to sessionId: String) {
-        recipients[path] = sessionId
-        for (project, list) in docs {
-            if let i = list.firstIndex(where: { $0.path == path }) { docs[project]?[i].recipientId = sessionId }
-        }
-        Task {
-            do { try await post(DesignRoutes.linkSession(base), ["path": path, "sessionId": sessionId]) } catch {
-                chatErrors[path] = "Link not saved: \(error.localizedDescription)"
+    func link(_ path: String, to sessionId: String) async {
+        do {
+            try await post(DesignRoutes.linkSession(base), ["path": path, "sessionId": sessionId])
+            recipients[path] = sessionId
+            for (project, list) in docs {
+                if let i = list.firstIndex(where: { $0.path == path }) { docs[project]?[i].recipientId = sessionId }
             }
+            chatErrors[path] = nil
+        } catch {
+            chatErrors[path] = "Link not saved: \(error.localizedDescription)"
         }
     }
 
@@ -356,13 +360,13 @@ final class DesignsStore {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         try check(data, response)
         return data
     }
 
     func get<T: Decodable>(_ url: URL) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await session.data(from: url)
         try check(data, response)
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -399,6 +403,7 @@ struct DesignFrameViewer: View {
     /// shares the selected pin through this binding; the inspector is the map's then.
     var pin: Binding<String?>? = nil
     var inspectorShown = true
+    @AppStorage("designs.inspector.width") private var inspectorWidth = 320.0
     private var selectedPin: String? {
         get { pin?.wrappedValue ?? ownPin }
         nonmutating set { if let pin { pin.wrappedValue = newValue } else { ownPin = newValue } }
@@ -444,59 +449,69 @@ struct DesignFrameViewer: View {
     var body: some View {
         let f = shown.frame
         let version = store.version(shown.path) ?? 0
-        HStack(spacing: 0) {
-            GeometryReader { geo in
-                if model.showingAgentMap {
-                    docCanvas(geo.size)
-                } else if let ref = reference {
-                    // Both fitted at one scale, so a spacing change reads at its true size.
-                    let pane = CGSize(width: max((geo.size.width - 1) / 2, 1), height: max(geo.size.height - Self.labelHeight, 1))
-                    let k = min(fitScale(ref, in: pane), fitScale(f, in: pane))
-                    HStack(spacing: 0) {
-                        paneColumn(ref, label: "Reference", pane: pane, k: k, active: false)
-                        Divider()
-                        paneColumn(f, label: "Comment here", pane: pane, k: k, active: true)
-                    }
-                    .overlay(alignment: .bottom) {
-                        zoomPill(linked: true) { factor in
-                            zoomAbout(CGPoint(x: pane.width / 2, y: pane.height / 2), by: factor,
-                                      origin: origin(f, in: pane, k: k))
+        GeometryReader { outer in
+            let bounds = AgentMapPanelWidth.prsWidthBounds(in: outer.size.width, besideSession: true)
+            let width = AgentMapPanelWidth.prsWidth(inspectorWidth, in: outer.size.width, besideSession: true)
+            HStack(spacing: 0) {
+                GeometryReader { geo in
+                    if model.showingAgentMap {
+                        docCanvas(geo.size)
+                    } else if let ref = reference {
+                        // Both fitted at one scale, so a spacing change reads at its true size.
+                        let pane = CGSize(width: max((geo.size.width - 1) / 2, 1), height: max(geo.size.height - Self.labelHeight, 1))
+                        let k = min(fitScale(ref, in: pane), fitScale(f, in: pane))
+                        HStack(spacing: 0) {
+                            paneColumn(ref, label: "Reference", pane: pane, k: k, active: false)
+                            Divider()
+                            paneColumn(f, label: "Comment here", pane: pane, k: k, active: true)
                         }
-                        .padding(12)
-                    }
-                } else {
-                    let k = fitScale(f, in: geo.size)
-                    framePane(f, size: geo.size, k: k, active: true, version: version)
-                        .overlay(alignment: .bottomTrailing) {
-                            if !fittedView {
-                                zoomPill(linked: false) { factor in
-                                    zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor,
-                                              origin: origin(f, in: geo.size, k: k))
-                                }
-                                .padding(12)
+                        .overlay(alignment: .bottom) {
+                            zoomPill(linked: true) { factor in
+                                zoomAbout(CGPoint(x: pane.width / 2, y: pane.height / 2), by: factor,
+                                          origin: origin(f, in: pane, k: k))
                             }
+                            .padding(12)
                         }
+                    } else {
+                        let k = fitScale(f, in: geo.size)
+                        framePane(f, size: geo.size, k: k, active: true, version: version)
+                            .overlay(alignment: .bottomTrailing) {
+                                if !fittedView {
+                                    zoomPill(linked: false) { factor in
+                                        zoomAbout(CGPoint(x: geo.size.width / 2, y: geo.size.height / 2), by: factor,
+                                                  origin: origin(f, in: geo.size, k: k))
+                                    }
+                                    .padding(12)
+                                }
+                            }
+                    }
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) { editingBanner.padding(.top, 12) }
-            .overlay(alignment: .topLeading) { if model.showingAgentMap { mapBar.padding(12) } }
-            .overlay(alignment: .bottomLeading) { if model.showingAgentMap { mapEscHint.padding(12) } }
-            .background(Color.black.opacity(0.25))
-            // ⌘0 fits even while the pill is hidden.
-            .background {
-                Button("Fit") { zoom = 1; pan = .zero; docCamera = nil }
-                    .keyboardShortcut("0", modifiers: .command)
-                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
-            }
-            if inspectorShown {
-                Divider()
-                inspector.frame(width: 300)
-            } else {
-                // The inspector's Esc, which the map's panel does not carry: back to the map.
-                Button("Close") { store.shown = nil }
-                    .keyboardShortcut(.cancelAction)
-                    .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .top) { editingBanner.padding(.top, 12) }
+                .overlay(alignment: .topLeading) { if model.showingAgentMap { mapBar.padding(12) } }
+                .overlay(alignment: .bottomLeading) { if model.showingAgentMap { mapEscHint.padding(12) } }
+                .background(Color.black.opacity(0.25))
+                // ⌘0 fits even while the pill is hidden.
+                .background {
+                    Button("Fit") { zoom = 1; pan = .zero; docCamera = nil }
+                        .keyboardShortcut("0", modifiers: .command)
+                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                }
+                if inspectorShown {
+                    Divider()
+                    inspector.frame(width: width)
+                        .overlay(alignment: .leading) {
+                            DragResizeHandle(axis: .vertical,
+                                             value: Binding(get: { width }, set: { inspectorWidth = $0 }),
+                                             min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
+                                .offset(x: -7)
+                        }
+                } else {
+                    // The inspector's Esc, which the map's panel does not carry: back to the map.
+                    Button("Close") { store.shown = nil }
+                        .keyboardShortcut(.cancelAction)
+                        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+                }
             }
         }
         .background(WorkspaceTheme.panel)

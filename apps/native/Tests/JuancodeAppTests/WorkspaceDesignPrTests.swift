@@ -2,11 +2,30 @@ import AppKit
 import SwiftUI
 import Testing
 import Observation
+import os
 import JuancodeCore
 import JuancodeWire
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct WorkspaceDesignPrTests {
+    @Test func designLinkPublishesOnlyAfterDurableSaveAndKeepsPriorRecipientOnFailure() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DesignLinkHTTPStub.self]
+        let store = DesignsStore(session: URLSession(configuration: config))
+        let path = "/tmp/design-link.fig"
+        DesignLinkHTTPStub.status.withLock { $0 = 500 }
+        await store.link(path, to: "unsaved")
+        #expect(store.recipients[path] == nil)
+        #expect(store.chatErrors[path]?.hasPrefix("Link not saved:") == true)
+        DesignLinkHTTPStub.status.withLock { $0 = 200 }
+        await store.link(path, to: "saved")
+        #expect(store.recipients[path] == "saved")
+        #expect(store.chatErrors[path] == nil)
+        DesignLinkHTTPStub.status.withLock { $0 = 500 }
+        await store.link(path, to: "unsaved-replacement")
+        #expect(store.recipients[path] == "saved")
+    }
+
     private func row(_ number: Int, project: String = "/tmp/juancode", watcher: String? = nil, needs: Bool = false) -> MapPrRow {
         let pr = PullRequest(number: number, title: "Recover saved output \(number)",
             url: "https://github.com/test/juancode/pull/\(number)", branch: "recovery", draft: false,
@@ -107,6 +126,22 @@ import JuancodeWire
             try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path).appendingPathComponent("prs.png"))
         }
     }
+}
+
+private final class DesignLinkHTTPStub: URLProtocol, @unchecked Sendable {
+    static let status = OSAllocatedUnfairLock(initialState: 200)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.path == "/api/designs/session")
+        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status.withLock { $0 },
+                                       httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 
 @MainActor @Observable private final class WorkspacePrTestState {

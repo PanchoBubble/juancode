@@ -133,7 +133,17 @@ export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): v
         // Only an edit links the doc: an agent reading another doc for reference must not
         // become the one its comments go to.
         const edits = (await designTools()).find((t) => t.name === name)?.mutates;
-        if (edits && sessionId) linkDocSession(resolve(path), sessionId);
+        if (edits && sessionId) {
+          const evidence = docSession(path)
+            ? undefined
+            : (await getChat(path)).find((e) => e.kind === "edit" && e.sessionId);
+          linkDocSession(
+            resolve(path),
+            sessionId,
+            false,
+            evidence && "sessionId" in evidence ? evidence.sessionId : undefined,
+          );
+        }
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }

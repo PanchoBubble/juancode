@@ -210,6 +210,7 @@ struct AgentMapView: View {
     @FocusState private var inboxToggleFocused: Bool
     // The PRs panel (juancode-l4im.9).
     @AppStorage("agentMap.prsPanel.width") private var prsWidth = AgentMapPanelWidth.peekWidth
+    @AppStorage("agentMap.designsPanel.width") private var designsWidth = 320.0
     @State private var prScope: MapPrScope?
     @State private var selectedPr: String?
     // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
@@ -281,7 +282,7 @@ struct AgentMapView: View {
             let toolWidth: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
             case .tickets: toolRoom
-            case .designs: min(320, toolRoom)
+            case .designs: AgentMapPanelWidth.prsWidth(designsWidth, in: toolRoom, besideSession: true)
             case .prs: AgentMapPanelWidth.prsWidth(prsWidth, in: toolRoom, besideSession: !compact && pebble != nil)
             case nil: 0
             }
@@ -412,6 +413,12 @@ struct AgentMapView: View {
                                     DragResizeHandle(axis: .vertical,
                                                      value: Binding(get: { toolWidth }, set: { assistantWidth = $0 }),
                                                      min: min(AgentMapPanelWidth.peekWidth, toolRoom), max: toolRoom, previewOnly: true)
+                                        .offset(x: -7)
+                                } else if tab == .designs {
+                                    let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: true)
+                                    DragResizeHandle(axis: .vertical,
+                                                     value: Binding(get: { toolWidth }, set: { designsWidth = $0 }),
+                                                     min: bounds.lowerBound, max: bounds.upperBound, previewOnly: true)
                                         .offset(x: -7)
                                 } else if tab == .prs {
                                     let bounds = AgentMapPanelWidth.prsWidthBounds(in: toolRoom, besideSession: !compact && pebble != nil)
