@@ -331,6 +331,7 @@ struct AgentMapListSessionIcon: View {
     /// The ring's state when it stands for more than this session (a swarm lead shows its card's state).
     var ringState: MapState?
     var open: () -> Void
+    @State private var hovering = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -341,7 +342,12 @@ struct AgentMapListSessionIcon: View {
         let mark = ProviderIcon(provider: session.provider, size: size * 0.57, tint: AgentMapStyle.providerInk, help: tooltip)
                 .frame(width: size, height: size)
                 .background(AgentMapStyle.core, in: Circle())
+                .overlay(Circle().fill(.white.opacity(hovering ? 0.25 : 0)).allowsHitTesting(false))
                 .overlay(Circle().stroke(AgentMapStyle.color(ringState ?? session.status.state), lineWidth: size > 14 ? 2 : 1.5))
+                .contentShape(Circle())
+                .onHover { hovering = $0 }
+                .onDisappear { hovering = false }
+                .onChange(of: session.id) { hovering = false }
         if interactive {
             Button(action: open) { mark }
                 .buttonStyle(.plain).help(tooltip)
