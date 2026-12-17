@@ -98,6 +98,13 @@ struct WorkspaceReplyModal: View {
                         }.buttonStyle(WorkspaceButtonStyle(role: .secondary))
                     }
                     Spacer()
+                    Button("Ignore") {
+                        model.ignoreQuestion(question)
+                        dismiss()
+                    }
+                    .buttonStyle(WorkspaceButtonStyle(role: .secondary))
+                    .disabled(sending)
+                    .help("Ignore this question without replying")
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button(sending ? "Recording…" : "Reply") { send() }
                         .keyboardShortcut(.return, modifiers: .command)

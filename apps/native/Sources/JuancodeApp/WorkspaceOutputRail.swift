@@ -112,14 +112,19 @@ struct WorkspaceOutputRail: View {
                 }.padding(.top, 12)
                 ForEach(needs.questions) { question in decisionRow(question) }
                 ForEach(needs.sessions) { session in
-                    Button { prompt = session } label: {
-                        HStack {
-                            ProviderIcon(provider: session.provider)
-                            Text(session.title).fontWeight(.semibold).lineLimit(2)
-                            Spacer()
-                            Image(systemName: "terminal")
-                        }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
-                    }.buttonStyle(.plain).help("Preview terminal prompt for \(session.title)")
+                    HStack(spacing: 6) {
+                        Button { prompt = session } label: {
+                            HStack {
+                                ProviderIcon(provider: session.provider)
+                                Text(session.title).fontWeight(.semibold).lineLimit(2)
+                                Spacer()
+                                Image(systemName: "terminal")
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("Preview terminal prompt for \(session.title)")
+                        Button("Ignore") { model.ignoreWaitingSession(session.id) }
+                            .buttonStyle(WorkspaceButtonStyle(role: .secondary))
+                            .help("Ignore this waiting prompt without sending input")
+                    }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
                 }
                 if needs.count == 0 { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
                 Divider()
@@ -248,6 +253,9 @@ struct WorkspaceOutputRail: View {
                     Button { openSession(source.id) } label: { Image(systemName: "terminal") }
                         .buttonStyle(.plain).help("Open terminal for \(source.title)")
                 }
+                Button("Ignore") { model.ignoreQuestion(q) }
+                    .buttonStyle(WorkspaceButtonStyle(role: .secondary))
+                    .help("Ignore this question without replying")
                 Button(receipt == nil && handoff?.delivery != .submitting ? "Reply" : "Review") { replying = q }
                     .buttonStyle(WorkspaceButtonStyle(role: .primary))
             }
@@ -287,6 +295,11 @@ private struct TerminalPromptPreview: View {
             HStack {
                 Text("This prompt needs keyboard input.").foregroundStyle(.secondary)
                 Spacer()
+                Button("Ignore") {
+                    model.ignoreWaitingSession(session.id)
+                    dismiss()
+                }
+                .help("Ignore this waiting prompt without sending input")
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Answer in terminal") {
                     dismiss()
@@ -299,8 +312,8 @@ private struct TerminalPromptPreview: View {
             do { screen = try await model.core.promptScreen(sessionId: session.id) }
             catch { screen = "Preview unavailable. Open the terminal to see the prompt." }
         }
-        .onChange(of: model.activity(session.id)) { _, state in
-            if state != .waitingInput { dismiss() }
+        .onChange(of: model.isWaitingForNeedsYou(session.id)) { _, waiting in
+            if !waiting { dismiss() }
         }
     }
 }

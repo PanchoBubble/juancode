@@ -1472,7 +1472,7 @@ struct SidebarView: View {
         let live = model.liveSessionIds()
         return SidebarGroupsKey(
             sessions: groupsCache.groupingSessions, externals: groupsCache.groupingExternals, live: live,
-            waiting: live.filter { model.activity($0) == .waitingInput },
+            waiting: live.filter { model.isWaitingForNeedsYou($0) },
             selection: model.selection, showingAgentMap: model.showingAgentMap,
             pinned: model.pinnedSessions, hidden: model.hiddenProjects,
             projectOrder: model.projectOrder, pendingCwds: model.pendingCreates.map(\.cwd),
@@ -1776,7 +1776,7 @@ struct SidebarView: View {
     private func foldChains(_ nested: [(item: SessionMeta, depth: Int)]) -> [ChainFold.Row<SessionMeta>] {
         ChainFold.rows(nested, base: 0, id: \.id, choices: foldChoices(),
                        running: { model.isLive($0.id) },
-                       waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
+                       waiting: { model.isLive($0.id) && model.isWaitingForNeedsYou($0.id) },
                        selected: holdsFoldOpen)
     }
 
@@ -1789,7 +1789,7 @@ struct SidebarView: View {
             return model.unreadSessions.contains(meta.id)
                 || model.unseenCompletions.contains(meta.id)
         case .waiting:
-            return model.activity(meta.id) == .waitingInput
+            return model.isWaitingForNeedsYou(meta.id)
         case .prOpen:
             // A tracked PR stops being tracked once it merges or closes, so tracking
             // one is itself an open PR, even when it isn't on the session's branch.
@@ -1939,7 +1939,7 @@ struct SidebarView: View {
         ChainFold.fold(chainKey: ChainFold.chainKey(section.chain.slug), section.listed, id: \.id,
                        choices: foldChoices(),
                        running: { model.isLive($0.id) },
-                       waiting: { model.isLive($0.id) && model.activity($0.id) == .waitingInput },
+                       waiting: { model.isLive($0.id) && model.isWaitingForNeedsYou($0.id) },
                        selected: holdsFoldOpen,
                        chainOpens: .live)
     }
@@ -2084,9 +2084,9 @@ struct SidebarView: View {
         let visibleChains = content.pinned.map(\.section.chain)
             + projects.lazy.filter { !isCollapsed($0.cwd) }.flatMap { $0.chainSections.map(\.chain) }
         let chainProgress = Self.chainProgresses(for: visibleChains) {
-            RightPanelLive(handoffs: model.chainHandoffs.openQuestions,
+            RightPanelLive(handoffs: model.activeOpenQuestions,
                            sessions: groupsCache.sessionsById,
-                           activity: model.activities)
+                           activity: model.needsYouActivities)
         }
         return VStack(spacing: 0) {
             if SidebarDispatchQueue.shared.unavailable {

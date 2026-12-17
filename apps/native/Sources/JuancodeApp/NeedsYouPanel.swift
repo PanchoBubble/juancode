@@ -103,7 +103,11 @@ struct NeedsYouPanel: View {
             }
             HStack(spacing: 6) {
                 Button("Review") { review(entry) }.buttonStyle(.borderedProminent)
-                if case let .item(item) = entry.source {
+                switch entry.source {
+                case .question, .prose, .session:
+                    Button("Ignore") { ignore(entry) }
+                        .help(ignoreHelp(entry))
+                case let .item(item):
                     Button("Done") { Task { await oracle.assistant.done(item) } }
                     Button("Snooze") {
                         Task {
@@ -112,6 +116,8 @@ struct NeedsYouPanel: View {
                         }
                     }
                     .help("Snooze for 1 hour")
+                case .approval:
+                    EmptyView()
                 }
             }
             .controlSize(.small).clickCursor().padding(.leading, 12)
@@ -130,21 +136,59 @@ struct NeedsYouPanel: View {
     }
 
     private func row(_ entry: Entry) -> some View {
-        Button { review(entry) } label: {
-            HStack(spacing: 6) {
-                Circle().fill(Self.dot(entry)).frame(width: 6, height: 6)
-                Text(entry.title).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 4)
-                when(entry)
+        HStack(spacing: 4) {
+            Button { review(entry) } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(Self.dot(entry)).frame(width: 6, height: 6)
+                    Text(entry.title).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    when(entry)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .padding(.horizontal, 4).padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(onMap(entry) ? 0.18 : 0)))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.orange, lineWidth: onMap(entry) ? 1 : 0))
-            .padding(.horizontal, -4).padding(.vertical, -2)
+            .buttonStyle(.plain).clickCursor().help(entry.why ?? entry.title)
+            .accessibilityAddTraits(onMap(entry) ? .isSelected : [])
+            if canIgnore(entry) {
+                Button { ignore(entry) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).clickCursor()
+                .help(ignoreHelp(entry))
+                .accessibilityLabel("Ignore \(entry.title)")
+            }
         }
-        .buttonStyle(.plain).clickCursor().help(entry.why ?? entry.title)
-        .accessibilityAddTraits(onMap(entry) ? .isSelected : [])
+        .padding(.horizontal, 4).padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(onMap(entry) ? 0.18 : 0)))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.orange, lineWidth: onMap(entry) ? 1 : 0))
+        .padding(.horizontal, -4).padding(.vertical, -2)
+    }
+
+    private func canIgnore(_ entry: Entry) -> Bool {
+        switch entry.source {
+        case .question, .prose, .session: true
+        case .approval, .item: false
+        }
+    }
+
+    private func ignoreHelp(_ entry: Entry) -> String {
+        switch entry.source {
+        case .question, .prose: "Ignore this question without replying"
+        case .session: "Ignore this waiting prompt without sending input"
+        case .approval, .item: ""
+        }
+    }
+
+    private func ignore(_ entry: Entry) {
+        switch entry.source {
+        case let .question(q): model.ignoreQuestion(q)
+        case let .prose(s): model.ignoreProseQuestion(sessionId: s.id)
+        case let .session(s): model.ignoreWaitingSession(s.id)
+        case .approval, .item: break
+        }
     }
 
     private var footer: some View {

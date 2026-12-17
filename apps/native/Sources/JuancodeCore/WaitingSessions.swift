@@ -25,9 +25,10 @@ public enum WaitingSessions {
     /// order so rows do not shuffle under the pointer.
     public static func project(_ candidates: [GlobalPause.Candidate],
                                activities: [String: SessionActivity],
-                               since: [String: Date]) -> [Entry] {
+                               since: [String: Date],
+                               ignored: Set<String> = []) -> [Entry] {
         GlobalPause.targets(candidates)
-            .filter { activities[$0] == .waitingInput }
+            .filter { activities[$0] == .waitingInput && !ignored.contains($0) }
             .enumerated()
             .map { (offset: $0.offset, entry: Entry(id: $0.element, since: since[$0.element])) }
             .sorted { a, b in

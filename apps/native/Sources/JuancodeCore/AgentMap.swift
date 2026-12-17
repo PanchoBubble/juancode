@@ -40,7 +40,8 @@ public struct MapStatus: Equatable, Sendable {
     ///   its children is quiet and busy, so the flag only counts once the turn has ended.
     /// - memberDone: its chain marked it done.
     public static func of(_ meta: SessionMeta?, activity: SessionActivity?, openQuestion: Bool,
-                          stalledHandoff: Bool = false, stuck: Bool = false, memberDone: Bool = false) -> MapStatus {
+                          stalledHandoff: Bool = false, stuck: Bool = false, memberDone: Bool = false,
+                          waitingIgnored: Bool = false) -> MapStatus {
         let gone = meta.map { $0.status != .running || $0.dormant } ?? true
         if openQuestion { return MapStatus(state: .needsYou, processGone: gone) }
         guard let meta else { return MapStatus(state: memberDone ? .done : .exited, processGone: true) }
@@ -51,7 +52,7 @@ public struct MapStatus: Equatable, Sendable {
         if !running, !meta.dormant, let code = meta.exitCode, code != 0 {
             return MapStatus(state: .failed, processGone: true)
         }
-        if running, activity == .waitingInput {
+        if running, activity == .waitingInput, !waitingIgnored {
             return MapStatus(state: .needsYou, processGone: false, terminal: true)
         }
         if running, activity == .busy { return MapStatus(state: .working, processGone: false) }
@@ -213,7 +214,9 @@ public struct AgentMap: Equatable, Sendable {
                              chains book: ChainBook, handoffs: [ChainHandoff],
                              trackedPrs: [TrackedPr], questionAskers: Set<String>,
                              stuck: Set<String> = [], acknowledgedFailures: Set<String> = [],
-                             pinned: Set<String> = [], results: [AttentionItem] = [], oracleControlDir: String? = nil) -> AgentMap {
+                             pinned: Set<String> = [], results: [AttentionItem] = [],
+                             oracleControlDir: String? = nil,
+                             ignoredWaiting: Set<String> = []) -> AgentMap {
         // Saved results persist across turns and reactivation; unresolved turn-end completions
         // only mark non-orchestrator workers until work resumes.
         let savedResults = Set(results.compactMap { $0.result != nil ? $0.sessionId : nil })
@@ -323,7 +326,8 @@ public struct AgentMap: Equatable, Sendable {
                                       openQuestion: line.contains(where: questionAskers.contains),
                                       stalledHandoff: stalledOwners.contains(headId),
                                       stuck: stuck.contains(headId),
-                                      memberDone: member[headId]?.done == true || completionDone)
+                                      memberDone: member[headId]?.done == true || completionDone,
+                                      waitingIgnored: ignoredWaiting.contains(headId))
             if status.state == .failed, acknowledgedFailures.contains(headId) {
                 status = MapStatus(state: status.processGone ? .exited : .idle, processGone: status.processGone)
             }

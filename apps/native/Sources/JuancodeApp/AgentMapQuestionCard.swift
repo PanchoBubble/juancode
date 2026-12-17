@@ -271,6 +271,11 @@ struct AgentMapQuestionCard: View {
                 Button("Open terminal", action: openTerminal)
                     .controlSize(.regular)
                     .clickCursor()
+                Button("Ignore") { model.ignoreQuestion(question) }
+                    .controlSize(.regular)
+                    .disabled(draft.sending)
+                    .help("Ignore this question without replying")
+                    .clickCursor()
                 Spacer(minLength: 4)
                 Button { send(question) } label: {
                     HStack(spacing: 5) {
@@ -309,6 +314,11 @@ struct AgentMapQuestionCard: View {
                 .foregroundStyle(AgentMapStyle.label.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
+                Button("Ignore") { model.ignoreWaitingSession(session.id) }
+                    .controlSize(.regular)
+                    .help("Ignore this waiting prompt without sending input")
+                    .clickCursor()
+                Spacer(minLength: 4)
                 Button("Open terminal", action: openTerminal)
                     .buttonStyle(.borderedProminent)
                     .tint(amber).foregroundStyle(AgentMapStyle.badgeInk)

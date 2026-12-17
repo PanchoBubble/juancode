@@ -522,6 +522,11 @@ private struct ChainQuestionDetail: View {
                         .help("Leave this one for later and show the next")
                         .clickCursor()
                 }
+                Button("Ignore", action: ignore)
+                    .buttonStyle(.borderless)
+                    .disabled(reply.sending)
+                    .help("Ignore this question without replying")
+                    .clickCursor()
                 Button(action: send) {
                     HStack(spacing: 6) {
                         Text(reply.sending ? "Sending…" : several ? "Send \(answered) \(answered == 1 ? "answer" : "answers")"
@@ -562,6 +567,11 @@ private struct ChainQuestionDetail: View {
         } else {
             model.selectSidebarSession(id)
         }
+    }
+
+    private func ignore() {
+        UserDefaults.standard.removeObject(forKey: draftKey)
+        model.ignoreQuestion(question)
     }
 
     private func send() {

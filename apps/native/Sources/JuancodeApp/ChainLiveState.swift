@@ -7,9 +7,9 @@ extension AppModel {
     /// narrowing here avoids re-scanning the whole history per caller (juancode-m3mt.39).
     var rightPanelLive: RightPanelLive {
         RightPanelLive(
-            handoffs: chainHandoffs.openQuestions,
+            handoffs: activeOpenQuestions,
             sessions: Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
-            activity: activities,
+            activity: needsYouActivities,
             prChecks: tracked.mapValues(\.snapshot.checks))
     }
 
@@ -17,7 +17,7 @@ extension AppModel {
     /// prompt, tracked PRs with an open decision.
     func chainAttention(_ chain: Chain) -> ChainAttention {
         ChainAttention(chains.subtree(of: chain.slug, surfaced: false),
-                       waiting: { activity($0) == .waitingInput },
+                       waiting: { isWaitingForNeedsYou($0) },
                        deciding: { tracked[$0].map { !$0.notifications.isEmpty } ?? false })
     }
 

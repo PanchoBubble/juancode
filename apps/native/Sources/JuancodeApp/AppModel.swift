@@ -749,8 +749,11 @@ final class AppModel {
 
     init(core: any CoreClient, degradedReason: String? = nil, corruptDbPath: String? = nil,
          coreSelection: CoreSelection = CoreSelection(
-            databasePath: Config.mirrorDatabasePath, rustCoreURL: Config.rustCoreBaseURL)) {
+            databasePath: Config.mirrorDatabasePath, rustCoreURL: Config.rustCoreBaseURL),
+         dismissalsDefaults: UserDefaults = .standard) {
         self.core = core
+        self.needsYouDismissalsDefaults = dismissalsDefaults
+        self.needsYouDismissals = NeedsYouDismissals.load(from: dismissalsDefaults)
         // The GitHub panel reads the PR surface off the core over HTTP, so it needs the
         // route and — on a core that advertises no `github` — the sentence saying why
         // there is none. Handed over once: `core` never changes for the life of a run.
@@ -1189,7 +1192,10 @@ final class AppModel {
     /// Single writer for a session's activity: patches the shared dictionary (the
     /// palettes, the Oracle bridge) and the per-session box (the sidebar row), each
     /// only on a real change — `@Observable` notifies on equal writes too.
-    private func setActivity(_ id: String, _ state: SessionActivity?) {
+    func setActivity(_ id: String, _ state: SessionActivity?) {
+        if state != .waitingInput, needsYouDismissals.isWaitingIgnored(id) {
+            needsYouDismissals.clearWaiting(sessionId: id)
+        }
         if activities[id] != state {
             if state == .waitingInput { waitingSince[id] = Date() }
             else if activities[id] == .waitingInput {
@@ -1246,7 +1252,9 @@ final class AppModel {
         var next: [String: SessionAttention] = [:]
         next.reserveCapacity(sessions.count + externalSessions.count)
         func project(_ id: String) {
-            next[id] = sidebarOrderAttention(live: live.contains(id), activity: activities[id],
+            let effective = needsYouDismissals.isWaitingIgnored(id) && activities[id] == .waitingInput
+                ? SessionActivity.idle : activities[id]
+            next[id] = sidebarOrderAttention(live: live.contains(id), activity: effective,
                                              unseenDone: unseenCompletions.contains(id),
                                              crashOrphan: pendingCrashOrphans.contains(id))
         }
@@ -1258,7 +1266,8 @@ final class AppModel {
                                       busy: Set(activities.filter { $0.value == .busy }.keys))
         if tally != runningTally { runningTally = tally }
         let waiting = WaitingSessions.project(candidates, activities: activities,
-                                              since: waitingSince)
+                                              since: waitingSince,
+                                              ignored: needsYouDismissals.waitingSessions)
         if waiting != waitingSessions { waitingSessions = waiting }
     }
 
@@ -1795,7 +1804,9 @@ final class AppModel {
                 // `notify` marks a real turn boundary (the agent finished or now
                 // needs you). Bounce the Dock + bump the badge so background work is
                 // noticeable. See `notifyTurnEnd`.
-                if notify { self.notifyTurnEnd(sessionId: s.id, state: st) }
+                if notify, !(st == .waitingInput && self.needsYouDismissals.isWaitingIgnored(s.id)) {
+                    self.notifyTurnEnd(sessionId: s.id, state: st)
+                }
                 self.trackProseQuestion(s.id, prev: prev, next: st)
                 // Same edge, off-device surfacing: an OS notification for a session
                 // that isn't the one you're watching (juancode-bao). The pure
@@ -1804,7 +1815,8 @@ final class AppModel {
                 if let kind = agentNotificationEffect(
                     prev: prev, next: st, notify: notify,
                     isSelected: self.isWatchingSession(s.id), appActive: NSApp.isActive,
-                    hasOrchestrator: ProseQuestionRouting.requiresOrchestrator(s.id, chains: self.chains)) {
+                    hasOrchestrator: ProseQuestionRouting.requiresOrchestrator(s.id, chains: self.chains)),
+                   !(kind == .waitingForInput && self.needsYouDismissals.isWaitingIgnored(s.id)) {
                     self.postAgentNotification(sessionId: s.id, kind: kind)
                 }
                 // The agent stays `busy` through a turn (including any file edits) and
@@ -6451,9 +6463,27 @@ final class AppModel {
 
     var supportsChainHandoffs: Bool { core.supports(.chainHandoffs) }
 
+    @ObservationIgnored private let needsYouDismissalsDefaults: UserDefaults
+
+    /// Client-side Skip / Ignore dismissals for Needs you items (handoff ids + prose
+    /// signatures persisted via `UserDefaults`; waiting_input episodes cleared once the
+    /// session leaves `.waitingInput`).
+    var needsYouDismissals: NeedsYouDismissals {
+        didSet {
+            if needsYouDismissals.handoffIds != oldValue.handoffIds
+                || needsYouDismissals.prose != oldValue.prose {
+                needsYouDismissals.save(to: needsYouDismissalsDefaults)
+            }
+        }
+    }
+
+    var activeOpenQuestions: [ChainHandoff] {
+        chainHandoffs.openQuestions.filter { !needsYouDismissals.isHandoffIgnored($0.id) }
+    }
+
     /// `slug`'s unanswered chain_ask questions, oldest first (juancode-8oa5.2).
     func openQuestions(in slug: String) -> [ChainHandoff] {
-        chainHandoffs.openQuestions.filter { $0.chainSlug == slug }
+        activeOpenQuestions.filter { $0.chainSlug == slug }
     }
 
     @ObservationIgnored let questionsWindow = ChainQuestionsWindow()
@@ -6475,7 +6505,7 @@ final class AppModel {
     }
 
     var assistantQuestions: [ChainHandoff] {
-        let candidates = chainHandoffs.openQuestions
+        let candidates = activeOpenQuestions
         guard !candidates.isEmpty else { return [] }
         let sessionIds = Set(sessions.map(\.id))
         return candidates.filter { question in
@@ -6487,12 +6517,13 @@ final class AppModel {
     /// Questions a finished turn asked in prose rather than through chain_ask
     /// (juancode-245v), by session; held until that session starts its next turn.
     /// Rebuilt on relaunch from each idle session's last reply (see `watch`), so nothing is stored.
-    private var detectedProseQuestions: [String: ProseQuestion] = [:] { didSet { notifyNeedsYouAsks() } }
+    var detectedProseQuestions: [String: ProseQuestion] = [:] { didSet { notifyNeedsYouAsks() } }
     @ObservationIgnored private var proseTurnStarts: [String: Int] = [:]
 
     /// Every map, rail and Needs-you surface reads this same ownership projection.
     var proseQuestions: [String: ProseQuestion] {
         detectedProseQuestions.filter { id, q in
+            !needsYouDismissals.isProseIgnored(sessionId: id, questions: q.questions, reply: q.reply) &&
             !ProseQuestionRouting.requiresOrchestrator(id, chains: chains) &&
             !ProseQuestionRouting.covered(id, questions: q.questions, since: proseTurnStarts[id],
                                           handoffs: chainHandoffs.handoffs)
@@ -6534,9 +6565,14 @@ final class AppModel {
         }
     }
 
-    private func trackProseQuestion(_ id: String, prev: SessionActivity?, next: SessionActivity) {
+    func trackProseQuestion(_ id: String, prev: SessionActivity?, next: SessionActivity) {
         if next == .busy {
-            if prev != .busy { proseTurnStarts[id] = nowMs() }
+            if prev != .busy {
+                proseTurnStarts[id] = nowMs()
+                if needsYouDismissals.prose[id] != nil {
+                    needsYouDismissals.clearProse(sessionId: id)
+                }
+            }
             if detectedProseQuestions[id] != nil { detectedProseQuestions[id] = nil }
             return
         }
@@ -6612,12 +6648,83 @@ final class AppModel {
             .sorted { $0.createdAt > $1.createdAt }
     }
 
+    /// Whether `id` is currently waiting for terminal input and has not been ignored.
+    func isWaitingForNeedsYou(_ id: String) -> Bool {
+        activity(id) == .waitingInput && !needsYouDismissals.isWaitingIgnored(id)
+    }
+
+    /// Activity map with ignored `.waitingInput` episodes demoted to `.idle` for Needs you surfaces.
+    var needsYouActivities: [String: SessionActivity] {
+        let ignored = needsYouDismissals.waitingSessions
+        guard !ignored.isEmpty else { return activities }
+        var filtered = activities
+        for id in ignored where filtered[id] == .waitingInput {
+            filtered[id] = .idle
+        }
+        return filtered
+    }
+
     var assistantWaitingSessions: [SessionMeta] {
         let askers = Set(assistantQuestions.compactMap { $0.source.sessionId })
         return sessions.filter {
-            $0.status == .running && !$0.dormant && activity($0.id) == .waitingInput
+            $0.status == .running && !$0.dormant && isWaitingForNeedsYou($0.id)
                 && !askers.contains($0.id)
         }
+    }
+
+    /// Ignore a `chain_ask` handoff question client-side without replying or touching the daemon/PTY.
+    func ignoreQuestion(_ handoff: ChainHandoff) {
+        ignoreQuestion(id: handoff.id)
+    }
+
+    func ignoreQuestion(id: String) {
+        guard needsYouDismissals.ignoreHandoff(id, nowMs: nowMs()) else { return }
+        notifyNeedsYouAsks()
+        mapStore.rebuild()
+    }
+
+    /// Ignore a detected prose question client-side without writing to the PTY.
+    func ignoreProseQuestion(sessionId: String, questions: [String]? = nil, reply: String? = nil) {
+        let current = detectedProseQuestions[sessionId]
+        let qs = questions ?? current?.questions ?? []
+        let r = reply ?? current?.reply ?? ""
+        guard needsYouDismissals.ignoreProse(sessionId: sessionId, questions: qs, reply: r, nowMs: nowMs()) else { return }
+        notifyNeedsYouAsks()
+        mapStore.rebuild()
+    }
+
+    func ignoreQuestion(_ item: QuestionItem) {
+        switch item.source {
+        case let .handoff(handoff):
+            ignoreQuestion(handoff)
+        case .prose:
+            if let id = item.sessionId {
+                ignoreProseQuestion(sessionId: id, questions: item.asks, reply: item.context)
+            }
+        }
+    }
+
+    func ignoreQuestion(_ question: AgentMapQuestion) {
+        switch question.kind {
+        case let .handoff(handoff):
+            ignoreQuestion(handoff)
+        case let .prose(sessionId, pq):
+            ignoreProseQuestion(sessionId: sessionId, questions: pq.questions, reply: pq.reply)
+        }
+    }
+
+    /// Ignore the current `.waitingInput` episode for `sessionId` without sending input to the PTY.
+    /// Automatically clears once the session leaves `.waitingInput`.
+    func ignoreWaitingSession(_ sessionId: String) {
+        guard needsYouDismissals.ignoreWaiting(sessionId: sessionId) else { return }
+        if !openQuestionAskers.contains(sessionId) {
+            agentNotifier.clear(sessionId: sessionId)
+        }
+        if unreadSessions.remove(sessionId) != nil {
+            updateDockBadge()
+        }
+        syncSidebarOrder()
+        mapStore.rebuild()
     }
 
     /// Answer a question: the daemon closes it and queues the answer to the asker, once,
@@ -6681,7 +6788,8 @@ final class AppModel {
                                  questionAskers: openQuestionAskers, stuck: stuckSessions,
                                  acknowledgedFailures: acknowledgedFailures, pinned: mapPinned.union(unreadResultSessionIds),
                                  results: attentionItems ?? savedResults,
-                                 oracleControlDir: OraclePaths.controlDir)
+                                 oracleControlDir: OraclePaths.controlDir,
+                                 ignoredWaiting: needsYouDismissals.waitingSessions)
         let groups = agentMapProjectGroups(map)
         // Attach/detach can change liveness without changing the stored session rows.
         _ = runningSessionCount
