@@ -203,6 +203,10 @@ pub struct ActivityDetector {
     /// Whose screen this reads. Only decides which working-footer wordings count: a
     /// provider's spinner is not evidence of work on any other provider's screen.
     provider: Option<ProviderId>,
+    /// True after `WATCHDOG_MS` demotes a busy turn while its working footer was
+    /// still painted on screen: differential TUI repaints won't re-emit the unchanged
+    /// footer line, so the next output re-checks the screen to recover `Busy`.
+    watchdog_demoted: bool,
 }
 
 impl Default for ActivityDetector {
@@ -236,6 +240,7 @@ impl ActivityDetector {
             open_tool_calls: HashSet::new(),
             last_transcript_ms: None,
             provider: None,
+            watchdog_demoted: false,
         }
     }
 
@@ -284,7 +289,8 @@ impl ActivityDetector {
             };
         }
 
-        let could_be_footer = self.could_be_footer(&scan);
+        let could_be_footer =
+            self.could_be_footer(&scan) || (self.watchdog_demoted && !bytes.is_empty());
         let could_be_prompt = self.state == SessionActivity::WaitingInput
             || PROMPT_GATE.iter().any(|t| contains(&scan, t.as_bytes()));
         if !could_be_footer && !could_be_prompt {
@@ -296,12 +302,15 @@ impl ActivityDetector {
 
         let screen = screen();
         if could_be_footer && self.working(&screen) {
+            self.watchdog_demoted = false;
             let transition = self.transition(SessionActivity::Busy, false);
             return Step {
                 transition,
                 armed: Some(self.arm(true)),
             };
         }
+        // Fresh output arrived and the working footer is gone: stop re-checking every chunk.
+        self.watchdog_demoted = false;
         // A prompt can appear with no preceding turn (a startup trust dialog, an auth
         // prompt, a resumed session repainting its pending menu), so the idle screen
         // gets a settle of its own rather than waiting for a turn that never comes.
@@ -408,7 +417,12 @@ impl ActivityDetector {
                     armed: demote_stale_footer.then(|| self.arm(true)),
                 };
             }
-            return Step::changed(self.transition(SessionActivity::Idle, true));
+            let still_showing_footer = demote_stale_footer && self.working(screen);
+            let transition = self.transition(SessionActivity::Idle, true);
+            if still_showing_footer {
+                self.watchdog_demoted = true;
+            }
+            return Step::changed(transition);
         }
         // Idle or waiting: a visible prompt enters waiting (and pings), a prompt that
         // has since been answered demotes back to idle without one.
@@ -429,6 +443,7 @@ impl ActivityDetector {
         self.carry.clear();
         self.open_tool_calls.clear();
         self.last_transcript_ms = None;
+        self.watchdog_demoted = false;
         self.transition(SessionActivity::Idle, false)
     }
 
@@ -459,6 +474,9 @@ impl ActivityDetector {
         if next == self.state {
             return None;
         }
+        if next == SessionActivity::Busy {
+            self.watchdog_demoted = false;
+        }
         let ended_turn = self.state == SessionActivity::Busy && next != SessionActivity::Busy;
         if ended_turn {
             // Any legitimate exit from busy abandons the hold; a tool that is really
@@ -479,7 +497,8 @@ impl ActivityDetector {
         contains(scan, INTERRUPT_GATE)
             || (self.provider == Some(ProviderId::Kimi)
                 && KIMI_GATES.iter().any(|gate| contains(scan, gate)))
-            || (self.provider == Some(ProviderId::Cursor) && contains(scan, CURSOR_GATE))
+            || (self.provider == Some(ProviderId::Cursor)
+                && CURSOR_GATES.iter().any(|gate| contains(scan, gate)))
     }
 
     /// Whether the settled screen shows the agent mid-turn.
@@ -514,8 +533,19 @@ const INTERRUPT_GATE: &[u8] = b"interrupt";
 /// the verb of `⠙ Working…` / `⠹ thinking…`, and the first three bytes of any moon
 /// phase emoji (`🌑`..`🌘`, all `F0 9F 8C ..`).
 const KIMI_GATES: &[&[u8]] = &[b"orking", b"hinking", &[0xF0, 0x9F, 0x8C]];
-/// The tail of cursor-agent's working composer line, gating the same re-read.
-const CURSOR_GATE: &[u8] = b"to stop";
+/// Bytes cursor-agent emits while mid-turn: the composer's `ctrl+c to stop` hint,
+/// its live token counter (`53.2k tokens`), and its spinner glyphs (`⁘` U+2058 and
+/// braille U+2800..U+28FF). This only gates a screen re-read; entry into busy still
+/// requires `ctrl+c to stop` in the bottom band.
+const CURSOR_GATES: &[&[u8]] = &[
+    b"to stop",
+    b"tokens",
+    "\u{2058}".as_bytes(),
+    &[0xE2, 0xA0],
+    &[0xE2, 0xA1],
+    &[0xE2, 0xA2],
+    &[0xE2, 0xA3],
+];
 /// One byte short of the longest gate token, which is all it takes to catch a token
 /// split across two pty reads.
 const CARRY_BYTES: usize = 14;
@@ -686,9 +716,11 @@ fn kimi_working(bottom: &str) -> bool {
 /// an idle composer has no `ctrl+c to stop`. Read off the bottom band, so a transcript
 /// quoting the words never reads as work.
 fn cursor_working(bottom: &str) -> bool {
-    bottom
-        .lines()
-        .any(|line| line.to_lowercase().trim_end().ends_with("ctrl+c to stop"))
+    bottom.lines().any(|line| {
+        line.to_lowercase()
+            .trim_end_matches(|c: char| c.is_whitespace() || c == '│' || c == '┃')
+            .ends_with("ctrl+c to stop")
+    })
 }
 
 /// Collapse runs of intra-line whitespace. The grid renders a cursor-positioned
@@ -1365,5 +1397,75 @@ mod tests {
             det.settle(armed.generation, false, &footer()).transition,
             None
         );
+    }
+
+    #[test]
+    fn resumed_output_after_watchdog_demotion_reenters_busy_without_reemitting_footer() {
+        // Codex/Claude/OpenCode/Cursor TUIs repaint output above an unchanged footer.
+        let mut det = ActivityDetector::for_provider(ProviderId::Codex);
+        let armed = det.on_output(b"esc to interrupt", footer).armed.unwrap();
+        assert_eq!(det.state(), SessionActivity::Busy);
+
+        // Watchdog demotes to Idle while the footer is still on screen.
+        let demoted = det.settle(armed.generation, true, &footer()).transition;
+        assert_eq!(
+            demoted,
+            Some(Transition {
+                state: SessionActivity::Idle,
+                notify: true,
+                ended_turn: true,
+            })
+        );
+
+        // Resumed tool/model output without re-emitting "interrupt" recovers Busy.
+        let recovered = det.on_output(b"Reading file...\r\n", footer);
+        assert_eq!(
+            recovered.transition,
+            Some(Transition {
+                state: SessionActivity::Busy,
+                notify: false,
+                ended_turn: false,
+            })
+        );
+        assert_eq!(det.state(), SessionActivity::Busy);
+
+        // If the footer genuinely disappeared before the next output, stay Idle and stop re-scanning.
+        let armed2 = recovered.armed.unwrap();
+        det.settle(armed2.generation, true, &footer());
+        assert_eq!(det.state(), SessionActivity::Idle);
+        assert_eq!(det.on_output(b"prompt ready\r\n", quiet).transition, None);
+        assert_eq!(det.state(), SessionActivity::Idle);
+        let mut read_count = 0;
+        det.on_output(b"plain echo", || {
+            read_count += 1;
+            quiet()
+        });
+        assert_eq!(read_count, 0, "watchdog_demoted must clear once footer is gone");
+    }
+
+    #[test]
+    fn cursor_spinner_and_token_repaints_enter_busy_when_ctrl_c_footer_is_present() {
+        let working = ScreenText::new(
+            "⁘ Grepping  53.2k tokens\n│ → Add a follow-up   ctrl+c to stop │\n",
+            "⁘ Grepping  53.2k tokens\n│ → Add a follow-up   ctrl+c to stop │\n",
+        );
+        let idle = ScreenText::new("→ Add a follow-up\n", "→ Add a follow-up\n");
+
+        let mut det = ActivityDetector::for_provider(ProviderId::Cursor);
+        let step = det.on_output("⁘ Grepping  53.2k tokens".as_bytes(), || working.clone());
+        assert_eq!(
+            step.transition.map(|t| t.state),
+            Some(SessionActivity::Busy)
+        );
+
+        // Idle composer with "tokens" in prose never enters Busy.
+        let mut idle_det = ActivityDetector::for_provider(ProviderId::Cursor);
+        assert_eq!(
+            idle_det
+                .on_output("⁘ Grepping  53.2k tokens".as_bytes(), || idle.clone())
+                .transition,
+            None
+        );
+        assert_eq!(idle_det.state(), SessionActivity::Idle);
     }
 }

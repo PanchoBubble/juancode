@@ -1,0 +1,31 @@
+---
+alwaysApply: true
+---
+
+# Always Ship juancode Changes to origin/main
+
+This repository policy overrides conservative git defaults (such as beads.mdc) for the
+`juancode` project:
+
+- Every completed code change on `juancode` — whether made in the main checkout or in a
+  git worktree — **MUST** be committed, rebased onto `origin/main`, and pushed to
+  `origin/main` before you end your turn.
+- Never leave completed work stranded on a worktree branch (`juancode/*`, `ticket/*`,
+  etc.) or unpushed, because `pnpm jc restart` syncs from `origin/main` to rebuild the
+  daemon and native app.
+- Do NOT open GitHub PRs unless the user explicitly asks for one.
+
+## Required landing steps
+
+1. Stage only the files you changed by explicit path (other sessions or design files may
+   be dirty in the checkout).
+2. Run the relevant gates (`pnpm check`, targeted `swift test` / `swift build`, or
+   targeted `cargo test`).
+3. Land directly onto `origin/main` (works identically from `main` or any worktree):
+
+```bash
+git fetch origin && git rebase origin/main && git push origin HEAD:main
+```
+
+4. Confirm `git log -1 --oneline origin/main` shows your commit, close your `bd` ticket,
+   and run `bd dolt push`.

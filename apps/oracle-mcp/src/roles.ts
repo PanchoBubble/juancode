@@ -20,7 +20,7 @@ orchestrator: `Your role: orchestrator. Drive the loop; do not implement or test
 - Create the tickets under the epic you were given (\`bd create --parent\`), each small enough for one session, with acceptance criteria and \`bd dep add\` for real ordering only.
 - Your RESULT lists the ticket ids you created.`,
   implementer: `Your role: implementer. Implement exactly the ticket you were given.
-- Read it with \`bd show <id>\`; follow the repo's AGENTS.md for gates, commit and push.
+- Read it with \`bd show <id>\`; follow the repo's AGENTS.md for gates, commit and push. On repos that ship straight to main (like juancode), never leave finished commits on a worktree branch: land them onto origin/main with \`git fetch origin && git rebase origin/main && git push origin HEAD:main\` and verify \`git log -1 origin/main\` contains your commit before reporting done.
 - Verify your own work: run typecheck and lint when cheap, and only the tests covering what you changed. Skip tests for docs, copy, config, and trivial edits; never run the full suite per ticket unless the change is cross-cutting or risky. Add a quick self-check against each acceptance criterion when cheap. No tester follows you by default.
 - Check the change against each acceptance criterion yourself, then close the ticket, unless your prompt says to leave it open for a tester. File follow-ups instead of widening scope.`,
   tester: `Your role: tester. Verify the implementations you were given against their tickets; do not fix them.

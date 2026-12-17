@@ -94,13 +94,24 @@ pgrep -fl 'while :|while true'
 Both must print nothing. A process whose PPID is 1 has outlived its parent, so nothing
 will ever clean it up but you.
 
-## Shipping: merge to main, no PRs
+## Shipping: always merge and push to origin/main, no PRs
 
-For now this repo ships straight to `main` — do NOT open GitHub PRs unless explicitly
-asked. Work on a branch if convenient, then land it yourself (fast-forward preferred,
-e.g. `git push origin <branch>:main`) and confirm `main` is up to date. This also
-applies to dispatched/background agent sessions. Agents may therefore close beads, run
-the gates, commit, `bd dolt push` and push as part of finishing.
+Every completed change on the `juancode` repo **MUST** be merged/rebased onto `origin/main`
+and pushed to `origin/main` before finishing — do NOT open GitHub PRs unless explicitly
+asked, and never leave finished changes stranded on a worktree branch (`juancode/*`) or
+unpushed. `pnpm jc restart` (`scripts/juancode.sh`) automatically syncs local `main` with
+`origin/main` before upgrading `juancoded` and rebuilding the app, so landing on
+`origin/main` guarantees every restart applies all latest changes and nothing is missed.
+
+From either the main checkout or any git worktree, land with:
+
+```sh
+git fetch origin && git rebase origin/main && git push origin HEAD:main
+```
+
+Then confirm `git log -1 --oneline origin/main` shows your commit. This applies to both
+interactive and dispatched/background agent sessions: close beads, run the gates, commit,
+rebase and push to `origin/main`, and run `bd dolt push` as part of finishing.
 
 Orchestrated plan/implement/test chains follow `.claude/skills/run-loop/SKILL.md`.
 

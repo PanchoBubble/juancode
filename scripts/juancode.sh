@@ -2,9 +2,10 @@
 # One entry point for running juancode day to day: the app on the Rust core, with a
 # daemon that outlives the app so a relaunch never costs a session.
 #
-#   scripts/juancode.sh start           # app in the foreground; starts a persistent daemon if none
-#   scripts/juancode.sh restart         # upgrade the daemon in place (sessions kept), relaunch the app
-#   scripts/juancode.sh restart --hard  # stop the daemon too (asks; ENDS sessions), then start
+#   scripts/juancode.sh start           # sync origin/main, then app in the foreground; persistent daemon
+#   scripts/juancode.sh restart         # sync origin/main, upgrade daemon in place (sessions kept), relaunch app
+#   scripts/juancode.sh restart --hard  # sync origin/main, stop daemon too (asks; ENDS sessions), then start
+#   scripts/juancode.sh sync            # fast-forward/rebase local main with origin/main and push local main commits
 #   scripts/juancode.sh watch           # `start`, but rebuild + relaunch the app on every save
 #   scripts/juancode.sh stop [--all]    # quit the app and the oracle sidecar; --all also the daemon
 #   scripts/juancode.sh status          # what daemon is running and whether it matches the checkout
@@ -13,7 +14,7 @@
 # Also `pnpm jc <cmd>`. The shell functions in ~/.zshrc are thin wrappers over this.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${JUANCODE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 NATIVE="$ROOT/apps/native/scripts"
 DAEMON="$NATIVE/juancoded.sh"
 
@@ -60,12 +61,53 @@ start_oracle() {
 
 daemon_up() { curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$JUANCODED_PORT/health"; }
 
+_SYNCED_MAIN=0
+
+# Keep the main checkout aligned with origin/main so restarts always build and run
+# the latest landed changes (including commits agents pushed from worktrees).
+sync_main() {
+  [ "$_SYNCED_MAIN" = "1" ] && return 0
+  _SYNCED_MAIN=1
+  [ "${JUANCODE_NO_PULL:-0}" = "1" ] && return 0
+  local branch
+  branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  [ "$branch" = "main" ] || return 0
+  if ! git -C "$ROOT" fetch --quiet origin main; then
+    say "warning: could not fetch origin/main; continuing with local checkout"
+    return 0
+  fi
+  local behind ahead
+  behind="$(git -C "$ROOT" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
+  ahead="$(git -C "$ROOT" rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+  if [ "$behind" -gt 0 ]; then
+    if [ "$ahead" -eq 0 ] && git -C "$ROOT" merge --ff-only --quiet origin/main 2>/dev/null; then
+      say "fast-forwarded main by $behind commit(s) from origin/main"
+    elif git -C "$ROOT" rebase --autostash --quiet origin/main; then
+      say "rebased main onto origin/main ($behind behind, $ahead ahead)"
+    else
+      say "error: failed to sync main with origin/main ($behind behind, $ahead ahead)."
+      say "Resolve git state in $ROOT (or re-run with JUANCODE_NO_PULL=1)."
+      return 1
+    fi
+  fi
+  ahead="$(git -C "$ROOT" rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+  if [ "$ahead" -gt 0 ]; then
+    if git -C "$ROOT" push --quiet origin main; then
+      say "pushed $ahead local main commit(s) to origin/main"
+    else
+      say "warning: $ahead local commit(s) on main could not be pushed to origin/main"
+    fi
+  fi
+}
+
 cmd_start() {
+  sync_main
   start_oracle
   exec "$NATIVE/dev-app.sh" "$@"
 }
 
 cmd_watch() {
+  sync_main
   # The watcher never starts a daemon, so make sure a persistent one is up first.
   daemon_up || "$DAEMON" persist >/dev/null
   start_oracle
@@ -75,6 +117,7 @@ cmd_watch() {
 cmd_restart() {
   local hard=0
   [ "${1:-}" = "--hard" ] && { hard=1; shift; }
+  sync_main
   if [ "$hard" = 1 ]; then
     stop_app
     "$DAEMON" stop
@@ -101,12 +144,13 @@ cmd_stop() {
 case "${1:-}" in
   start) shift; cmd_start "$@" ;;
   restart) shift; cmd_restart "$@" ;;
+  sync) shift; sync_main ;;
   watch) shift; cmd_watch "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   status) exec "$DAEMON" status ;;
   analytics) shift; exec node "$ROOT/scripts/analytics.mjs" "$@" ;;
   *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
