@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AssistantStore } from "./assistant-store.ts";
-import { AssistantPlan } from "./assistant-plan.ts";
+import { AssistantPlan, briefText } from "./assistant-plan.ts";
 import { AssistantScheduler } from "./assistant-scheduler.ts";
 import { threadKey } from "./assistant-memory.ts";
 import {
@@ -224,10 +224,12 @@ it("asks the planner for the long generation cap, which the scheduler's timer ou
   const f = fixture();
   let timeoutMs: number | undefined;
   const fake = createFakeAssistantGenerator(f.output);
-  await f.plan((req, schema, opts) => {
-    timeoutMs = opts?.timeoutMs;
-    return fake(req, schema, opts);
-  }).refresh(request());
+  await f
+    .plan((req, schema, opts) => {
+      timeoutMs = opts?.timeoutMs;
+      return fake(req, schema, opts);
+    })
+    .refresh(request());
   expect(timeoutMs).toBe(ASSISTANT_RUN_LIMITS.maxTimeoutMs);
 });
 
@@ -1099,5 +1101,68 @@ describe("written brief (juancode-a4u7.9)", () => {
     expect(result.brief.text).toContain("· matches lan-1.");
     expect(result.brief.text).toContain("· matches lan-2.");
     expect(result.brief.text).toContain("**Add a dark mode** · new (lantern).");
+  });
+
+  it("sends the next 14 days of calendar compactly and renders Coming up only when it has lines (juancode-g5ej.6)", async () => {
+    const f = fixture();
+    const event = (id: string, text: string): SourceRecord => ({
+      ...f.sources[1]!,
+      sourceKind: "calendar",
+      externalId: id,
+      threadId: id,
+      text,
+    });
+    const events = [
+      event(
+        "c1",
+        "Lantern review\n2026-12-03T15:00:00Z to 2026-12-03T16:00:00Z\n" + "agenda ".repeat(100),
+      ),
+      event("c2", "Dana 1:1\n2026-12-03T15:30:00Z to 2026-12-03T16:00:00Z"),
+      event("c3", "Planning\n2026-12-10T09:00:00Z to 2026-12-10T10:00:00Z"),
+      event("c4", "Offsite travel\n2027-01-20 to 2027-01-23"),
+      event("c5", "Far-off sync\n2027-01-20T09:00:00Z to 2027-01-20T10:00:00Z"),
+      event("c6", "Yesterday\n2026-12-01T09:00:00Z to 2026-12-01T10:00:00Z"),
+    ];
+    for (const e of events) f.store.putSource(e);
+    f.store.putCoverage({
+      version: 1,
+      sourceKind: "calendar",
+      accountId: "synthetic",
+      scope: "calendar",
+      status: "ok",
+      lastSuccessAt: time,
+      coveredFrom: time,
+      coveredTo: time,
+      reason: null,
+    });
+    let task = "";
+    const upcoming = ["Lantern review overlaps your Dana 1:1 on Dec 3; move one."];
+    const plan = new AssistantPlan(f.store, {
+      ...f.options,
+      threadScopes: {
+        ...f.options.threadScopes,
+        ...Object.fromEntries(events.map((e) => [threadKey(e), work])),
+      },
+      coverageScopes: [
+        ...f.options.coverageScopes,
+        { sourceKind: "calendar", accountId: "synthetic", scope: "calendar" },
+      ],
+      generate: (async (req: AssistantGenerationRequest) => {
+        task = req.task;
+        return { ...f.output, upcoming };
+      }) as typeof generateAssistant,
+    });
+    const result = await plan.refresh(request());
+    const seed = JSON.parse(task.slice(task.indexOf("\n") + 1)) as { calendarAhead: string[] };
+    expect(seed.calendarAhead).toEqual([
+      "2026-12-03T15:00:00Z to 2026-12-03T16:00:00Z Lantern review [overlaps]",
+      "2026-12-03T15:30:00Z to 2026-12-03T16:00:00Z Dana 1:1 [overlaps]",
+      "2026-12-10T09:00:00Z to 2026-12-10T10:00:00Z Planning",
+      "2027-01-20 to 2027-01-23 Offsite travel",
+    ]);
+    expect(result.brief.text).toContain(`**Coming up**\n- ${upcoming[0]}\n\n**Suggested tasks**`);
+    expect(
+      briefText({ meetings: [], waiting: [], upcoming: [] }, [], [], { at: time, timezone: "UTC" }),
+    ).not.toContain("Coming up");
   });
 });
