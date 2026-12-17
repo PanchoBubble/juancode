@@ -391,6 +391,22 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE chain_members ADD COLUMN ticket TEXT;
     "#,
+    // 26: interaction and lifecycle history survives session deletion.
+    r#"
+    CREATE TABLE usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        source TEXT,
+        provider TEXT,
+        model TEXT,
+        session_id TEXT,
+        meta TEXT
+    );
+    CREATE INDEX usage_events_by_ts ON usage_events (ts);
+    CREATE INDEX usage_events_by_kind_name ON usage_events (kind, name, ts);
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -414,6 +430,40 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_events_upgrade_from_25_is_idempotent_and_preserves_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..25] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 25;
+            INSERT INTO sessions(id,provider,cwd,title,status,created_at,updated_at)
+            VALUES('old','claude','/p','Old','exited',0,100);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM sessions WHERE id='old'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "Old", "migration preserves historical sessions");
+        conn.execute_batch("INSERT INTO usage_events(ts,kind,name,session_id) VALUES(0,'lifecycle','session.created','old');
+            DELETE FROM sessions WHERE id='old';").unwrap();
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 26);
+        let events: i64 = conn
+            .query_row("SELECT count(*) FROM usage_events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(events, 1);
+        let indexes: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('usage_events_by_ts','usage_events_by_kind_name')", [], |r| r.get(0)).unwrap();
+        assert_eq!(indexes, 2);
+    }
 
     #[test]
     fn chain_identity_migration_preserves_names_members_and_handoffs() {

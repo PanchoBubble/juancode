@@ -21,6 +21,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use juancoded_core::model::{ProviderId, SessionKind, SessionMeta, SessionStatus, SessionUsage};
 
+pub mod analytics_store;
 pub mod chain_store;
 pub mod discovery;
 pub mod import_swift;
@@ -316,6 +317,10 @@ impl SqliteStore {
     /// `pub(crate)` rather than `pub`: one lock over one connection is an invariant of
     /// this crate, and a handle handed outside it would be a second writer.
     pub(crate) fn conn_for_reviews(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn()
+    }
+
+    pub(crate) fn conn_for_analytics(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn()
     }
 
