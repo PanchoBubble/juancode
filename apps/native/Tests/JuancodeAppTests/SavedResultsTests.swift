@@ -19,6 +19,34 @@ import JuancodeCore
         return try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
     }
 
+    @Test func resultSessionLookupsFollowAttentionSnapshots() async throws {
+        _ = NSApplication.shared
+        let unread = try completion("archived")
+        var archived = try #require(unread.result?.session)
+        archived.archived = true
+        let core = FakeOracleCore([archived])
+        let app = AppModel(core: core)
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([unread, try completion("read", read: true)])
+        for _ in 0..<100 where app.savedResults.count != 2 { await Nap.ms(10) }
+        #expect(app.savedResultSessionIds == ["archived", "read"])
+        #expect(app.unreadResultSessionIds == ["archived"])
+        #expect(app.resultSessions.filter { $0.id == "archived" }.count == 1)
+        #expect(app.resultSessions.first { $0.id == "archived" }?.archived == false)
+        publish(nil)
+        await Nap.ms(20)
+        #expect(app.unreadResultSessionIds == ["archived"])
+        publish([try completion("archived", read: true)])
+        for _ in 0..<100 where !app.unreadResultSessionIds.isEmpty { await Nap.ms(10) }
+        #expect(app.unreadResultSessionIds.isEmpty)
+        #expect(app.savedResultSessionIds == ["archived"])
+        #expect(app.resultSessions.first { $0.id == "archived" }?.archived == true)
+        publish([])
+        for _ in 0..<100 where !app.savedResults.isEmpty { await Nap.ms(10) }
+        #expect(app.savedResultSessionIds.isEmpty)
+        #expect(app.resultSessions == app.sessions)
+    }
+
     private final class FocusWindow: NSWindow {
         override var isKeyWindow: Bool { true }
     }

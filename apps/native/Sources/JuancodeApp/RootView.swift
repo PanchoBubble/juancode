@@ -1473,27 +1473,27 @@ struct SidebarView: View {
     private func syncSessionInputs() {
         let c = groupsCache
         let titled = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let sessionsChanged = c.rawSessions != model.resultSessions
+        let sessions = model.resultSessions
+        let sessionsChanged = c.rawSessions != sessions
         let externalsChanged = c.rawExternals != model.externalSessions
         guard sessionsChanged || externalsChanged || c.rawTitled != titled else { return }
-        if !externalsChanged, c.rawTitled == titled, patchChangedRows(titled: titled) { return }
+        if !externalsChanged, c.rawTitled == titled, patchChangedRows(sessions: sessions, titled: titled) { return }
         if sessionsChanged {
-            c.sessionsById = Dictionary(model.resultSessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            c.sessionsById = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         }
-        c.rawSessions = model.resultSessions
+        c.rawSessions = sessions
         c.rawExternals = model.externalSessions
         c.rawTitled = titled
-        c.groupingSessions = model.resultSessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
+        c.groupingSessions = sessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
         c.groupingExternals = model.externalSessions.map { sidebarGroupingFields($0, matchingTitle: titled) }
-        c.rowMetas = Dictionary(model.sidebarUniverse.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        c.rowMetas = Dictionary(dedupedSessionIds(sessions + model.externalSessions, id: \.id).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// A meta patch (usage, title, status) keeps the list's ids and order, so update just
     /// the changed rows in place rather than re-deriving every session's grouping fields,
     /// `rowMetas` and `sessionsById` (juancode-m3mt.41). False when the shape changed.
-    private func patchChangedRows(titled: Bool) -> Bool {
+    private func patchChangedRows(sessions: [SessionMeta], titled: Bool) -> Bool {
         let c = groupsCache
-        let sessions = model.resultSessions
         guard sessions.count == c.rawSessions.count else { return false }
         var changed: [Int] = []
         for i in sessions.indices where sessions[i] != c.rawSessions[i] {
@@ -1567,7 +1567,7 @@ struct SidebarView: View {
                 case .byHand: if chat != nil { return false }
                 }
             }
-            return (showArchived || !meta.archived || (showingHistory && model.savedResults.contains { $0.sessionId == meta.id }))
+            return (showArchived || !meta.archived || (showingHistory && model.savedResultSessionIds.contains(meta.id)))
                 && meta.cwd != OraclePaths.controlDir
                 && isInWorkspace(meta.cwd) && !model.isProjectHidden(cachedProjectKey(meta.cwd))
         }
@@ -3742,7 +3742,7 @@ struct SessionRow: View {
                 .truncationMode(.tail)
                 .help(titleHelp)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if model.savedResults.contains(where: { $0.sessionId == meta.id }) && !live {
+            if model.savedResultSessionIds.contains(meta.id) && !live {
                 Label(model.unreadResultSessionIds.contains(meta.id) ? "Done" : "Read", systemImage: "checkmark").font(.system(size: 10)).foregroundStyle(.green)
             }
             // Sized before the title, so the git counts keep their width.

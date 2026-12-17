@@ -6256,7 +6256,14 @@ final class AppModel {
 
     private(set) var attentionItems: [AttentionItem]?
     /// Kept across a temporary disconnect; authoritative snapshots replace it on reconnect.
-    private(set) var savedResults: [AttentionItem] = []
+    private(set) var savedResults: [AttentionItem] = [] {
+        didSet {
+            savedResultSessionIds = Set(savedResults.map(\.sessionId))
+            unreadResultSessionIds = Set(savedResults.lazy.filter(\.isUnreadResult).map(\.sessionId))
+        }
+    }
+    private(set) var savedResultSessionIds: Set<String> = []
+    private(set) var unreadResultSessionIds: Set<String> = []
     var unreadResults: [AttentionItem] { savedResults.filter(\.isUnreadResult) }
     var unreadResultCount: Int { unreadResults.count }
     func result(id: String) -> AttentionItem? { savedResults.first { $0.id == id } }
@@ -6270,14 +6277,14 @@ final class AppModel {
             meta.archived = false
             return meta
         }
+        let unreadIds = unreadResultSessionIds
         return dedupedSessionIds(sessions + snapshots, id: \.id).map { meta in
-            guard meta.archived, unreadResultSessionIds.contains(meta.id) else { return meta }
+            guard meta.archived, unreadIds.contains(meta.id) else { return meta }
             var visible = meta
             visible.archived = false
             return visible
         }
     }
-    var unreadResultSessionIds: Set<String> { Set(unreadResults.map(\.sessionId)) }
     var savedOutputId: String?
     var savedOutput: AttentionItem? { savedOutputId.flatMap { result(id: $0) } }
     func openSavedOutput(id: String) {
