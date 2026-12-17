@@ -15,6 +15,7 @@ pub mod queue;
 mod session_chrome;
 mod transcript_claude;
 mod transcript_codex;
+mod transcript_cursor;
 mod transcript_opencode;
 mod vt_terminal;
 
@@ -30,6 +31,7 @@ pub use queue::{
 pub use session_chrome::{SessionChrome, INTERRUPT_ID};
 pub use transcript_claude::TranscriptClaude;
 pub use transcript_codex::TranscriptCodex;
+pub use transcript_cursor::TranscriptCursor;
 pub use transcript_opencode::TranscriptOpencode;
 pub use vt_terminal::VtTerminal;
 
@@ -54,6 +56,7 @@ pub fn register_builtins(loader: &mut Loader) {
         .register(Arc::new(crate::services::transcripts::Transcripts))
         .register(Arc::new(TranscriptClaude))
         .register(Arc::new(TranscriptCodex))
+        .register(Arc::new(TranscriptCursor))
         .register(Arc::new(TranscriptOpencode));
 }
 

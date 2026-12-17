@@ -24,11 +24,12 @@
 //!
 //! The provider trait is [`TranscriptSource`]: bind a session to a locator, then read
 //! forward from a cursor. The sources are [`claude::ClaudeJsonl`] and
-//! [`opencode::OpencodeSqlite`] and [`codex::CodexJsonl`]. Codex reports usage
+//! [`opencode::OpencodeSqlite`], [`codex::CodexJsonl`] and [`cursor::CursorJsonl`]. Codex reports usage
 //! snapshots from its rollout files.
 
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 pub mod cursors;
 pub mod opencode;
 pub mod tail;
@@ -53,6 +54,7 @@ pub const MAX_TEXT: usize = 16 * 1024;
 pub enum Source {
     ClaudeJsonl,
     CodexJsonl,
+    CursorJsonl,
     OpencodeSqlite,
 }
 
@@ -61,6 +63,7 @@ impl Source {
         match self {
             Self::ClaudeJsonl => "claude-jsonl",
             Self::CodexJsonl => "codex-jsonl",
+            Self::CursorJsonl => "cursor-jsonl",
             Self::OpencodeSqlite => "opencode-sqlite",
         }
     }
@@ -190,6 +193,7 @@ pub struct TranscriptRecord {
 pub enum Binding {
     ClaudeJsonl { path: PathBuf },
     CodexJsonl { path: PathBuf },
+    CursorJsonl { path: PathBuf },
     OpencodeSqlite { db: PathBuf, conversation: String },
 }
 
@@ -198,6 +202,7 @@ impl Binding {
         match self {
             Self::ClaudeJsonl { .. } => Source::ClaudeJsonl,
             Self::CodexJsonl { .. } => Source::CodexJsonl,
+            Self::CursorJsonl { .. } => Source::CursorJsonl,
             Self::OpencodeSqlite { .. } => Source::OpencodeSqlite,
         }
     }
@@ -205,7 +210,7 @@ impl Binding {
     /// The stable string that names this binding in the cursor store.
     pub fn locator(&self) -> String {
         match self {
-            Self::ClaudeJsonl { path } | Self::CodexJsonl { path } => {
+            Self::ClaudeJsonl { path } | Self::CodexJsonl { path } | Self::CursorJsonl { path } => {
                 path.to_string_lossy().into_owned()
             }
             Self::OpencodeSqlite { db, conversation } => {

@@ -431,7 +431,7 @@ impl ReaperProbes {
 
 /// Size on disk of every bound transcript, by session id.
 ///
-/// Only `ClaudeJsonl` contributes. An opencode transcript lives in a database shared
+/// Only the per-conversation jsonl files contribute. An opencode transcript lives in a database shared
 /// by every opencode conversation on the machine, so its growth is not attributable to
 /// this session; counting it would let one busy conversation pin every other opencode
 /// session alive forever, which would take the reaper out for a whole provider. Those
@@ -444,7 +444,9 @@ fn transcript_sizes(
     hub.bindings()
         .into_iter()
         .filter_map(|(session, binding)| match binding {
-            Binding::ClaudeJsonl { path } | Binding::CodexJsonl { path } => {
+            Binding::ClaudeJsonl { path }
+            | Binding::CodexJsonl { path }
+            | Binding::CursorJsonl { path } => {
                 let size = std::fs::metadata(&path).ok()?.len();
                 Some((session, size))
             }

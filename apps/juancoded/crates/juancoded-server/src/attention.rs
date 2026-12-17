@@ -35,6 +35,52 @@ pub struct SavedSessionResult {
 /// Only orchestrators leave the owner an unread result (juancode-6onq): a session
 /// dispatched with role orchestrator, or an unroled, parentless chain root that dispatched
 /// children. Children report to their orchestrator; solo sessions are left out too.
+/// Raw pty bytes rendered through a VT grid: escapes, redraws and spinners resolve to
+/// the text they left on screen.
+fn render_plain(raw: &str) -> String {
+    let mut model =
+        juancoded_vt::TerminalModel::new(200, 50, crate::reads::DEFAULT_SCREEN_SCROLLBACK_ROWS);
+    model.feed(raw.as_bytes());
+    model
+        .peek(crate::reads::DEFAULT_SCREEN_SCROLLBACK_ROWS)
+        .text()
+}
+
+/// The user and assistant messages recorded for a session, oldest first.
+fn transcript_messages(
+    store: &dyn SessionStore,
+    id: &str,
+) -> anyhow::Result<Vec<crate::reads::ChatMessage>> {
+    let records = store
+        .transcript(id, 0)?
+        .into_iter()
+        .filter_map(|r| serde_json::from_str(&r.json).ok())
+        .collect::<Vec<_>>();
+    Ok(crate::reads::chat(&records)
+        .into_iter()
+        .filter(|m| matches!(m.role, "user" | "assistant"))
+        .collect())
+}
+
+/// A result saved before its transcript existed: fill it from the records now there,
+/// else render the raw pty bytes older builds stored as its output (juancode-7ihx.1).
+fn heal(result: &mut SavedSessionResult, store: &dyn SessionStore) -> anyhow::Result<()> {
+    if !result.messages.is_empty() {
+        return Ok(());
+    }
+    let messages = transcript_messages(store, &result.session.id)?;
+    if let Some(reply) = messages.iter().rev().find(|m| m.role == "assistant") {
+        result.output = reply.text.clone();
+        result.messages = messages
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+    } else if result.output.contains('\x1b') {
+        result.output = render_plain(&result.output);
+    }
+    Ok(())
+}
+
 fn owner_reads(role: Option<&str>, session: &SessionMeta, dispatched_children: bool) -> bool {
     match role {
         Some(role) => role == "orchestrator",
@@ -104,6 +150,9 @@ impl Attention {
             }) {
                 item.result = None;
             }
+            if let Some(result) = &mut item.result {
+                heal(result, store.as_ref())?;
+            }
         }
         let mut book = Book {
             dirty: false,
@@ -147,6 +196,13 @@ impl Attention {
                         _ => None,
                     };
                     book.apply(event);
+                    if let Some(id) = &refresh {
+                        for result in book.items.iter_mut().filter_map(|i| i.result.as_mut()) {
+                            if result.session.id == *id {
+                                heal(result, self.store.as_ref())?;
+                            }
+                        }
+                    }
                     if let Some(id) = refresh {
                         book.dirty |= book.items != before;
                         self.capture_result(book, &id)?;
@@ -183,22 +239,20 @@ impl Attention {
         if session.kind == juancoded_core::model::SessionKind::Editor {
             return Ok(());
         }
-        let records = self
-            .store
-            .transcript(id, 0)?
-            .into_iter()
-            .filter_map(|r| serde_json::from_str(&r.json).ok())
-            .collect::<Vec<_>>();
-        let messages: Vec<_> = crate::reads::chat(&records)
-            .into_iter()
-            .filter(|m| matches!(m.role, "user" | "assistant"))
-            .collect();
+        let messages = transcript_messages(self.store.as_ref(), id)?;
+        // No reply recorded yet: the rendered screen, never the raw pty byte ring.
         let output = messages
             .iter()
             .rev()
             .find(|m| m.role == "assistant")
             .map(|m| m.text.clone())
-            .unwrap_or_else(|| self.sessions.scrollback(id).unwrap_or_default());
+            .or_else(|| {
+                self.sessions
+                    .screen_peek(id, crate::reads::DEFAULT_SCREEN_SCROLLBACK_ROWS)
+                    .map(|p| p.text())
+            })
+            .or_else(|| self.sessions.scrollback(id).map(|raw| render_plain(&raw)))
+            .unwrap_or_default();
         if let Some(result) = &mut item.result {
             if !messages.is_empty() {
                 result.messages = messages
@@ -728,6 +782,82 @@ mod tests {
             .iter()
             .all(|i| i.acknowledged || i.result.is_none()));
         assert!(child.written().is_empty());
+        drop(engine);
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn results_without_a_transcript_are_rendered_text_and_heal_from_records() {
+        use juancoded_persistence::TranscriptRow;
+        let path =
+            std::env::temp_dir().join(format!("rendered-results-{}.sqlite", uuid::Uuid::new_v4()));
+        let child = FakeChild::new(false);
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        store.upsert(&child.meta("fake").unwrap()).unwrap();
+        store.create_named_chain("work", "Work", 1).unwrap();
+        let member: ChainMember = serde_json::from_value(serde_json::json!({
+            "kind": "session", "ref": "fake", "addedAt": 1, "role": "orchestrator"
+        }))
+        .unwrap();
+        store.set_member("work", &member).unwrap();
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+        // No transcript: the result is the screen as rendered, not the pty bytes.
+        child
+            .paint(b"\x1b[48;2;21;21;21m\xe2\xa0\x8b working\r\x1b[2K\x1b]0;title\x07All done\r\n");
+        activity(&child, SessionActivity::Busy, false);
+        activity(&child, SessionActivity::Idle, true);
+        let items = engine.list().unwrap();
+        let result = items.iter().find_map(|i| i.result.as_ref()).unwrap();
+        assert!(result.messages.is_empty());
+        assert!(result.output.ends_with("All done"), "{:?}", result.output);
+        assert!(!result.output.contains('\x1b') && !result.output.contains("working"));
+        drop(engine);
+
+        // A result an older build saved with raw bytes is rendered on load.
+        let mut saved = items.clone();
+        let raw = "\x1b[2K\x1b[1A\x1b[38;5;2mFinal answer\x1b[0m\r\n";
+        saved
+            .iter_mut()
+            .find_map(|i| i.result.as_mut())
+            .unwrap()
+            .output = raw.into();
+        store
+            .save_attention(&serde_json::to_string(&saved).unwrap())
+            .unwrap();
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+        let items = engine.list().unwrap();
+        let result = items.iter().find_map(|i| i.result.as_ref()).unwrap();
+        assert_eq!(result.output, "Final answer");
+
+        // Records a backfill lands later fill the same result with the real reply.
+        let row = |seq: u64, kind: &str, field: &str, text: &str| TranscriptRow {
+            seq,
+            json: serde_json::json!({
+                "session": "fake", "source": "cursor-jsonl", "seq": seq, "kind": kind, field: text
+            })
+            .to_string(),
+        };
+        store
+            .append_transcript(
+                "fake",
+                &[
+                    row(1, "turnStart", "prompt", "go"),
+                    row(2, "assistant", "text", "**Shipped.**"),
+                ],
+                0,
+            )
+            .unwrap();
+        child.publish(SessionEvent::ToolRecords {
+            session_id: "fake".into(),
+            records: vec![],
+        });
+        let items = engine.list().unwrap();
+        let result = items.iter().find_map(|i| i.result.as_ref()).unwrap();
+        assert_eq!(result.output, "**Shipped.**");
+        assert_eq!(result.messages.len(), 2);
         drop(engine);
         drop(store);
         std::fs::remove_file(path).unwrap();
