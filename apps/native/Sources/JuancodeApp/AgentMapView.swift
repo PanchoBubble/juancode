@@ -825,6 +825,7 @@ struct AgentMapView: View {
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
         AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, unseenDesigns: model.designs.unseenCount, pick: { t in
             if t == .assistant, panel != .assistant { panelBeforeAssistant = (panel, briefOpen) }
+            if panel != t { LocalAnalytics.track("map.panel.\(t)") }
             panel = t
             // Designs reopens the last design over the map; the other tabs sit beside an open one.
             if t == .designs, model.designs.shown == nil, let lastDesign { model.designs.shown = lastDesign }
@@ -1078,6 +1079,12 @@ struct AgentMapView: View {
     /// A top-bar action, from its button, the View menu or a routed shortcut.
     private func run(_ command: AgentMapCommand, _ f: Frame) {
         switch command {
+        case .compose: LocalAnalytics.track("map.command.compose")
+        case .needsYou: LocalAnalytics.track("map.command.needsYou")
+        case .brief: LocalAnalytics.track("map.command.brief")
+        default: break
+        }
+        switch command {
         case .find: model.showingJumpPalette = true
         case let .go(hit): find(hit, f)
         case .needsYou:
@@ -1121,6 +1128,7 @@ struct AgentMapView: View {
 
     private func showAssistant() {
         if panel != .assistant || briefOpen { panelBeforeAssistant = (panel, briefOpen) }
+        if panel != .assistant { LocalAnalytics.track("map.panel.assistant") }
         briefOpen = false
         panel = .assistant
     }
@@ -1147,7 +1155,10 @@ struct AgentMapView: View {
 
     /// A top-bar tab: opens it in the right panel, or closes the panel when it is the open one.
     private func toggle(_ t: MapPanelTab) {
-        if (panel ?? (model.designs.shown != nil ? .designs : nil)) == t { closePanel() } else { panel = t }
+        if (panel ?? (model.designs.shown != nil ? .designs : nil)) == t { closePanel() } else {
+            LocalAnalytics.track("map.panel.\(t)")
+            panel = t
+        }
     }
 
     /// The session the current action is read for, and whether it is live: a state change rereads.

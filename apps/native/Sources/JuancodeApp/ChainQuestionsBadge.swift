@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import JuancodeClient
 import JuancodeCore
 import MarkdownUI
 import UniformTypeIdentifiers
@@ -70,12 +71,15 @@ struct QuestionItem: Identifiable {
 struct ChainQuestionsBadge: View {
     @Environment(AppModel.self) private var model
 
+    private func open() {
+        LocalAnalytics.track("toolbar.questions")
+        model.questionsWindow.show(.toolbar, model: model)
+    }
+
     var body: some View {
         let count = model.toolbarQuestions.count
         if count > 0 {
-            Button {
-                model.questionsWindow.show(.toolbar, model: model)
-            } label: {
+            Button(action: open) {
                 HStack(spacing: 3) {
                     Image(systemName: "questionmark.bubble.fill")
                     Text("\(count)")

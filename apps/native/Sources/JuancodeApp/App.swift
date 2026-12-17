@@ -265,6 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        LocalAnalytics.current?.flushBlocking() // bounded; the buffered clicks go before we do
         AppEnv.core?.shutdown() // force-kill any straggler pty on quit
     }
 }

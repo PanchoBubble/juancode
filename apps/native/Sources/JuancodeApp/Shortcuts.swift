@@ -9,6 +9,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import JuancodeClient
 import AppKit
 import JuancodeCore
 import JuancodeDesktop
@@ -413,6 +414,7 @@ extension View {
 /// ever fire — so it intercepts the event and dispatches the action here directly.
 @MainActor
 func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleModel) {
+    LocalAnalytics.track("shortcut.\(action.rawValue)", kind: "shortcut", source: "shortcut")
     switch action {
     // On the map, see `mapNewSession`; ⌘⇧N always opens the composer (juancode-tsoj.6).
     case .newSessionSameProject:

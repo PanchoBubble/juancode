@@ -78,10 +78,13 @@ struct RunningSessionsBadge: View {
             : "\(running) running session(s), \(busy) working"
     }
 
+    private func open() {
+        LocalAnalytics.track("toolbar.runningSessions")
+        showing = true
+    }
+
     var body: some View {
-        Button {
-            showing = true
-        } label: {
+        Button(action: open) {
             HStack(spacing: 3) {
                 // Which Mac these sessions run on, whenever it is not this one (juancode-5gf0).
                 if let host = model.coreSelection.remoteHost {
@@ -97,7 +100,7 @@ struct RunningSessionsBadge: View {
         }
         .foregroundStyle(tint)
         .help(helpText)
-        .hintTarget { showing = true }
+        .hintTarget(open)
         .clickCursor()
         .confirmationDialog("Pause \(running) running session(s)?",
                             isPresented: $confirmingPause, titleVisibility: .visible) {

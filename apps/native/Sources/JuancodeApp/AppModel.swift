@@ -398,9 +398,9 @@ final class AppModel {
     /// not auto-grab focus on appear, or each j/k would yank focus back into the pty.
     var suppressTerminalAutoFocus = false
     /// Top command-bar sheets (juancode-6sw / q6q / 38z).
-    var showingWorktrees = false
+    var showingWorktrees = false { didSet { if showingWorktrees, !oldValue { LocalAnalytics.track("sheet.worktrees") } } }
     /// Tracked Linear issues panel (juancode-7sa).
-    var showingTrackedIssues = false
+    var showingTrackedIssues = false { didSet { if showingTrackedIssues, !oldValue { LocalAnalytics.track("sheet.trackedIssues") } } }
     /// First-class GitHub view (juancode-2t6): overlays the detail area with all
     /// open PRs per project. NOT a sheet — the session content stays mounted
     /// underneath (juancode-073); `selection.didSet` auto-dismisses it so every
@@ -409,6 +409,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
+            if showingGitHub, !oldValue { LocalAnalytics.track("panel.github") }
             if showingGitHub { showingBeads = false; showingDiffReview = false; showingBrief = false; showingAgentMap = false }
         }
     }
@@ -418,6 +419,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
+            if showingBeads, !oldValue { LocalAnalytics.track("panel.beads") }
             if showingBeads { showingGitHub = false; showingDiffReview = false; showingBrief = false; showingAgentMap = false }
         }
     }
@@ -427,6 +429,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
+            if showingBrief, !oldValue { LocalAnalytics.track("panel.brief") }
             if showingBrief { showingGitHub = false; showingBeads = false; showingDiffReview = false; showingAgentMap = false }
         }
     }
@@ -436,6 +439,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
+            if showingAgentMap, !oldValue { LocalAnalytics.track("panel.agentMap") }
             if showingAgentMap { showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false }
             else { agentMapAssistantOpen = false; agentMapHoveredSession = nil }
         }
@@ -448,6 +452,7 @@ final class AppModel {
         willSet { beginNavigationChange() }
         didSet {
             defer { endNavigationChange() }
+            if showingDiffReview, !oldValue { LocalAnalytics.track("panel.diffReview") }
             // A PR review opened over the map keeps the map mounted underneath, so closing it
             // returns to the same camera, selection and PR (juancode-l4im.9).
             if showingDiffReview {
@@ -474,23 +479,23 @@ final class AppModel {
     /// Selection + per-PR detail caches for the GitHub view (see GitHubPanel.swift).
     let github = GitHubModel()
     /// Session-health panel (juancode-0me pillar 3 / juancode-02k).
-    var showingSessionHealth = false
+    var showingSessionHealth = false { didSet { if showingSessionHealth, !oldValue { LocalAnalytics.track("sheet.sessionHealth") } } }
     /// Recurring-tasks create/manage panel (juancode-46g).
-    var showingRecurringTasks = false
+    var showingRecurringTasks = false { didSet { if showingRecurringTasks, !oldValue { LocalAnalytics.track("sheet.recurringTasks") } } }
     /// Heavy-command queue panel (juancode-ik11).
-    var showingHeavyQueue = false
+    var showingHeavyQueue = false { didSet { if showingHeavyQueue, !oldValue { LocalAnalytics.track("sheet.heavyQueue") } } }
     /// Read-only DAG of the work in flight (juancode-wn64): ticket → dispatch →
     /// session → branch → PR/CI.
-    var showingDispatchGraph = false
+    var showingDispatchGraph = false { didSet { if showingDispatchGraph, !oldValue { LocalAnalytics.track("sheet.dispatchGraph") } } }
     /// ⌘⇧K prompt-template palette (juancode-2vd): quick-insert saved prompts.
-    var showingPromptPalette = false
+    var showingPromptPalette = false { didSet { if showingPromptPalette, !oldValue { LocalAnalytics.track("sheet.promptPalette") } } }
     /// ⌘K session jump palette (juancode-dr0): fuzzy-find and switch sessions.
-    var showingJumpPalette = false
+    var showingJumpPalette = false { didSet { if showingJumpPalette, !oldValue { LocalAnalytics.track("sheet.jumpPalette") } } }
     /// ⌘P Quick Open palette: fuzzy-find a file in the selected session's worktree.
-    var showingQuickOpen = false
+    var showingQuickOpen = false { didSet { if showingQuickOpen, !oldValue { LocalAnalytics.track("sheet.quickOpen") } } }
     /// ⌘F in-pane find bar (juancode-972): search the visible session's scrollback.
     /// Scoped to `selection`; the bar overlays that session's terminal pane.
-    var showingFindBar = false
+    var showingFindBar = false { didSet { if showingFindBar, !oldValue { LocalAnalytics.track("panel.findBar") } } }
     /// Bumped to (re)focus the find bar's text field — lets a second ⌘F while the
     /// bar is already open pull focus back to it instead of no-opping.
     var findFocusToken = 0
@@ -509,20 +514,20 @@ final class AppModel {
     /// which persist on every change. The launcher sheet binds to this array.
     var sessionTemplates: [SessionTemplate] = []
     /// Controls the session-template launcher/manager sheet.
-    var showingSessionTemplates = false
+    var showingSessionTemplates = false { didSet { if showingSessionTemplates, !oldValue { LocalAnalytics.track("sheet.sessionTemplates") } } }
     /// Controls the Kill Port utility sheet — find and free a stuck local dev port.
-    var showingKillPort = false
+    var showingKillPort = false { didSet { if showingKillPort, !oldValue { LocalAnalytics.track("sheet.killPort") } } }
     /// Controls the Compress Video utility sheet — shrink a screen recording for Slack.
-    var showingCompressVideo = false
+    var showingCompressVideo = false { didSet { if showingCompressVideo, !oldValue { LocalAnalytics.track("sheet.compressVideo") } } }
     /// The open Start Loop sheet (juancode-8oa5.13), nil when closed.
-    var startLoopSeed: StartLoopSeed?
+    var startLoopSeed: StartLoopSeed? { didSet { if startLoopSeed != nil, oldValue == nil { LocalAnalytics.track("sheet.startLoop") } } }
     /// Auth & MCP status sheet — lifted off the sidebar toolbar into the top-bar
     /// Tools popover (juancode-tciz), so it lives on the model rather than local
     /// sidebar @State.
-    var showingStatus = false
+    var showingStatus = false { didSet { if showingStatus, !oldValue { LocalAnalytics.track("sheet.status") } } }
     /// 'Ask AI to change my settings' sheet (juancode-bdlq) — a small prompt that
     /// runs a headless `claude -p` turn and previews a settings patch to confirm.
-    var showingSettingsAI = false
+    var showingSettingsAI = false { didSet { if showingSettingsAI, !oldValue { LocalAnalytics.track("sheet.settingsAI") } } }
     var errorMessage: String?
     /// Sessions whose handoff to a fresh session is under way (juancode-u5q) — see
     /// `SessionHandoff.swift`. The row menu reads it to offer the action once.
@@ -747,6 +752,7 @@ final class AppModel {
         // there is none. Handed over once: `core` never changes for the life of a run.
         self.github.reads = core.github
         self.github.readsUnavailable = core.unavailableReason(.github)
+        LocalAnalytics.current = core.analytics
         self.degradedReason = degradedReason
         self.corruptDbPath = corruptDbPath
         self.coreSelection = coreSelection
@@ -1692,6 +1698,7 @@ final class AppModel {
     var projectsSidebarVisible = true {
         didSet {
             guard oldValue != projectsSidebarVisible else { return }
+            if projectsSidebarVisible { LocalAnalytics.track("panel.projectsSidebar") }
             LayoutTransitionGate.shared.begin(for: .milliseconds(500))
         }
     }
@@ -1702,6 +1709,7 @@ final class AppModel {
 
     /// ⌘C: the session's diff review (⌘⇧D), closed when it already shows.
     func toggleChangesPanel() {
+        LocalAnalytics.track("panel.changes")
         toggleDiffReview()
     }
 
@@ -2036,12 +2044,14 @@ final class AppModel {
     func isKeptAlive(_ id: String) -> Bool { keepAliveSessions.contains(id) }
 
     func toggleKeepAlive(_ id: String) {
+        LocalAnalytics.track("sessionAction.keepAlive", sessionId: id)
         if keepAliveSessions.contains(id) { keepAliveSessions.remove(id) } else { keepAliveSessions.insert(id) }
     }
 
     /// Pin/unpin one session. Animated so the row slides to (or back from) the top
     /// instead of teleporting.
     func togglePinned(_ id: String) {
+        LocalAnalytics.track("sessionAction.pin", sessionId: id)
         withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
             if pinnedSessions.contains(id) {
                 pinnedSessions.remove(id)
@@ -2431,6 +2441,7 @@ final class AppModel {
     /// Nothing selected → the New Session sheet. `from` clones that session instead
     /// (the map's open terminal, `mapNewSession`).
     func cloneSelectedSession(from id: String? = nil) {
+        LocalAnalytics.track("sessionAction.clone")
         guard let t = newSessionTarget(sessionId: id) else { showingNewSession = true; return }
         createInFolder(provider: t.provider, cwd: t.cwd, isolateWorktree: t.isolateWorktree)
     }
@@ -2552,6 +2563,7 @@ final class AppModel {
     /// session that may be standing in a worktree.
     func openEditorSession(_ sessionId: String, file: String? = nil, line: Int? = nil,
                            root: String? = nil) {
+        LocalAnalytics.track("panel.editor", sessionId: sessionId)
         if let reason = unavailable(.editor) {
             errorMessage = "Can't open an editor. \(reason)"
             return
@@ -2732,6 +2744,7 @@ final class AppModel {
         if editorTabs.splitAxis(for: sessionId) != nil {
             closeSplit(for: sessionId, keeping: editorTabs.activeTab(for: sessionId))
         } else {
+            LocalAnalytics.track("panel.splitEditor", sessionId: sessionId)
             splitEditor(sessionId, axis: paneLayout(for: sessionId).axis)
         }
     }
@@ -4845,6 +4858,7 @@ final class AppModel {
     /// Stop the agent (if running) and hide the row; scrollback and worktree are kept.
     /// The row's × and ⌘W.
     func closeKeepingHistory(_ id: String) {
+        LocalAnalytics.track("sessionAction.closeKeepingHistory", sessionId: id)
         killSession(id)
         // Closing it yourself acknowledges its failure, which the kill itself may have caused
         // (a killed chat exits -1); the archive refusal then only guards an open question.
@@ -5798,6 +5812,7 @@ final class AppModel {
     /// by the panel itself (`ensureTerminal`), covering relaunch + folder switches.
     func toggleBottomTerminal() {
         let willShow = !bottomTerminalShown
+        if willShow { LocalAnalytics.track("panel.bottomTerminal") }
         withAnimation(.easeInOut(duration: 0.22)) { bottomTerminalShown = willShow }
         if willShow {
             shellFocusToken &+= 1
@@ -6355,7 +6370,7 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var attentionCancel: (@Sendable () -> Void)?
-    var showingAttention = false
+    var showingAttention = false { didSet { if showingAttention, !oldValue { LocalAnalytics.track("sheet.attention") } } }
     var supportsAttention: Bool { core.supports(.attention) }
     var activeAttention: [AttentionItem] { AttentionItem.actionable(attentionItems ?? []) }
     func acknowledgeAttention(_ id: String) async throws { try await core.acknowledgeAttention(id) }
@@ -6708,6 +6723,7 @@ final class AppModel {
     }
 
     func openSessionFromMap(_ id: String) {
+        LocalAnalytics.track("map.openSession", sessionId: id)
         guard isLive(id) else {
             agentMap(.terminal(id))
             return
@@ -7018,6 +7034,7 @@ final class AppModel {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard let chain = chains[slug] else { return }
+        if chainView == nil { LocalAnalytics.track("panel.chain") }
         ensureLoaded(chain.members.filter { $0.kind == .session }.map(\.ref))
         // The chain draws in the detail area, under these overlays: opened from a
         // badge on a PR or beads row, it would otherwise open out of sight.
@@ -7127,7 +7144,7 @@ final class AppModel {
     // the same way, through `showChainDetail(slug:)`.
 
     /// The chain whose detail sheet is up, if any. Cleared when that chain is deleted.
-    var chainDetail: String?
+    var chainDetail: String? { didSet { if chainDetail != nil, oldValue == nil { LocalAnalytics.track("sheet.chainDetail") } } }
 
     /// Show `slug`'s detail sheet. A no-op for a slug the book does not have.
     func showChainDetail(slug: String) {
@@ -7300,6 +7317,7 @@ final class AppModel {
     }
 
     func delete(_ id: String) {
+        LocalAnalytics.track("sessionAction.delete", sessionId: id)
         // Editor panes aren't persisted, so their parent link lives only on the live
         // meta — read it before the kill so closing one lands back on its parent.
         let editorParent = core.liveSession(id).flatMap { $0.meta.kind == .editor ? $0.meta.parentSessionId : nil }

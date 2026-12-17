@@ -734,12 +734,17 @@ private struct NotificationsBell: View {
     private var questionCount: Int { model.assistantQuestions.count }
     private var updateCount: Int { model.unreadSessionUpdates.count }
 
+    private func open() {
+        LocalAnalytics.track("toolbar.notifications")
+        showing = true
+    }
+
     var body: some View {
         let hasAttention = !unread.isEmpty || questionCount > 0 || updateCount > 0
-        Button { showing = true } label: {
+        Button(action: open) {
             Label("Notifications", systemImage: hasAttention ? "bell.badge.fill" : "bell")
         }
-        .hintTarget { showing = true }
+        .hintTarget(open)
         .help("Notifications and what needs you")
         .foregroundStyle(hasAttention ? Color.red : Color.primary)
         .clickCursor()
@@ -887,13 +892,16 @@ private struct ToolsMenu: View {
     @Environment(AppModel.self) private var model
     @State private var showing = false
 
+    private func open() {
+        LocalAnalytics.track("toolbar.tools")
+        showing = true
+    }
+
     var body: some View {
-        Button {
-            showing = true
-        } label: {
+        Button(action: open) {
             Label("Tools", systemImage: model.showingAgentMap ? "ellipsis" : "wrench.and.screwdriver")
         }
-        .hintTarget { showing = true }
+        .hintTarget(open)
         .help("Tools — keep awake, recurring tasks, kill port, compress video, MCP status, settings")
         .clickCursor()
         // The Heavy Queue row's count is pushed by the core, so the menu holds a watch

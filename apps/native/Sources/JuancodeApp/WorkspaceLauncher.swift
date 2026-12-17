@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import JuancodeClient
 import JuancodeCore
 import JuancodeDesktop
 import JuancodeServices
@@ -99,6 +100,7 @@ final class WorkspaceEntryModel {
 
     func open(_ surface: Surface, project: String? = nil) {
         guard !creating else { return }
+        LocalAnalytics.track("launcher.open.\(surface)")
         if self.surface == nil { previousResponder = NSApp?.keyWindow?.firstResponder }
         if self.project == project && self.surface == nil && text.isEmpty { resetCheckout() }
         self.project = project

@@ -28,6 +28,7 @@ final class SessionPopOuts: NSObject, NSWindowDelegate {
     func popOut(_ sessionId: String, make: () -> NSWindow) {
         let window = windows[sessionId] ?? make()
         if windows[sessionId] == nil {
+            LocalAnalytics.track("sessionAction.popOut", sessionId: sessionId)
             window.isReleasedWhenClosed = false
             window.delegate = self
             windows[sessionId] = window

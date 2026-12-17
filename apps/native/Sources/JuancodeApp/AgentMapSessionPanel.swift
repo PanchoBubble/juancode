@@ -339,6 +339,7 @@ struct AgentMapSessionPanel: View {
                         model.suppressTerminalAutoFocus = false
                         if tab == .terminal { focusTerminal &+= 1 }
                     }
+                    if tab != t { LocalAnalytics.track("map.sessionTab.\(t)") }
                     tab = t
                 } label: {
                     Text(Self.tabName(t)).font(.system(size: 12, weight: t == tab ? .semibold : .regular))

@@ -553,6 +553,9 @@ public extension CoreClient {
     /// The GitHub reads, when this core has an HTTP surface to make them against.
     var github: GitHubReads? { httpBaseURL.map { GitHubReads(baseURL: $0) } }
 
+    /// The usage-analytics client for this core's HTTP surface: one shared ring per daemon.
+    var analytics: LocalAnalytics? { httpBaseURL.map(LocalAnalytics.shared(baseURL:)) }
+
     /// Track `pr` the default way: spawn a dedicated agent session for it.
     func trackPr(_ pr: PullRequest, cwd: String, cols: Int, rows: Int) async -> TrackedPr? {
         await trackPr(pr, cwd: cwd, cols: cols, rows: rows, adoptSessionId: nil)

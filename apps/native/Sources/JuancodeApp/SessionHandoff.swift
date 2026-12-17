@@ -1,4 +1,5 @@
 import Foundation
+import JuancodeClient
 import JuancodeCore
 import JuancodeWire
 
@@ -124,6 +125,7 @@ extension AppModel {
     /// starting a second handoff.
     func handOffSession(_ id: String) {
         guard !handoffsInFlight.contains(id) else { return }
+        LocalAnalytics.track("sessionAction.handoff", sessionId: id)
         if case .unknown = handoffOutcomes[id], let successor = recordedHandoffSuccessor(of: id) {
             handoffOutcomes[id] = .succeeded(successor: successor, warnings: [])
             return
