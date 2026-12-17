@@ -173,7 +173,7 @@ describe("owner-local assistant composition", () => {
     expect(s.snapshot().coverage.find((c) => c.sourceKind === "chat")?.status).toBe("ok");
     const reply = await s.mutate(chat());
     expect(reply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-    expect(reply.memories[0]?.value).toBe(text);
+    await vi.waitFor(() => expect(s.snapshot().memories[0]?.value).toBe(text));
     await s.mutate(chat());
     expect(generate).toHaveBeenCalledTimes(2);
     await s.mutate({
@@ -937,7 +937,7 @@ describe("owner-local assistant composition", () => {
     await enable(s);
     for (let i = 0; i < 40; i++) s.store.putSource({ ...source, externalId: `denied-${i}` });
     await s.mutate(chat());
-    expect(s.snapshot().memories).toHaveLength(1);
+    await vi.waitFor(() => expect(s.snapshot().memories).toHaveLength(1));
     expect(s.snapshot().memories[0]?.sourceRefs[0]?.sourceKind).toBe("chat");
     await s.mutate({
       version: 1,
@@ -1560,4 +1560,145 @@ it("can retry a saved preflight failure without duplicating its message", async 
   expect((await s.mutate(chat())).requestState).toBe("done");
   await s.mutate(chat());
   expect(s.snapshot().messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+});
+
+it("rejects already-aborted and queued-aborted chat messages without mutating DB or wedging turnId", async () => {
+  const store = storeAt();
+  let enteredRefresh!: () => void;
+  const refreshEntered = new Promise<void>((r) => {
+    enteredRefresh = r;
+  });
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((r) => {
+    releaseRefresh = r;
+  });
+  const base = generator(store);
+  const generate = vi.fn(async (request: unknown, schema: z.ZodTypeAny, options?: { signal?: AbortSignal }) => {
+    const task = (request as { task: string }).task;
+    if (!task.startsWith("Return JSON") && !task.startsWith("Extract")) {
+      enteredRefresh();
+      await refreshGate;
+    }
+    return base(request, schema, options);
+  });
+  const s = setup(store, {
+    generate: async (request, schema, options) =>
+      schema.parse(await generate(request, schema, options)),
+  });
+  await enable(s);
+
+  await expect(s.mutate(chat("already-aborted"), AbortSignal.abort())).rejects.toThrow();
+  expect(store.messages(s.conversationId)).toEqual([]);
+  expect(store.serviceState("receipt:already-aborted", z.unknown())).toBeUndefined();
+  expect(store.generationState(s.conversationId).turnId).toBeNull();
+  expect(generate).not.toHaveBeenCalled();
+
+  const slowRefresh = s.mutate(refresh("blocking-refresh"));
+  await refreshEntered;
+  const controller = new AbortController();
+  const queued = s.mutate(chat("queued-aborted"), controller.signal);
+  const queuedRejection = expect(queued).rejects.toThrow();
+  controller.abort();
+  releaseRefresh();
+  await slowRefresh;
+  await queuedRejection;
+
+  expect(store.messages(s.conversationId).filter((m) => m.role === "user")).toEqual([]);
+  expect(store.serviceState("receipt:queued-aborted", z.unknown())).toBeUndefined();
+  expect(store.generationState(s.conversationId).turnId).toBeNull();
+
+  const reply = await s.mutate(chat("after-abort"));
+  expect(reply.requestState).toBe("done");
+  expect(reply.messages.filter((m) => m.role === "user")).toHaveLength(1);
+});
+
+it("refuses new chat messages while conversation is fenced by turnId or actionKey without appending orphaned user messages", async () => {
+  const store = storeAt();
+  const s = setup(store);
+  await enable(s);
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    store.putGenerationState({
+      ...store.generationState(s.conversationId),
+      turnId: "stuck-turn",
+    });
+    await expect(s.mutate(chat("fenced-turn"))).rejects.toThrow();
+    expect(store.messages(s.conversationId)).toEqual([]);
+    expect(store.serviceState("receipt:fenced-turn", z.unknown())).toBeUndefined();
+    expect(store.generationState(s.conversationId).turnId).toBe("stuck-turn");
+
+    store.putGenerationState({
+      ...store.generationState(s.conversationId),
+      turnId: null,
+      actionKey: "pending-action",
+    });
+    await expect(s.mutate(chat("fenced-action"))).rejects.toThrow();
+    expect(store.messages(s.conversationId)).toEqual([]);
+    expect(store.serviceState("receipt:fenced-action", z.unknown())).toBeUndefined();
+    expect(store.generationState(s.conversationId).actionKey).toBe("pending-action");
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it("returns done immediately for chat replies even when memory extraction fails or is slow", async () => {
+  const receiptState = z.object({ state: z.string() });
+
+  const failingStore = storeAt();
+  const failingBase = generator(failingStore);
+  let extractFailures = 0;
+  const failingService = setup(failingStore, {
+    generate: async (request, schema, options) => {
+      if ((request as { task: string }).task.startsWith("Extract")) {
+        extractFailures++;
+        throw new Error("invalid output: not JSON");
+      }
+      return failingBase(request, schema, options);
+    },
+  });
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await enable(failingService);
+    const failingReply = await failingService.mutate(chat("failing-extract"));
+    expect(failingReply.requestState).toBe("done");
+    expect(failingReply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    await vi.waitFor(() => expect(extractFailures).toBe(1));
+    expect(failingStore.serviceState("receipt:failing-extract", receiptState)?.state).toBe("done");
+    expect(failingStore.generationState(failingService.conversationId).turnId).toBeNull();
+  } finally {
+    errorSpy.mockRestore();
+  }
+
+  const slowStore = storeAt();
+  const slowBase = generator(slowStore);
+  let releaseExtract!: () => void;
+  let extractResolved = false;
+  const extractGate = new Promise<void>((r) => {
+    releaseExtract = r;
+  });
+  const slowService = setup(slowStore, {
+    generate: async (request, schema, options) => {
+      if ((request as { task: string }).task.startsWith("Extract")) {
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(options?.signal?.reason ?? new Error("Aborted"));
+          if (options?.signal?.aborted) return onAbort();
+          options?.signal?.addEventListener("abort", onAbort, { once: true });
+          void extractGate.then(() => {
+            options?.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+        extractResolved = true;
+      }
+      return slowBase(request, schema, options);
+    },
+  });
+  await enable(slowService);
+  const slowReply = await slowService.mutate(chat("slow-extract"));
+  expect(extractResolved).toBe(false);
+  expect(slowReply.requestState).toBe("done");
+  expect(slowReply.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  expect(slowStore.serviceState("receipt:slow-extract", receiptState)?.state).toBe("done");
+  releaseExtract();
+  await vi.waitFor(() => expect(slowService.snapshot().memories[0]?.value).toBe(text));
 });

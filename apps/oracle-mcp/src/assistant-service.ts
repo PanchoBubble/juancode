@@ -464,6 +464,12 @@ export class AssistantService {
       if (this.enabled("chat", "owner")) await this.extractMemory();
     }).catch(() => undefined);
   }
+  private extractMemorySoon() {
+    void this.serial(async () => {
+      this.operation = new AbortController();
+      if (this.enabled("chat", "owner")) await this.extractMemory();
+    }).catch(() => undefined);
+  }
   start() {
     if (this.started || this.closed) return;
     this.started = true;
@@ -806,7 +812,9 @@ export class AssistantService {
         return { ...this.snapshot(), requestState: "done" };
       });
     }
+    signal?.throwIfAborted();
     return this.serial(async () => {
+      signal?.throwIfAborted();
       const key = `receipt:${action.key}`;
       const hash = digest(action);
       const previous = this.store.serviceState(key, receiptSchema);
@@ -817,6 +825,7 @@ export class AssistantService {
           action.type !== "message" ||
           previous.state !== "interrupted" ||
           this.store.generationState(action.conversationId).turnId ||
+          this.store.generationState(action.conversationId).actionKey ||
           this.store.messages(action.conversationId).at(-1)?.id !== `chat-${digest(action.key)}`
         )
           return { ...this.snapshot(), requestState: previous.state };
@@ -826,6 +835,7 @@ export class AssistantService {
       signal?.addEventListener("abort", cancel, { once: true });
       if (signal?.aborted) cancel();
       try {
+        this.operation.signal.throwIfAborted();
         this.validate(action);
         if (action.type !== "message")
           this.store.putServiceState(key, { digest: hash, state: "pending" });
@@ -874,7 +884,6 @@ export class AssistantService {
               });
             });
           await this.context.turn(action.conversationId, action.text, false, messageId);
-          await this.memory.runPending(10);
         } else if (action.type === "refresh") {
           await this.poll(this.operation.signal, true);
           await this.extractMemory();
@@ -947,6 +956,7 @@ export class AssistantService {
           return result;
         }
         this.store.putServiceState(key, { digest: hash, state: "done" });
+        if (action.type === "message") this.extractMemorySoon();
         return { ...this.snapshot(), requestState: "done" };
       } catch (error) {
         // The client only gets a generic 409; keep the cause where the owner can find it.
@@ -970,6 +980,11 @@ export class AssistantService {
       action.conversationId !== this.conversationId
     )
       throw new Error("Unknown conversation");
+    if (action.type === "message") {
+      const state = this.store.generationState(action.conversationId);
+      if (state.turnId || state.actionKey)
+        throw new Error("Conversation requires reconciliation");
+    }
     if (
       (action.type === "correct" || action.type === "forget") &&
       this.store.getMemory(action.memoryId)?.assistantId !== this.assistantId
