@@ -1030,8 +1030,6 @@ struct AgentMapView: View {
         panelWidth = .work
     }
 
-    /// Slides the open session panel to the map's edge, remembering its tab and width.
-    /// Only the panel goes: the session, its pty and its terminal surface keep running.
     /// A click on empty map or list space puts the open session panel away.
     private func mapBackgroundTap() {
         model.savedOutputId = nil
@@ -1039,6 +1037,8 @@ struct AgentMapView: View {
         tuckSelected()
     }
 
+    /// Slides the open session panel to the map's edge, remembering its tab and width.
+    /// Only the panel goes: the session, its pty and its terminal surface keep running.
     private func tuckSelected() {
         guard let s = selected else { return }
         tucks.tuck(s, panel: AgentMapTuckedPanel(tab: sessionTabOf == s ? sessionTab : .terminal, width: panelWidth))
