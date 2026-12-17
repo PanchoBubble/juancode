@@ -8,6 +8,7 @@
 #   scripts/juancode.sh watch           # `start`, but rebuild + relaunch the app on every save
 #   scripts/juancode.sh stop [--all]    # quit the app and the oracle sidecar; --all also the daemon
 #   scripts/juancode.sh status          # what daemon is running and whether it matches the checkout
+#   scripts/juancode.sh analytics [--days 7|30|90|all] [--json] [--clear --yes]   # usage summary
 #
 # Also `pnpm jc <cmd>`. The shell functions in ~/.zshrc are thin wrappers over this.
 set -euo pipefail
@@ -103,8 +104,9 @@ case "${1:-}" in
   watch) shift; cmd_watch "$@" ;;
   stop) shift; cmd_stop "$@" ;;
   status) exec "$DAEMON" status ;;
+  analytics) shift; exec node "$ROOT/scripts/analytics.mjs" "$@" ;;
   *)
-    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
