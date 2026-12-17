@@ -100,7 +100,7 @@ import JuancodeWire
         if let path = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] {
             var mixed = map
             let finished = MapSession(id: "finished", seatKey: "finished", title: "Finished task",
-                                      status: MapStatus(state: .done, processGone: false),
+                                      status: MapStatus(state: .done, processGone: true),
                                       predecessors: [], children: [], subchains: [])
             mixed.chains.insert(MapChain(slug: "completed", name: "Completed swarm", roots: [finished], subchains: []), at: 0)
             host.rootView = AgentMapDenseList(map: mixed, groups: groups, selected: nil,
@@ -208,5 +208,113 @@ import JuancodeWire
         targets[1].activate()
         targets[2].activate()
         #expect(opened == ["old-solo", "old-orch"])
+    }
+
+    @Test func liveStateFlipsAndUpdatedAtTicksKeepDenseListOrderAndSectionsStable() async throws {
+        _ = NSApplication.shared
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        var leadA = SessionMeta(id: "lead-a", provider: .claude, cwd: "/tmp/one", title: "Swarm A",
+                                status: .running, exitCode: nil, createdAt: now - 500_000, updatedAt: now - 400_000,
+                                cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        var leadB = SessionMeta(id: "lead-b", provider: .codex, cwd: "/tmp/one", title: "Swarm B",
+                                status: .running, exitCode: nil, createdAt: now - 450_000, updatedAt: now - 350_000,
+                                cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let pinnedClosed = SessionMeta(id: "pinned-closed", provider: .claude, cwd: "/tmp/one", title: "Pinned closed",
+                                       status: .exited, exitCode: 0, createdAt: now - 600_000, updatedAt: now - 500_000,
+                                       cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let oldRecent = SessionMeta(id: "old-recent", provider: .claude, cwd: "/tmp/one", title: "Old recent",
+                                    status: .exited, exitCode: 0, createdAt: now - 300_000, updatedAt: now - 100_000,
+                                    cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        var oldEarlier = SessionMeta(id: "old-earlier", provider: .codex, cwd: "/tmp/one", title: "Old earlier",
+                                     status: .exited, exitCode: 0, createdAt: now - 350_000, updatedAt: now - 250_000,
+                                     cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+
+        var doneLeadMember = ChainMember(kind: .session, ref: "lead-a", role: "orchestrator")
+        doneLeadMember.done = true
+        let chains = [
+            Chain(slug: "swarm-a", name: "Swarm A", state: .active, createdAt: now - 500_000, members: [doneLeadMember]),
+            Chain(slug: "swarm-b", name: "Swarm B", state: .active, createdAt: now - 450_000,
+                  members: [ChainMember(kind: .session, ref: "lead-b", role: "orchestrator")]),
+            Chain(slug: "swarm-closed", name: "Pinned closed", state: .active, createdAt: now - 600_000,
+                  members: [ChainMember(kind: .session, ref: "pinned-closed", role: "orchestrator")]),
+        ]
+        let initialRows = [leadA, leadB, pinnedClosed, oldRecent, oldEarlier]
+        let model = AppModel(core: FakeOracleCore(initialRows, chains: chains))
+        let savedProject = model.agentMapProject
+        model.agentMapProject = nil
+        model.agentMapOrigin = nil
+        defer { model.agentMapProject = savedProject }
+        model.sessions = initialRows
+
+        let book = ChainBook(chains)
+        let map1 = AgentMap.build(sessions: initialRows, activities: ["lead-a": .busy, "lead-b": .idle],
+                                  chains: book, handoffs: [], trackedPrs: [], questionAskers: [],
+                                  pinned: ["pinned-closed"])
+        let layout1 = DenseMapList.layout(map: map1, unfilteredMap: map1, sessions: initialRows, chains: book,
+                                          activities: ["lead-a": .busy, "lead-b": .idle],
+                                          projectOf: model.repoRoot(forSession:), recency: model.restingRecency)
+        let active1 = layout1.live.filter { !DenseMapList.isCompleted($0) }
+        let completed1 = layout1.live.filter { DenseMapList.isCompleted($0) }
+        #expect(active1.map(\.id) == ["swarm:swarm-a", "swarm:swarm-b"])
+        #expect(completed1.map(\.id) == ["swarm:swarm-closed"])
+        #expect(layout1.older.map(\.id) == ["session:old-recent", "session:old-earlier"])
+
+        // Render initially, then flip lead-a busy -> done (still running), lead-b idle -> busy, and tick updatedAt.
+        let groups1 = MapProjects.groups(map1) { _ in "/tmp/one" }
+        var opened: [String] = []
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(map: map1, groups: groups1, selected: nil,
+                                                             openSession: { opened.append($0) }).environment(model))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+        let initialTargets = HintRegistry.shared.targets(in: window)
+        // Row 1 headers (indices 1, 2) are Swarm A then Swarm B; last two targets are Old recent then Old earlier.
+        #expect(initialTargets.count >= 5)
+        for index in [1, 2, initialTargets.count - 2, initialTargets.count - 1] {
+            initialTargets[index].activate()
+        }
+        let initialOpenedOrder = opened
+        #expect(initialOpenedOrder == ["lead-a", "lead-b", "old-recent", "old-earlier"])
+        let initialActiveFrames = [initialTargets[1].frame, initialTargets[2].frame]
+
+        leadA.updatedAt = now
+        leadB.updatedAt = now + 5_000
+        oldEarlier.updatedAt = now + 10_000
+        let updatedRows = [oldEarlier, oldRecent, pinnedClosed, leadB, leadA]
+        model.sessions = updatedRows
+        let map2 = AgentMap.build(sessions: updatedRows, activities: ["lead-a": .idle, "lead-b": .busy],
+                                  chains: book, handoffs: [], trackedPrs: [], questionAskers: [],
+                                  pinned: ["pinned-closed"])
+        let layout2 = DenseMapList.layout(map: map2, unfilteredMap: map2, sessions: updatedRows, chains: book,
+                                          activities: ["lead-a": .idle, "lead-b": .busy],
+                                          projectOf: model.repoRoot(forSession:), recency: model.restingRecency)
+        let active2 = layout2.live.filter { !DenseMapList.isCompleted($0) }
+        let completed2 = layout2.live.filter { DenseMapList.isCompleted($0) }
+        #expect(active2.map(\.id) == active1.map(\.id))
+        #expect(completed2.map(\.id) == completed1.map(\.id))
+        #expect(layout2.older.map(\.id) == layout1.older.map(\.id))
+        // Live status updates in place without moving cards.
+        #expect(active2[0].leadState == .done)
+        #expect(active2[1].leadState == .working)
+
+        opened.removeAll()
+        let groups2 = MapProjects.groups(map2) { _ in "/tmp/one" }
+        host.rootView = AgentMapDenseList(map: map2, groups: groups2, selected: nil,
+                                          openSession: { opened.append($0) }).environment(model)
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+        let updatedTargets = HintRegistry.shared.targets(in: window)
+        #expect(updatedTargets.count == initialTargets.count)
+        for index in [1, 2, updatedTargets.count - 2, updatedTargets.count - 1] {
+            updatedTargets[index].activate()
+        }
+        // Card and section reading order and frames stay identical across working <-> done flips and updatedAt ticks.
+        #expect(opened == initialOpenedOrder)
+        #expect([updatedTargets[1].frame, updatedTargets[2].frame] == initialActiveFrames)
     }
 }

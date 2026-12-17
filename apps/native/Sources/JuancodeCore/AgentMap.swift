@@ -228,7 +228,7 @@ public struct AgentMap: Equatable, Sendable {
 
         // Context succession: fold each lineage onto its latest session.
         var successor: [String: String] = [:]
-        for r in rows.sorted(by: { $0.createdAt < $1.createdAt }) {
+        for r in rows.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
             if let old = r.successorOf, old != r.id { successor[old] = r.id }
         }
         func head(_ id: String) -> String {
@@ -444,7 +444,7 @@ public struct AgentMap: Equatable, Sendable {
                 || s.subchains.contains { $0.roots.contains(where: hasNonOracle) }
         }
         let free = rows.filter { !chained.contains(head($0.id)) }
-        let solo = tree(free.sorted { $0.createdAt < $1.createdAt }.map(\.id), member: [:], chainsUnder: [:])
+        let solo = tree(free.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }.map(\.id), member: [:], chainsUnder: [:])
             .compactMap(visible)
         let unchained = (solo + promoted).map { root -> MapSession in
             var s = root

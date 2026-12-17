@@ -25,11 +25,8 @@ public enum DenseMapList {
 
         public var finished: [MapSession] { sessions.filter { DenseMapList.isFinished($0) } }
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
-        /// The footer's children after the lead: working ones first, then map order.
-        public var children: [MapSession] {
-            let rest = sessions.dropFirst()
-            return rest.filter(DenseMapList.isWorking) + rest.filter { !DenseMapList.isWorking($0) }
-        }
+        /// The footer's children after the lead, in stable map order.
+        public var children: [MapSession] { Array(sessions.dropFirst()) }
         /// The lead's ring: working while any session works, else the lead's own state.
         public var leadState: MapState? {
             sessions.contains(where: DenseMapList.isWorking) ? .working : sessions.first?.status.state
@@ -56,6 +53,14 @@ public enum DenseMapList {
         session.status.state == .done || session.status.state == .exited
     }
 
+    /// True only when every session in the card has genuinely exited/closed (never when a live
+    /// process transiently pauses at `.done` between turns) and no question is pending.
+    public static func isCompleted(_ card: Card, hasPendingQuestion: Bool = false) -> Bool {
+        !hasPendingQuestion
+            && !card.sessions.isEmpty
+            && card.sessions.allSatisfy { isFinished($0) && $0.status.processGone }
+    }
+
     public static func cards(_ map: AgentMap) -> [Card] {
         func flatten(_ session: MapSession) -> [MapSession] {
             [session] + session.children.flatMap(flatten) + session.subchains.flatMap(flatten)
@@ -67,22 +72,16 @@ public enum DenseMapList {
         func ownSessions(_ session: MapSession) -> [MapSession] {
             [session] + session.children.flatMap(ownSessions)
         }
-        let cards = map.chains.map { chain in
+        return map.chains.map { chain in
             let lead = chain.roots.flatMap(ownSessions).first { $0.role == "orchestrator" } ?? chain.roots.first
             return Card(id: "swarm:\(chain.slug)", title: chain.name, chain: chain.slug,
                         sessions: flatten(chain), terminalSessionId: lead?.id)
         } + map.unchained.map { Card(id: "session:\($0.id)", title: $0.title, sessions: flatten($0), terminalSessionId: $0.id) }
-        // Working cards first, then the rest of the active ones, then finished; map order within a tier.
-        func tier(_ card: Card) -> Int {
-            if card.sessions.contains(where: { $0.status.state == .working || $0.status.state == .starting }) { return 0 }
-            return card.active.isEmpty ? 2 : 1
-        }
-        return cards.enumerated().sorted { (tier($0.element), $0.offset) < (tier($1.element), $1.offset) }.map(\.element)
     }
 
     /// Build older cards beyond the live map from `map.hidden`, `chains`, and non-archived closed/dormant
     /// sessions in `sessions`, grouped by root chain whenever possible, filtered by project/origin scope,
-    /// deduplicated against live cards, and sorted by most recent activity descending.
+    /// deduplicated against live cards, and sorted by resting recency descending.
     public static func olderCards(
         map: AgentMap,
         sessions: [SessionMeta],
@@ -91,12 +90,13 @@ public enum DenseMapList {
         project: String? = nil,
         origin: MapProjects.OriginFilter? = nil,
         controlDir: String? = nil,
-        projectOf: (SessionMeta) -> String = { projectCwd(for: $0.cwd) }
+        projectOf: (SessionMeta) -> String = { projectCwd(for: $0.cwd) },
+        recency: (SessionMeta) -> Int = \.updatedAt
     ) -> [Card] {
         let live = cards(map)
         let ctx = OlderContext(
             map: map, sessions: sessions, chains: chains, activities: activities,
-            controlDir: controlDir, projectOf: projectOf
+            controlDir: controlDir, projectOf: projectOf, recency: recency
         )
         return ctx.olderCards(excluding: live, project: project, origin: origin)
     }
@@ -115,12 +115,13 @@ public enum DenseMapList {
         selected: String? = nil,
         olderLimit: Int = defaultOlderLimit,
         controlDir: String? = nil,
-        projectOf: (SessionMeta) -> String = { projectCwd(for: $0.cwd) }
+        projectOf: (SessionMeta) -> String = { projectCwd(for: $0.cwd) },
+        recency: (SessionMeta) -> Int = \.updatedAt
     ) -> Layout {
         var live = cards(map)
         let ctx = OlderContext(
             map: map, sessions: sessions, chains: chains, activities: activities,
-            controlDir: controlDir, projectOf: projectOf
+            controlDir: controlDir, projectOf: projectOf, recency: recency
         )
         let allOlder = liveOnly ? [] : ctx.olderCards(excluding: live, project: project, origin: origin)
         let limit = max(1, olderLimit)
@@ -141,7 +142,7 @@ public enum DenseMapList {
                     return Layout(live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
                 }
                 let isActiveFallback = fallback.sessions.contains {
-                    $0.status.state == .needsYou || (!DenseMapList.isFinished($0) && !$0.status.processGone)
+                    $0.status.state == .needsYou || !$0.status.processGone
                 }
                 if isActiveFallback {
                     live.insert(fallback, at: 0)
@@ -169,6 +170,7 @@ private struct OlderContext {
     let controlDir: String?
     let allMeta: [String: SessionMeta]
     let projectsById: [String: String]
+    let recencyById: [String: Int]
     let eligibleRows: [SessionMeta]
     let successor: [String: String]
     let hiddenById: [String: MapSession]
@@ -180,7 +182,8 @@ private struct OlderContext {
         chains: ChainBook,
         activities: [String: SessionActivity],
         controlDir: String?,
-        projectOf: (SessionMeta) -> String
+        projectOf: (SessionMeta) -> String,
+        recency: (SessionMeta) -> Int
     ) {
         self.map = map
         self.chains = chains
@@ -188,6 +191,7 @@ private struct OlderContext {
         self.controlDir = controlDir
         self.allMeta = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         self.projectsById = Dictionary(sessions.map { ($0.id, projectOf($0)) }, uniquingKeysWith: { a, _ in a })
+        self.recencyById = Dictionary(sessions.map { ($0.id, recency($0)) }, uniquingKeysWith: { a, _ in a })
         let eligible = sessions.filter { $0.kind == .agent && !$0.archived }
         self.eligibleRows = eligible
         var succ: [String: String] = [:]
@@ -281,9 +285,9 @@ private struct OlderContext {
         )
     }
 
-    func sessionUpdatedAt(_ session: MapSession) -> Int {
+    func sessionRecency(_ session: MapSession) -> Int {
         let ids = Set([session.id] + session.predecessors + lineage(session.id))
-        return ids.compactMap { allMeta[$0]?.updatedAt }.max() ?? 0
+        return ids.compactMap { recencyById[$0] }.max() ?? 0
     }
 
     func matchesScope(_ card: DenseMapList.Card, project: String?, origin: MapProjects.OriginFilter?) -> Bool {
@@ -327,7 +331,7 @@ private struct OlderContext {
         let ownPebbles = ownOrder.compactMap { pebblesById[$0] }
         let nestedPebbles = heads.filter { !seenOwn.contains($0) }
             .compactMap { pebblesById[$0] }
-            .sorted { (sessionUpdatedAt($0), $0.id) > (sessionUpdatedAt($1), $1.id) }
+            .sorted { (sessionRecency($0), $0.id) > (sessionRecency($1), $1.id) }
         let allPebbles = ownPebbles + nestedPebbles
         let lead = ownPebbles.first { $0.role == "orchestrator" }
             ?? ownPebbles.first
@@ -349,7 +353,7 @@ private struct OlderContext {
         }.first?.key
         let title = ChainFold.displayName(root.name, project: mainProject ?? leadProject ?? "",
                                           firstMemberTitle: workLead?.title ?? lead?.title)
-        let sessionMax = ordered.map(sessionUpdatedAt).max() ?? 0
+        let sessionMax = ordered.map(sessionRecency).max() ?? 0
         let chainMax = contributingChains.flatMap { [$0.closedAt ?? 0, $0.createdAt] }.max() ?? 0
         return DenseMapList.Card(
             id: "swarm:\(root.slug)",
@@ -369,7 +373,7 @@ private struct OlderContext {
             chain: nil,
             sessions: [pebble],
             terminalSessionId: pebble.id,
-            updatedAt: sessionUpdatedAt(pebble)
+            updatedAt: sessionRecency(pebble)
         )
     }
 

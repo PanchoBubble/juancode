@@ -33,13 +33,18 @@ struct AgentMapDenseList: View {
             selected: selected,
             olderLimit: olderLimit,
             controlDir: OraclePaths.controlDir,
-            projectOf: model.repoRoot(forSession:)
+            projectOf: model.repoRoot(forSession:),
+            recency: model.restingRecency
         )
         let allCards = layout.live + layout.older
         let sections = Dictionary(grouping: layout.live) { card in
-            card.sessions.allSatisfy(DenseMapList.isFinished)
-                && Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) == nil
+            DenseMapList.isCompleted(
+                card,
+                hasPendingQuestion: Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) != nil
+            )
         }
+        let active = sections[false] ?? []
+        let completed = sections[true] ?? []
         GeometryReader { geometry in
             let columns = max(1, Int(max(0, geometry.size.width - 16) / 204))
             let width = max(0, (geometry.size.width - 24 - Double(columns - 1) * 8) / Double(columns))
@@ -50,11 +55,10 @@ struct AgentMapDenseList: View {
                         Spacer()
                         AgentMapHistoryButton(title: "History")
                     }.padding(.bottom, 4)
-                    let active = sections[false] ?? []
                     // Solo cards are slim: give them their own rows so they never pair with a tall swarm card.
                     rows(active.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById)
                     rows(active.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById)
-                    if let completed = sections[true], !completed.isEmpty {
+                    if !completed.isEmpty {
                         sectionHeader("Completed")
                         rows(completed, columns: columns, width: width, updatedById: updatedById, forceCompact: true)
                     }
@@ -75,8 +79,8 @@ struct AgentMapDenseList: View {
                         Text("No sessions in this view").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 24)
                     }
                 }.padding(12).padding(.top, 30)
-                    // Reorders and state changes move the live cards instead of jumping.
-                    .animation(.snappy, value: layout.live.map { [$0.id] + $0.sessions.map { "\($0.id):\($0.status.state)" } })
+                    // Animate only structural card/section membership changes, not live activity ticks.
+                    .animation(.snappy, value: [active.map(\.id), completed.map(\.id)])
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
                     // Behind the cards, so they keep their own clicks.
                     .background {
@@ -168,8 +172,9 @@ struct AgentMapDenseList: View {
         let pending = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
         let needs = !forceCompact && (pending != nil || card.sessions.contains { $0.status.state == .needsYou })
         let isSelected = card.contains(sessionId: selected)
+        let isCompleted = DenseMapList.isCompleted(card, hasPendingQuestion: needs)
         if Self.isSolo(card), let session = card.sessions.first {
-            let dimmed = (forceCompact || DenseMapList.isFinished(session)) && !isSelected
+            let dimmed = (forceCompact || isCompleted) && !isSelected
             Button { openSession(session.id) } label: {
                 HStack(spacing: 7) {
                     AgentMapListSessionIcon(session: session, size: 22, interactive: false, open: { openSession(session.id) })
@@ -182,7 +187,7 @@ struct AgentMapDenseList: View {
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(isSelected ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge,
                                                              lineWidth: isSelected ? 1.5 : 1))
             .opacity(dimmed ? 0.65 : 1)
-        } else if forceCompact || (card.active.isEmpty && !needs) {
+        } else if forceCompact || isCompleted {
             let hasFailed = card.sessions.contains { $0.status.state == .failed }
             HStack(spacing: 4) {
                 Button { openCard(card) } label: {
@@ -253,8 +258,8 @@ struct AgentMapDenseList: View {
                         }.padding(6).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
                     }.buttonStyle(.plain).mapHintTarget("output:\(item.id)") { openCard(card) }
                 } else {
-                    let running = card.active.filter { $0.status.state == .working || $0.status.state == .starting }.count
-                    Text(running > 0 ? "\(running) running" : "\(card.active.count) active")
+                    let running = card.sessions.filter(DenseMapList.isWorking).count
+                    Text(running > 0 ? "\(running) running" : (card.active.isEmpty ? "Done" : "\(card.active.count) active"))
                         .foregroundStyle(AgentMapStyle.labelDim)
                 }
                 Spacer(minLength: 0)
@@ -264,7 +269,6 @@ struct AgentMapDenseList: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected
                 ? AgentMapStyle.leadRing : needs ? AgentMapStyle.color(.needsYou).opacity(0.3) : AgentMapStyle.cellEdge,
                 lineWidth: isSelected ? 1.5 : 1))
-            .opacity(card.active.isEmpty && !isSelected ? 0.65 : 1)
         }
     }
 
@@ -276,7 +280,7 @@ struct AgentMapDenseList: View {
     private func footer(_ card: DenseMapList.Card, width: Double) -> some View {
         let progress = "\(card.finished.count)/\(card.sessions.count) done"
         let progressWidth = ((progress + " ›") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width
-        // Children are working-first, so the ones cut for room are never the running ones.
+        // Keep child icons in stable map order so live working/idle flips never reshuffle the footer.
         let shown = card.children.prefix(DenseMapList.childSlots(width: width, progressWidth: progressWidth))
         return HStack(spacing: 3) {
             if let lead = card.sessions.first {

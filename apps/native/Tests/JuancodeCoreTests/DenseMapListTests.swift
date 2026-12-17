@@ -54,15 +54,34 @@ import JuancodeWire
         #expect(DenseMapList.cards(AgentMap(chains: [chain], unchained: [], links: [])).first?.terminalSessionId == nil)
     }
 
-    @Test func workingCardsComeBeforeIdleAndFinishedCards() {
-        func card(_ id: String, _ state: MapState) -> MapSession {
-            MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
+    @Test func cardsKeepStableMapOrderAcrossLiveStateFlips() {
+        func pebble(_ id: String, _ state: MapState, gone: Bool = false) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: gone),
                        predecessors: [], children: [], subchains: [])
         }
-        let map = AgentMap(chains: [], unchained: [card("done", .done), card("idle", .idle), card("working", .working),
-                                                   card("exited", .exited), card("starting", .starting), card("idle2", .idle)],
-                           links: [])
-        #expect(DenseMapList.cards(map).map(\.id) == ["working", "starting", "idle", "idle2", "done", "exited"].map { "session:\($0)" })
+        let chainA = MapChain(slug: "a", name: "A", roots: [pebble("a-lead", .done)], subchains: [])
+        let chainB = MapChain(slug: "b", name: "B", roots: [pebble("b-lead", .working)], subchains: [])
+        let initial = AgentMap(
+            chains: [chainA, chainB],
+            unchained: [pebble("done", .done), pebble("idle", .idle), pebble("working", .working),
+                        pebble("exited", .exited, gone: true), pebble("starting", .starting), pebble("idle2", .idle)],
+            links: []
+        )
+        let expectedIds = ["swarm:a", "swarm:b", "session:done", "session:idle", "session:working",
+                           "session:exited", "session:starting", "session:idle2"]
+        #expect(DenseMapList.cards(initial).map(\.id) == expectedIds)
+
+        // Flipping chains and solos across working/starting/idle/done must not reshuffle cards.
+        let flipped = AgentMap(
+            chains: [
+                MapChain(slug: "a", name: "A", roots: [pebble("a-lead", .working)], subchains: []),
+                MapChain(slug: "b", name: "B", roots: [pebble("b-lead", .idle)], subchains: []),
+            ],
+            unchained: [pebble("done", .working), pebble("idle", .starting), pebble("working", .done),
+                        pebble("exited", .exited, gone: true), pebble("starting", .idle), pebble("idle2", .working)],
+            links: []
+        )
+        #expect(DenseMapList.cards(flipped).map(\.id) == expectedIds)
     }
 
     @Test func openRequestsAndFailuresNeverCountAsFinished() {
@@ -74,7 +93,41 @@ import JuancodeWire
         }
     }
 
-    @Test func childrenPutWorkingFirstLeadStateFollowsAnyWorkerAndChildSlotsClamps() {
+    @Test func isCompletedRequiresExitedProcessesAndNoPendingQuestion() {
+        func pebble(_ id: String, _ state: MapState, gone: Bool) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: gone),
+                       predecessors: [], children: [], subchains: [])
+        }
+        let liveDoneBetweenTurns = DenseMapList.Card(
+            id: "swarm:live-done", title: "Live", chain: "live-done",
+            sessions: [pebble("lead", .done, gone: false), pebble("worker", .done, gone: true)]
+        )
+        #expect(!DenseMapList.isCompleted(liveDoneBetweenTurns))
+
+        let genuinelyClosed = DenseMapList.Card(
+            id: "swarm:closed", title: "Closed", chain: "closed",
+            sessions: [pebble("lead", .done, gone: true), pebble("worker", .exited, gone: true)]
+        )
+        #expect(DenseMapList.isCompleted(genuinelyClosed))
+        #expect(!DenseMapList.isCompleted(genuinelyClosed, hasPendingQuestion: true))
+
+        let failedClosed = DenseMapList.Card(
+            id: "swarm:failed", title: "Failed", chain: "failed",
+            sessions: [pebble("lead", .failed, gone: true), pebble("worker", .done, gone: true)]
+        )
+        #expect(!DenseMapList.isCompleted(failedClosed))
+
+        let needsYouClosed = DenseMapList.Card(
+            id: "swarm:ask", title: "Ask", chain: "ask",
+            sessions: [pebble("lead", .needsYou, gone: true)]
+        )
+        #expect(!DenseMapList.isCompleted(needsYouClosed))
+
+        let empty = DenseMapList.Card(id: "swarm:empty", title: "Empty", chain: "empty", sessions: [])
+        #expect(!DenseMapList.isCompleted(empty))
+    }
+
+    @Test func childrenKeepStableMapOrderWhileLeadStateTracksLiveWorkAndChildSlotsClamps() {
         func pebble(_ id: String, _ state: MapState) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
                        predecessors: [], children: [], subchains: [])
@@ -83,8 +136,15 @@ import JuancodeWire
             id: "swarm:w", title: "W", chain: "w",
             sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .working), pebble("idle", .idle), pebble("w2", .starting)]
         )
-        #expect(workingSwarm.children.map(\.id) == ["w1", "w2", "done", "idle"])
+        #expect(workingSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
         #expect(workingSwarm.leadState == .working)
+
+        let flippedSwarm = DenseMapList.Card(
+            id: "swarm:w", title: "W", chain: "w",
+            sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .idle), pebble("idle", .working), pebble("w2", .done)]
+        )
+        #expect(flippedSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
+        #expect(flippedSwarm.leadState == .working)
 
         let idleSwarm = DenseMapList.Card(
             id: "swarm:i", title: "I", chain: "i",
@@ -244,5 +304,82 @@ import JuancodeWire
         let archivedSelected = DenseMapList.layout(map: map, sessions: rows, chains: chains, project: "/w/one",
                                                    selected: "archived-pick", olderLimit: 16, projectOf: \.cwd)
         #expect(archivedSelected.older.first?.id == "session:archived-pick")
+    }
+
+    @Test func liveAndOlderOrderingStayStableWhenUpdatedAtTicksAndStatesFlip() {
+        var liveA = session("live-a")
+        liveA.createdAt = 100
+        liveA.updatedAt = 100
+        var liveB = session("live-b")
+        liveB.createdAt = 100
+        liveB.updatedAt = 200
+        var soloA = session("solo-a")
+        soloA.createdAt = 300
+        soloA.updatedAt = 300
+        var soloB = session("solo-b")
+        soloB.createdAt = 300
+        soloB.updatedAt = 400
+        let oldNew = closedSession("old-new", updatedAt: 500)
+        let oldOld = closedSession("old-old", updatedAt: 100)
+        var otherLive = session("other-live", project: "/w/two")
+        otherLive.createdAt = 350
+        otherLive.updatedAt = 350
+
+        var memberA = ChainMember(kind: .session, ref: "live-a", role: "orchestrator")
+        memberA.done = true
+        let chains = ChainBook([
+            Chain(slug: "c1", name: "Chain 1", state: .active, createdAt: 100, members: [memberA]),
+            Chain(slug: "c2", name: "Chain 2", state: .active, createdAt: 200,
+                  members: [ChainMember(kind: .session, ref: "live-b", role: "orchestrator")]),
+        ])
+        let initialRows = [liveA, liveB, soloA, soloB, oldNew, oldOld, otherLive]
+        let launchSnapshot = Dictionary(uniqueKeysWithValues: initialRows.map { ($0.id, $0.updatedAt) })
+        let resting: (SessionMeta) -> Int = { launchSnapshot[$0.id] ?? $0.createdAt }
+
+        let map1 = AgentMap.build(sessions: initialRows,
+                                  activities: ["live-a": .busy, "live-b": .idle, "solo-a": .busy, "solo-b": .idle, "other-live": .busy],
+                                  chains: chains, handoffs: [], trackedPrs: [], questionAskers: [])
+        let layout1 = DenseMapList.layout(map: map1, sessions: initialRows, chains: chains,
+                                          project: "/w/one", projectOf: \.cwd, recency: resting)
+
+        // Tick updatedAt, reverse row input order, and flip live-a to .done (still running) & live-b to .busy.
+        var tickedA = liveA; tickedA.updatedAt = 9_000
+        var tickedB = liveB; tickedB.updatedAt = 10_000
+        var tickedSoloA = soloA; tickedSoloA.updatedAt = 11_000
+        var tickedOldOld = oldOld; tickedOldOld.updatedAt = 99_000
+        var tickedOther = otherLive; tickedOther.updatedAt = 12_000
+        let updatedRows = [tickedOldOld, oldNew, soloB, tickedSoloA, tickedB, tickedA, tickedOther]
+
+        let map2 = AgentMap.build(sessions: updatedRows,
+                                  activities: ["live-a": .idle, "live-b": .busy, "solo-a": .idle, "solo-b": .busy, "other-live": .idle],
+                                  chains: chains, handoffs: [], trackedPrs: [], questionAskers: [])
+        let layout2 = DenseMapList.layout(map: map2, sessions: updatedRows, chains: chains,
+                                          project: "/w/one", projectOf: \.cwd, recency: resting)
+
+        #expect(layout1.live.map(\.id) == ["swarm:c1", "swarm:c2", "session:solo-a", "session:solo-b", "session:other-live"])
+        #expect(layout2.live.map(\.id) == layout1.live.map(\.id))
+        #expect(layout1.older.map(\.id) == ["session:old-new", "session:old-old"])
+        #expect(layout2.older.map(\.id) == layout1.older.map(\.id))
+
+        // Live chain hitting .done (processGone == false) must remain in Active, not Completed.
+        #expect(layout2.live.first?.sessions.first?.status == MapStatus(state: .done, processGone: false))
+        #expect(!DenseMapList.isCompleted(layout2.live[0]))
+
+        // A live selected fallback session outside the project filter stays in `live` even at .done.
+        var doneOtherMember = ChainMember(kind: .session, ref: "other-live", role: "orchestrator")
+        doneOtherMember.done = true
+        let otherChains = ChainBook(chains.chains + [
+            Chain(slug: "c-other", name: "Other", state: .active, createdAt: 250, members: [doneOtherMember]),
+        ])
+        let unfiltered = AgentMap.build(sessions: updatedRows, activities: ["other-live": .idle],
+                                        chains: otherChains, handoffs: [], trackedPrs: [], questionAskers: [])
+        let filtered = MapProjects.showing(unfiltered,
+                                           groups: MapProjects.groups(unfiltered) { id in updatedRows.first { $0.id == id }?.cwd },
+                                           project: "/w/one")
+        let fallbackLayout = DenseMapList.layout(map: filtered, unfilteredMap: unfiltered, sessions: updatedRows,
+                                                 chains: otherChains, project: "/w/one", selected: "other-live",
+                                                 projectOf: \.cwd, recency: resting)
+        #expect(fallbackLayout.live.contains { $0.id == "swarm:c-other" })
+        #expect(!fallbackLayout.older.contains { $0.id == "swarm:c-other" })
     }
 }
