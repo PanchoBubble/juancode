@@ -235,6 +235,7 @@ struct AgentMapView: View {
     /// Live pebbles' latest tools for tucked-session handles (AgentMapLiveActivity.swift).
     @State private var live = AgentMapLiveActions()
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
+    @AppStorage("agentMap.denseList") private var denseList = true
 
     /// Height reserved for bottom map chrome (used by `AgentMapQuestionCard.offset`).
     nonisolated static let bottomChromeHeight: CGFloat = 146
@@ -346,14 +347,34 @@ struct AgentMapView: View {
                         ZStack(alignment: .topLeading) {
                             DenseAgentMap(map: shown, projects: attribution, selected: $selected,
                                           openTerminal: openTerminal, browseTerminal: showTerminalPanel,
-                                          trailingInset: mapTrailingInset, covered: mapCovered, branch: $epicBranch) {
+                                          trailingInset: mapTrailingInset, covered: mapCovered || denseList, branch: $epicBranch) {
                                 model.savedOutputId = nil
                                 if panel == .assistant { closePanel() }
                                 tuckSelected()
                             }
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
-                                .background { compactMapRequests(f) }
+                                .opacity(denseList ? 0 : 1)
+                                .allowsHitTesting(!denseList)
+                                .accessibilityHidden(denseList)
+                            if denseList {
+                                AgentMapDenseList(map: shown, groups: groups, selected: selected,
+                                                  openSession: { id in
+                                                      if !model.openClosedResult(sessionId: id) { showTerminalPanel(id) }
+                                                  })
+                                    .padding(.trailing, mapTrailingInset)
+                                    .frame(width: stableMapWidth, height: panelHeight)
+                                    .clipped()
+                                    .disabled(mapCovered)
+                            }
+                            HStack(spacing: 4) {
+                                Button("List") { denseList = true }
+                                    .buttonStyle(WorkspaceButtonStyle(role: denseList ? .selected : .quiet))
+                                    .hintTarget { denseList = true }
+                                Button("Map") { denseList = false }
+                                    .buttonStyle(WorkspaceButtonStyle(role: denseList ? .quiet : .selected))
+                                    .hintTarget { denseList = false }
+                            }.padding(8).disabled(mapCovered)
                             // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                             if let design {
                                 DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
@@ -363,6 +384,7 @@ struct AgentMapView: View {
                             }
                         }
                         .frame(width: outer.size.width, height: panelHeight, alignment: .topLeading)
+                        .background { compactMapRequests(f) }
                         .allowsHitTesting(pw < total)
                         .accessibilityHidden(pw >= total)
                         .zIndex(0)
