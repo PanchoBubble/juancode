@@ -887,6 +887,57 @@ describe("owner-local assistant composition", () => {
     await s.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("says why a source was not read, and catches the brief up once when it comes back (juancode-g5ej.2)", async () => {
+    let clock = time;
+    const store = storeAt();
+    const later = "2026-12-02T15:00:00.000Z";
+    const s = setup(store, {
+      now: () => clock,
+      sources: () => [
+        createFixtureSourceAdapter({
+          version: 1,
+          coverage: { ...coverage, lastSuccessAt: later },
+          records: [source],
+        }),
+      ],
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
+    });
+    await enable(s);
+    await s.mutate(refresh());
+    // Slack is registered but awaiting consent: the footer names the time and the reason.
+    expect(s.snapshot().brief?.text).toMatch(
+      /_As of 12:00, not fully read: slack \(Configured scoped source; explicit analysis consent required\)\._/,
+    );
+    const catchups = () =>
+      store.messages("owner-assistant-chat").filter((m) => m.id.startsWith("catchup:"));
+    // Polling while slack is still off says nothing.
+    const poll = () =>
+      (s as unknown as { poll(signal: AbortSignal, force: boolean): Promise<void> }).poll(
+        new AbortController().signal,
+        true,
+      );
+    await poll();
+    expect(catchups()).toHaveLength(0);
+
+    clock = later;
+    await s.mutate({
+      version: 1,
+      key: "enable-slack",
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+    await poll();
+    await poll();
+    await poll();
+    expect(catchups().map((m) => m.text)).toEqual([
+      expect.stringMatching(/^Update: slack is being read now\. The brief as of 12:00 /),
+    ]);
+  });
+
   it("gives the scheduled brief's 60 s budget to the plan alone, not a slow source poll (juancode-66ma)", async () => {
     vi.useFakeTimers();
     const store = storeAt();

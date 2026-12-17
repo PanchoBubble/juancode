@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import { AssistantMemory, threadKey } from "./assistant-memory.ts";
 import { AssistantContext, ContextRefused, type SyncOutcome } from "./assistant-context.ts";
-import { AssistantPlan, sameEventThreads } from "./assistant-plan.ts";
+import { AssistantPlan, clock, sameEventThreads } from "./assistant-plan.ts";
 import {
   AssistantNotifications,
   notificationActionSchema,
@@ -693,7 +693,54 @@ export class AssistantService {
     }
   }
 
+  /** Today's brief footer lists sources it did not read; say so once when one has been read since. */
+  private catchUpBrief() {
+    const brief = this.store.briefs(this.assistantId).at(-1);
+    if (!brief) return;
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: brief.timezone }).format(
+      new Date(this.now()),
+    );
+    if (brief.localDate !== day) return;
+    const live = this.store.coverage();
+    const kinds = new Set(
+      brief.coverage
+        .filter(
+          (b) =>
+            ["disabled", "unavailable", "unauthorized"].includes(b.status) &&
+            b.accountId !== "unconfigured" &&
+            live.some(
+              (c) =>
+                c.sourceKind === b.sourceKind &&
+                c.accountId === b.accountId &&
+                ["ok", "partial", "fixture"].includes(c.status) &&
+                !!c.lastSuccessAt &&
+                c.lastSuccessAt > brief.generatedAt,
+            ),
+        )
+        .map((b) => b.sourceKind),
+    );
+    const known = new Set(this.store.messages(this.conversationId).map((m) => m.id));
+    for (const kind of kinds) {
+      // One id per brief and kind: later polls find it and stay quiet.
+      const id = `catchup:${brief.id}:${kind}`;
+      if (known.has(id)) continue;
+      this.store.appendMessage({
+        version: 1,
+        id,
+        conversationId: this.conversationId,
+        role: "assistant",
+        text: `Update: ${kind} is being read now. The brief as of ${clock(brief.generatedAt, brief.timezone)} did not include it; ask for a refresh to fold it in.`,
+        createdAt: this.now(),
+      });
+    }
+  }
+
   private async poll(signal: AbortSignal, force = false, kinds?: ReadonlySet<string>) {
+    await this.pollAdapters(signal, force, kinds);
+    this.catchUpBrief();
+  }
+
+  private async pollAdapters(signal: AbortSignal, force = false, kinds?: ReadonlySet<string>) {
     for (const [key, adapter] of this.adapters) {
       if (kinds && !kinds.has(adapter.sourceKind)) continue;
       const deadline = AbortSignal.any([

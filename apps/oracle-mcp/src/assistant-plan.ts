@@ -106,11 +106,18 @@ export function sameEventThreads(sources: readonly SourceRecord[]) {
 const ticketTitle = (s: SourceRecord) => /^\S+ \[[^\]]*\] (.*)/.exec(s.text)?.[1]?.toLowerCase();
 const line = (text: string) => "- " + text.replace(/\s+/g, " ").trim();
 
+/** "08:00" in the owner's timezone. */
+export const clock = (iso: string, timeZone: string) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit" }).format(
+    new Date(iso),
+  );
+
 /** The written brief: meetings, what changed / who waits, and suggested tasks marked match or new. */
 export function briefText(
   response: Pick<z.infer<typeof planResponseSchema>, "meetings" | "waiting">,
   items: readonly AssistantItem[],
   coverage: readonly Coverage[],
+  asOf: { at: string; timezone: string },
 ) {
   const tasks = items.map((item, i) => {
     const t = item.ticket;
@@ -123,7 +130,11 @@ export function briefText(
   });
   const limits = coverage
     .filter((c) => c.accountId !== "unconfigured" && !["ok", "fixture"].includes(c.status))
-    .map((c) => `${c.sourceKind} ${c.status}`);
+    .map((c) => {
+      // Coverage reasons are sentences for the Sources screen; the footer keeps the first 80 chars.
+      const why = (c.reason ?? "").replace(/\s+/g, " ").trim();
+      return `${c.sourceKind} (${why ? (why.length > 80 ? why.slice(0, 79) + "…" : why) : c.status})`;
+    });
   return [
     "**Meetings today**",
     ...(response.meetings.length ? response.meetings.map(line) : ["- None on the calendar."]),
@@ -133,7 +144,9 @@ export function briefText(
     "",
     "**Suggested tasks**",
     ...(tasks.length ? tasks : ["- Nothing to suggest."]),
-    ...(limits.length ? ["", `_Not fully read: ${limits.join(", ")}._`] : []),
+    ...(limits.length
+      ? ["", `_As of ${clock(asOf.at, asOf.timezone)}, not fully read: ${limits.join(", ")}._`]
+      : []),
   ].join("\n");
 }
 
@@ -389,7 +402,9 @@ export class AssistantPlan {
       const match =
         tickets.find((t) => t.threadId === suggestion.match) ??
         cited.find((s) => s.sourceKind === "beads") ??
-        tickets.find((t) => !!suggestion.title && ticketTitle(t) === suggestion.title.toLowerCase());
+        tickets.find(
+          (t) => !!suggestion.title && ticketTitle(t) === suggestion.title.toLowerCase(),
+        );
       const ticket: AssistantItem["ticket"] = match
         ? { kind: "match", id: match.threadId }
         : {
@@ -440,6 +455,7 @@ export class AssistantPlan {
       console.warn(
         `assistant plan empty: brief ${request.occurrenceId} ${request.localDate}; evidence ${evidence.length}/${snapshot.sources.length}, model suggestions ${response.suggestions.length}`,
       );
+    const generatedAt = this.options.now?.() ?? new Date().toISOString();
     const itemIds = items
       .filter((i) => ["proposed", "accepted"].includes(i.state))
       .map((i) => i.id);
@@ -450,13 +466,14 @@ export class AssistantPlan {
         assistantId: request.assistantId,
         localDate: request.localDate,
         timezone: request.timezone,
-        generatedAt: this.options.now?.() ?? new Date().toISOString(),
+        generatedAt,
         coverage: snapshot.coverage,
         itemIds,
         text: briefText(
           response,
           itemIds.map((id) => items.find((i) => i.id === id)!),
           snapshot.coverage,
+          { at: generatedAt, timezone: request.timezone },
         ),
       },
       items,
