@@ -98,6 +98,9 @@ const eventLink = (link: string | undefined) => {
 };
 const dateLabel = (date: z.infer<typeof eventDate>) => date.dateTime ?? date.date!;
 
+/** The owner's calendar is slim (a handful of meetings a day), so a long look-ahead is cheap. */
+const CALENDAR_DAYS_AHEAD = 90;
+
 export function createCalendarSource(
   input: z.input<typeof calendarSelectionSchema>,
   access: {
@@ -124,7 +127,7 @@ export function createCalendarSource(
       const { from, to } =
         selection.from && selection.to
           ? { from: selection.from, to: selection.to }
-          : rollingWindow(fetchedAt, 1, 7);
+          : rollingWindow(fetchedAt, 1, CALENDAR_DAYS_AHEAD);
       const signal = AbortSignal.any([
         AbortSignal.timeout(15_000),
         ...(request.signal ? [request.signal] : []),
@@ -176,6 +179,7 @@ export function createCalendarSource(
           orderBy: "startTime",
           showDeleted: "false",
           maxResults: String(limit),
+          ...(request.cursor ? { pageToken: request.cursor } : {}),
           fields: "nextPageToken,items(id,summary,description,htmlLink,start,end,updated,status)",
         }).toString();
         const response = await (access.fetch ?? fetch)(url, {
@@ -226,19 +230,28 @@ export function createCalendarSource(
         });
         if (new Set(records.map((record) => record.externalId)).size !== records.length)
           throw new Error("Duplicate Calendar event");
-        // shortcut: only the first page is read, add resumable reconciliation if larger calendars require it.
+        // A sweep spans pages (and ticks): remember every event seen so only events Google no
+        // longer returns are tombstoned, and only once the last page has been read.
+        const seenKey = "calendar-seen:" + scope;
+        const seen = new Set([
+          ...(request.cursor
+            ? (access.store.serviceState(seenKey, z.array(z.string())) ?? [])
+            : []),
+          ...records.map((record) => record.externalId),
+        ]);
+        access.store.putServiceState(seenKey, result.nextPageToken ? [...seen] : []);
         const retained = new Map<string, SourceRecord>();
         if (!result.nextPageToken) {
           for (const record of access.store.sources()) {
             if (
               record.sourceKind === sourceKind &&
               record.accountId === accountId &&
-              record.externalId.startsWith(prefix)
+              record.externalId.startsWith(prefix) &&
+              !seen.has(record.externalId)
             )
               retained.set(record.externalId, record);
           }
         }
-        for (const record of records) retained.delete(record.externalId);
         // At most 100 records per page: stale events beyond that are tombstoned on later polls.
         const stale = [...retained.values()].filter((prior) => !prior.deleted);
         const tombstones = stale.slice(0, Math.max(0, 100 - records.length));
@@ -258,11 +271,11 @@ export function createCalendarSource(
           version: 1,
           records,
           coverage: result.nextPageToken
-            ? coverage("partial", "Calendar event limit reached")
+            ? coverage("partial", "Calendar window read in progress")
             : tombstones.length < stale.length
               ? coverage("partial", "Calendar reconciliation in progress")
               : coverage("ok", null),
-          nextCursor: null,
+          nextCursor: result.nextPageToken ?? null,
         });
         if (Buffer.byteLength(JSON.stringify(page)) > (request.maxBytes ?? 262_144))
           return failed("partial", "Calendar evidence exceeded its byte limit");

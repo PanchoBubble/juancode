@@ -302,6 +302,61 @@ it("tombstones more than 100 stale Calendar events across bounded polls", async 
   }
 });
 
+it("reads Calendar 90 days ahead and stores every page of a multi-page window", async () => {
+  const db = new AssistantStore(":memory:");
+  try {
+    const now = "2026-12-17T12:00:00.000Z";
+    const events = Array.from({ length: 120 }, (_, i) => ({
+      ...event,
+      id: `evt-${i}`,
+      start: { dateTime: "2026-12-18T10:00:00Z" },
+      end: { dateTime: "2026-12-18T11:00:00Z" },
+    }));
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+      const token = new URL(String(url)).searchParams.get("pageToken");
+      const start = token ? Number(token) : 0;
+      const items = events.slice(start, start + 50);
+      return Response.json({
+        items,
+        ...(start + 50 < events.length ? { nextPageToken: String(start + 50) } : {}),
+      });
+    });
+    const source = createCalendarSource(
+      { accountId: selection.accountId, calendarId: selection.calendarId },
+      {
+        store: db,
+        fetch,
+        credential: async () => ({
+          accessToken: "test-only",
+          scopes: [CALENDAR_READONLY_SCOPE],
+          expiresAt: "2027-01-01T00:00:00.000Z",
+        }),
+        now: () => now,
+      },
+    );
+    const statuses: string[] = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const page = await source.readPage({
+        cursor: db.sourceCursor("calendar", selection.accountId, source.scope),
+      });
+      db.ingest({ sources: page.records, coverage: page.coverage, cursor: page.nextCursor ?? "" });
+      statuses.push(page.coverage.status);
+    }
+    expect(statuses).toEqual(["partial", "partial", "ok"]);
+    const url = new URL(String(fetch.mock.calls[0]![0]));
+    expect(url.searchParams.get("timeMin")).toBe("2026-12-16T00:00:00.000Z");
+    expect(url.searchParams.get("timeMax")).toBe("2027-03-18T00:00:00.000Z"); // today + 91 days
+    expect(db.sources().filter((record) => !record.deleted)).toHaveLength(120);
+    expect(db.coverage()[0]).toMatchObject({
+      status: "ok",
+      coveredFrom: "2026-12-16T00:00:00.000Z",
+      coveredTo: "2027-03-18T00:00:00.000Z",
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it("logs Google token and Calendar failures without tokens or response bodies", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const fetch = vi.fn<typeof globalThis.fetch>();
