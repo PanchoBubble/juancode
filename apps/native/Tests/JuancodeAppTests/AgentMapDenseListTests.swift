@@ -61,7 +61,12 @@ import JuancodeWire
         target.activate()
         #expect(opened == ["dense-20"])
         if let path = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] {
-            host.rootView = AgentMapDenseList(map: map, groups: groups, selected: nil,
+            var mixed = map
+            let finished = MapSession(id: "finished", seatKey: "finished", title: "Finished task",
+                                      status: MapStatus(state: .done, processGone: false),
+                                      predecessors: [], children: [], subchains: [])
+            mixed.chains.insert(MapChain(slug: "completed", name: "Completed swarm", roots: [finished], subchains: []), at: 0)
+            host.rootView = AgentMapDenseList(map: mixed, groups: groups, selected: nil,
                                              openSession: { opened.append($0) }).environment(model)
             await Nap.ms(100)
             host.layoutSubtreeIfNeeded()

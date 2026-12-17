@@ -17,6 +17,10 @@ struct AgentMapDenseList: View {
 
     var body: some View {
         let cards = DenseMapList.cards(map)
+        let sections = Dictionary(grouping: cards) { card in
+            card.sessions.allSatisfy(DenseMapList.isFinished)
+                && Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) == nil
+        }
         GeometryReader { geometry in
             let columns = max(1, Int(max(0, geometry.size.width - 16) / 204))
             let width = max(0, (geometry.size.width - 24 - Double(columns - 1) * 8) / Double(columns))
@@ -28,8 +32,20 @@ struct AgentMapDenseList: View {
                         AgentMapHistoryButton(title: "History")
                     }.padding(.bottom, 4)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: columns), alignment: .leading, spacing: 8) {
-                        ForEach(cards) { card in
+                        ForEach(sections[false] ?? []) { card in
                             cardView(card, width: width)
+                        }
+                        if let completed = sections[true] {
+                            Section {
+                                ForEach(completed) { card in
+                                    cardView(card, width: width)
+                                }
+                            } header: {
+                                Text("Completed").font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(AgentMapStyle.labelDim)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.top, 8)
+                            }
                         }
                     }
                     if cards.isEmpty {
