@@ -155,3 +155,64 @@ kernel birth identities and Anthropic signed code hashes. No upstream code was c
 REMAINING interactive checks: local permission prompts, exact-window picker, real
 AX observation/AXPress, selected-window ScreenCaptureKit and live revoke during
 backend work. Those belong to dependent lanes and are not claimed passed here.
+
+## Local consent (Swift grant lane)
+
+The app's Desktop Control → Local consent and revoke menu is always available.
+The user explicitly enables the listener, requests Accessibility permission if
+needed, refreshes verified connections/windows, then approves the exact native
+session ID + connection UUID and window (application/title/CG number). There is
+one app-global panel/owner. Revoke is always enabled; replacing an owner requires
+revoke and a new connection/approval. No persisted grant, automatic startup or
+regrant. Closing the panel does not silently transfer ownership. App termination
+stops the listener and proof FD. Main daemon disconnect permanently ends the
+captured connection epoch; enabling again requires explicit local action.
+
+Window selection retains an AX element and process snapshot. A unique on-screen,
+layer-zero CG window must match its PID and exact AX bounds; ambiguous matches
+are excluded. Title is only a label. Process birth/executable, membership in AX
+windows, AX/CG identity and Accessibility permission are rechecked. Operation
+validation additionally requires the selected application/window to be focused;
+there is no automatic focus restoration. Moving/resizing a selected window
+invalidates this conservative identity proof; select and approve again.
+
+`DesktopControlGrant` owns connection/session/generation and the serialization lock.
+`DesktopControlBackend.prepare` may only prepare bounded cancellable work, never
+input. Its returned synchronous `commit` runs after lifetime, grant, window/focus
+and permission revalidation under the same lock as revoke. Backend commit must
+remain bounded and recheck any backend-specific retained AX identity immediately
+before input. `cancel` must synchronously invalidate retained targets and signal
+pending work without waiting for that work or reentering the grant/IPC locks.
+A backend owns opaque UUID observation/target handles scoped to context connection,
+full bound session, supplied grant generation and observation, expires them after
+30 seconds, clears them on new observe/cancel, consumes a press attempt before
+input, and never reconstructs selectors from labels. Later AX/SCK lanes implement
+these rules; the shipped default backend returns `unavailable` and cannot input.
+
+### Test-only native harness
+
+No production route or executable is added. Launch through XCTest, passing an
+inherited readable pipe FD in `JUANCODE_TEST_CONTROL_FD` and an inherited writable
+result pipe FD in `JUANCODE_TEST_RESULT_FD`:
+
+```sh
+swift test --package-path apps/native --filter DesktopControlHarness/testPipeHarness
+```
+
+The harness skips without both descriptors. A parent launcher must preserve these
+FDs across exec (clear FD_CLOEXEC). The first JSON result line names a temporary
+0700-home AF_UNIX socket. Only this XCTest uses synthetic process/session identity;
+production always uses kernel/daemon authentication. Connect one stdio transport
+client, then send LF-delimited pipe commands `approve`, `count`, `revoke`,
+`permission-loss`, `window-exit`, `session-exit`, `app-exit`, `quit`.
+`approve` requires exactly one authenticated fixture connection. Every result has
+fake input `count`; commands never touch the desktop. Lifetime is bounded to
+60 seconds/100 commands/4096 buffered bytes, with socket and directory cleanup.
+The fake backend counts press commits (no actual AX), and deliberately does not
+implement real observation/target behavior; final integration must extend the
+fixture with the later backend's opaque-handle semantics. The helper fixtures are
+in `apps/native/Tests/JuancodeDesktopTests/DesktopControlHarness.swift` only.
+
+REMAINING interactive checks: Accessibility prompt, local picker and approval,
+visible owner/revoke, focus changes and real AX/ScreenCaptureKit. No desktop action
+or permission prompt was performed during automated implementation.

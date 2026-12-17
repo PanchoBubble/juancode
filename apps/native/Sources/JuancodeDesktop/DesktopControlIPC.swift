@@ -52,6 +52,20 @@ public final class DesktopControlIPC: @unchecked Sendable {
         self.identity = identity; self.handler = handler; self.invalidate = invalidate
     }
 
+    /// Local consent UI only: credentials already verified at accept; recheck on selection.
+    public func consentContexts() -> [DesktopAuthenticatedContext] {
+        queue.sync { clients.values.compactMap { client in
+            guard (try? identity.revalidate(client.context)) != nil else { return nil }
+            return client.context
+        } }
+    }
+
+    public func revalidateConsent(_ context: DesktopAuthenticatedContext) throws {
+        // Do not acquire the IPC queue under the grant lock: invalidation runs
+        // from that queue into the grant. Kernel identity is independently safe.
+        try identity.revalidate(context)
+    }
+
     /// Start under the real user's home. An existing socket is refused, never stolen or blindly unlinked.
     public func start(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws {
         try queue.sync {

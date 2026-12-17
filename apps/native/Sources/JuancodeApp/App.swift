@@ -393,6 +393,9 @@ struct JuancodeApp: App {
                 // The 900x560 minimum is held by constraints in RootView's WindowBackground.
         }
         .commands {
+            CommandMenu("Desktop Control") {
+                Button("Local consent and revoke…") { DesktopConsentPanel.show(model: model) }
+            }
             // `replacing` drops SwiftUI's default "New Window ⌘N", which otherwise
             // wins ⌘N whenever the terminal isn't focused (the app is single-window).
             CommandGroup(replacing: .newItem) {
