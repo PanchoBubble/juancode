@@ -249,7 +249,7 @@ extension RustCoreClient {
         }
     }
 
-    private func publishHandoffs(_ apply: (inout ChainHandoffBook) -> Void) {
+    func publishHandoffs(_ apply: (inout ChainHandoffBook) -> Void) {
         let (book, listeners) = lock.withLock {
             () -> (ChainHandoffBook, [@Sendable (ChainHandoffBook) -> Void]) in
             var book = handoffBook ?? ChainHandoffBook()

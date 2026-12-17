@@ -135,6 +135,23 @@ final class RustCoreSearchTests: XCTestCase {
 /// Answers `listSessions` with two rows and `searchSessions` with whatever the test
 /// put in `hits`. Each behaviour a test needs to bend is a switch rather than a
 /// subclass, the way `QueueDaemon` does it.
+/// The attention snapshot is decoded straight from the frame's bytes
+/// (juancode-c2a7.4); a subscriber still gets every item the daemon sent.
+final class RustCoreAttentionFrameTests: XCTestCase {
+    func testAnAttentionSnapshotReachesTheSubscriber() async throws {
+        let daemon = SearchDaemon()
+        daemon.capabilities.append("attention")
+        try await withSearchDaemon(daemon) { core in
+            let got = XCTestExpectation(description: "attention items")
+            let cancel = core.subscribeAttention { items in
+                if items?.map(\.id) == ["a1"], items?.first?.kind == "waiting" { got.fulfill() }
+            }
+            defer { cancel() }
+            await XCTWaiter().fulfillment(of: [got], timeout: 5)
+        }
+    }
+}
+
 private final class SearchDaemon: @unchecked Sendable {
     private let lock = NSLock()
     private var received: [[String: Any]] = []
@@ -159,6 +176,11 @@ private final class SearchDaemon: @unchecked Sendable {
                 row(id: "s-dispatched", title: "dispatched work", updatedAt: 3000),
                 row(id: "s-older", title: "older work", updatedAt: 2000),
             ]])]
+        case "subscribeAttention":
+            return [searchJson(["type": "attention", "items": [[
+                "id": "a1", "sessionId": "s-dispatched", "kind": "waiting", "createdAt": 1,
+                "updatedAt": 2, "acknowledged": false, "resolved": false,
+            ]]])]
         case "searchSessions":
             if swallowSearch { return [] }
             guard let requestId = frame["requestId"] as? String else { return [] }

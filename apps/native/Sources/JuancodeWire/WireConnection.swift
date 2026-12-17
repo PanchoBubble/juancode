@@ -58,15 +58,20 @@ public final class WireConnection: @unchecked Sendable {
 
     /// Every decoded frame, in arrival order, on the URLSession delegate queue.
     private let onFrame: @Sendable (Frame) -> Void
+    /// Sees each frame's raw bytes first; returning true means it handled the frame,
+    /// so the generic `JSONSerialization` pass is skipped.
+    private let onRawFrame: (@Sendable (Data) -> Bool)?
     /// Fires when the socket drops and when it comes back, so the UI can say so
     /// instead of quietly showing a frozen session.
     private let onConnectionChange: @Sendable (Bool, String?) -> Void
 
     public init(url: URL,
          onFrame: @escaping @Sendable (Frame) -> Void,
-         onConnectionChange: @escaping @Sendable (Bool, String?) -> Void) {
+         onConnectionChange: @escaping @Sendable (Bool, String?) -> Void,
+         onRawFrame: (@Sendable (Data) -> Bool)? = nil) {
         self.url = url
         self.onFrame = onFrame
+        self.onRawFrame = onRawFrame
         self.onConnectionChange = onConnectionChange
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
@@ -192,8 +197,9 @@ public final class WireConnection: @unchecked Sendable {
     }
 
     private func handle(text: String) {
-        guard let data = text.data(using: .utf8),
-              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        guard let data = text.data(using: .utf8) else { return }
+        if let onRawFrame, onRawFrame(data) { return }
+        guard let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = body["type"] as? String else {
             // A core that sends us junk is a core bug, not a reason to tear the
             // connection down: the same tolerance the spec asks of a core.

@@ -334,7 +334,10 @@ public enum CoreProxyServer {
     /// else. Rebuilt from the parsed object rather than string-spliced so a daemon
     /// that grows a field does not lose it here.
     static func withGlobalPauseAdvertised(_ text: String) -> String? {
-        guard let data = text.data(using: .utf8),
+        // Every daemon frame passes here, attention snapshots of tens of MB included:
+        // a byte scan rules out all but `serverInfo` before anything is parsed.
+        guard text.utf8.contains("\"serverInfo\"".utf8),
+              let data = text.data(using: .utf8),
               var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               obj["type"] as? String == "serverInfo" else { return nil }
         var caps = obj["capabilities"] as? [String] ?? []

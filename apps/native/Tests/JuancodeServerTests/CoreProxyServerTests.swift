@@ -14,6 +14,17 @@ import JuancodePersistence
 /// sockets on both sides.
 final class CoreProxyServerTests: XCTestCase {
 
+    /// Only `serverInfo` is rewritten; every other frame passes untouched (juancode-c2a7.4).
+    func testOnlyServerInfoGainsTheGlobalPauseCapability() throws {
+        XCTAssertNil(CoreProxyServer.withGlobalPauseAdvertised(#"{"items":[],"type":"attention"}"#))
+        XCTAssertNil(CoreProxyServer.withGlobalPauseAdvertised(#"{"type":"output","data":"serverInfo"}"#))
+        let out = try XCTUnwrap(CoreProxyServer.withGlobalPauseAdvertised(
+            #"{"type":"serverInfo","protocolVersion":1,"capabilities":["a"]}"#))
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
+        XCTAssertEqual(obj["capabilities"] as? [String], ["a", "globalPause"])
+        XCTAssertEqual(obj["protocolVersion"] as? Int, 1)
+    }
+
     // MARK: - Fixtures
 
     private static func meta(_ id: String, worktree: String? = nil) -> SessionMeta {

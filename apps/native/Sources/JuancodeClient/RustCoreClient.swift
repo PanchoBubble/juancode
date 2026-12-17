@@ -257,7 +257,8 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         self.connection = WireConnection(
             url: url,
             onFrame: { [box] frame in box.value?.handle(frame: frame) },
-            onConnectionChange: { [box] up, reason in box.value?.connectionChanged(up: up, reason: reason) })
+            onConnectionChange: { [box] up, reason in box.value?.connectionChanged(up: up, reason: reason) },
+            onRawFrame: { [box] data in box.value?.handleListFrame(data) ?? false })
         let conn = self.connection
         self.ephemeral = RemoteEphemeralPtys(send: { conn.send($0) })
         box.value = self
@@ -2446,6 +2447,36 @@ private final class GitHubWaiter<Value: Sendable>: @unchecked Sendable {
 /// core's own — a hand decoder here would be a second spelling of a schema that already
 /// exists on the other side.
 extension RustCoreClient {
+    /// The list snapshots (attention, sessions, handoffs) decoded straight from the
+    /// wire bytes: they reach tens of MB, and the generic path parses them, writes
+    /// every item back out and parses it again. Anything short of a clean decode
+    /// returns false and takes that generic path, which keeps its per-item handling.
+    func handleListFrame(_ data: Data) -> Bool {
+        let decoder = JSONDecoder()
+        if data.range(of: Self.attentionMarker) != nil,
+           let frame = try? decoder.decode(AttentionListFrame.self, from: data), frame.type == "attention" {
+            publishAttention(frame.items)
+            return true
+        }
+        if data.range(of: Self.sessionsMarker) != nil,
+           let frame = try? decoder.decode(SessionListFrame.self, from: data), frame.type == "sessions" {
+            backfill(frame.sessions)
+            return true
+        }
+        if data.range(of: Self.handoffsMarker) != nil,
+           let frame = try? decoder.decode(HandoffListFrame.self, from: data), frame.type == "handoffs" {
+            publishHandoffs { $0.replace(with: frame.handoffs) }
+            return true
+        }
+        return false
+    }
+    private static let attentionMarker = Data(#""type":"attention""#.utf8)
+    private static let sessionsMarker = Data(#""type":"sessions""#.utf8)
+    private static let handoffsMarker = Data(#""type":"handoffs""#.utf8)
+    private struct AttentionListFrame: Decodable { let type: String; let items: [AttentionItem] }
+    private struct SessionListFrame: Decodable { let type: String; let sessions: [SessionMeta] }
+    private struct HandoffListFrame: Decodable { let type: String; let handoffs: [ChainHandoff] }
+
     static func decodeJSON<T: Decodable>(_ type: T.Type, _ value: Any?) -> T? {
         guard let value, !(value is NSNull) else { return nil }
         guard let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
