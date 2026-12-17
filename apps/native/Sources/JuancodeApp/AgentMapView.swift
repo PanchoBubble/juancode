@@ -347,11 +347,8 @@ struct AgentMapView: View {
                         ZStack(alignment: .topLeading) {
                             DenseAgentMap(map: shown, projects: attribution, selected: $selected,
                                           openTerminal: openTerminal, browseTerminal: showTerminalPanel,
-                                          trailingInset: mapTrailingInset, covered: mapCovered || denseList, branch: $epicBranch) {
-                                model.savedOutputId = nil
-                                if panel == .assistant { closePanel() }
-                                tuckSelected()
-                            }
+                                          trailingInset: mapTrailingInset, covered: mapCovered || denseList, branch: $epicBranch,
+                                          clearSelection: mapBackgroundTap)
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
                                 .opacity(denseList ? 0 : 1)
@@ -361,7 +358,7 @@ struct AgentMapView: View {
                                 AgentMapDenseList(map: shown, groups: groups, selected: selected,
                                                   openSession: { id in
                                                       if !model.openClosedResult(sessionId: id) { showTerminalPanel(id) }
-                                                  })
+                                                  }, backgroundTap: mapBackgroundTap)
                                     .padding(.trailing, mapTrailingInset)
                                     .frame(width: stableMapWidth, height: panelHeight)
                                     .clipped()
@@ -1035,6 +1032,13 @@ struct AgentMapView: View {
 
     /// Slides the open session panel to the map's edge, remembering its tab and width.
     /// Only the panel goes: the session, its pty and its terminal surface keep running.
+    /// A click on empty map or list space puts the open session panel away.
+    private func mapBackgroundTap() {
+        model.savedOutputId = nil
+        if panel == .assistant { closePanel() }
+        tuckSelected()
+    }
+
     private func tuckSelected() {
         guard let s = selected else { return }
         tucks.tuck(s, panel: AgentMapTuckedPanel(tab: sessionTabOf == s ? sessionTab : .terminal, width: panelWidth))

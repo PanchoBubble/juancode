@@ -72,4 +72,50 @@ import JuancodeWire
             try data.write(to: URL(fileURLWithPath: path).appendingPathComponent("dense-list.png"))
         }
     }
+
+    /// juancode-kh9y: the List is the default map view, so a click on its empty space must tuck
+    /// the open session panel the way a canvas click does, while a card click still opens it.
+    @Test func emptySpaceClickTucksAndCardClickStillOpens() async throws {
+        _ = NSApplication.shared
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let row = SessionMeta(id: "solo", provider: .claude, cwd: "/tmp/one", title: "Solo session",
+                              status: .running, exitCode: nil, createdAt: now, updatedAt: now,
+                              cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let model = AppModel(core: FakeOracleCore([row]))
+        model.sessions = [row]
+        let map = AgentMap.build(sessions: [row], activities: ["solo": .busy], chains: ChainBook([]),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        let groups = MapProjects.groups(map) { _ in row.cwd }
+        var opened: [String] = [], tucks = 0
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 432, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: "solo",
+                                                           openSession: { opened.append($0) },
+                                                           backgroundTap: { tucks += 1 }).environment(model))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+
+        func click(_ point: CGPoint) async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                               pressure: type == .leftMouseDown ? 1 : 0)
+                if let event { window.sendEvent(event) }
+                await Nap.ms(30)
+            }
+            await Nap.ms(100)
+        }
+        // Window coordinates are bottom-up: near the bottom is empty list space below the one card.
+        await click(CGPoint(x: 216, y: 40))
+        #expect(tucks == 1)
+        #expect(opened.isEmpty)
+        let card = try #require(HintRegistry.shared.targets(in: window).last)
+        await click(CGPoint(x: card.frame.midX, y: card.frame.midY))
+        #expect(opened == ["solo"])
+        #expect(tucks == 1)
+    }
 }

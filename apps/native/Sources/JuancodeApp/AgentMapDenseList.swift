@@ -9,6 +9,8 @@ struct AgentMapDenseList: View {
     let groups: [MapProjects.Group]
     let selected: String?
     var openSession: (String) -> Void
+    /// A click on empty list space, as on the canvas map: tucks the open session panel.
+    var backgroundTap: () -> Void = {}
     @Environment(AppModel.self) private var model
     @State private var browser: DenseMapList.Card?
     @State private var replying: QuestionItem?
@@ -34,6 +36,12 @@ struct AgentMapDenseList: View {
                         Text("No sessions in this view").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 24)
                     }
                 }.padding(12).padding(.top, 30)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                    // Behind the cards, so they keep their own clicks.
+                    .background {
+                        Button(action: backgroundTap) { Color.clear.contentShape(Rectangle()) }
+                            .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
+                    }
             }
         }
         .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
