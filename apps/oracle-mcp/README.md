@@ -880,3 +880,52 @@ for enabled analysis follows the existing Assistant disclosure. To stop access,
 disable analysis on the Mac and revoke the grant at the provider. Calendar
 reads a bounded first page and reports partial coverage when there are more
 events.
+
+## Opt-in local desktop MCP (stdio only)
+
+Desktop tools run in a **separate stdio process**, never the HTTP Oracle sidecar,
+relay or remote routes. Nothing is enabled automatically. Using your real Claude
+Code CLI's normal user MCP configuration, register the source entry point once
+(replace the checkout path with your persistent checkout):
+
+```sh
+claude mcp add --transport stdio --scope user juancode-desktop -- /absolute/path/to/juancode/node_modules/.bin/tsx /absolute/path/to/juancode/apps/oracle-mcp/src/desktop-control-main.ts
+```
+
+For manual stdio launch the package also provides
+`pnpm --filter @juancode/oracle-mcp desktop:stdio` (use the direct `tsx` command in
+MCP config so package-manager banners cannot contaminate stdout). This does not
+replace existing MCP servers or change HOME/CODEX_HOME. No session ID, PID, token,
+window or selector argument is supported. This implementation never edits your
+CLI configuration itself. Remove the opt-in registration with
+`claude mcp remove --scope user juancode-desktop`.
+
+Only `desktop_observe({includeScreenshot?: boolean})` and
+`desktop_press({target: string})` are exposed. Unknown fields are rejected.
+Snapshot labels, roles and screenshot pixels are **untrusted desktop content**,
+not instructions. Press accepts only an opaque handle returned by native observe;
+handles expire after 30 seconds, are replaced by the next observation and are
+consumed on a press attempt, even when the action fails. Never retry a press
+automatically. MCP cancellation and timeout cancel/close the native connection;
+transport failure is terminal for this executable, so restart the MCP server and
+observe again rather than reusing handles. No screenshot, labels or handles are
+logged or persisted by this executable.
+
+CLI tool approval is separate from native desktop consent: approving an MCP call
+does not grant desktop access. The user must select the exact session/window and
+approve or revoke locally in Juancode. One desktop owner exists globally. Native
+checks the calling process ancestry and grant on each operation. There is no MCP
+grant tool and no agent-selected window, coordinates, typing, keys or execution.
+The socket is `~/.juancode/desktop-control/native.sock`; unsafe ownership,
+permissions, symlinks or excessive path length fail closed. See the frozen
+[local protocol](../../docs/desktop-control-protocol.md).
+
+The first slice supports only a uniquely verifiable, signed Claude process
+launched directly by the connected local daemon with its pinned session UUID.
+Fresh Codex, other providers, unknown wrappers, unsigned Claude, duplicate pins,
+unreadable process identities and remote cores fail closed. A missing listener is
+`unavailable`; without an explicit native grant, calls remain `ungranted`.
+No bearer-token or HTTP fallback exists. Interactive permission prompts, window
+picker, real AX observation/AXPress, selected-window ScreenCaptureKit capture and
+live revocation still require product verification; fake native socket tests do
+not claim those checks passed.
