@@ -254,6 +254,9 @@ async fn swap_inner(
     // that window, and the flush below is what puts it in the store.
     tokio::time::sleep(SETTLE).await;
     handles.sessions.flush_all();
+    if let Some(analytics) = handles.analytics.as_ref() {
+        analytics.flush();
+    }
 
     let dir = data_dir();
     let fds: Vec<i32> = carried.iter().map(|c| c.spec.master_fd).collect();

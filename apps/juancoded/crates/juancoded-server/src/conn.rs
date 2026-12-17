@@ -32,6 +32,7 @@ use juancoded_persistence::review_store::ReviewStore;
 use juancoded_state::registry::{AdoptRequest, Attached, CreateRequest, SessionEvent, StateError};
 use juancoded_state::{ClientId, SessionReaper, SessionsApi};
 
+use crate::analytics::Analytics;
 use crate::chains::{ChainChange, ChainRefusal, Chains};
 use crate::ephemeral::EphemeralPtys;
 use crate::global_pause::GlobalPause;
@@ -170,6 +171,7 @@ fn release(sessions: &Arc<dyn SessionsApi>, reaper: Option<&Arc<SessionReaper>>,
 
 pub async fn handle(socket: WebSocket, handles: CoreHandles) {
     let CoreHandles {
+        analytics,
         attention,
         sessions,
         contributions,
@@ -388,6 +390,7 @@ pub async fn handle(socket: WebSocket, handles: CoreHandles) {
                             Ok(msg) => handle_client_message(
                                 msg,
                                 &Tree {
+                                    analytics: analytics.as_ref(),
                                     sessions: &sessions,
                                     contributions: &contributions,
                                     queue: queue.as_ref(),
@@ -969,17 +972,31 @@ fn start_create(
     job: CreateJob,
     sessions: &Arc<dyn SessionsApi>,
     chains: Option<&Arc<Chains>>,
+    analytics: Option<(Arc<Analytics>, &'static str)>,
     client: ClientId,
     fanout: &mut Fanout,
 ) {
     let id = uuid::Uuid::new_v4().to_string();
+    let provider = req.provider;
     let chains = chains.cloned();
     let oob = fanout.oob.clone();
     let timing = fanout.seed_timing;
     let reserved = id.clone();
     start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
-        match sessions.create_as(reserved, req) {
+        match sessions.create_as(reserved.clone(), req) {
             Ok(meta) => {
+                if let Some((analytics, source)) = &analytics {
+                    analytics.session_meta(
+                        "created",
+                        &meta,
+                        Some(source),
+                        serde_json::json!({
+                            "worktree": meta.worktree_path.is_some(),
+                            "preset": meta.preset,
+                            "skipPermissions": meta.skip_permissions,
+                        }),
+                    );
+                }
                 let meta = settle_create(sessions, chains.as_deref(), meta, job, oob, timing);
                 let id = meta.id.clone();
                 reply.push(ServerMessage::Created {
@@ -996,6 +1013,16 @@ fn start_create(
                 Some(id)
             }
             Err(e) => {
+                if let Some((analytics, source)) = &analytics {
+                    analytics.session(
+                        "create_failed",
+                        &reserved,
+                        Some(provider.as_str()),
+                        None,
+                        Some(source),
+                        serde_json::json!({ "error": e.to_string() }),
+                    );
+                }
                 reply.push(ServerMessage::Error {
                     session_id: None,
                     message: e.to_string(),
@@ -1270,6 +1297,8 @@ fn transcript_frame<'a>(
 /// together and always come from the same loader: a handler holding this cannot be
 /// looking at one tree's sessions and another tree's queue.
 struct Tree<'a> {
+    /// Lifecycle facts for local usage analytics; `record` never blocks.
+    analytics: Option<&'a Arc<Analytics>>,
     sessions: &'a Arc<dyn SessionsApi>,
     contributions: &'a ContributionRegistry,
     queue: Option<&'a Arc<dyn QueueApi>>,
@@ -1320,6 +1349,30 @@ fn diff_comments_frame(reviews: &Arc<dyn ReviewStore>, session_id: String) -> Se
     }
 }
 
+/// `ok` on success, `failed` (with the error) otherwise; provider and model off the row.
+fn lifecycle_fact<T>(
+    analytics: &Analytics,
+    sessions: &Arc<dyn SessionsApi>,
+    session_id: &str,
+    result: &Result<T, StateError>,
+    ok: &str,
+    failed: &str,
+) {
+    let meta = sessions.meta(session_id);
+    let (what, extra) = match result {
+        Ok(_) => (ok, serde_json::Value::Null),
+        Err(e) => (failed, serde_json::json!({ "error": e.to_string() })),
+    };
+    analytics.session(
+        what,
+        session_id,
+        meta.as_ref().map(|m| m.provider.as_str()),
+        meta.as_ref().and_then(crate::analytics::model_of),
+        None,
+        extra,
+    );
+}
+
 fn handle_client_message(
     msg: ClientMessage,
     tree: &Tree<'_>,
@@ -1330,6 +1383,7 @@ fn handle_client_message(
     outbound: &mut Vec<ServerMessage>,
 ) {
     let Tree {
+        analytics,
         attention,
         sessions,
         contributions,
@@ -1373,6 +1427,11 @@ fn handle_client_message(
                 return;
             };
             let (cols, rows) = grid_or_default(cols, rows);
+            let source = if dispatch_id.is_some() {
+                "dispatch"
+            } else {
+                "ui"
+            };
             let req = CreateRequest {
                 provider: provider_id,
                 cwd,
@@ -1403,6 +1462,7 @@ fn handle_client_message(
                 },
                 sessions,
                 chains,
+                analytics.cloned().map(|a| (a, source)),
                 client,
                 fanout,
             );
@@ -1508,7 +1568,8 @@ fn handle_client_message(
                 fanout,
                 move |sessions, reply| {
                     let result = (|| {
-                        let meta = attention.ok_or(StateError::NotFound)?
+                        let meta = attention
+                            .ok_or(StateError::NotFound)?
                             .closed_session(&session_id)
                             .map_err(|e| StateError::Store(e.to_string()))?
                             .ok_or(StateError::NotFound)?;
@@ -1530,8 +1591,22 @@ fn handle_client_message(
                 return;
             }
             let id = session_id.clone();
+            let analytics = analytics.cloned();
             start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
-                match sessions.reactivate(&session_id, client, cols, rows) {
+                let result = sessions.reactivate(&session_id, client, cols, rows);
+                // `Ok(None)` was already live: nothing was resumed.
+                if let Some(analytics) = analytics.as_ref().filter(|_| !matches!(result, Ok(None)))
+                {
+                    lifecycle_fact(
+                        analytics,
+                        sessions,
+                        &session_id,
+                        &result,
+                        "resumed",
+                        "resume_failed",
+                    );
+                }
+                match result {
                     // Already live: the client is welcome to it, and there is nothing
                     // to say.
                     Ok(None) => Some(session_id),
@@ -1567,13 +1642,20 @@ fn handle_client_message(
                 return;
             }
             let id = session_id.clone();
+            let analytics = analytics.cloned();
             start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
-                attached_or_error(
-                    sessions,
-                    session_id.clone(),
-                    sessions.restart_fresh(&session_id, client, cols, rows),
-                    reply,
-                )
+                let result = sessions.restart_fresh(&session_id, client, cols, rows);
+                if let (Some(analytics), Ok(_)) = (&analytics, &result) {
+                    if let Some(meta) = sessions.meta(&session_id) {
+                        analytics.session_meta(
+                            "restarted_fresh",
+                            &meta,
+                            None,
+                            serde_json::Value::Null,
+                        );
+                    }
+                }
+                attached_or_error(sessions, session_id.clone(), result, reply)
             });
         }
 
@@ -1747,11 +1829,21 @@ fn handle_client_message(
             // Dormancy is the row that says "there is a conversation here, wake me";
             // stamping it onto one that crashed, or onto one the user killed, would
             // put those rows in the set a global play revives.
-            if let Err(e) = sessions.sleep(&session_id) {
-                outbound.push(ServerMessage::Error {
+            match sessions.sleep(&session_id) {
+                Ok(_) => {
+                    if let Some((analytics, meta)) = analytics.zip(sessions.meta(&session_id)) {
+                        analytics.session_meta(
+                            "slept",
+                            &meta,
+                            Some("manual"),
+                            serde_json::Value::Null,
+                        );
+                    }
+                }
+                Err(e) => outbound.push(ServerMessage::Error {
                     session_id: Some(session_id),
                     message: e.to_string(),
-                });
+                }),
             }
         }
 
@@ -2145,7 +2237,10 @@ fn handle_client_message(
             let id = session_id.clone();
             let attention = attention.cloned();
             let transcripts = transcripts.cloned();
+            let analytics = analytics.cloned();
             start_lifecycle(id, sessions, client, fanout, move |sessions, reply| {
+                // Read before the row goes.
+                let row = analytics.as_ref().and(sessions.meta(&session_id));
                 if let Some(attention) = attention {
                     if let Some(plane) = transcripts {
                         crate::transcript_pump::Pump::new().poll_session(
@@ -2163,11 +2258,16 @@ fn handle_client_message(
                         return None;
                     }
                 }
-                if let Err(e) = sessions.delete(&session_id) {
-                    reply.push(ServerMessage::Error {
+                match sessions.delete(&session_id) {
+                    Ok(_) => {
+                        if let Some((analytics, meta)) = analytics.as_ref().zip(row.as_ref()) {
+                            analytics.session_meta("deleted", meta, None, serde_json::Value::Null);
+                        }
+                    }
+                    Err(e) => reply.push(ServerMessage::Error {
                         session_id: Some(session_id),
                         message: e.to_string(),
-                    });
+                    }),
                 }
                 None
             });
@@ -2901,6 +3001,7 @@ mod tests {
         handle_client_message(
             msg,
             &Tree {
+                analytics: handles.analytics.as_ref(),
                 sessions: &handles.sessions,
                 contributions: &handles.contributions,
                 queue: handles.queue.as_ref(),
@@ -2965,6 +3066,7 @@ mod tests {
         handle_client_message(
             msg,
             &Tree {
+                analytics: handles.analytics.as_ref(),
                 sessions: &handles.sessions,
                 contributions: &handles.contributions,
                 queue: handles.queue.as_ref(),
@@ -3588,6 +3690,7 @@ mod tests {
             handle_client_message(
                 msg,
                 &Tree {
+                    analytics: self.handles.analytics.as_ref(),
                     sessions: &self.handles.sessions,
                     contributions: &self.handles.contributions,
                     queue: self.handles.queue.as_ref(),
@@ -4130,6 +4233,120 @@ mod tests {
                 .delivery,
             HandoffDelivery::NotSent
         );
+    }
+
+    /// Every lifecycle frame leaves its analytics fact; a failed create names its provider.
+    #[tokio::test]
+    async fn lifecycle_frames_record_usage_events() {
+        let mut wire = Wire::new();
+        let mut fanout = fanout();
+        let analytics = Arc::clone(
+            wire.handles
+                .analytics
+                .as_ref()
+                .expect("the test tree mounts a store"),
+        );
+        let create = |cwd: &str, dispatch_id: Option<String>| ClientMessage::Create {
+            provider: "claude".into(),
+            cwd: cwd.into(),
+            cols: None,
+            rows: None,
+            initial_input: None,
+            skip_permissions: None,
+            model: Some("opus".into()),
+            preset: None,
+            isolate_worktree: None,
+            worktree_name: None,
+            workspace_checkout: None,
+            reclaim_slot: None,
+            dispatch_id,
+            from_session_id: None,
+            role: None,
+            epic: None,
+            ticket: None,
+            successor_of: None,
+        };
+        let sent = wire.step(create("/tmp", Some("d-1".into())), &mut fanout);
+        let id = sent
+            .iter()
+            .find_map(|f| match f {
+                ServerMessage::Created { session } => Some(session.id.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no created in {sent:?}"));
+        wire.step(create("/definitely/not/a/dir", None), &mut fanout);
+        let sleep = |wire: &mut Wire, fanout: &mut Fanout| {
+            wire.step(
+                ClientMessage::SleepSession {
+                    session_id: id.clone(),
+                },
+                fanout,
+            );
+        };
+        async fn settle(wire: &Wire, id: &str) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while wire.sessions().is_running(id) {
+                assert!(std::time::Instant::now() < deadline, "never exited");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        sleep(&mut wire, &mut fanout);
+        settle(&wire, &id).await;
+        wire.step(
+            ClientMessage::RestartFresh {
+                session_id: id.clone(),
+                cols: 80,
+                rows: 24,
+            },
+            &mut fanout,
+        );
+        sleep(&mut wire, &mut fanout);
+        settle(&wire, &id).await;
+        wire.step(
+            ClientMessage::Reactivate {
+                session_id: id.clone(),
+                cols: 80,
+                rows: 24,
+            },
+            &mut fanout,
+        );
+        wire.step(
+            ClientMessage::DeleteSession {
+                session_id: id.clone(),
+            },
+            &mut fanout,
+        );
+
+        let events = analytics.take_queued();
+        let names: Vec<&str> = events.iter().map(|e| e.name.as_str()).collect();
+        let created = events
+            .iter()
+            .find(|e| e.name == "session.created")
+            .expect("{names:?}");
+        assert_eq!(created.source.as_deref(), Some("dispatch"));
+        assert_eq!(created.provider.as_deref(), Some("claude"));
+        assert_eq!(created.model.as_deref(), Some("opus"));
+        assert_eq!(created.session_id.as_deref(), Some(id.as_str()));
+        let failed = events
+            .iter()
+            .find(|e| e.name == "session.create_failed")
+            .unwrap_or_else(|| panic!("{names:?}"));
+        assert_eq!(failed.source.as_deref(), Some("ui"));
+        assert_eq!(failed.provider.as_deref(), Some("claude"));
+        for name in [
+            "session.slept",
+            "session.restarted_fresh",
+            "session.deleted",
+        ] {
+            assert!(names.contains(&name), "{name} missing from {names:?}");
+        }
+        assert!(
+            names.contains(&"session.resumed") || names.contains(&"session.resume_failed"),
+            "{names:?}"
+        );
+        assert!(events
+            .iter()
+            .all(|e| e.kind == "lifecycle" && e.name.starts_with("session.")));
     }
 
     #[tokio::test]

@@ -19,8 +19,8 @@ use juancoded_cordis::services::transcripts::TranscriptsService;
 use juancoded_cordis::{Bus, ContributionRegistry, Loader};
 use juancoded_persistence::review_store::ReviewStore;
 use juancoded_state::{
-    ChainStoreService, ReaperConfig, ReaperProbes, ReviewStoreService, SessionReaper, SessionsApi,
-    StallPolicy, StoreService, StuckWatch,
+    AnalyticsStoreService, ChainStoreService, ReaperConfig, ReaperProbes, ReviewStoreService,
+    SessionReaper, SessionsApi, StallPolicy, StoreService, StuckWatch,
 };
 
 use crate::chains::Chains;
@@ -45,6 +45,9 @@ use crate::transcript_pump::{self, TranscriptPlane};
 /// no error, no log, just a dock that never updates.
 #[derive(Clone)]
 pub struct CoreHandles {
+    /// Local usage analytics. `None` when the tree mounted no store for it; the
+    /// `/api/analytics/*` routes then answer 503.
+    pub analytics: Option<Arc<crate::analytics::Analytics>>,
     /// Shared inbox; unavailable if its persisted book cannot be loaded.
     pub attention: Option<Arc<crate::attention::Attention>>,
     pub sessions: Arc<dyn SessionsApi>,
@@ -179,7 +182,18 @@ impl CoreHandles {
             Arc::clone(&sessions),
             loader.services().resolve::<StoreService>().ok(),
         );
+        let analytics = loader
+            .services()
+            .resolve::<AnalyticsStoreService>()
+            .ok()
+            .map(|store| {
+                crate::analytics::Analytics::new(
+                    store,
+                    crate::analytics::AnalyticsConfig::from_env(),
+                )
+            });
         Self {
+            analytics,
             attention,
             sessions,
             contributions: loader.contributions().clone(),
@@ -273,6 +287,9 @@ pub(crate) fn router(handles: CoreHandles) -> Router {
         // than the route vanishing, so a client gets an answer instead of a 501 that
         // means something else.
         .merge(crate::reexec::routes())
+        // Local usage analytics. Daemon listeners only: the Swift relay does not
+        // forward these to remote clients.
+        .merge(crate::analytics::routes())
         // Everything else under `/api`. A router miss here would be a bare 404, which
         // is the SAME answer this core gives for a session id it does not hold — and a
         // client cannot act on a status that means two things: the sidecar read one as
@@ -370,6 +387,13 @@ pub async fn serve(handles: CoreHandles, config: ServeConfig) -> Result<()> {
         Arc::clone(&handles.sessions),
         juancoded_core::notify::config_path(),
     );
+    // Batch writer and the exit / prompt-failure watch; both no-ops without a store.
+    let _analytics = handles.analytics.as_ref().map(|a| {
+        (
+            a.spawn_writer(),
+            a.spawn_session_watch(Arc::clone(&handles.sessions)),
+        )
+    });
     let upgrade_handles = handles.clone();
     let app = router(handles);
 

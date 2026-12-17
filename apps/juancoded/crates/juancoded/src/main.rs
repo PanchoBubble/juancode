@@ -97,6 +97,7 @@ async fn main() -> Result<()> {
     // Kept for the shutdown path: it is the only thing there that can persist what a
     // live session has printed since the last throttled write.
     let live = Arc::clone(&handles.sessions);
+    let analytics = handles.analytics.clone();
     // The lifetime contract the launcher handed this process, so an app that dies
     // BADLY — SIGKILL, force quit, a terminal that vanished — does not leave a daemon
     // at PPID 1 holding ptys forever. macOS has no PDEATHSIG, so this side has to
@@ -112,7 +113,7 @@ async fn main() -> Result<()> {
         r = serve(handles, config) => r?,
         signal = shutdown_signal() => {
             info!(%signal, "shutting down");
-            stop_serving(&live, run_file.as_deref());
+            stop_serving(&live, analytics.as_deref(), run_file.as_deref());
         }
         // Deliberately the SAME arm shape as the signal: an orphaned daemon leaves
         // through the identical path a SIGTERM takes, so the run file is cleared and
@@ -126,7 +127,7 @@ async fn main() -> Result<()> {
                 "the launch that owned this daemon is gone; shutting down rather than \
                  outliving it at PPID 1"
             );
-            stop_serving(&live, run_file.as_deref());
+            stop_serving(&live, analytics.as_deref(), run_file.as_deref());
         }
     }
     // Dropping the loader unwinds every plugin's effects in reverse mount order,
@@ -149,8 +150,15 @@ async fn main() -> Result<()> {
 /// never succeeded — where another daemon is the live one — and writing this
 /// process's rehydrated scrollback then would overwrite ITS rows with older bytes,
 /// and remove a run file that is not ours.
-fn stop_serving(live: &Arc<dyn juancoded_state::SessionsApi>, run_file: Option<&std::path::Path>) {
+fn stop_serving(
+    live: &Arc<dyn juancoded_state::SessionsApi>,
+    analytics: Option<&juancoded_server::analytics::Analytics>,
+    run_file: Option<&std::path::Path>,
+) {
     let flushed = live.flush_all();
+    if let Some(analytics) = analytics {
+        analytics.flush();
+    }
     // Labelled, and labelled `quit` rather than left to look like a reap. The ptys are
     // this process's children and die with it, so every live agent is interrupted here
     // — the reaper's own sleeps say `session_sleep reason=idle_reap|live_cap`, and a

@@ -6,6 +6,7 @@
 //! needs no FFI: the boundary the Swift app would talk over already exists and
 //! remote clients already use it.
 
+pub mod analytics;
 pub mod attention;
 pub mod caffeinate;
 pub mod chains;
