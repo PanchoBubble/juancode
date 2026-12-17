@@ -344,6 +344,12 @@ private struct WindowBackground: NSViewRepresentable {
         window.backgroundColor = color
         window.titleVisibility = hidesTitle ? .hidden : .visible
         window.titlebarAppearsTransparent = true
+        // Keep both columns below AppKit's toolbar boundary, including nested scroll views.
+        if window.styleMask.contains(.fullSizeContentView) {
+            let frame = window.frame
+            window.styleMask.remove(.fullSizeContentView)
+            window.setFrame(frame, display: false)
+        }
         pinMinimumSize(window)
         onResolve?(window)
     }
