@@ -5,7 +5,11 @@ import JuancodeCore
 @MainActor @Observable final class AssistantModel {
     private(set) var snapshot: AssistantSnapshot?
     private(set) var busy = false
-    var error: String?
+    var error: String? {
+        didSet { if !settingPollError { pollOwnedError = false } }
+    }
+    @ObservationIgnored private var settingPollError = false
+    @ObservationIgnored private var pollOwnedError = false
     /// True only inside `refresh()`: `busy` also flips on every background reload and would flicker a spinner.
     private(set) var refreshing = false
     var draft = ""
@@ -15,6 +19,8 @@ import JuancodeCore
     private(set) var sendingText: String?
     private(set) var inboxUpdating = false
     private(set) var sendError: String?
+    private(set) var reconciling = false
+    private(set) var recoveryError: String?
     var openedItemId: String?
     var reviewingItemId: String?
     @ObservationIgnored private var service: any AssistantService
@@ -288,8 +294,20 @@ import JuancodeCore
                 let outcome = try await notifier.postAssistant(receipt)
                 snapshot = try await service.perform(.notification(id: receipt.id, action: outcome, until: nil))
             }
-            error = nil
-        } catch { self.error = error.localizedDescription }
+            if pollOwnedError {
+                settingPollError = true
+                error = nil
+                pollOwnedError = false
+                settingPollError = false
+            }
+        } catch {
+            if self.error == nil || pollOwnedError {
+                settingPollError = true
+                self.error = error.localizedDescription
+                pollOwnedError = true
+                settingPollError = false
+            }
+        }
     }
 
     init(service: any AssistantService = NativeAssistantClient(), projectService: any AssistantProjectService = NativeAssistantClient()) {
@@ -298,8 +316,10 @@ import JuancodeCore
     }
     var fixtureMode = false
     func selectFixture(_ fixture: Bool) async {
-        guard !busy, sendingText == nil, !inboxUpdating else { return }
+        guard !busy, sendingText == nil, !inboxUpdating, !reconciling else { return }
         sendError = nil
+        recoveryError = nil
+        failedMessage = nil
         selectProject(nil)
         projects = []
         projectsError = nil
@@ -449,10 +469,58 @@ import JuancodeCore
             }
         } catch { self.error = error.localizedDescription }
     }
+    /// The last message in the active conversation when it is waiting for a reply behind a recovery fence.
+    var unansweredUserMessage: AssistantMessage? {
+        guard let snapshot, snapshot.recovery != nil,
+              let last = snapshot.messages.last(where: { $0.conversationId == snapshot.conversationId }),
+              last.role == "user" else { return nil }
+        return last
+    }
+
+    /// Clears an interrupted-turn fence (`snapshot.recovery`) so chat can continue.
+    /// Not `perform`: its busy guard would drop the click during a concurrent 15 s background poll.
+    func reconcile(retryLastMessage: Bool = false) async {
+        guard !fixtureMode, !reconciling, sendingText == nil,
+              let id = snapshot?.conversationId, let turn = snapshot?.recovery else { return }
+        let retryText = retryLastMessage ? unansweredUserMessage?.text : nil
+        reconciling = true
+        sendError = nil
+        recoveryError = nil
+        error = nil
+        mutationEpoch += 1
+        var reconciled = false
+        do {
+            let updated = try await service.perform(.reconcile(conversationId: id, turnId: turn))
+            mutationEpoch += 1
+            snapshot = updated
+            guard updated.requestState == nil || updated.requestState == "done", updated.recovery == nil else {
+                throw AssistantFailure.invalidAction
+            }
+            failedMessage = nil
+            if retryText == nil { service.clearPendingReceipts() }
+            reconciled = true
+        } catch {
+            try? await reloadUnlessMutated()
+            if snapshot?.recovery == nil {
+                failedMessage = nil
+                sendError = nil
+                recoveryError = nil
+                self.error = nil
+            } else {
+                recoveryError = "Couldn't resume chat. Try again."
+                self.error = error.localizedDescription
+            }
+        }
+        reconciling = false
+        if reconciled, let retryText {
+            await submit(retryText, fromDraft: false)
+        }
+    }
+
     func send() async { await submit(draft, fromDraft: true) }
 
     private func submit(_ text: String, fromDraft: Bool) async {
-        guard let id = snapshot?.conversationId, sendingText == nil,
+        guard let id = snapshot?.conversationId, sendingText == nil, !reconciling,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard text.utf16.count <= 1600 else {
             sendError = "Shorten this message to 1,600 characters."
@@ -460,6 +528,7 @@ import JuancodeCore
         }
         sendingText = text
         sendError = nil
+        recoveryError = nil
         failedMessage = nil
         error = nil
         if fromDraft { draft = "" }
@@ -472,9 +541,21 @@ import JuancodeCore
                 throw AssistantFailure.invalidAction
             }
         } catch {
-            if fromDraft && draft.isEmpty { draft = text }
-            else { failedMessage = text }
-            sendError = "No reply confirmed. Try again."
+            try? await reloadUnlessMutated()
+            let persisted = snapshot?.messages.last(where: { $0.conversationId == id }).map {
+                $0.role == "user" && $0.text == text
+            } ?? false
+            if snapshot?.recovery != nil {
+                if !persisted {
+                    if fromDraft && draft.isEmpty { draft = text }
+                    else { failedMessage = text }
+                }
+                sendError = "The last reply was interrupted. Resume chat to continue."
+            } else {
+                if fromDraft && draft.isEmpty { draft = text }
+                else { failedMessage = text }
+                sendError = "No reply confirmed. Try again."
+            }
             self.error = error.localizedDescription
         }
     }

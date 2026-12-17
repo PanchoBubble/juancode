@@ -33,7 +33,7 @@ struct BriefChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        if let error = assistant.error, assistant.sendError == nil {
+                        if let error = assistant.error, assistant.sendError == nil, assistant.recoveryError == nil {
                             Text(error).font(.callout).foregroundStyle(.red)
                         }
                         if assistant.briefSection != .inbox { dayPicker }
@@ -55,14 +55,24 @@ struct BriefChatView: View {
                 .onChange(of: assistant.sendingText) { _, _ in
                     if assistant.briefSection == .brief { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                .onChange(of: assistant.snapshot?.recovery) { _, recovery in
+                    if assistant.briefSection == .brief, recovery != nil { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                .onAppear {
+                    if assistant.briefSection == .brief, assistant.snapshot?.recovery != nil { proxy.scrollTo("end", anchor: .bottom) }
+                }
             }
             if assistant.briefSection == .brief {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let error = assistant.sendError {
-                        HStack {
+                    if assistant.snapshot?.recovery != nil, !Calendar.current.isDateInToday(day), assistant.sendingText == nil {
+                        recoveryBanner
+                    } else if let error = assistant.sendError, assistant.snapshot?.recovery == nil {
+                        HStack(spacing: 8) {
                             Text(error).font(.callout).foregroundStyle(WorkspaceTheme.attention)
                             if let failed = assistant.failedMessage {
                                 Button("Retry") { Task { await assistant.say(failed) } }.help(failed)
+                            } else if !assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button("Retry") { send() }
                             }
                         }
                     }
@@ -160,12 +170,67 @@ struct BriefChatView: View {
             Text("No written brief for this day.").font(.callout).foregroundStyle(.secondary)
         }
         ForEach(shownMessages) { message(for: $0) }
+        if assistant.snapshot?.recovery != nil, Calendar.current.isDateInToday(day), assistant.sendingText == nil {
+            recoveryBanner
+        }
         if let text = assistant.sendingText, Calendar.current.isDateInToday(day) {
             if shownMessages.last?.role != "user" || shownMessages.last?.text != text {
                 bubble(text)
             }
             HStack { ProgressView().controlSize(.small); Text("Waiting for a reply…").foregroundStyle(.secondary) }
         }
+    }
+
+    private var recoveryBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(WorkspaceTheme.attention)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("The last reply was interrupted.")
+                        .font(.system(size: 13, weight: .medium))
+                    Text(assistant.unansweredUserMessage != nil
+                         ? "Your message is saved, but chat is paused until you retry or resume."
+                         : "Chat is paused until you resume.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    if let error = assistant.recoveryError {
+                        Text(error)
+                            .font(.system(size: 12))
+                            .foregroundStyle(WorkspaceTheme.error)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                if assistant.unansweredUserMessage != nil {
+                    Button {
+                        selectedDay = nil
+                        Task { await assistant.reconcile(retryLastMessage: true) }
+                    } label: {
+                        if assistant.reconciling {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Resuming…")
+                            }
+                        } else {
+                            Text("Retry last message")
+                        }
+                    }
+                    .buttonStyle(WorkspaceButtonStyle(role: .primary))
+                    .disabled(assistant.reconciling || assistant.sendingText != nil)
+                }
+                Button(assistant.reconciling && assistant.unansweredUserMessage == nil ? "Resuming…" : "Resume chat") {
+                    selectedDay = nil
+                    Task { await assistant.reconcile() }
+                }
+                .buttonStyle(WorkspaceButtonStyle(role: assistant.unansweredUserMessage == nil ? .primary : .secondary))
+                .disabled(assistant.reconciling || assistant.sendingText != nil)
+            }
+        }
+        .padding(12)
+        .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(WorkspaceTheme.attention.opacity(0.45)))
     }
 
     @ViewBuilder private var activity: some View {
@@ -288,11 +353,14 @@ struct BriefChatView: View {
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .overlay(Capsule().strokeBorder(Color.appDivider))
         }
-        .buttonStyle(.plain).disabled(assistant.sendingText != nil || assistant.snapshot == nil).clickCursor()
+        .buttonStyle(.plain)
+        .disabled(assistant.sendingText != nil || assistant.reconciling || assistant.snapshot == nil || assistant.snapshot?.recovery != nil)
+        .clickCursor()
     }
 
     private func send() {
-        guard assistant.sendingText == nil, !assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard assistant.sendingText == nil, !assistant.reconciling, assistant.snapshot?.recovery == nil,
+              !assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         selectedDay = nil
         composerFocused = true
         Task { await assistant.send() }
@@ -308,8 +376,12 @@ struct BriefChatView: View {
             Button("Send  ↵", action: send)
                 .keyboardShortcut(composerFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .buttonStyle(WorkspaceButtonStyle(role: .primary))
-                .disabled(assistant.snapshot == nil || assistant.sendingText != nil || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help("Return sends · Shift-Return adds a line")
+                .disabled(assistant.snapshot == nil || assistant.sendingText != nil || assistant.reconciling
+                          || assistant.snapshot?.recovery != nil
+                          || assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help(assistant.snapshot?.recovery != nil
+                      ? "Resume chat above before sending"
+                      : "Return sends · Shift-Return adds a line")
         }
         .padding(10)
         .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 10))

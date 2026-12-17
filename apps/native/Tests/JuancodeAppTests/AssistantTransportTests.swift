@@ -119,14 +119,70 @@ import Testing
         let transport = NativeAssistantClient(baseURL: URL(string: "https://example.test")!, token: { Issue.record("Must not read credentials for nonlocal URL"); return "synthetic" })
         await #expect(throws: AssistantFailure.self) { _ = try await transport.load() }
     }
+
+    @Test func reconcilePreservesOnlyMatchingLastUserReceiptAndDropsUnfencedInterruptedReceipt() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var snapshot = FixtureAssistantClient.seed
+        snapshot.requestState = "done"
+        let log = AssistantRequestLog(data: try JSONEncoder().encode(snapshot))
+        let transport = client(log, defaults: defaults)
+
+        func lastKey() throws -> String {
+            let last = try #require(log.requests().last)
+            return try #require(try decodeBody(last)["key"] as? String)
+        }
+
+        // First message fails and stores its receipt key; add a stale receipt too.
+        log.failNext()
+        await #expect(throws: (any Error).self) {
+            _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Check my calendar"))
+        }
+        let firstKey = try lastKey()
+        defaults.set("stale-key", forKey: "assistant.request.v1.stale")
+
+        // Reconcile response includes the unanswered user message matching `firstKey`.
+        snapshot.messages.append(.init(id: NativeAssistantClient.messageReceiptId(for: firstKey),
+                                       conversationId: snapshot.conversationId, role: "user",
+                                       text: "Check my calendar", createdAt: FixtureAssistantClient.instant()))
+        snapshot.recovery = nil
+        snapshot.requestState = "done"
+        log.setData(try JSONEncoder().encode(snapshot))
+        _ = try await transport.perform(.reconcile(conversationId: snapshot.conversationId, turnId: "turn-1"))
+        #expect(defaults.string(forKey: "assistant.request.v1.stale") == nil)
+
+        // Immediate retry reuses `firstKey` without duplicating the message on the server.
+        _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Check my calendar"))
+        let retryKey = try lastKey()
+        #expect(retryKey == firstKey)
+
+        // An unfenced interrupted response drops the stored receipt so the next try gets a fresh key.
+        var interrupted = snapshot
+        interrupted.recovery = nil
+        interrupted.requestState = "interrupted"
+        log.setData(try JSONEncoder().encode(interrupted))
+        _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Unfenced"))
+        let keyBefore = try lastKey()
+        _ = try await transport.perform(.message(conversationId: snapshot.conversationId, text: "Unfenced"))
+        let keyAfter = try lastKey()
+        #expect(keyAfter != keyBefore)
+
+        defaults.set("leftover", forKey: "assistant.request.v1.leftover")
+        transport.clearPendingReceipts()
+        #expect(defaults.dictionaryRepresentation().keys.allSatisfy { !$0.hasPrefix("assistant.request.v1.") })
+    }
 }
 
 private final class AssistantRequestLog: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [URLRequest] = []
     private var failure = false
-    let data: Data
-    init(data: Data) { self.data = data }
+    private var responseData: Data
+    var data: Data { lock.lock(); defer { lock.unlock() }; return responseData }
+    init(data: Data) { self.responseData = data }
+    func setData(_ data: Data) { lock.lock(); defer { lock.unlock() }; responseData = data }
     func failNext() { lock.lock(); defer { lock.unlock() }; failure = true }
     func append(_ request: URLRequest) -> Bool {
         lock.lock(); defer { lock.unlock() }

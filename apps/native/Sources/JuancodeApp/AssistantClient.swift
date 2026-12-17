@@ -208,6 +208,8 @@ enum AssistantAction: Equatable {
     /// Calls `onEvent` once per trust-gate approval opened or resolved, and once per Today card a
     /// notification wrote, until the stream ends.
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws
+    /// Drops any stored idempotency keys after a recovery that does not retry the previous message.
+    func clearPendingReceipts()
 }
 
 /// The fixture has no trust gate.
@@ -216,6 +218,7 @@ extension AssistantService {
     func approvalArgs(id: String) async throws -> String { throw AssistantFailure.invalidAction }
     func activity() async throws -> [AssistantActivityEntry] { [] }
     func followGateEvents(_ onEvent: @MainActor () async -> Void) async throws {}
+    func clearPendingReceipts() {}
 }
 
 /// A separate local fixture namespace; never reaches Oracle execution or live accounts.
@@ -392,11 +395,34 @@ enum AssistantFailure: LocalizedError {
         let result: AssistantSnapshot = try await request(path: "mutate", body: JSONSerialization.data(withJSONObject: payload))
         if result.requestState == "done" {
             defaults.removeObject(forKey: receipt)
-            if case .reconcile = action {
-                for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("assistant.request.v1.") { defaults.removeObject(forKey: key) }
+            if case let .reconcile(conversationId, _) = action {
+                // Keep only the receipt matching an unanswered last user message so an immediate retry
+                // reuses its server idempotency key without duplicating the bubble.
+                let lastUserId = result.messages.last(where: { $0.conversationId == conversationId })
+                    .flatMap { $0.role == "user" ? $0.id : nil }
+                for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("assistant.request.v1.") {
+                    if let lastUserId, let stored = defaults.string(forKey: key),
+                       Self.messageReceiptId(for: stored) == lastUserId {
+                        continue
+                    }
+                    defaults.removeObject(forKey: key)
+                }
             }
+        } else if result.requestState == "interrupted", result.recovery == nil {
+            // Unfenced interrupted receipt can never succeed again; drop it to prevent a dead-end loop.
+            defaults.removeObject(forKey: receipt)
         }
         return result
+    }
+    func clearPendingReceipts() {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("assistant.request.v1.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+    /// Matches the sidecar's `chat-${sha256(JSON.stringify(key))}` message id for a UUID receipt key.
+    static func messageReceiptId(for key: String) -> String {
+        let digest = SHA256.hash(data: Data("\"\(key)\"".utf8)).map { String(format: "%02x", $0) }.joined()
+        return "chat-\(digest)"
     }
     func resolveApproval(id: String, decision: String) async throws {
         struct Resolved: Decodable { let state: String }
