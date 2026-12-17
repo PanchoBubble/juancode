@@ -26,9 +26,13 @@ public struct CoreSelection: Sendable, Equatable {
     /// A stale daemon is NOT a boot failure: it owns live ptys, and refusing to
     /// connect would end somebody's running sessions to fix a reporting problem.
     public let daemonWarnings: [DaemonWarning]
+    /// The paired Mac this launch drives (Settings → Hosts), or nil for This Mac.
+    public let remoteHost: String?
 
     public init(databasePath: String, rustCoreURL: String,
-                daemon: DaemonIdentity? = nil, daemonWarnings: [DaemonWarning] = []) {
+                daemon: DaemonIdentity? = nil, daemonWarnings: [DaemonWarning] = [],
+                remoteHost: String? = nil) {
+        self.remoteHost = remoteHost
         self.databasePath = databasePath
         self.rustCoreURL = rustCoreURL
         self.daemon = daemon
@@ -69,14 +73,18 @@ public enum CoreBoot {
     /// history; the caller's job is to say so and offer to retry, not to open a
     /// window that looks fine and does nothing. `makeRust` is injectable so the
     /// selection logic can be tested without a socket.
+    ///
+    /// `remote` is the paired Mac picked in Settings → Hosts; nil keeps This Mac's daemon.
     public static func connect(
         rustCoreURL: String = Config.rustCoreBaseURL,
+        remote: Pairing? = nil,
         makeRust: (String) throws -> any CoreClient = { url in
             try RustCoreClient.connect(baseURL: url)
         },
         appIdentity: AppIdentity = .current
     ) throws -> BootedCore {
-        let client = try makeRust(rustCoreURL)
+        let rustCoreURL = remote?.server.absoluteString ?? rustCoreURL
+        let client = try remote.map { try RustCoreClient.connect(remote: $0) } ?? makeRust(rustCoreURL)
         // Asked and answered at boot, not on demand: the daemon's build stamp is what
         // it was when IT started, and the whole comparison is against that. Deferring
         // it would leave the first, most misleading session list on screen unlabelled.
@@ -87,8 +95,10 @@ public enum CoreBoot {
         }
         return BootedCore(
             client: client,
-            selection: CoreSelection(databasePath: Config.mirrorDatabasePath,
+            selection: CoreSelection(databasePath: remote.map(RemoteHosts.mirrorPath(for:))
+                                        ?? Config.mirrorDatabasePath,
                                      rustCoreURL: rustCoreURL,
-                                     daemon: daemon, daemonWarnings: warnings))
+                                     daemon: daemon, daemonWarnings: warnings,
+                                     remoteHost: remote?.name))
     }
 }

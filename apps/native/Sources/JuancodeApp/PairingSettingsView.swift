@@ -18,6 +18,7 @@ struct PairingSettingsView: View {
     @State private var assistantPayload: String?
     @State private var assistantError: String?
     @State private var busy = false
+    @State private var copied = false
 
     var body: some View {
         ScrollView {
@@ -30,7 +31,16 @@ struct PairingSettingsView: View {
                 if let error {
                     Text(error).foregroundStyle(.red)
                 } else if let token, !host.isEmpty, let qr = Self.qrImage(Self.payload(host: host, token: token)) {
-                    Image(nsImage: qr).interpolation(.none).resizable().frame(width: 220, height: 220)
+                    HStack(alignment: .bottom, spacing: 12) {
+                        Image(nsImage: qr).interpolation(.none).resizable().frame(width: 220, height: 220)
+                        // For another Mac's Settings → Hosts (juancode-5gf0): same link, pasted.
+                        Button(copied ? "Copied" : "Copy pairing link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(Self.payload(host: host, token: token), forType: .string)
+                            copied = true
+                        }
+                        .help("Paste it into Settings → Hosts on another Mac. It contains the pairing token; keep it private.")
+                    }
                 }
                 Divider()
                 Text("Assistant phone access").font(.headline)
@@ -59,7 +69,7 @@ struct PairingSettingsView: View {
             .padding()
         }
         .frame(width: 480, height: 680)
-        .onChange(of: host) { _, _ in assistantPayload = nil }
+        .onChange(of: host) { _, _ in assistantPayload = nil; copied = false }
         .onDisappear { assistantPayload = nil }
         .task {
             do { token = try RemoteAuth.loadOrCreateToken() } catch { self.error = "No pairing token: \(error)" }

@@ -2887,7 +2887,8 @@ final class AppModel {
     }
 
     private func fetchExternal() {
-        guard !externalLoading else { return }
+        // These are transcripts on THIS Mac's disk; on a remote host they would be the wrong Mac's.
+        guard !externalLoading, coreSelection.remoteHost == nil else { return }
         externalLoading = true
         let used = core.usedCliSessionIds()
         let limit = externalLimit

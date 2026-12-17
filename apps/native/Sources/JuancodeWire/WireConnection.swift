@@ -73,8 +73,10 @@ public final class WireConnection: @unchecked Sendable {
         self.session = URLSession(configuration: config)
     }
 
-    /// Turn a base URL (`http://127.0.0.1:4290`) into the `/ws` endpoint.
-    public static func websocketURL(base: String) throws -> URL {
+    /// Turn a base URL (`http://127.0.0.1:4290`) into the `/ws` endpoint. A `token`
+    /// (a remote relay's pairing token) rides as `?token=`, which the relay accepts as
+    /// well as a Bearer header; the WebSocket task takes a bare URL, so the query it is.
+    public static func websocketURL(base: String, token: String? = nil) throws -> URL {
         guard var comps = URLComponents(string: base) else { throw ConnectError.badURL(base) }
         switch comps.scheme {
         case "http", nil: comps.scheme = "ws"
@@ -83,8 +85,16 @@ public final class WireConnection: @unchecked Sendable {
         default: throw ConnectError.badURL(base)
         }
         comps.path = "/ws"
+        if let token { comps.queryItems = [URLQueryItem(name: "token", value: token)] }
         guard let url = comps.url else { throw ConnectError.badURL(base) }
         return url
+    }
+
+    /// The URL as error text may show it: without the query, which can hold the token.
+    var displayURL: String {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "the core" }
+        comps.query = nil
+        return comps.string ?? "the core"
     }
 
     /// Open the socket and block until `serverInfo` lands, so a caller knows the
@@ -102,13 +112,13 @@ public final class WireConnection: @unchecked Sendable {
         if waiter.wait(timeout: .now() + timeout) == .timedOut {
             let reason = lock.withLock { closedReason }
             stop()
-            if let reason { throw ConnectError.closed(url: url.absoluteString, reason: reason) }
-            throw ConnectError.timedOut(seconds: timeout, url: url.absoluteString)
+            if let reason { throw ConnectError.closed(url: displayURL, reason: reason) }
+            throw ConnectError.timedOut(seconds: timeout, url: displayURL)
         }
         guard let landed = lock.withLock({ handshake }) else {
             let reason = lock.withLock { closedReason } ?? "no handshake"
             stop()
-            throw ConnectError.closed(url: url.absoluteString, reason: reason)
+            throw ConnectError.closed(url: displayURL, reason: reason)
         }
         guard landed.protocolVersion == expectedVersion else {
             stop()

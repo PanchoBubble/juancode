@@ -211,16 +211,36 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     /// reachable, does not complete the handshake, or speaks a protocol version this
     /// app does not implement — all three are the "fail loudly" path, and the caller
     /// turns them into the offer to fall back to the Swift core.
+    ///
+    /// `token` and `remoteHost` are set for a paired Mac's relay (juancode-5gf0): the
+    /// relay wants the pairing token, and `remoteHost` turns off what reads files there.
     public static func connect(baseURL: String = Config.rustCoreBaseURL,
                                mirrorPath: String = Config.mirrorDatabasePath,
-                               timeout: TimeInterval = 3.0) throws -> RustCoreClient {
-        let url = try WireConnection.websocketURL(base: baseURL)
+                               timeout: TimeInterval = 3.0,
+                               token: String? = nil,
+                               remoteHost: String? = nil) throws -> RustCoreClient {
+        let url = try WireConnection.websocketURL(base: baseURL, token: token)
         let store = try LaunchClock.step("mirror open+migrate") { try GRDBStore(path: mirrorPath) }
-        return try RustCoreClient(url: url, baseURL: baseURL, mirror: store, timeout: timeout)
+        return try RustCoreClient(url: url, baseURL: baseURL, mirror: store, timeout: timeout,
+                                  remoteHost: remoteHost)
     }
 
-    init(url: URL, baseURL: String, mirror: GRDBStore, timeout: TimeInterval) throws {
+    /// A paired Mac's relay, with its own mirror so This Mac's rows are never touched.
+    /// Longer handshake budget: it is a round trip over the tailnet, not loopback.
+    public static func connect(remote host: Pairing) throws -> RustCoreClient {
+        let base = host.server.absoluteString
+        return try connect(baseURL: base.hasSuffix("/") ? String(base.dropLast()) : base,
+                           mirrorPath: RemoteHosts.mirrorPath(for: host), timeout: 10,
+                           token: host.token, remoteHost: host.name)
+    }
+
+    /// The paired Mac this client drives, or nil for This Mac.
+    public let remoteHost: String?
+
+    init(url: URL, baseURL: String, mirror: GRDBStore, timeout: TimeInterval,
+         remoteHost: String? = nil) throws {
         self.baseURL = baseURL
+        self.remoteHost = remoteHost
         self.mirror = mirror
         self.activityLog = SessionActivityLog()
 
@@ -410,9 +430,13 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
 
     public var info: CoreServerInfo {
         let landed = lock.withLock { handshake }
+        var capabilities = landed?.capabilities ?? []
+        if remoteHost != nil {
+            capabilities.removeAll { CoreCapability(rawValue: $0).map(CoreCapability.readsHostDisk.contains) ?? false }
+        }
         return CoreServerInfo(protocolVersion: landed?.protocolVersion ?? WireProtocol.version,
-                              capabilities: landed?.capabilities ?? [],
-                              daemon: landed?.daemon)
+                              capabilities: capabilities,
+                              daemon: landed?.daemon, remoteHost: remoteHost)
     }
 
     var backendName: String { "rust" }
@@ -1263,7 +1287,8 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
 
     /// The daemon's own HTTP root — the one the sidecar and the phone console read
     /// through. There is exactly one, so there is exactly one PR list.
-    public var httpBaseURL: String? { baseURL }
+    /// Nil on a remote host: those REST reads do not carry the pairing token yet.
+    public var httpBaseURL: String? { remoteHost == nil ? baseURL : nil }
 
     public func review(sessionId: String, refresh: Bool) async throws -> ReviewPass? {
         guard supports(.github) else {

@@ -2,6 +2,7 @@ import XCTest
 import Hummingbird
 import HummingbirdTesting
 import HummingbirdWebSocket
+import HTTPTypes
 import NIOCore
 import JuancodeCore
 import JuancodePersistence
@@ -464,6 +465,25 @@ final class CoreProxyServerTests: XCTestCase {
                     XCTAssertEqual(res.status, .notFound)
                 }
             }
+        }
+    }
+
+    /// The real application refuses a proxied client without the token (juancode-5gf0):
+    /// middleware added after the routes once left :4280 open to the whole tailnet.
+    func testTheServedRelayRefusesARemoteClientWithoutTheToken() async throws {
+        let proxy = try CoreProxyServer.makeApplication(
+            source: FakeMirror([]).source(), upstreamBaseURL: "http://127.0.0.1:1",
+            host: "127.0.0.1", port: 0, remoteToken: "t")
+        let proxied: HTTPFields = [HTTPField.Name("X-Forwarded-For")!: "100.64.0.2"]
+        let bearer: HTTPFields = [HTTPField.Name("X-Forwarded-For")!: "100.64.0.2", .authorization: "Bearer t"]
+        try await proxy.test(.live) { client in
+            try await client.execute(uri: "/api/health", method: .get, headers: proxied) {
+                XCTAssertEqual($0.status, .unauthorized)
+            }
+            try await client.execute(uri: "/api/health", method: .get, headers: bearer) {
+                XCTAssertEqual($0.status, .ok)
+            }
+            try await client.execute(uri: "/api/health", method: .get) { XCTAssertEqual($0.status, .ok) }
         }
     }
 

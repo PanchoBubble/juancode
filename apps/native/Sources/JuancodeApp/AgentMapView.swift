@@ -800,7 +800,14 @@ struct AgentMapView: View {
                 }.background(WorkspaceTheme.panel)
             } else { assistantPanel(f) }
         case .designs: designsPanel(f)
-        case .tickets: ticketsPanel(f)
+        case .tickets:
+            if let host = model.coreSelection.remoteHost {
+                // Beads are read from this Mac's disk; on a remote host they would be the wrong Mac's.
+                VStack(spacing: 0) {
+                    tabs(.tickets)
+                    RemoteHostNote(feature: "Tickets", host: host)
+                }.background(WorkspaceTheme.panel)
+            } else { ticketsPanel(f) }
         }
     }
 

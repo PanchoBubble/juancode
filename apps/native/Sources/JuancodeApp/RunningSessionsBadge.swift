@@ -83,6 +83,12 @@ struct RunningSessionsBadge: View {
             showing = true
         } label: {
             HStack(spacing: 3) {
+                // Which Mac these sessions run on, whenever it is not this one (juancode-5gf0).
+                if let host = model.coreSelection.remoteHost {
+                    Image(systemName: "desktopcomputer")
+                    Text(host.split(separator: ".").first.map(String.init) ?? host)
+                        .font(.system(size: 11, weight: .semibold))
+                }
                 Image(systemName: glyph)
                 Text("\(badgeCount)")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())

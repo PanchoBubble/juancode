@@ -122,6 +122,17 @@ public enum CoreCapability: String, Sendable, CaseIterable {
 /// Raised when the app asks a core for something its capability list does not
 /// cover. Thrown rather than silently no-oped: a caller that reached a gated
 /// operation anyway is a UI bug, and a thrown error surfaces it.
+public extension CoreCapability {
+    /// What reads files on the core's Mac over REST that does not carry the pairing token
+    /// yet: off while the app drives a remote host. juancode-5gf0.5 brings them back.
+    static let readsHostDisk: Set<CoreCapability> = [.changes, .github, .editor]
+
+    static func remoteHostReason(_ host: String) -> String {
+        "Not available on a remote host: this reads files on \(host), which this Mac "
+            + "cannot reach yet. Switch to This Mac in Settings → Hosts to use it there."
+    }
+}
+
 public struct CoreCapabilityError: LocalizedError {
     public let capability: CoreCapability
     public let backend: String
@@ -167,6 +178,9 @@ public extension CoreClient {
     /// The reason to show on a disabled affordance, or nil when the capability is
     /// there and the affordance should behave normally.
     func unavailableReason(_ capability: CoreCapability) -> String? {
-        supports(capability) ? nil : capability.degradation
+        if let host = info.remoteHost, CoreCapability.readsHostDisk.contains(capability) {
+            return CoreCapability.remoteHostReason(host)
+        }
+        return supports(capability) ? nil : capability.degradation
     }
 }

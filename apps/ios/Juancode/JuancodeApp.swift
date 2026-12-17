@@ -1,4 +1,5 @@
 import SwiftUI
+import JuancodeWire
 
 @main
 struct JuancodeApp: App {

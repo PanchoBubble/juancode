@@ -178,11 +178,11 @@ public enum CoreProxyServer {
                                 host: String, port: Int,
                                 remoteToken: String) throws -> some ApplicationProtocol {
         let upstream = try websocketURL(base: upstreamBaseURL)
-        let router = buildRouter(source: source, upstreamBaseURL: upstreamBaseURL)
-        let wsRouter = buildWSRouter(upstream: upstream, globalPause: source.globalPause, bindHost: host)
         // Both routers: a refused upgrade falls through to the HTTP router, which refuses too.
-        router.add(middleware: RemoteAuth.Middleware(token: remoteToken, bindHost: host))
-        wsRouter.add(middleware: RemoteAuth.Middleware(token: remoteToken, bindHost: host))
+        let auth = RemoteAuth.Middleware<BasicRequestContext>(token: remoteToken, bindHost: host)
+        let router = buildRouter(source: source, upstreamBaseURL: upstreamBaseURL, auth: auth)
+        let wsRouter = buildWSRouter(upstream: upstream, globalPause: source.globalPause, bindHost: host,
+                                     auth: RemoteAuth.Middleware(token: remoteToken, bindHost: host))
         return Application(
             router: router,
             // shortcut: auto-ping off. Under Swift 6.4.2 every non-WMO build (debug, the
@@ -228,8 +228,11 @@ public enum CoreProxyServer {
 
     static func buildWSRouter(upstream: URL,
                               globalPause: GlobalPauseBook?,
-                              bindHost: String = Config.bindHost) -> Router<BasicWebSocketRequestContext> {
+                              bindHost: String = Config.bindHost,
+                              auth: RemoteAuth.Middleware<BasicWebSocketRequestContext>? = nil) -> Router<BasicWebSocketRequestContext> {
         let wsRouter = Router(context: BasicWebSocketRequestContext.self)
+        // Before any route: Hummingbird applies middleware only to routes added after it.
+        if let auth { wsRouter.add(middleware: auth) }
         wsRouter.ws("/ws") { inbound, outbound, wsContext in
             // Only the phone's connection counts as "driven from the phone".
             let fromPhone = RemoteAuth.isRemote(wsContext.request, bindHost: bindHost)
@@ -386,8 +389,11 @@ public enum CoreProxyServer {
 
     // MARK: - REST (the subset a relay over a remote core can honestly answer)
 
-    static func buildRouter(source: Source, upstreamBaseURL: String) -> Router<BasicRequestContext> {
+    static func buildRouter(source: Source, upstreamBaseURL: String,
+                            auth: RemoteAuth.Middleware<BasicRequestContext>? = nil) -> Router<BasicRequestContext> {
         let router = Router()
+        // Before any route: Hummingbird applies middleware only to routes added after it.
+        if let auth { router.add(middleware: auth) }
 
         router.get("/api/health") { _, _ in
             jsonResponse(ProxyHealth(ok: true, core: source.backendName, relayingTo: upstreamBaseURL))

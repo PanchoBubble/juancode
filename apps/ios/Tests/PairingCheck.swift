@@ -1,6 +1,6 @@
 import Foundation
 
-// Run with: swiftc Juancode/Connection/Pairing.swift Tests/PairingCheck.swift -o /tmp/pairing-check && /tmp/pairing-check
+// Run with: swiftc ../native/Sources/JuancodeWire/PairLink.swift Juancode/Connection/Pairing.swift Tests/PairingCheck.swift -o /tmp/pairing-check && /tmp/pairing-check
 @main
 struct PairingCheck {
     static func main() throws {

@@ -1,25 +1,12 @@
 import Foundation
 import Security
 
-/// What the Mac's Settings → Phone QR carries:
-/// `juancode://pair?server=…&oracle=…&token=…` (juancode-3aq8.3).
-struct Pairing: Codable, Equatable {
-    var server: URL
-    var oracle: URL?
-    var token: String
-
-    init?(url: URL) {
-        guard url.scheme == "juancode", url.host() == "pair",
-              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-              let server = items.first(where: { $0.name == "server" })?.value.flatMap(URL.init(string:)),
-              server.scheme == "https" || server.scheme == "http",
-              let token = items.first(where: { $0.name == "token" })?.value, !token.isEmpty
-        else { return nil }
-        self.server = server
-        self.oracle = items.first(where: { $0.name == "oracle" })?.value.flatMap(URL.init(string:))
-        self.token = token
-    }
-}
+// `Pairing` (the `juancode://pair` link) lives in JuancodeWire so the Mac's host
+// switcher parses it the same way (juancode-5gf0). `swiftc` builds of the checks
+// compile that file into this module instead.
+#if canImport(JuancodeWire)
+import JuancodeWire
+#endif
 
 /// The pairing lives in the Keychain: it holds the bearer token.
 enum PairingStore {

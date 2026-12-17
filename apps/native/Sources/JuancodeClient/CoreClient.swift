@@ -594,11 +594,15 @@ public struct CoreServerInfo: Sendable, Equatable {
     /// Who the core process is, when it is a separate one. Nil for an in-process
     /// core: it launched with this app and cannot be stale relative to it.
     public let daemon: DaemonIdentity?
+    /// The paired Mac this core runs on, or nil for This Mac (juancode-5gf0).
+    public let remoteHost: String?
 
-    public init(protocolVersion: Int, capabilities: [String], daemon: DaemonIdentity? = nil) {
+    public init(protocolVersion: Int, capabilities: [String], daemon: DaemonIdentity? = nil,
+                remoteHost: String? = nil) {
         self.protocolVersion = protocolVersion
         self.capabilities = capabilities
         self.daemon = daemon
+        self.remoteHost = remoteHost
     }
 
     /// Whether the core implements a named capability (`"queue"`, `"screen"`, …).

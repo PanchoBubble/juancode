@@ -320,8 +320,16 @@ struct JuancodeApp: App {
         // answered from this process's mirror. 4280 is the one address the sidecar
         // and any remote client know.
         let host = ProcessInfo.processInfo.environment["JUANCODE_HOST"] ?? "127.0.0.1"
-        if let rustCore = booted.client as? RustCoreClient {
+        if booted.selection.remoteHost == nil, let rustCore = booted.client as? RustCoreClient {
             rustCore.startProxyServer(host: host, port: Config.port)
+        } else {
+            // Driving a paired Mac (juancode-5gf0): this Mac's phone and sidecar still need
+            // 4280 relayed to THIS Mac's daemon, so a second client fronts it, as
+            // `juancode-serve` does. Off the main thread: it waits on a handshake.
+            Task.detached {
+                do { try RustCoreClient.connect().startProxyServer(host: host, port: Config.port) }
+                catch { NSLog("juancode: no local daemon to relay on 4280 while on a remote host: \(error)") }
+            }
         }
     }
 
@@ -334,7 +342,7 @@ struct JuancodeApp: App {
     private static func connectOrExplain() -> BootedCore {
         while true {
             do {
-                return try CoreBoot.connect()
+                return try CoreBoot.connect(remote: RemoteHosts.load().selectedHost)
             } catch {
                 let reason = (error as? LocalizedError)?.errorDescription
                     ?? String(describing: error)
@@ -353,7 +361,22 @@ struct JuancodeApp: App {
                 ].joined(separator: "\n\n")
                 alert.addButton(withTitle: "Try again")
                 alert.addButton(withTitle: "Quit")
-                if alert.runModal() != .alertFirstButtonReturn { exit(1) }
+                let hosts = RemoteHosts.load()
+                if let remote = hosts.selectedHost {
+                    // A paired Mac that is asleep or off the tailnet must not lock this one out.
+                    alert.messageText = "\(remote.name) did not answer"
+                    alert.informativeText = reason + "\n\nCheck that juancode runs there and "
+                        + "`tailscale serve` publishes its relay, or go back to This Mac."
+                    alert.addButton(withTitle: "Use This Mac")
+                }
+                switch alert.runModal() {
+                case .alertFirstButtonReturn: continue
+                case .alertThirdButtonReturn:
+                    var local = hosts
+                    local.selected = nil
+                    try? local.save()
+                default: exit(1)
+                }
             }
         }
     }
@@ -639,6 +662,10 @@ struct JuancodeApp: App {
                 PairingSettingsView()
                     .tabItem { Label("Phone", systemImage: "iphone") }
                     .tag("phone")
+                HostsSettingsView()
+                    .environment(model)
+                    .tabItem { Label("Hosts", systemImage: "desktopcomputer") }
+                    .tag("hosts")
             }
         }
     }

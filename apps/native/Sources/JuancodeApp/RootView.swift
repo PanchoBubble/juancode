@@ -4153,7 +4153,13 @@ struct DetailView: View {
                     .zIndex(1)
             }
             if model.showingBeads {
-                BeadsView()
+                Group {
+                    if let host = model.coreSelection.remoteHost {
+                        RemoteHostNote(feature: "Beads", host: host)
+                    } else {
+                        BeadsView()
+                    }
+                }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
                     .zIndex(2)

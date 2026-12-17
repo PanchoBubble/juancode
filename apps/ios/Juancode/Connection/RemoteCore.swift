@@ -53,13 +53,8 @@ final class RemoteCore {
     func start() {
         guard wire == nil else { return }
         do {
-            var comps = URLComponents(url: try WireConnection.websocketURL(base: pairing.server.absoluteString),
-                                      resolvingAgainstBaseURL: false)!
-            // The relay accepts `?token=` as well as a Bearer header; URLSession's
-            // WebSocket task takes a bare URL in WireConnection, so the query it is.
-            comps.queryItems = [URLQueryItem(name: "token", value: pairing.token)]
             let conn = WireConnection(
-                url: comps.url!,
+                url: try WireConnection.websocketURL(base: pairing.server.absoluteString, token: pairing.token),
                 onFrame: { [weak self] frame in
                     guard let data = try? JSONSerialization.data(withJSONObject: frame.body) else { return }
                     let type = frame.type

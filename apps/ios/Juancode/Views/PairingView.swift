@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import SwiftUI
+import JuancodeWire
 
 /// First run: scan the QR from the Mac's Settings → Phone, or paste its link
 /// (the simulator has no camera).

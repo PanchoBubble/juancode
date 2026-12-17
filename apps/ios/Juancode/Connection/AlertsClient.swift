@@ -1,4 +1,5 @@
 import Foundation
+import JuancodeWire
 
 /// The sidecar's phone-alert state (`phone-alerts.ts`): the ntfy topic to subscribe to
 /// in the ntfy app, and the sessions whose alerts are muted. Alerts are on by default.
