@@ -642,6 +642,13 @@ struct JuancodeApp: App {
                 TerminalSettingsView()
                     .tabItem { Label("Terminal", systemImage: "terminal") }
                     .tag("terminal")
+                Group {
+                    if settingsTab == "usage" {
+                        UsageAnalyticsSettingsView().environment(model)
+                    }
+                }
+                .tabItem { Label("Usage", systemImage: "chart.bar") }
+                .tag("usage")
                 CoreSettingsView()
                     .environment(model)
                     .tabItem { Label("Core", systemImage: "cpu") }

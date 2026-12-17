@@ -89,5 +89,9 @@ import JuancodeCore
         #expect(summary.ui.topActions.first?.name == "panel.github")
         #expect(summary.daily.first?.uiEvents == 4)
         #expect(summary.window.toMs == nil)
+        // Copy JSON must remain a complete, decodable summary, including nullable fields.
+        let copied = try JSONEncoder().encode(summary)
+        #expect(try JSONDecoder().decode(AnalyticsSummary.self, from: copied) == summary)
+
     }
 }

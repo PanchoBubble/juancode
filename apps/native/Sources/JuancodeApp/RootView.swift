@@ -889,6 +889,7 @@ private struct PanelNavigationDot: View {
 
 /// Top-bar utilities popover.
 private struct ToolsMenu: View {
+    @Environment(\.openSettings) private var openSettings
     @Environment(AppModel.self) private var model
     @State private var showing = false
 
@@ -954,6 +955,10 @@ private struct ToolsMenu: View {
                 Divider().padding(.vertical, 2)
                 // The gear had its own toolbar slot for one sheet; it is an ordinary
                 // tool. ⌘, opens the real Settings window, which is a separate thing.
+                toolButton("chart.bar", "Usage Analytics") {
+                    UserDefaults.standard.set("usage", forKey: "settings.tab")
+                    openSettings()
+                }
                 toolButton("gearshape", "Settings") { model.showingSettingsAI = true }
                     .help("Ask AI to change your settings")
             }
