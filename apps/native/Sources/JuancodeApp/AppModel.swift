@@ -6760,7 +6760,8 @@ final class AppModel {
     }
 
     /// Only explicit opens revive a PTY. Browsing the map must not launch agents.
-    func openMapSession(_ id: String) -> Bool {
+    /// `savedOutput: false` (dense-list cards) keeps a closed, unreopenable session on its terminal panel.
+    func openMapSession(_ id: String, savedOutput: Bool = true) -> Bool {
         savedOutputId = nil
         guard !isLive(id), !isActivating(id) else { return true }
         let stored = core.session(id)
@@ -6770,7 +6771,7 @@ final class AppModel {
         }
         guard let meta = stored ?? savedResults.first(where: { $0.sessionId == id })?.result?.session,
               stored != nil || (meta.cliSessionId != nil && core.info.has("reopenResult")) else {
-            return !openClosedResult(sessionId: id)
+            return !(savedOutput && openClosedResult(sessionId: id))
         }
         stoppedPanes.remove(id)
         activatingSessions.insert(id)

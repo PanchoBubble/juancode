@@ -28,11 +28,17 @@ public enum DenseMapList {
         func ownSessions(_ session: MapSession) -> [MapSession] {
             [session] + session.children.flatMap(ownSessions)
         }
-        return map.chains.map { chain in
+        let cards = map.chains.map { chain in
             let lead = chain.roots.flatMap(ownSessions).first { $0.role == "orchestrator" } ?? chain.roots.first
             return Card(id: "swarm:\(chain.slug)", title: chain.name, chain: chain.slug,
                         sessions: flatten(chain), terminalSessionId: lead?.id)
         } + map.unchained.map { Card(id: "session:\($0.id)", title: $0.title, sessions: flatten($0), terminalSessionId: $0.id) }
+        // Working cards first, then the rest of the active ones, then finished; map order within a tier.
+        func tier(_ card: Card) -> Int {
+            if card.sessions.contains(where: { $0.status.state == .working || $0.status.state == .starting }) { return 0 }
+            return card.active.isEmpty ? 2 : 1
+        }
+        return cards.enumerated().sorted { (tier($0.element), $0.offset) < (tier($1.element), $1.offset) }.map(\.element)
     }
 
     /// Reserve the lead's 22pt circle and the progress chip before fitting 14pt children.

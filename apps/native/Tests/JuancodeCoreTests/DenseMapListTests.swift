@@ -54,6 +54,17 @@ import JuancodeWire
         #expect(DenseMapList.cards(AgentMap(chains: [chain], unchained: [], links: [])).first?.terminalSessionId == nil)
     }
 
+    @Test func workingCardsComeBeforeIdleAndFinishedCards() {
+        func card(_ id: String, _ state: MapState) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
+                       predecessors: [], children: [], subchains: [])
+        }
+        let map = AgentMap(chains: [], unchained: [card("done", .done), card("idle", .idle), card("working", .working),
+                                                   card("exited", .exited), card("starting", .starting), card("idle2", .idle)],
+                           links: [])
+        #expect(DenseMapList.cards(map).map(\.id) == ["working", "starting", "idle", "idle2", "done", "exited"].map { "session:\($0)" })
+    }
+
     @Test func openRequestsAndFailuresNeverCountAsFinished() {
         for state in MapState.allCases {
             let session = MapSession(id: "s", seatKey: "s", title: "s", status: MapStatus(state: state, processGone: true),

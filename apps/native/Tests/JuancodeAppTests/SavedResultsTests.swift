@@ -244,4 +244,20 @@ import JuancodeCore
         #expect(app.selection == "selected-terminal")
     }
 
+    @Test func denseCardOnClosedUnreopenableOrchestratorKeepsTerminalPanelOverSavedOutput() async throws {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([])
+        let app = AppModel(core: core)
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([try completion("orchestrator")])
+        for _ in 0..<100 where app.savedResults.isEmpty { await Nap.ms(10) }
+        #expect(app.openMapSession("orchestrator", savedOutput: false))
+        #expect(app.savedOutputId == nil)
+        #expect(core.resumedIds.withLock { $0 }.isEmpty)
+        #expect(core.reopenedIds.withLock { $0 }.isEmpty)
+        #expect(core.created.withLock { $0 }.isEmpty)
+        // Other map opens still show the saved output.
+        #expect(!app.openMapSession("orchestrator"))
+        #expect(app.savedOutputId != nil)
+    }
 }
