@@ -8,7 +8,7 @@ import {
 import { connectAssistantSource } from "./assistant-connect.ts";
 import { registerAssistantGateRoutes, type TrustGate } from "./assistant-gate.ts";
 import { assistantHookHandlers, registerAssistantHookRoutes } from "./assistant-hooks.ts";
-import type { AssistantService } from "./assistant-service.ts";
+import { MessageTooLong, type AssistantService } from "./assistant-service.ts";
 
 /** Assistant evidence is owner-local: no proxy, browser-origin, remote-token or Access exception. */
 export function assistantOwnerRequest(
@@ -99,6 +99,10 @@ export function registerAssistantRoutes(
     try {
       res.json(withApprovals(await service.mutate(req.body, controller.signal)));
     } catch (error) {
+      if (error instanceof MessageTooLong) {
+        res.status(413).json({ error: error.message });
+        return;
+      }
       res
         .status(error instanceof ZodError ? 400 : 409)
         .json({ error: "Assistant request refused or interrupted; reload persisted state" });

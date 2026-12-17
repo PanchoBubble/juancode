@@ -153,7 +153,9 @@ it("100 synthetic turns with large evidence stay within measured full-seed budge
     );
     if (calls > 1) expect(current.checkpoint.openQuestions).toEqual(["Which day?"]);
     const task = (request as AssistantGenerationRequest).task;
-    expect(Buffer.byteLength(task)).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(task)).toBeLessThanOrEqual(
+      CONTEXT_LIMITS.unknownWindow / 2 - CONTEXT_LIMITS.outputTokens - CONTEXT_LIMITS.overheadTokens,
+    );
     expect(estimateContextTokens(task) + CONTEXT_LIMITS.outputTokens).toBeLessThanOrEqual(8000);
     return createFakeAssistantGenerator(output)(request, schema);
   };
@@ -172,16 +174,17 @@ it("100 synthetic turns with large evidence stay within measured full-seed budge
   expect(s.items("owner")).toHaveLength(2);
 });
 
-it("caps evidence with coverage, rejects oversized mandatory commitments/instructions/user input before persisting", async () => {
+it("caps evidence with coverage, rejects oversized instructions/user input before persisting and omits oversized commitments", async () => {
   const { s, conversation } = setup();
   s.putSource({ ...source, text: "release ".repeat(10_000) });
   const first = await context(s).turn(conversation, "release");
   expect(first.diagnostics.cappedEvidence).toBe(1);
   const before = s.messages(conversation).length;
   await expect(
-    context(s, undefined, { instructions: "x".repeat(4096) }).turn(conversation, "hi"),
+    context(s, undefined, { instructions: "x".repeat(8192) }).turn(conversation, "hi"),
   ).rejects.toThrow("budget");
   await expect(context(s).turn(conversation, "𐍈".repeat(4000))).rejects.toThrow("budget");
+  expect(s.messages(conversation)).toHaveLength(before);
   memory(s);
   s.putMemory({
     ...s.getMemory("memory")!,
@@ -189,8 +192,27 @@ it("caps evidence with coverage, rejects oversized mandatory commitments/instruc
     kind: "commitment",
     value: "x".repeat(9000),
   });
-  await expect(context(s).turn(conversation, "hi")).rejects.toThrow("budget");
-  expect(s.messages(conversation)).toHaveLength(before);
+  const omitted = await context(s).turn(conversation, "hi");
+  expect(omitted.diagnostics.omittedMemories).toBeGreaterThan(0);
+});
+
+it("answers a 1,600-character message with three ~400-byte active commitments (juancode-g5ej.1)", async () => {
+  const { s, conversation } = setup();
+  memory(s);
+  for (const id of ["c1", "c2", "c3"])
+    s.putMemory({
+      ...s.getMemory("memory")!,
+      id,
+      kind: "commitment",
+      state: "active",
+      value: "Send the synthetic release notes ".repeat(10).slice(0, 320),
+    });
+  const text = "Please plan the synthetic release. ".repeat(50).slice(0, 1600);
+  const result = await context(s, async (r, schema) => {
+    expect(seed(r).user).toBe(text);
+    return createFakeAssistantGenerator(output)(r, schema);
+  }).turn(conversation, text);
+  expect(result.response.reply).toBe("Which day?");
 });
 
 it("serializes concurrent turns even across controller instances and retains only settled checkpoint", async () => {

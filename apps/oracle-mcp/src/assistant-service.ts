@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import { AssistantMemory, threadKey } from "./assistant-memory.ts";
-import { AssistantContext } from "./assistant-context.ts";
+import { AssistantContext, ContextRefused } from "./assistant-context.ts";
 import { AssistantPlan, sameEventThreads } from "./assistant-plan.ts";
 import {
   AssistantNotifications,
@@ -152,6 +152,12 @@ const CHAT_COVERAGE = {
 } as const;
 
 /** One owner-local composition. Adapters/identity maps are trusted host configuration, never model output. */
+/** The user turn alone overflows the chat context budget; the app shows this text as is. */
+export class MessageTooLong extends Error {
+  constructor() {
+    super("Message too long for the assistant. Shorten it and send again.");
+  }
+}
 export class AssistantService {
   readonly assistantId = "owner";
   readonly conversationId = "owner-assistant-chat";
@@ -1016,6 +1022,8 @@ export class AssistantService {
         console.error(`assistant ${action.type} failed:`, error);
         if (this.store.serviceState(key, receiptSchema))
           this.store.putServiceState(key, { digest: hash, state: "interrupted" });
+        if (error instanceof ContextRefused && error.coverage?.section === "mandatory")
+          throw new MessageTooLong();
         throw new Error("Assistant request failed; reload for persisted state and recovery");
       } finally {
         op.finish();

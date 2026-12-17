@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssistantStore } from "./assistant-store.ts";
-import { AssistantService, type AssistantAdapter, type OwnerNotify } from "./assistant-service.ts";
+import {
+  AssistantService,
+  MessageTooLong,
+  type AssistantAdapter,
+  type OwnerNotify,
+} from "./assistant-service.ts";
 import { createFixtureSourceAdapter } from "./assistant-sources.ts";
 import type { SourceRecord } from "./assistant-types.ts";
 import { z } from "zod";
@@ -141,6 +146,11 @@ const refresh = (key = "refresh") => ({
 });
 
 describe("owner-local assistant composition", () => {
+  it("refuses a user turn that cannot fit the context budget with a reason the app shows", async () => {
+    const s = setup();
+    await enable(s);
+    await expect(s.mutate({ ...chat(), text: "€".repeat(1600) })).rejects.toThrow(MessageTooLong);
+  });
   it("persists owner chat before generation, deduplicates retries, extracts memory, plans and survives restart", async () => {
     const path = join(directory(), "synthetic.sqlite");
     const store = storeAt(path);

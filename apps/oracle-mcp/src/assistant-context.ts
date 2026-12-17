@@ -20,7 +20,6 @@ export const CONTEXT_LIMITS = {
   idleTokens: 12_000,
   // Includes the runner's fixed system prompt, JSON framing and CLI envelope margin.
   overheadTokens: 1_024,
-  taskBytes: 4_096,
 } as const;
 const smallText = z.string().max(256);
 export const continuitySchema = z
@@ -237,7 +236,6 @@ export class AssistantContext {
       if (!Number.isSafeInteger(window) || window <= 0) throw new ContextRefused("budget");
       const budgetTokens = Math.min(CONTEXT_LIMITS.maxTokens, Math.floor(window * 0.5));
       const taskBudget = Math.min(
-        CONTEXT_LIMITS.taskBytes,
         CONTEXT_LIMITS.seedTokens - CONTEXT_LIMITS.overheadTokens,
         budgetTokens - CONTEXT_LIMITS.outputTokens - CONTEXT_LIMITS.overheadTokens,
       );
@@ -327,13 +325,8 @@ export class AssistantContext {
           ownerOverride: m.ownerOverride,
           sourceRefs: m.sourceRefs,
         };
+        // A commitment that no longer fits stays counted in omittedMemories; only the user turn is mandatory.
         if (add("memories", value)) seed.coverage.omittedMemories--;
-        else if (committed(m))
-          throw new ContextRefused("budget", {
-            section: "commitment",
-            requiredBytes: Buffer.byteLength(JSON.stringify(value)),
-            budgetBytes: taskBudget,
-          });
       };
       for (const m of snapshot.memories) if (committed(m)) addMemory(m);
       for (const m of snapshot.memories) if (m.ownerOverride && !committed(m)) addMemory(m);

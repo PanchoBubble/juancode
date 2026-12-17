@@ -554,7 +554,8 @@ import JuancodeCore
             } else {
                 if fromDraft && draft.isEmpty { draft = text }
                 else { failedMessage = text }
-                sendError = "No reply confirmed. Try again."
+                if case let AssistantFailure.refused(reason) = error { sendError = reason }
+                else { sendError = "No reply confirmed. Try again." }
             }
             self.error = error.localizedDescription
         }

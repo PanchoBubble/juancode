@@ -328,7 +328,12 @@ extension AssistantService {
 
 enum AssistantFailure: LocalizedError {
     case invalidAction
-    var errorDescription: String? { "That didn't work. Try again." }
+    /// The sidecar refused with a reason meant for the owner (HTTP 413: message too long).
+    case refused(String)
+    var errorDescription: String? {
+        if case let .refused(reason) = self { return reason }
+        return "That didn't work. Try again."
+    }
 }
 
 
@@ -482,8 +487,13 @@ enum AssistantFailure: LocalizedError {
         var request = try ownerRequest(path: path, body: body, query: query)
         request.timeoutInterval = 180
         let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+        guard let response = response as? HTTPURLResponse,
               response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
+        if response.statusCode == 413,
+           let body = try? JSONDecoder().decode([String: String].self, from: data), let reason = body["error"] {
+            throw AssistantFailure.refused(reason)
+        }
+        guard response.statusCode == 200 else { throw AssistantFailure.invalidAction }
         return try JSONDecoder().decode(T.self, from: data)
     }
     private func ownerRequest(path: String, body: Data? = nil, query: [URLQueryItem] = []) throws -> URLRequest {
