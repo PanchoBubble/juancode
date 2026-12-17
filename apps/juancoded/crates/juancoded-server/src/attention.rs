@@ -170,10 +170,15 @@ pub enum AttentionKind {
     Completion,
 }
 
+fn is_active_meta(meta: &SessionMeta) -> bool {
+    meta.status == juancoded_core::model::SessionStatus::Running && !meta.dormant && !meta.archived
+}
+
 struct Book {
     dirty: bool,
     items: Vec<AttentionItem>,
     states: HashMap<String, SessionActivity>,
+    active: HashSet<String>,
     program: HashMap<String, HashSet<AttentionKind>>,
     events: Receiver<SessionEvent>,
 }
@@ -220,10 +225,11 @@ impl Attention {
             dirty: false,
             items,
             states: HashMap::new(),
+            active: HashSet::new(),
             program: HashMap::new(),
             events,
         };
-        book.reconcile(sessions.as_ref());
+        book.reconcile(sessions.as_ref(), true);
         store.save_attention(&serde_json::to_string(&book.items)?)?;
         Ok(Arc::new(Self {
             sessions,
@@ -284,7 +290,7 @@ impl Attention {
                         self.capture_result(book, &id)?;
                     }
                 }
-                Err(TryRecvError::Lagged(_)) => book.reconcile(self.sessions.as_ref()),
+                Err(TryRecvError::Lagged(_)) => book.reconcile(self.sessions.as_ref(), false),
                 Err(_) => break,
             }
         }
@@ -612,7 +618,7 @@ impl Book {
             }
         }
     }
-    fn reconcile(&mut self, sessions: &dyn SessionsApi) {
+    fn reconcile(&mut self, sessions: &dyn SessionsApi, initial: bool) {
         for item in &mut self.items {
             if let Some(result) = &mut item.result {
                 if sessions.meta(&item.session_id).is_none_or(|m| {
@@ -628,8 +634,10 @@ impl Book {
             i.result.is_some() || sessions.meta(&i.session_id).is_some_and(|m| !m.archived)
         });
         self.program.clear();
+        let was_active = std::mem::take(&mut self.active);
         for id in sessions.ids() {
-            if sessions.meta(&id).is_some_and(|m| m.archived || m.dormant) {
+            let meta = sessions.meta(&id);
+            if meta.as_ref().is_some_and(|m| m.archived || m.dormant) {
                 self.program_status(&id, &[], false);
                 self.resolve(&id, AttentionKind::Waiting);
                 continue;
@@ -637,6 +645,16 @@ impl Book {
             self.program_status(&id, &sessions.program_status(&id), false);
             let state = sessions.activity(&id).unwrap_or(SessionActivity::Idle);
             self.states.insert(id.clone(), state);
+            let active = sessions.is_running(&id) && meta.as_ref().is_some_and(is_active_meta);
+            if active {
+                self.active.insert(id.clone());
+                if state == SessionActivity::Busy {
+                    self.resolve(&id, AttentionKind::Error);
+                    self.resolve(&id, AttentionKind::Completion);
+                } else if !initial && !was_active.contains(&id) {
+                    self.resolve(&id, AttentionKind::Completion);
+                }
+            }
             if sessions.is_running(&id) && state == SessionActivity::WaitingInput {
                 self.open(&id, AttentionKind::Waiting);
             } else {
@@ -658,6 +676,7 @@ impl Book {
                 notify,
                 ..
             } => {
+                self.active.insert(session_id.clone());
                 let previous = self.states.insert(session_id.clone(), state);
                 if state == SessionActivity::WaitingInput {
                     self.open(&session_id, AttentionKind::Waiting);
@@ -666,6 +685,7 @@ impl Book {
                 }
                 if state == SessionActivity::Busy {
                     self.resolve(&session_id, AttentionKind::Error);
+                    self.resolve(&session_id, AttentionKind::Completion);
                 }
                 if state == SessionActivity::Idle
                     && notify
@@ -679,6 +699,7 @@ impl Book {
                 session_id,
                 exit_code,
             } => {
+                self.active.remove(&session_id);
                 if let Some(kinds) = self.program.get_mut(&session_id) {
                     kinds.remove(&AttentionKind::Waiting);
                 }
@@ -695,16 +716,28 @@ impl Book {
                 self.items
                     .retain(|i| i.result.is_some() || i.session_id != session_id);
                 self.states.remove(&session_id);
+                self.active.remove(&session_id);
                 self.program.remove(&session_id);
             }
-            SessionEvent::Meta { session_id, meta } if meta.archived || meta.dormant => {
-                self.program_status(&session_id, &[], false);
-                if meta.archived {
-                    self.close_results(&session_id);
-                    self.items
-                        .retain(|i| i.result.is_some() || i.session_id != session_id);
+            SessionEvent::Meta { session_id, meta } => {
+                if meta.archived || meta.dormant {
+                    self.active.remove(&session_id);
+                    self.program_status(&session_id, &[], false);
+                    if meta.archived {
+                        self.close_results(&session_id);
+                        self.items
+                            .retain(|i| i.result.is_some() || i.session_id != session_id);
+                    } else {
+                        self.resolve(&session_id, AttentionKind::Waiting);
+                    }
+                } else if is_active_meta(&meta) {
+                    // Only an inactive -> active transition is a reactivation; routine
+                    // metadata updates on a running idle session must keep its completion.
+                    if self.active.insert(session_id.clone()) {
+                        self.resolve(&session_id, AttentionKind::Completion);
+                    }
                 } else {
-                    self.resolve(&session_id, AttentionKind::Waiting);
+                    self.active.remove(&session_id);
                 }
             }
             _ => {}
@@ -1310,5 +1343,236 @@ mod tests {
                 .all(|w| (w[0].created_at, &w[0].id) <= (w[1].created_at, &w[1].id)));
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn orchestrator_store(child: &FakeChild, reply: &str) -> Arc<SqliteStore> {
+        use juancoded_persistence::TranscriptRow;
+        let store = Arc::new(SqliteStore::open(":memory:").unwrap());
+        store.upsert(&child.meta("fake").unwrap()).unwrap();
+        store.create_named_chain("work", "Work", 1).unwrap();
+        let member: ChainMember = serde_json::from_value(serde_json::json!({
+            "kind": "session", "ref": "fake", "addedAt": 1, "role": "orchestrator"
+        }))
+        .unwrap();
+        store.set_member("work", &member).unwrap();
+        store
+            .append_transcript(
+                "fake",
+                &[TranscriptRow {
+                    seq: 1,
+                    json: serde_json::json!({
+                        "session": "fake", "source": "claude-jsonl", "seq": 1,
+                        "kind": "assistant", "text": reply
+                    })
+                    .to_string(),
+                }],
+                0,
+            )
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn busy_resolves_agent_completion_keeping_unread_result_and_respecting_program_hold() {
+        let child = FakeChild::new(false);
+        let store = orchestrator_store(&child, "Turn 1 answer");
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+
+        activity(&child, SessionActivity::Busy, false);
+        activity(&child, SessionActivity::Idle, true);
+        let items = engine.list().unwrap();
+        let first = items
+            .iter()
+            .find(|i| i.kind == AttentionKind::Completion && !i.resolved)
+            .unwrap();
+        assert!(!first.acknowledged);
+        assert_eq!(first.result.as_ref().unwrap().output, "Turn 1 answer");
+        let first_id = first.id.clone();
+
+        // Resuming work resolves the open agent completion without touching its unread result.
+        activity(&child, SessionActivity::Busy, false);
+        let items = engine.list().unwrap();
+        let after_busy = items.iter().find(|i| i.id == first_id).unwrap();
+        assert!(after_busy.resolved);
+        assert!(!after_busy.acknowledged);
+        assert_eq!(after_busy.result.as_ref().unwrap().output, "Turn 1 answer");
+
+        // Program-held "done" survives Busy as program-owned until the program clears it.
+        activity(&child, SessionActivity::Idle, true);
+        program(&child, &["done"]);
+        activity(&child, SessionActivity::Busy, false);
+        let held = engine
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.kind == AttentionKind::Completion && !i.resolved)
+            .unwrap();
+        assert_eq!(held.source.as_deref(), Some("program"));
+        program(&child, &[]);
+        assert!(engine
+            .list()
+            .unwrap()
+            .iter()
+            .all(|i| i.kind != AttentionKind::Completion || i.resolved));
+    }
+
+    #[test]
+    fn reactivating_dormant_or_exited_session_resolves_stale_completion_and_keeps_unread_result() {
+        let child = FakeChild::new(false);
+        let store = orchestrator_store(&child, "Saved before sleep");
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+
+        activity(&child, SessionActivity::Busy, false);
+        activity(&child, SessionActivity::Idle, true);
+        let first_id = engine
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.kind == AttentionKind::Completion && !i.resolved)
+            .unwrap()
+            .id;
+
+        // Routine metadata updates on an already-running idle session keep its completion open.
+        let mut running_meta = child.meta("fake").unwrap();
+        running_meta.title = "Renamed while idle".into();
+        child.publish(SessionEvent::Meta {
+            session_id: "fake".into(),
+            meta: running_meta.clone(),
+        });
+        assert!(
+            !engine
+                .list()
+                .unwrap()
+                .iter()
+                .find(|i| i.id == first_id)
+                .unwrap()
+                .resolved
+        );
+
+        // Going dormant and exiting keeps the completion unresolved until reactivation.
+        let mut dormant_meta = running_meta.clone();
+        dormant_meta.dormant = true;
+        child.publish(SessionEvent::Meta {
+            session_id: "fake".into(),
+            meta: dormant_meta,
+        });
+        child.publish(SessionEvent::Exit {
+            session_id: "fake".into(),
+            exit_code: Some(0),
+        });
+        assert!(
+            !engine
+                .list()
+                .unwrap()
+                .iter()
+                .find(|i| i.id == first_id)
+                .unwrap()
+                .resolved
+        );
+
+        // Reactivating resolves the stale completion while leaving unread SavedSessionResult intact.
+        child.publish(SessionEvent::Meta {
+            session_id: "fake".into(),
+            meta: running_meta.clone(),
+        });
+        let items = engine.list().unwrap();
+        let after_wake = items.iter().find(|i| i.id == first_id).unwrap();
+        assert!(after_wake.resolved);
+        assert!(!after_wake.acknowledged);
+        assert_eq!(
+            after_wake.result.as_ref().unwrap().output,
+            "Saved before sleep"
+        );
+
+        // Non-dormant exit followed by reactivation also resolves the stale completion.
+        activity(&child, SessionActivity::Busy, false);
+        activity(&child, SessionActivity::Idle, true);
+        let second_id = engine
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.kind == AttentionKind::Completion && !i.resolved)
+            .unwrap()
+            .id;
+        child.publish(SessionEvent::Exit {
+            session_id: "fake".into(),
+            exit_code: Some(0),
+        });
+        child.publish(SessionEvent::Meta {
+            session_id: "fake".into(),
+            meta: running_meta,
+        });
+        assert!(
+            engine
+                .list()
+                .unwrap()
+                .iter()
+                .find(|i| i.id == second_id)
+                .unwrap()
+                .resolved
+        );
+        drop(engine);
+
+        // Reconcile on broadcast lag resolves stale completion when a dormant/exited session wakes.
+        child.running.store(false, Ordering::Relaxed);
+        child.dormant.store(true, Ordering::Relaxed);
+        let mut persisted = serde_json::from_str::<Vec<AttentionItem>>(&store.attention().unwrap())
+            .unwrap();
+        persisted
+            .iter_mut()
+            .find(|i| i.id == first_id)
+            .unwrap()
+            .resolved = false;
+        store
+            .save_attention(&serde_json::to_string(&persisted).unwrap())
+            .unwrap();
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store.clone())).unwrap();
+        assert!(
+            !engine
+                .list()
+                .unwrap()
+                .iter()
+                .find(|i| i.id == first_id)
+                .unwrap()
+                .resolved
+        );
+
+        child.running.store(true, Ordering::Relaxed);
+        child.dormant.store(false, Ordering::Relaxed);
+        // Overflow the 16-slot broadcast channel so refresh triggers reconcile(Lagged).
+        for _ in 0..32 {
+            child.publish(SessionEvent::Output {
+                session_id: "fake".into(),
+                bytes: Arc::new(Vec::new()),
+            });
+        }
+        let items = engine.list().unwrap();
+        let reconciled = items.iter().find(|i| i.id == first_id).unwrap();
+        assert!(reconciled.resolved);
+        assert!(!reconciled.acknowledged);
+        assert_eq!(
+            reconciled.result.as_ref().unwrap().output,
+            "Saved before sleep"
+        );
+        drop(engine);
+
+        // Initial reconcile resolves stale completion if the session is already Busy.
+        child.busy.store(true, Ordering::Relaxed);
+        store
+            .save_attention(&serde_json::to_string(&persisted).unwrap())
+            .unwrap();
+        let engine =
+            Attention::with_results(child.api(), store.clone(), Some(store)).unwrap();
+        let on_boot = engine
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.id == first_id)
+            .unwrap();
+        assert!(on_boot.resolved);
+        assert!(!on_boot.acknowledged);
     }
 }

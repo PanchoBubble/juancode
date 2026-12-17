@@ -244,7 +244,12 @@ impl SessionsApi for FakeChild {
             0,
             false,
         );
-        meta.status = SessionStatus::Running;
+        meta.status = if self.running.load(Ordering::Relaxed) {
+            SessionStatus::Running
+        } else {
+            SessionStatus::Exited
+        };
+        meta.dormant = self.dormant.load(Ordering::Relaxed);
         Some(meta)
     }
 
