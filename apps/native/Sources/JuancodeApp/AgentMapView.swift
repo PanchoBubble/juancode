@@ -1064,9 +1064,8 @@ struct AgentMapView: View {
         case let .session(id):
             // The lens stays while the session is inside it, so opening its panel keeps it.
             if f.lens?.sessions.contains(id) != true { focusScope = nil }
-            if f.shownById[id] == nil && !f.map.hidden.contains(where: { $0.id == id }) {
-                return
-            }
+            // No shown-map check: `pickOnAgentMap` resolved `id` on the unfiltered map, and the
+            // panel opens a session the project, origin or live-only filter hides (juancode-wqwy).
             if panelWidth == .focus { panelWidth = .work }
             // The session panel with its terminal, over any open tab or design (owner, 2026-12-13).
             panel = nil

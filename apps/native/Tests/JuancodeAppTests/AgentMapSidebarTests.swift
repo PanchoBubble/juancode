@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 import JuancodeClient
+import JuancodeCore
 import JuancodeWire
 @testable import JuancodeApp
 
@@ -121,6 +122,34 @@ import JuancodeWire
         #expect(app.agentMapHoveredSession == successor.id)
         app.hoverOnAgentMap(nil, leaving: id)
         #expect(app.agentMapHoveredSession == nil)
+    }
+
+    /// juancode-wqwy: a running session the map's filters and lens hide still opens from the
+    /// sidebar, and clicking its row again re-sends the pick.
+    @Test func sidebarPickOpensSessionHiddenByFiltersAndLensEveryClick() {
+        _ = NSApplication.shared
+        let id = UUID().uuidString
+        let meta = SessionMeta(id: id, provider: .codex, cwd: "/luma-desktop", title: "running",
+                               status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+                               skipPermissions: false, worktreePath: nil, usage: nil)
+        let app = AppModel(core: FakeOracleCore([meta]))
+        app.sessions = [meta]
+        app.showingAgentMap = true
+        app.mapStore.rebuild()
+        let project = app.agentMapProject
+        let origin = app.agentMapOrigin
+        defer { app.agentMapProject = project; app.agentMapOrigin = origin; app.agentMapFocusScope = nil }
+        app.agentMapProject = "/unrelated-project"
+        app.agentMapOrigin = .byHand
+        app.agentMapFocusScope = .chains(["other-chain"])
+        #expect(!MapProjects.showing(app.agentMap, groups: app.mapStore.groups, project: app.agentMapProject,
+                                     origin: app.agentMapOrigin).sessions.contains { $0.id == id })
+        #expect(app.canOpenMapTerminal(id))
+        for _ in 0..<2 {
+            #expect(app.pickOnAgentMap(.session(id)))
+            #expect(app.agentMapSidebarRequest == .session(id))
+            app.agentMapSidebarRequest = nil // the map consumes it
+        }
     }
 
     @Test func hoverAndFocusKeepTheMapTypingTargetAndSelectionSeparate() {
