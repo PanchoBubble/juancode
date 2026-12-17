@@ -1960,3 +1960,107 @@ it("aborts both in-flight background tick and in-flight chat message immediately
     errorSpy.mockRestore();
   }
 });
+
+it("chat sync request force-reads just the asked enabled sources, then answers again from the fresh record (juancode-g5ej.3)", async () => {
+  const store = storeAt();
+  const calendarCoverage = { ...coverage, sourceKind: "calendar" as const };
+  const event = {
+    ...source,
+    sourceKind: "calendar" as const,
+    ownerAuthored: false,
+    externalId: "standup",
+    threadId: "standup",
+    text: "Standup moved to 16:00",
+  };
+  let reads = 0;
+  const readCalendar = vi.fn<AssistantAdapter["readPage"]>(async () => ({
+    version: 1,
+    // The first (refresh) read finds nothing; the chat-requested sync brings the moved meeting.
+    records: reads++ ? [event] : [],
+    nextCursor: null,
+    coverage: calendarCoverage,
+  }));
+  const readSlack = vi.fn<AssistantAdapter["readPage"]>();
+  const tasks: string[] = [];
+  const base = generator(store);
+  const s = setup(store, {
+    sources: () => [
+      {
+        sourceKind: "calendar",
+        accountId: "synthetic",
+        scope: coverage.scope,
+        readPage: readCalendar,
+      },
+      { sourceKind: "slack", accountId: "synthetic", scope: coverage.scope, readPage: readSlack },
+    ],
+    generate: async (input, schema, options) => {
+      const { task } = input as { task: string };
+      if (!task.startsWith("Return JSON")) return base(input, schema, options);
+      tasks.push(task);
+      const seed = JSON.parse(task.slice(task.indexOf("\n{"))) as {
+        syncResult?: { sourceKind: string; status: string }[];
+        evidence: { excerpt: string }[];
+      };
+      const checkpoint = {
+        intent: "",
+        decisions: [],
+        openQuestions: [],
+        memoryIds: [],
+        evidenceIds: [],
+      };
+      return schema.parse(
+        seed.syncResult
+          ? {
+              version: 1,
+              reply: [
+                ...seed.evidence.map((e) => e.excerpt).filter((e) => e.includes("Standup")),
+                ...seed.syncResult.map((r) => `${r.sourceKind} ${r.status}`),
+              ].join("; "),
+              checkpoint,
+              // Ignored: one sync per owner message.
+              sync: ["calendar"],
+            }
+          : {
+              version: 1,
+              reply: "Syncing calendar and Slack.",
+              checkpoint,
+              sync: ["calendar", "slack"],
+            },
+      );
+    },
+  });
+  await enable(s);
+  await s.mutate({
+    version: 1,
+    key: "enable-calendar",
+    type: "source",
+    sourceKind: "calendar",
+    accountId: "synthetic",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+  await s.mutate(refresh());
+  expect(readCalendar).toHaveBeenCalledOnce();
+  expect(
+    store.serviceState(
+      `source:${JSON.stringify(["calendar", "synthetic"])}`,
+      z.object({ nextPollAt: z.number() }),
+    )?.nextPollAt,
+  ).toBeGreaterThan(Date.parse(time));
+
+  await s.mutate({ ...chat("sync"), text: "Can you refresh my calendar and Slack?" });
+
+  // nextPollAt is in the future, yet the requested sync read the calendar; Slack stays unread.
+  expect(readCalendar).toHaveBeenCalledTimes(2);
+  expect(readSlack).not.toHaveBeenCalled();
+  expect(tasks).toHaveLength(2);
+  expect(tasks[0]).toContain('"sources":[');
+  const replies = store
+    .messages("owner-assistant-chat")
+    .filter((m) => m.role === "assistant")
+    .map((m) => m.text);
+  expect(replies.slice(-2)).toEqual([
+    "Syncing calendar and Slack.",
+    "Standup moved to 16:00; calendar fixture; slack disabled",
+  ]);
+});

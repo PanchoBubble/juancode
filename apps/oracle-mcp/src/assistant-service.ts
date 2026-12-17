@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AssistantStore } from "./assistant-store.ts";
 import { AssistantMemory, threadKey } from "./assistant-memory.ts";
-import { AssistantContext, ContextRefused } from "./assistant-context.ts";
+import { AssistantContext, ContextRefused, type SyncOutcome } from "./assistant-context.ts";
 import { AssistantPlan, sameEventThreads } from "./assistant-plan.ts";
 import {
   AssistantNotifications,
@@ -556,10 +556,7 @@ export class AssistantService {
       adapter.disconnect?.();
       adapter.revoke?.();
     }
-    await Promise.all([
-      this.queue.catch(() => undefined),
-      this.chatQueue.catch(() => undefined),
-    ]);
+    await Promise.all([this.queue.catch(() => undefined), this.chatQueue.catch(() => undefined)]);
   }
   /** Memory is best-effort for the day plan: one rejected extraction (rolled back, retried
    *  later) must not stop the brief, or a single bad claim blocks every refresh. */
@@ -696,8 +693,9 @@ export class AssistantService {
     }
   }
 
-  private async poll(signal: AbortSignal, force = false) {
+  private async poll(signal: AbortSignal, force = false, kinds?: ReadonlySet<string>) {
     for (const [key, adapter] of this.adapters) {
+      if (kinds && !kinds.has(adapter.sourceKind)) continue;
       const deadline = AbortSignal.any([
         signal,
         this.workSignal,
@@ -826,6 +824,43 @@ export class AssistantService {
       }
     }
   }
+  /** Forced poll of just these kinds on the work lane, so it never overlaps a background poll. */
+  private async syncSources(kinds: readonly string[], signal: AbortSignal): Promise<SyncOutcome[]> {
+    await this.serial(async () => {
+      const op = this.beginOperation("work", signal);
+      try {
+        await this.poll(op.signal, true, new Set(kinds));
+      } finally {
+        op.finish();
+      }
+    });
+    const coverage = this.store.coverage();
+    return kinds.flatMap((kind): SyncOutcome[] => {
+      const accounts = coverage.filter((c) => c.sourceKind === kind);
+      if (!accounts.length)
+        return [
+          {
+            sourceKind: kind,
+            accountId: null,
+            enabled: false,
+            status: "not-connected",
+            lastSuccessAt: null,
+            reason: null,
+          },
+        ];
+      return accounts.map((c) => {
+        const enabled = this.enabled(c.sourceKind, c.accountId);
+        return {
+          sourceKind: kind,
+          accountId: c.accountId,
+          enabled,
+          status: enabled ? c.status : "disabled",
+          lastSuccessAt: c.lastSuccessAt,
+          reason: c.reason?.slice(0, 120) ?? null,
+        };
+      });
+    });
+  }
   async mutate(input: unknown, signal?: AbortSignal) {
     if (this.closed) throw new Error("Assistant stopped");
     const action = assistantMutationSchema.parse(input);
@@ -872,163 +907,183 @@ export class AssistantService {
     }
     signal?.throwIfAborted();
     const chatLane = action.type === "message" || action.type === "reconcile";
-    return this.serial(async () => {
-      signal?.throwIfAborted();
-      const key = `receipt:${action.key}`;
-      const hash = digest(action);
-      const previous = this.store.serviceState(key, receiptSchema);
-      if (previous) {
-        if (previous.digest !== hash) throw new Error("Idempotency key conflict");
-        // Retry only an unanswered last message with no outstanding generation fence.
-        if (
-          action.type !== "message" ||
-          previous.state !== "interrupted" ||
-          this.store.generationState(action.conversationId).turnId ||
-          this.store.generationState(action.conversationId).actionKey ||
-          this.store.messages(action.conversationId).at(-1)?.id !== `chat-${digest(action.key)}`
-        )
-          return { ...this.snapshot(), requestState: previous.state };
-      }
-      const op = this.beginOperation(chatLane ? "chat" : "work", signal);
-      try {
-        op.signal.throwIfAborted();
-        this.validate(action);
-        if (action.type !== "message")
-          this.store.putServiceState(key, { digest: hash, state: "pending" });
-        if (action.type === "message") {
-          const at = this.now();
-          const messageId = `chat-${digest(action.key)}`;
-          if (!previous)
-            this.store.transaction(() => {
-              this.store.putServiceState(key, { digest: hash, state: "pending" });
-              this.store.appendMessage({
-                version: 1,
-                id: messageId,
-                conversationId: action.conversationId,
-                role: "user",
-                text: action.text,
-                createdAt: at,
-              });
-              this.store.ingest({
-                sources: [
-                  {
+    return this.serial(
+      async () => {
+        signal?.throwIfAborted();
+        const key = `receipt:${action.key}`;
+        const hash = digest(action);
+        const previous = this.store.serviceState(key, receiptSchema);
+        if (previous) {
+          if (previous.digest !== hash) throw new Error("Idempotency key conflict");
+          // Retry only an unanswered last message with no outstanding generation fence.
+          if (
+            action.type !== "message" ||
+            previous.state !== "interrupted" ||
+            this.store.generationState(action.conversationId).turnId ||
+            this.store.generationState(action.conversationId).actionKey ||
+            this.store.messages(action.conversationId).at(-1)?.id !== `chat-${digest(action.key)}`
+          )
+            return { ...this.snapshot(), requestState: previous.state };
+        }
+        const op = this.beginOperation(chatLane ? "chat" : "work", signal);
+        try {
+          op.signal.throwIfAborted();
+          this.validate(action);
+          if (action.type !== "message")
+            this.store.putServiceState(key, { digest: hash, state: "pending" });
+          if (action.type === "message") {
+            const at = this.now();
+            const messageId = `chat-${digest(action.key)}`;
+            if (!previous)
+              this.store.transaction(() => {
+                this.store.putServiceState(key, { digest: hash, state: "pending" });
+                this.store.appendMessage({
+                  version: 1,
+                  id: messageId,
+                  conversationId: action.conversationId,
+                  role: "user",
+                  text: action.text,
+                  createdAt: at,
+                });
+                this.store.ingest({
+                  sources: [
+                    {
+                      version: 1,
+                      sourceKind: "chat",
+                      accountId: "owner",
+                      externalId: messageId,
+                      revision: "1",
+                      threadId: action.conversationId,
+                      authorId: "owner",
+                      occurredAt: at,
+                      fetchedAt: at,
+                      uri: `juancode://assistant/chat/${messageId}`,
+                      text: action.text,
+                      ownerAuthored: true,
+                    },
+                  ],
+                  coverage: {
                     version: 1,
                     sourceKind: "chat",
                     accountId: "owner",
-                    externalId: messageId,
-                    revision: "1",
-                    threadId: action.conversationId,
-                    authorId: "owner",
-                    occurredAt: at,
-                    fetchedAt: at,
-                    uri: `juancode://assistant/chat/${messageId}`,
-                    text: action.text,
-                    ownerAuthored: true,
+                    scope: action.conversationId,
+                    lastSuccessAt: at,
+                    coveredFrom: null,
+                    coveredTo: null,
+                    ...CHAT_COVERAGE,
                   },
-                ],
-                coverage: {
-                  version: 1,
-                  sourceKind: "chat",
-                  accountId: "owner",
-                  scope: action.conversationId,
-                  lastSuccessAt: at,
-                  coveredFrom: null,
-                  coveredTo: null,
-                  ...CHAT_COVERAGE,
-                },
-                cursor: "",
+                  cursor: "",
+                });
               });
+            const first = await this.context.turn(
+              action.conversationId,
+              action.text,
+              false,
+              messageId,
+            );
+            // One sync per owner message: the follow-up turn's own sync request is ignored.
+            if (first.response.sync?.length) {
+              const syncResult = await this.syncSources(first.response.sync, op.signal);
+              op.signal.throwIfAborted();
+              await this.context.turn(
+                action.conversationId,
+                action.text,
+                false,
+                messageId,
+                syncResult,
+              );
+            }
+          } else if (action.type === "refresh") {
+            await this.poll(op.signal, true);
+            op.signal.throwIfAborted();
+            await this.extractMemory();
+            op.signal.throwIfAborted();
+            await this.plan.refresh({
+              occurrenceId: `refresh-${digest(action.key)}`,
+              assistantId: this.assistantId,
+              localDate: new Intl.DateTimeFormat("en-CA", {
+                timeZone: action.timezone,
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+              }).format(new Date(this.now())),
+              timezone: action.timezone,
+              dueAt: this.now(),
+              late: false,
+              signal: op.signal,
             });
-          await this.context.turn(action.conversationId, action.text, false, messageId);
-        } else if (action.type === "refresh") {
-          await this.poll(op.signal, true);
-          op.signal.throwIfAborted();
-          await this.extractMemory();
-          op.signal.throwIfAborted();
-          await this.plan.refresh({
-            occurrenceId: `refresh-${digest(action.key)}`,
-            assistantId: this.assistantId,
-            localDate: new Intl.DateTimeFormat("en-CA", {
-              timeZone: action.timezone,
-              year: "numeric",
-              month: "2-digit",
-              day: "2-digit",
-            }).format(new Date(this.now())),
-            timezone: action.timezone,
-            dueAt: this.now(),
-            late: false,
-            signal: op.signal,
-          });
-        } else if (action.type === "importCall") {
-          for (const [key, selected] of this.adapters) {
-            if (selected.sourceKind !== "call") continue;
-            selected.revoke?.();
-            this.apply({
-              version: 1,
-              key: action.key,
-              type: "source",
-              sourceKind: "call",
-              accountId: selected.accountId,
-              enabled: false,
-              purge: false,
+          } else if (action.type === "importCall") {
+            for (const [key, selected] of this.adapters) {
+              if (selected.sourceKind !== "call") continue;
+              selected.revoke?.();
+              this.apply({
+                version: 1,
+                key: action.key,
+                type: "source",
+                sourceKind: "call",
+                accountId: selected.accountId,
+                enabled: false,
+                purge: false,
+              });
+              this.adapters.delete(key);
+            }
+            const adapter = createAuthorizedCallSource({
+              selectedPath: action.selectedPath,
+              accountId: `owner-selected-call-${digest(action.documentId).slice(0, 32)}`,
+              documentId: action.documentId,
+              meetingId: action.documentId,
+              format: action.format,
+              readAndAnalyze: true,
+              synthetic: false,
             });
-            this.adapters.delete(key);
+            const old = this.adapters.get(accountKey("call", adapter.accountId));
+            old?.revoke?.();
+            this.adapters.delete(accountKey("call", adapter.accountId));
+            this.scopes.splice(
+              0,
+              this.scopes.length,
+              ...this.scopes.filter(
+                (s) => !(s.sourceKind === "call" && s.accountId === adapter.accountId),
+              ),
+            );
+            this.register(adapter);
+            this.threadScopes[JSON.stringify(["call", adapter.accountId, action.documentId])] =
+              `owner-call:${action.documentId}`;
+            this.store.putServiceState(accountKey("call", adapter.accountId), {
+              enabled: true,
+              scope: adapter.scope,
+              nextPollAt: 0,
+            });
+            await this.poll(op.signal, true);
+            op.signal.throwIfAborted();
+            await this.memory.runPending(10);
+          } else {
+            const result = this.store.transaction(() => {
+              this.apply(action);
+              this.store.putServiceState(key, { digest: hash, state: "done" });
+              return { ...this.snapshot(), requestState: "done" };
+            });
+            // A (re-)enabled source reads now, not at the next 60s tick.
+            if (action.type === "source" && action.enabled && this.started) this.pollSoon();
+            return result;
           }
-          const adapter = createAuthorizedCallSource({
-            selectedPath: action.selectedPath,
-            accountId: `owner-selected-call-${digest(action.documentId).slice(0, 32)}`,
-            documentId: action.documentId,
-            meetingId: action.documentId,
-            format: action.format,
-            readAndAnalyze: true,
-            synthetic: false,
-          });
-          const old = this.adapters.get(accountKey("call", adapter.accountId));
-          old?.revoke?.();
-          this.adapters.delete(accountKey("call", adapter.accountId));
-          this.scopes.splice(
-            0,
-            this.scopes.length,
-            ...this.scopes.filter(
-              (s) => !(s.sourceKind === "call" && s.accountId === adapter.accountId),
-            ),
-          );
-          this.register(adapter);
-          this.threadScopes[JSON.stringify(["call", adapter.accountId, action.documentId])] =
-            `owner-call:${action.documentId}`;
-          this.store.putServiceState(accountKey("call", adapter.accountId), {
-            enabled: true,
-            scope: adapter.scope,
-            nextPollAt: 0,
-          });
-          await this.poll(op.signal, true);
-          op.signal.throwIfAborted();
-          await this.memory.runPending(10);
-        } else {
-          const result = this.store.transaction(() => {
-            this.apply(action);
-            this.store.putServiceState(key, { digest: hash, state: "done" });
-            return { ...this.snapshot(), requestState: "done" };
-          });
-          // A (re-)enabled source reads now, not at the next 60s tick.
-          if (action.type === "source" && action.enabled && this.started) this.pollSoon();
-          return result;
+          this.store.putServiceState(key, { digest: hash, state: "done" });
+          if (action.type === "message") this.extractMemorySoon();
+          return { ...this.snapshot(), requestState: "done" };
+        } catch (error) {
+          // The client only gets a generic 409; keep the cause where the owner can find it.
+          console.error(`assistant ${action.type} failed:`, error);
+          if (this.store.serviceState(key, receiptSchema))
+            this.store.putServiceState(key, { digest: hash, state: "interrupted" });
+          if (error instanceof ContextRefused && error.coverage?.section === "mandatory")
+            throw new MessageTooLong();
+          throw new Error("Assistant request failed; reload for persisted state and recovery");
+        } finally {
+          op.finish();
         }
-        this.store.putServiceState(key, { digest: hash, state: "done" });
-        if (action.type === "message") this.extractMemorySoon();
-        return { ...this.snapshot(), requestState: "done" };
-      } catch (error) {
-        // The client only gets a generic 409; keep the cause where the owner can find it.
-        console.error(`assistant ${action.type} failed:`, error);
-        if (this.store.serviceState(key, receiptSchema))
-          this.store.putServiceState(key, { digest: hash, state: "interrupted" });
-        if (error instanceof ContextRefused && error.coverage?.section === "mandatory")
-          throw new MessageTooLong();
-        throw new Error("Assistant request failed; reload for persisted state and recovery");
-      } finally {
-        op.finish();
-      }
-    }, chatLane ? "chatQueue" : "queue");
+      },
+      chatLane ? "chatQueue" : "queue",
+    );
   }
   private validate(action: AssistantMutation) {
     if (
@@ -1043,8 +1098,7 @@ export class AssistantService {
       throw new Error("Unknown conversation");
     if (action.type === "message") {
       const state = this.store.generationState(action.conversationId);
-      if (state.turnId || state.actionKey)
-        throw new Error("Conversation requires reconciliation");
+      if (state.turnId || state.actionKey) throw new Error("Conversation requires reconciliation");
     }
     if (
       (action.type === "correct" || action.type === "forget") &&
