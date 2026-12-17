@@ -53,6 +53,11 @@ pub struct FakeChild {
     echoes: bool,
     /// Codex replaces a large paste with a chip rather than literal prompt text.
     pub collapses_paste: AtomicBool,
+    /// The chip a collapsed paste shows; cursor-agent turns an image path into `[Image #1]`.
+    pub paste_chip: &'static [u8],
+    /// cursor-agent's composer: a viewport this many rows tall, scrolled to the end of
+    /// the paste, so the start of a taller one never reaches the grid.
+    pub composer_rows: Option<usize>,
     /// A child that takes the paste and does nothing at all with the Enter, which
     /// is the shape of the bug this engine exists for: the prompt sits typed and
     /// unsent, and the delivery has to say so rather than report a submission.
@@ -95,6 +100,8 @@ impl FakeChild {
             model: Mutex::new(model),
             echoes,
             collapses_paste: AtomicBool::new(false),
+            paste_chip: b"[Pasted Content 1452 chars]",
+            composer_rows: None,
             swallows_enter: AtomicBool::new(false),
             running: AtomicBool::new(true),
             busy: AtomicBool::new(false),
@@ -191,7 +198,17 @@ impl SessionsApi for FakeChild {
             // detail.
             model.feed(b"\x1b[24;1H");
             if self.collapses_paste.load(Ordering::Relaxed) {
-                model.feed(b"[Pasted Content 1452 chars]");
+                model.feed(self.paste_chip);
+            } else if let Some(rows) = self.composer_rows {
+                let text = String::from_utf8_lossy(data);
+                let text = text
+                    .trim_start_matches("\x1b[200~")
+                    .trim_end_matches("\x1b[201~");
+                let wrapped = word_wrap(text, 76);
+                for row in &wrapped[wrapped.len().saturating_sub(rows)..] {
+                    model.feed(row.as_bytes());
+                    model.feed(b"\r\n");
+                }
             } else {
                 model.feed(data);
             }
@@ -336,4 +353,24 @@ impl SessionsApi for FakeChild {
     fn mark_dormant(&self, _id: &str) -> bool {
         !self.dormant.swap(true, Ordering::Relaxed)
     }
+}
+
+/// Greedy word wrap of each line of `text` to `width` columns, the way a composer
+/// reflows a paste into visual rows.
+fn word_wrap(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        for word in line.split(' ') {
+            if !row.is_empty() && row.len() + 1 + word.len() > width {
+                rows.push(std::mem::take(&mut row));
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            row.push_str(word);
+        }
+        rows.push(row);
+    }
+    rows
 }

@@ -232,6 +232,9 @@ pub async fn deliver_text(
         .map(|p| juancoded_core::provider::Providers::spec(p).bracketed_paste)
         .unwrap_or(true);
     let signature = signature(trimmed);
+    // cursor-agent's composer is a short viewport scrolled to the cursor, so a tall
+    // prompt shows only its end: the first line never reaches the grid.
+    let signatures = [signature.clone(), tail_signature(trimmed)];
     let payload = paste_bytes(trimmed, bracketed);
 
     // 1) Wait for the screen to stop changing, so the input box exists before we
@@ -271,9 +274,11 @@ pub async fn deliver_text(
     let paste_at = now_ms();
     // What already looked like this prompt before anything was typed: an earlier
     // paste's chip or a same-prefix message in the transcript is not this landing.
-    let baseline = Evidence::read(&sessions, id, &signature, timing.input_rows);
+    let baseline = Evidence::read(&sessions, id, &signatures, timing.input_rows);
     let seed_landed =
-        || Evidence::read(&sessions, id, &signature, timing.input_rows).exceeds(&baseline);
+        || Evidence::read(&sessions, id, &signatures, timing.input_rows).exceeds(&baseline);
+    let footer_chips = || occurrences(&bottom(&sessions, id, timing.input_rows), &[]);
+    let chips_before = footer_chips();
 
     // 2) Paste, then confirm it landed. A round that ends with the screen exactly as
     // it was before the paste is a child that echoes nothing, not a lost paste, and
@@ -323,6 +328,9 @@ pub async fn deliver_text(
     // 3) Submit, separately and only now, then confirm it went through. The settle
     // gap is what keeps the CR out of the paste it would otherwise be part of.
     sleep_ms(timing.submit_settle_ms).await;
+    // Chips are counted, not just looked for: an earlier turn's `[Image #1]` in the
+    // transcript must neither block this submission nor stand in for it.
+    let chips_at_land = footer_chips();
     let repaint_is_not_a_turn = matches!(provider, Some(ProviderId::Codex | ProviderId::Cursor));
     for attempt in 1..=timing.max_enter_attempts {
         if !sessions.is_running(id) {
@@ -352,8 +360,10 @@ pub async fn deliver_text(
             if verified_land {
                 // The prompt leaving the box is the submission, and only the box
                 // counts: a transcript above it keeps the text on screen forever.
+                // A tall prompt in cursor-agent's composer shows only its tail.
                 let footer = bottom(&sessions, id, timing.input_rows);
-                !region_contains(&footer, &signature) && !shows_collapsed_paste(&footer)
+                !signatures.iter().any(|sig| region_contains(&footer, sig))
+                    && (chips_at_land <= chips_before || footer_chips() < chips_at_land)
             } else {
                 // Codex redraws its empty input during startup, and cursor-agent its
                 // composer and footer, without taking a turn.
@@ -398,6 +408,41 @@ pub fn signature(prompt: &str) -> String {
     signature_with_len(prompt, 24)
 }
 
+/// The other end of `prompt`: the closing words of its last line, for a composer that
+/// shows only the bottom of a tall paste. A last line too short to be distinctive
+/// gives way to the last one that is, and a prompt whose two ends read the same has
+/// no separate tail. Cut at a word start, so a word-wrapping box cannot split it.
+pub fn tail_signature(prompt: &str) -> String {
+    const MAX: usize = 24;
+    let lines: Vec<String> = prompt
+        .split(['\n', '\r'])
+        .map(normalize)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some(line) = lines
+        .iter()
+        .rev()
+        .find(|l| l.chars().count() >= 8)
+        .or(lines.last())
+    else {
+        return String::new();
+    };
+    let chars: Vec<char> = line.chars().collect();
+    let mut tail: String = chars[chars.len().saturating_sub(MAX)..].iter().collect();
+    if chars.len() > MAX {
+        if let Some((_, rest)) = tail.split_once(' ') {
+            if !rest.is_empty() {
+                tail = rest.to_string();
+            }
+        }
+    }
+    if tail == signature(prompt) {
+        String::new()
+    } else {
+        tail
+    }
+}
+
 fn signature_with_len(prompt: &str, max_len: usize) -> String {
     let Some(line) = prompt.split(['\n', '\r']).find(|l| !l.trim().is_empty()) else {
         return String::new();
@@ -417,13 +462,16 @@ pub fn region_contains(region: &str, signature: &str) -> bool {
 }
 
 /// Claude (`[Pasted text #1 +29 lines]`) and Codex (`[Pasted Content 1452 chars]`)
-/// collapse large pastes into chips instead of echoing the prompt signature.
+/// collapse large pastes into chips instead of echoing the prompt signature, and
+/// cursor-agent a pasted image path into `[Image #1]`.
 /// Both chips prove the paste landed; waiting for literal text would paste again
 /// and then give up before ever sending Enter.
 pub fn shows_collapsed_paste(region: &str) -> bool {
     let normalized = normalize(region);
-    normalized.contains("pasted text") || normalized.contains("[pasted content ")
+    CHIPS.iter().any(|chip| normalized.contains(chip))
 }
+
+const CHIPS: [&str; 3] = ["pasted text", "[pasted content ", "[image #"];
 
 /// Lowercase, collapse every run of whitespace to one space, trim the ends.
 pub fn normalize(s: &str) -> String {
@@ -444,10 +492,10 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn read(sessions: &Arc<dyn SessionsApi>, id: &str, signature: &str, rows: usize) -> Self {
+    fn read(sessions: &Arc<dyn SessionsApi>, id: &str, signatures: &[String], rows: usize) -> Self {
         Self {
-            grid: occurrences(&screen(sessions, id), signature),
-            footer: occurrences(&bottom(sessions, id, rows), signature),
+            grid: occurrences(&screen(sessions, id), signatures),
+            footer: occurrences(&bottom(sessions, id, rows), signatures),
         }
     }
 
@@ -460,15 +508,15 @@ impl Evidence {
     }
 }
 
-fn occurrences(region: &str, signature: &str) -> usize {
+fn occurrences(region: &str, signatures: &[String]) -> usize {
     let region = normalize(region);
-    let sig = normalize(signature);
-    let hits = if sig.is_empty() {
-        0
-    } else {
-        region.matches(&sig).count()
-    };
-    hits + region.matches("pasted text").count() + region.matches("[pasted content ").count()
+    signatures
+        .iter()
+        .map(|s| normalize(s))
+        .filter(|s| !s.is_empty())
+        .chain(CHIPS.iter().map(|c| c.to_string()))
+        .map(|s| region.matches(&s).count())
+        .sum()
 }
 
 fn screen(sessions: &Arc<dyn SessionsApi>, id: &str) -> String {
@@ -768,6 +816,118 @@ mod tests {
             vec![paste_bytes(prompt, true), b"\r".to_vec()],
             "the prompt must actually be pasted before the Enter"
         );
+    }
+
+    /// cursor-agent with its six-row composer, scrolled to the end of the paste.
+    fn scrolled_cursor() -> Arc<FakeChild> {
+        let mut child = FakeChild::new(true);
+        let script = Arc::get_mut(&mut child).unwrap();
+        script.provider = ProviderId::Cursor;
+        script.composer_rows = Some(6);
+        child
+    }
+
+    const ORCHESTRATOR: &str = "Use orchestrator mode\n\n/Users/juan/Desktop/Screenshot 2026-12-17 at 09.25.28.png\n/Users/juan/Desktop/Screenshot 2026-12-17 at 09.25.40.png\n\nThe sidebar crashes when a session is archived.\nIt happens on every archive from the context menu.\nThe stack trace points at the row diffing.\nPlease fix it and add a regression test.";
+
+    #[test]
+    fn a_tail_signature_is_the_closing_words_of_the_last_distinctive_line() {
+        assert_eq!(tail_signature(ORCHESTRATOR), "add a regression test.");
+        assert_eq!(
+            tail_signature("fix the parser\nthe json one\nok"),
+            "the json one"
+        );
+        // One short line has one end: no separate tail to look for.
+        assert_eq!(tail_signature("fix the bug"), "");
+        assert_eq!(tail_signature("   "), "");
+    }
+
+    #[tokio::test]
+    async fn a_tall_prompt_whose_first_line_scrolled_off_lands_and_submits_once() {
+        assert_eq!(ORCHESTRATOR.lines().count(), 9);
+        let child = scrolled_cursor();
+        let outcome = deliver_seed(child.api(), "fake", ORCHESTRATOR, fast()).await;
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: true
+            }
+        );
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(ORCHESTRATOR, true), b"\r".to_vec()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_long_wrapped_paragraph_showing_only_its_last_rows_lands_and_submits_once() {
+        let prompt = (1..=60)
+            .map(|n| format!("step{n}"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+            + " then write down the fix plan";
+        assert!(!prompt.contains('\n'));
+        // Only the trailing rows painted: the opening words are nowhere on the grid.
+        let probe = scrolled_cursor();
+        probe.input("fake", &paste_bytes(&prompt, true)).unwrap();
+        assert!(!region_contains(
+            &screen(&probe.api(), "fake"),
+            &signature(&prompt)
+        ));
+
+        let child = scrolled_cursor();
+        let outcome = deliver_seed(child.api(), "fake", &prompt, fast()).await;
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: true
+            }
+        );
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(&prompt, true), b"\r".to_vec()]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_path_collapsed_to_a_chip_lands_and_an_earlier_chip_does_not() {
+        let mut child = FakeChild::new(true);
+        let script = Arc::get_mut(&mut child).unwrap();
+        script.provider = ProviderId::Cursor;
+        script.paste_chip = b"\xe2\x86\x92 [Image #1]";
+        child.collapses_paste.store(true, Ordering::Relaxed);
+        // An image from an earlier turn, still in the transcript.
+        child.paint(b"\x1b[2J\x1b[H  [Image #1] what is in this screenshot?\r\n  a login form\r\n");
+        let prompt = "/Users/juan/Desktop/Screenshot-2026-12-17.png";
+        let outcome =
+            deliver_text(child.api(), "fake", prompt, fast(), Precondition::LiveIdle).await;
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: true
+            }
+        );
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(prompt, true), b"\r".to_vec()],
+            "the earlier chip must not stand in for this paste"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_swallowed_enter_under_a_scrolled_composer_fails_without_repasting() {
+        let child = scrolled_cursor();
+        child.swallows_enter.store(true, Ordering::Relaxed);
+        let outcome = deliver_seed(child.api(), "fake", ORCHESTRATOR, fast()).await;
+        assert!(matches!(outcome, SeedOutcome::Failed { .. }), "{outcome:?}");
+        let grid = screen(&child.api(), "fake");
+        assert!(!region_contains(&grid, &signature(ORCHESTRATOR)), "{grid}");
+        assert!(
+            region_contains(&grid, &tail_signature(ORCHESTRATOR)),
+            "{grid}"
+        );
+        let mut expected = vec![paste_bytes(ORCHESTRATOR, true)];
+        expected.extend((0..fast().max_enter_attempts).map(|_| b"\r".to_vec()));
+        assert_eq!(child.written(), expected);
     }
 
     #[tokio::test]
