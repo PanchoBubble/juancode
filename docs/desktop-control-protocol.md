@@ -1,0 +1,157 @@
+# Local desktop control protocol v1
+
+Frozen Swift lane contract for the separate opt-in stdio MCP executable. This is
+not the HTTP MCP sidecar. No TCP, relay, HTTP, remote-core or desktop route exists.
+The native app will install a listener only as part of the local consent feature;
+this transport library does not start itself. Without a local grant handler all
+valid observe/press operations return `ungranted`.
+
+## Transport and limits
+
+Connect with Node `net.connect` to
+`~/.juancode/desktop-control/native.sock`, AF_UNIX SOCK_STREAM. Native creates a
+0700 directory and 0600 socket, rejects symlink ancestors, foreign ownership,
+unsafe writable home/control directories, existing socket paths and UTF-8 socket
+paths longer than 103 bytes. It never removes another listener's socket. If a
+crash leaves a socket, the owner must remove it locally while the app is stopped;
+reconnect never steals ownership. Home/config/environment are inherited normally.
+
+Frames are UTF-8 JSON objects followed by LF (no binary frames). Maximum JSON
+request is 1,048,576 bytes, maximum JSON response is 8,388,608 bytes; LF is excluded.
+Native bounds buffered output to one response limit plus LF and disconnects a
+client exceeding it. Up to 16 connections, 32 ancestry entries, 4095 daemon children,
+262,144 bytes of OS argument data and 4096 arguments are inspected. Incomplete
+reads/writes are supported. Credential/framing/size failures close the connection
+without echoing attacker input. A structurally valid operation can return a stable
+error. Idle or pending connections expire after 30 seconds without a new valid
+request; lifetimes are also checked every 250 ms. Every operation and response
+rechecks identity, irrespective of this timer. Native performs no sensitive logging.
+
+Only one observe/press is in flight per connection. A cancel frame is accepted
+while it is pending. A second observe/press before completion is a protocol violation
+and closes the connection. IDs and targets are nonempty strings, at most 256 UTF-8
+bytes, without ASCII control characters. Unknown keys, JSON null optionals, wrong
+types, unknown versions/operations and op-inappropriate keys fail closed. No supplied
+session IDs, PIDs, windows, coordinates, keys, text or commands are accepted.
+
+## Request fixtures
+
+```json
+{"v":1,"id":"request-a","op":"observe"}
+{"v":1,"id":"request-b","op":"observe","includeScreenshot":true}
+{"v":1,"id":"request-c","op":"press","target":"native-random-target"}
+{"v":1,"id":"cancel-a","op":"cancel","cancelId":"request-b"}
+```
+
+`includeScreenshot` is optional only for observe (default false). Press requires
+`target`; cancel requires `cancelId`. Cancel IDs identify the current pending
+request, and the cancel frame's own ID must differ. A valid cancel synchronously
+invalidates work/targets, cancels the handler task, sends `cancelled` for the pending
+request and then success for the cancel frame. A nonmatching cancel returns
+`invalid_request`. Disconnect, revoke, session/daemon exit, app exit, permission loss
+or failed identity revalidation invalidate pending work and all targets. Late handler
+results are discarded using a per-operation native token, even if an ID is reused.
+
+## Response fixtures
+
+```json
+{"v":1,"id":"request-a","ok":true,"observation":{"id":"native-random-observation","targets":[{"target":"native-random-target","role":"AXButton","label":"Save"}],"truncated":false}}
+{"v":1,"id":"request-b","ok":true,"observation":{"id":"native-random-observation","targets":[],"truncated":false},"image":{"mimeType":"image/png","base64":"iVBORw0KGgo="}}
+{"v":1,"id":"request-c","ok":true}
+{"v":1,"id":"request-a","ok":false,"error":{"code":"ungranted","message":"ungranted"}}
+{"v":1,"id":"request-b","ok":false,"error":{"code":"cancelled","message":"cancelled"}}
+{"v":1,"id":"cancel-a","ok":true}
+```
+
+Success omits `error`; failure omits observation/image. Image is optional and only
+contains selected-window PNG, never a full-display fallback. The base64 above is a
+shape fixture, not a complete PNG. Stable codes are `denied`, `ungranted`,
+`wrong_session`, `revoked`, `stale_target`, `unavailable`, `cancelled`,
+`invalid_request`. Messages are generic and must not include process args, AX
+content or screenshots.
+
+Targets/observations are opaque native random handles scoped to connection, bound
+session, grant generation and observation, with exactly 30 seconds maximum TTL.
+Observe replaces old targets. A press attempt consumes its handle before AXPress,
+even if AX fails; no replay/retry. Retain AX identities; never rebuild selectors or
+retarget by label. No grant, screenshot, AX content or handles are persisted.
+The grant/AX/capture lanes implement these rules and explicit backend-specific
+node/depth/string/time/image bounds within the transport caps.
+
+## Trusted binding and integration hooks
+
+`DesktopControlIdentity` is constructed with an **already connected local daemon
+AF_UNIX socket**, its authoritative `DaemonIdentity`, the locally configured expected daemon
+executable, a live connected-state closure and a closure returning authoritative
+live native `SessionMeta`. The app currently uses WebSocket/TCP for its main
+connection. Open the daemon's existing Unix listener (normally
+`~/.juancode/juancoded.sock`) as a separate identity-proof connection, retain that
+FD, and require its kernel PID to match the main connection's daemon metadata.
+Never substitute the desktop-control socket or a loopback address for this proof.
+Close the proof FD on disconnect/shutdown and create a fresh verifier on reconnect.
+The daemon already supports this socket; no Rust change is necessary.
+Do not construct it from HTTP identity, saved sessions,
+remote metadata, busy inference or MCP arguments. Capture a new verifier on each
+daemon reconnect; a connection closure must become false when that exact connection
+ends, even if another connection is later established. Missing metadata fails closed.
+`startedAt` is the daemon's boot timestamp, not its kernel birth time: it must follow
+kernel birth; the exact kernel birth and executable code hash are captured separately
+and compared on every operation. The expected executable must come from local daemon
+configuration, never from this IPC caller.
+
+Native reads kernel effective peer UID, LOCAL_PEERPID and LOCAL_PEERTOKEN. Effective
+UID must equal the app's. Security.framework resolves the audit token (including PID
+version) to a live process, preventing a recycled PID from inheriting an old socket.
+OS `proc_pidinfo`, `proc_pidpath`, Security.framework code hash and `KERN_PROCARGS2`
+provide process birth, parent, executable identity and bounded argv; environment
+strings are not read or used. Full ancestry and daemon root snapshots are reread
+before accepting the sample and on every request/response. A changed parent, birth,
+image/hash, argument pin or dead audit identity denies the connection.
+
+The ancestor immediately below the verified daemon must be a real signed Claude
+executable: Apple anchored Developer ID, identifier `com.anthropic.claude-code`,
+Anthropic team `Q6L2SF6YDW`. Exactly one `--session-id UUID` or `--resume UUID` must
+match exactly one live, non-dormant native Claude agent session. UUID comparison is
+case insensitive. Duplicate direct children with that pin deny, including a child
+that merely spoofs argv. Alternative continuation/fork flags and equals-form session pins are rejected.
+Unknown direct wrappers, unpinned/fresh Codex, other
+providers, unreadable processes and remote daemons deny. A user installing an
+unsigned/wrapped Claude fails closed; there is no bearer fallback. Arbitrary
+malicious same-user process inspection, injection or tampering is outside OS account
+isolation: this is a local session binding, not a sandbox against the account owner.
+
+`DesktopControlIPC(identity:handler:invalidate:)` exposes:
+
+- `DesktopControlOperation`: validated request, authenticated context (native session
+  ID, connection UUID, kernel peer token, exact daemon/CLI/ancestor snapshots), and
+  `revalidate()` which checks operation lifetime, task cancellation and live identity
+  (including from detached backend work). Completion also ends that operation lifetime.
+- The async handler: install only with the local grant owner. Serialize grant
+  transitions and input, and call `operation.revalidate()` **inside that boundary
+  immediately before input**, as well as checking grant generation, exact window
+  identity/birth, focus and permissions before returning observations/actions.
+- The synchronous `invalidate` hook: cancel/invalidate pending backend work and all
+  retained targets for that context before returning. It runs on the IPC serial
+  queue; do not reenter IPC `stop`/`revoke` from this callback. Backend work must honor
+  cancellation; the transport cannot roll back a side effect a handler already made.
+- `revoke()` invalidates and closes all clients synchronously; `stop()` also closes
+  the listener and removes only its owned socket. The app owner must call stop on
+  shutdown. No automatic focus restoration or regrant on reconnect/restart.
+
+The next Swift lane owns local consent/one global desktop owner. No AX operations,
+UI, screenshot capture, MCP registration or shell/general execution are implemented
+by this transport. Oracle mirrors these DTOs only in the separate stdio executable:
+`desktop_observe({includeScreenshot?})`, `desktop_press({target})`; MCP cancellation
+maps to the transport-only cancel frame. There is no grant MCP tool.
+
+## Verification boundary
+
+Automated tests simulate process/session changes and pending handler invalidation,
+and use bounded harmless real helpers for AF_UNIX credentials. Installed signed
+Claude processes were inspected via native process APIs without desktop input;
+both daemon-direct `--session-id UUID` and `--resume UUID` forms resolved, with
+kernel birth identities and Anthropic signed code hashes. No upstream code was copied.
+
+REMAINING interactive checks: local permission prompts, exact-window picker, real
+AX observation/AXPress, selected-window ScreenCaptureKit and live revoke during
+backend work. Those belong to dependent lanes and are not claimed passed here.
