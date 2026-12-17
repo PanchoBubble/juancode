@@ -163,7 +163,8 @@ final class DesktopControlHarness: XCTestCase {
                 exitCode: nil, createdAt: 0, updatedAt: 0, cliSessionId: HarnessProcesses.pin,
                 skipPermissions: false, worktreePath: nil, usage: nil)]
         })
-        let fake = AXFixture(); let grant = DesktopControlGrant(backend: DesktopControlAX())
+        let fake = CaptureWindowFixture(); let capture = CaptureFixture()
+        let grant = DesktopControlGrant(backend: DesktopControlCapture(source: capture))
         let ipc = DesktopControlIPC(identity: identity, handler: { await grant.handle($0) },
                                     invalidate: { grant.invalidate($0, reason: $1) })
         try ipc.start(home: home)
@@ -196,13 +197,18 @@ final class DesktopControlHarness: XCTestCase {
                     guard contexts.count == 1, let context = contexts.first else { try reply(["error": "ambiguous"]); continue }
                     try grant.approve(context, window: fake) { try ipc.revalidateConsent(context) }
                 case "revoke": grant.revoke(); ipc.revoke()
-                case "permission-loss", "window-exit": fake.valid = false; grant.validateOwner()
+                case "permission-loss", "window-exit", "pid-reuse", "focus-loss": fake.ax.valid = false; grant.validateOwner()
+                case "capture-permission-loss": capture.permission = false
+                case "capture-hold": capture.hold = true
+                case "capture-release": capture.complete()
+                case "window-replacement":
+                    fake.captureIdentity = .init(windowID: 43, pid: 200, bounds: fake.captureIdentity.bounds)
                 case "session-exit", "app-exit": grant.revoke(); ipc.stop()
                 case "count": break
-                case "quit": try reply(["count": fake.inputs]); return
+                case "quit": try reply(["count": fake.ax.inputs]); return
                 default: throw DesktopControlError.invalid_request
                 }
-                try reply(["count": fake.inputs, "owner": grant.ownerLabel ?? ""])
+                try reply(["count": fake.ax.inputs, "captures": capture.count, "owner": grant.ownerLabel ?? ""])
             }
         }
     }

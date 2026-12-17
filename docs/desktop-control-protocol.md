@@ -208,11 +208,54 @@ client, then send LF-delimited pipe commands `approve`, `count`, `revoke`,
 `approve` requires exactly one authenticated fixture connection. Every result has
 fake input `count`; commands never touch the desktop. Lifetime is bounded to
 60 seconds/100 commands/4096 buffered bytes, with socket and directory cleanup.
-The fake backend counts press commits (no actual AX), and deliberately does not
-implement real observation/target behavior; final integration must extend the
-fixture with the later backend's opaque-handle semantics. The helper fixtures are
+The harness uses the real opaque-handle AX backend with retained fake nodes and
+counts press commits (no actual AX). The capture extension below adds synthetic PNGs. The helper fixtures are
 in `apps/native/Tests/JuancodeDesktopTests/DesktopControlHarness.swift` only.
 
 REMAINING interactive checks: Accessibility prompt, local picker and approval,
 visible owner/revoke, focus changes and real AX/ScreenCaptureKit. No desktop action
 or permission prompt was performed during automated implementation.
+
+## Selected-window screenshot bounds
+
+`observe` with `includeScreenshot:true` prepares AX targets and captures exactly one
+PNG using `SCScreenshotManager` and `SCContentFilter(desktopIndependentWindow:)`.
+The retained consent AX/CG identity must match exactly one SC window by CG window
+number, owning PID and exact bounds; the existing window validator independently
+rechecks process birth/executable, retained AX membership, unique CG correspondence,
+focus and Accessibility permission. Missing/ambiguous/replaced windows fail closed;
+titles are never selectors. No display filter, fallback, stream, input, persistence
+or sensitive logging is used.
+
+Screen Recording permission is checked independently using preflight only, before
+capture and return. An agent never triggers an OS permission prompt. Missing capture
+permission returns `denied`; unsupported/unavailable capture, deadline, malformed or
+oversized image returns `unavailable`. Other grant/lifetime errors retain v1 codes.
+The PNG is at most 1024 pixels on either edge (aspect ratio preserved, no upscale),
+at most 1,048,576 pixels and 3,145,728 bytes before base64. Dimensions are checked
+before PNG encoding and again before response. Nonfinite/zero/negative or >32768
+point source dimensions and SC content lists over 4096 windows fail closed. The capture preparation deadline is 2 seconds
+from entry, including AX preparation, content lookup, screenshot, PNG encoding and
+final commit. AX preparation retains its separate 2-second/message bounds.
+
+Capture initiation is synchronously authorized under the same grant lock as revoke,
+checking generation, pending-operation token, peer/session lifetime, window/focus
+and permissions immediately before enqueueing the one-shot OS request. Revoke that
+wins this boundary prevents initiation, even before a backend cancellation waiter
+is registered. A completion gate orders initiation with cancellation/deadline and
+releases the async waiter without waiting for an OS callback. ScreenCaptureKit has
+no cancellation API for a one-shot screenshot already submitted; late callbacks
+are discarded and cannot publish images/targets. Grant and permission validation
+runs again at response commit. Reconnect never restores a grant.
+
+The test-only pipe harness now composes the real AX/capture backends with retained
+fake window/node and fake screenshot sources. `includeScreenshot:true` returns a
+valid synthetic 1x1 PNG; no owner desktop is read. Additional pipe commands:
+`capture-hold` (hold the next callback), `capture-release` (release a held callback),
+`capture-permission-loss`, `window-replacement`, `pid-reuse`, and `focus-loss`.
+`count` reports `captures` (fake capture initiations) beside `count` (fake inputs).
+This supports cancellation/revoke/timeout checks over the real native Unix socket.
+
+REMAINING interactive verification: real ScreenCaptureKit and OS Screen Recording
+prompts, Retina/scaling and selected-window privacy, local picker/focus, real AX,
+and revoke during OS work. Automated results do not claim these passed.

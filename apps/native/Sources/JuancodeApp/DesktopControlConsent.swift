@@ -8,7 +8,8 @@ import Darwin
 
 /// A window is retained by AX identity and a unique PID/bounds CG correspondence.
 /// Ambiguous overlapping windows fail closed; titles only describe the local choice.
-private final class ConsentWindow: DesktopControlAXWindow, @unchecked Sendable {
+private final class ConsentWindow: DesktopControlAXWindow, DesktopControlCaptureWindow, @unchecked Sendable {
+    var captureIdentity: DesktopCaptureIdentity { .init(windowID: number, pid: process.pid, bounds: bounds) }
     var axRoot: any DesktopControlAXNode { DesktopSystemAXNode(element) }
     let label: String
     let element: AXUIElement
@@ -106,7 +107,7 @@ private final class ConsentEpoch: @unchecked Sendable {
 
 @MainActor @Observable
 final class DesktopControlConsent {
-    let grant = DesktopControlGrant(backend: DesktopControlAX())
+    let grant = DesktopControlGrant(backend: DesktopControlCapture())
     var status = "Desktop control is off"
     var contexts: [DesktopAuthenticatedContext] = []
     fileprivate var windows: [ConsentWindow] = []

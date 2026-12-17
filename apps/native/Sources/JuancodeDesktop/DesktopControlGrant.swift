@@ -16,6 +16,14 @@ public protocol DesktopControlBackend: Sendable {
     func cancel(connection: UUID)
 }
 
+/// Capture initiation must execute synchronously inside the grant/revoke boundary.
+/// The closure must only enqueue the one-shot request, never wait for its callback.
+public protocol DesktopControlCaptureBackend: DesktopControlBackend {
+    func prepare(_ operation: DesktopControlOperation, window: any DesktopControlWindow,
+                 generation: UUID,
+                 authorize: @escaping @Sendable (@Sendable () throws -> Void) throws -> Void) async throws -> DesktopControlPrepared
+}
+
 public struct DesktopControlPrepared: Sendable {
     public let commit: @Sendable () throws -> DesktopControlResponse
     public init(commit: @escaping @Sendable () throws -> DesktopControlResponse) { self.commit = commit }
@@ -123,7 +131,19 @@ public final class DesktopControlGrant: @unchecked Sendable {
                 pending[operation.context.connectionID] = token
                 return current
             }
-            let prepared = try await backend.prepare(operation, window: current.window, generation: current.generation)
+            let prepared: DesktopControlPrepared
+            if let capture = backend as? any DesktopControlCaptureBackend {
+                prepared = try await capture.prepare(operation, window: current.window, generation: current.generation) { start in
+                    try self.lock.withLock {
+                        let live = try self.checked(operation)
+                        guard live.generation == current.generation,
+                              self.pending[operation.context.connectionID] == token else { throw DesktopControlError.revoked }
+                        try start()
+                    }
+                }
+            } else {
+                prepared = try await backend.prepare(operation, window: current.window, generation: current.generation)
+            }
             return try lock.withLock {
                 let live = try checked(operation)
                 guard live.generation == current.generation,
