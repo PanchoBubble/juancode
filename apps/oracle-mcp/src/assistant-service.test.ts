@@ -763,6 +763,68 @@ describe("owner-local assistant composition", () => {
     expect(next.snapshot().settings.find((s) => s.accountId === "synthetic")?.enabled).toBe(true);
   });
 
+  it("re-enabling a purged source after a scope change reads, extracts and plans again (juancode-79n2.1)", async () => {
+    const path = join(directory(), "synthetic.sqlite");
+    const registry = {
+      identities: { '["slack","synthetic","owner"]': "owner:owner" },
+      threadScopes: { '["slack","synthetic","t1"]': "synthetic-work" },
+    };
+    const slack = (key: string, enabled: boolean, purge?: boolean) => ({
+      version: 1,
+      key,
+      type: "source",
+      sourceKind: "slack",
+      accountId: "synthetic",
+      enabled,
+      ...(enabled ? { disclosure: "analysis-v1" } : { purge }),
+    });
+    const firstStore = storeAt(path);
+    const first = setup(firstStore, {
+      ...registry,
+      generate: generator(firstStore),
+      sources: () => [createFixtureSourceAdapter({ version: 1, coverage, records: [source] })],
+    });
+    await enable(first);
+    await first.mutate(slack("old-scope", true));
+    await first.mutate(refresh());
+    expect(first.store.memories("owner").some((m) => m.state === "active")).toBe(true);
+    await first.stop();
+    firstStore.close();
+    stores.splice(stores.indexOf(firstStore), 1);
+
+    const fresh = { ...source, externalId: "m2", text: "I prefer design review first." };
+    const replacement = createFixtureSourceAdapter({
+      version: 1,
+      coverage: { ...coverage, scope: "new-scope" },
+      records: [source, fresh], // m1 overlaps the purged old-scope record
+    });
+    const read = vi.fn(replacement.readPage);
+    const store = storeAt(path);
+    const next = setup(store, {
+      ...registry,
+      generate: generator(store),
+      sources: () => [{ ...replacement, readPage: read }],
+    });
+    next.start(); // its first tick runs while slack is still off; the next is 60 s away
+    await next.mutate(slack("purge", false, true));
+    await next.mutate(slack("reenable", true));
+    // No refresh: the re-enable alone triggers the read.
+    await vi.waitFor(() => {
+      expect(read).toHaveBeenCalled();
+      expect(store.memories("owner").filter((m) => m.state === "active").length).toBeGreaterThan(0);
+    });
+    for (const r of [source, fresh]) {
+      expect(store.isSuppressed(r)).toBe(false);
+      expect(store.getSource(r)?.text).toBe(r.text);
+    }
+    const coverageRows = next.snapshot().coverage.filter((c) => c.accountId === "synthetic");
+    expect(coverageRows.map((c) => c.scope)).toEqual(["new-scope"]);
+    expect(store.sourceCursors("slack").every((c) => c.id.includes("new-scope"))).toBe(true);
+    const plan = await next.mutate(refresh("after-reenable"));
+    expect(plan.memories.some((m) => m.state === "active")).toBe(true);
+    expect(plan.items.length).toBeGreaterThan(0);
+  });
+
   it("propagates the scheduler deadline through analysis and drains cancellation before shutdown", async () => {
     vi.useFakeTimers();
     let entered!: () => void;

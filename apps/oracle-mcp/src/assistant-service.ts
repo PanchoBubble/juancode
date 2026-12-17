@@ -457,6 +457,12 @@ export class AssistantService {
     this.queue = work;
     return work;
   }
+  private pollSoon() {
+    void this.serial(async () => {
+      await this.poll(this.lifetime.signal);
+      if (this.enabled("chat", "owner")) await this.extractMemory();
+    }).catch(() => undefined);
+  }
   start() {
     if (this.started || this.closed) return;
     this.started = true;
@@ -929,12 +935,16 @@ export class AssistantService {
           });
           await this.poll(this.operation.signal, true);
           await this.memory.runPending(10);
-        } else
-          return this.store.transaction(() => {
+        } else {
+          const result = this.store.transaction(() => {
             this.apply(action);
             this.store.putServiceState(key, { digest: hash, state: "done" });
             return { ...this.snapshot(), requestState: "done" };
           });
+          // A (re-)enabled source reads now, not at the next 60s tick.
+          if (action.type === "source" && action.enabled && this.started) this.pollSoon();
+          return result;
+        }
         this.store.putServiceState(key, { digest: hash, state: "done" });
         return { ...this.snapshot(), requestState: "done" };
       } catch (error) {
@@ -1102,11 +1112,13 @@ export class AssistantService {
           throw new Error(
             "Disconnect and purge old account evidence before authorizing a changed selection",
           );
+        if (action.enabled)
+          this.store.reenableSourceAccount(action.sourceKind, action.accountId, scope);
         this.store.putServiceState(key, {
           ...previous,
           scope: !action.enabled && !action.purge ? (previous?.scope ?? scope) : scope,
           enabled: action.enabled,
-          nextPollAt: previous?.nextPollAt ?? 0,
+          nextPollAt: action.enabled ? 0 : (previous?.nextPollAt ?? 0),
         });
         if (!action.enabled && action.purge)
           this.memory.disconnect(action.sourceKind, action.accountId);

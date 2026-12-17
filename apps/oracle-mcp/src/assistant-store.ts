@@ -361,6 +361,19 @@ export class AssistantStore {
       this.db
         .prepare("INSERT INTO sources(id,body) VALUES (?,?) ON CONFLICT DO NOTHING")
         .run(key, JSON.stringify(source));
+      // A revision blanked by a disconnect purge is cached afresh once re-enabled (not suppressed).
+      if (
+        source.text &&
+        this.db.prepare("DELETE FROM forgotten_keys WHERE id=?").run("purged:" + key).changes
+      ) {
+        this.db.prepare("UPDATE sources SET body=? WHERE id=?").run(JSON.stringify(source), key);
+        // A fresh job; a worker still holding the old lease can no longer complete it.
+        this.db
+          .prepare(
+            "UPDATE jobs SET done=0,token=NULL,lease_until=NULL WHERE kind='extraction' AND target_id=?",
+          )
+          .run(key);
+      }
       if (!this.isSuppressed(source)) this.enqueue("extraction", key);
       this.refreshPendingQuestions();
       return this.getSource(source)!;
@@ -597,11 +610,9 @@ export class AssistantStore {
       !!this.db
         .prepare("SELECT id FROM forgotten_keys WHERE id=?")
         .get(this.sourceSuppressionKey(ref)) ||
-      !!this.db.prepare("SELECT id FROM forgotten_keys WHERE id=?").get(
-        createHash("sha256")
-          .update(JSON.stringify(["account", ref.sourceKind, ref.accountId]))
-          .digest("hex"),
-      )
+      !!this.db
+        .prepare("SELECT id FROM forgotten_keys WHERE id=?")
+        .get(this.accountFence(ref.sourceKind, ref.accountId))
     );
   }
   memorySuppressed(memory: Memory): boolean {
@@ -657,26 +668,62 @@ export class AssistantStore {
       }
     });
   }
+  private accountFence(sourceKind: SourceRef["sourceKind"], accountId: string): string {
+    return createHash("sha256")
+      .update(JSON.stringify(["account", sourceKind, accountId]))
+      .digest("hex");
+  }
+  /**
+   * Disconnect purge: fence the account until re-enabled, drop its cached text and the memories
+   * derived from it. Unlike forgetMemory() this leaves no permanent per-record, memory-slot or
+   * content suppression, so a later re-enable can read the same records again (juancode-79n2.1).
+   */
   purgeSourceAccount(sourceKind: SourceRef["sourceKind"], accountId: string): void {
     this.transaction(() => {
-      this.db.prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING").run(
-        createHash("sha256")
-          .update(JSON.stringify(["account", sourceKind, accountId]))
-          .digest("hex"),
-      );
+      this.db
+        .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
+        .run(this.accountFence(sourceKind, accountId));
       const records = this.sources().filter(
         (s) => s.sourceKind === sourceKind && s.accountId === accountId,
       );
+      const affected = new Set<string>();
       for (const source of records) {
+        const key = sourceKey(source);
         for (const row of this.db
           .prepare("SELECT memory_id FROM memory_evidence WHERE source_id=?")
-          .all(sourceKey(source)))
-          this.forgetMemory(String(row.memory_id));
+          .all(key)) {
+          const memory = this.getMemory(String(row.memory_id));
+          if (!memory || memory.state === "forgotten") continue;
+          affected.add(memory.assistantId);
+          this.db.prepare("DELETE FROM overrides WHERE memory_id=?").run(memory.id);
+          this.db.prepare("DELETE FROM memories WHERE id=?").run(memory.id); // evidence cascades
+        }
         this.eraseSource(source);
+        // Marks the blank row as refillable by putSource() once the account fence is lifted.
         this.db
           .prepare("INSERT INTO forgotten_keys(id) VALUES (?) ON CONFLICT DO NOTHING")
-          .run(this.sourceSuppressionKey(source));
+          .run("purged:" + key);
       }
+      for (const assistantId of affected) this.invalidateDerived(assistantId);
+    });
+  }
+  /** Explicit re-enable: lift the disconnect fence and drop rows of superseded scopes. */
+  reenableSourceAccount(
+    sourceKind: SourceRef["sourceKind"],
+    accountId: string,
+    scope: string,
+  ): void {
+    this.transaction(() => {
+      this.db
+        .prepare("DELETE FROM forgotten_keys WHERE id=?")
+        .run(this.accountFence(sourceKind, accountId));
+      for (const table of ["coverage", "source_checkpoints"])
+        this.db
+          .prepare(
+            `DELETE FROM ${table} WHERE json_extract(id,'$[0]')=? AND json_extract(id,'$[1]')=? AND json_extract(id,'$[2]')<>?`,
+          )
+          .run(sourceKind, accountId, scope);
+      this.refreshPendingQuestions();
     });
   }
   retractSource(ref: SourceRef): void {
