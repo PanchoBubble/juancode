@@ -56,6 +56,7 @@
       "chainEpicSet",
       "chainWorkspace",
       "workspaceCheckout",
+      "hostInfo",
       "programStatus"
     ],
     "gates": {
@@ -91,6 +92,7 @@
       "toolRecords": ["toolRecords"],
       "sessionList": ["listSessions", "sessions"],
       "sessionSearch": ["searchSessions", "searchResults"],
+      "hostInfo": ["hostInfo"],
       "sessionDelete": ["deleteSession", "sessionDeleted"],
       "sessionSleep": ["sleepSession"],
       "sessionEdit": ["setMeta"],
@@ -250,6 +252,12 @@
       "optional": [],
       "capability": "sessionList",
       "notes": "Ask what this core holds. Answered with one `sessions` frame carrying every session, and it is not a subscription: `created`, `sessionMeta`, `exit` and `sessionDeleted` are the deltas, so a client asks this once on the handshake and keeps up from the broadcasts. It exists because protocol v1 had no way to ask: the desktop got the list from REST routes (/api/sessions) that the Rust daemon does not serve, so its mirror held only what arrived over the wire while it happened to be connected - 28 sessions against the daemon's 379, measured 2026-08-24 (juancode-3l2p, juancode-75c5)."
+    },
+    "hostInfo": {
+      "required": ["requestId"],
+      "optional": [],
+      "capability": "hostInfo",
+      "notes": "Ask what this Mac can launch. Answered with one `hostInfo` carrying the `requestId` back, off the connection's task because resolving a CLI can run the user's login shell. A client driving this Mac from another one (juancode-5gf0.6) offers these providers and this home instead of its own."
     },
     "searchSessions": {
       "required": ["query", "requestId"],
@@ -685,6 +693,12 @@
       "required": ["terminalId", "requestId"],
       "optional": [],
       "capability": "terminal"
+    },
+    "hostInfo": {
+      "required": ["requestId", "home", "providers"],
+      "optional": [],
+      "capability": "hostInfo",
+      "notes": "The answer to one `hostInfo`: `home` is this Mac's home directory and `providers` the provider ids whose CLI resolves here, in the core's provider order."
     },
     "searchResults": {
       "required": ["requestId", "hits"],

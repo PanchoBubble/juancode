@@ -114,7 +114,11 @@ final class WorkspaceEntryModel {
 extension AppModel {
     /// Launcher choices follow the sidebar's session universe, not Linear's workspace filter.
     var launcherProjects: [String] {
-        let paths = sidebarUniverse.map(\.cwd) + projectOrder + designProjects
+        // A paired Mac's projects are its sessions' folders and its home; this Mac's
+        // saved order and design folders are paths on this disk (juancode-5gf0.6).
+        let paths = coreSelection.remoteHost == nil
+            ? sidebarUniverse.map(\.cwd) + projectOrder + designProjects
+            : sidebarUniverse.map(\.cwd) + (remoteHostInfo?.home.map { [$0] } ?? [])
         func canonical(_ cwd: String) -> String {
             var path = cwd
             while path.count > 1 {
@@ -330,7 +334,7 @@ private struct WorkspaceLauncherView: View {
                     HStack {
                         Button("Start Oracle", action: start).buttonStyle(WorkspaceButtonStyle(role: .quiet))
                         Menu("Provider") {
-                            ForEach(ProviderId.pickable, id: \.self) { provider in
+                            ForEach(model.pickableProviders, id: \.self) { provider in
                                 Button(Providers.spec(for: provider).label) { entry.selectProvider(provider) }
                             }
                         }
@@ -351,7 +355,7 @@ private struct WorkspaceLauncherView: View {
         @Bindable var entry = entry
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 4) {
-                ForEach(Array(ProviderId.pickable.enumerated()), id: \.element) { index, provider in
+                ForEach(Array(model.pickableProviders.enumerated()), id: \.element) { index, provider in
                     WorkspaceButton(role: entry.provider == provider ? .selected : .secondary) {
                         entry.selectProvider(provider)
                     } label: {

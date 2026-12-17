@@ -211,7 +211,7 @@ struct StartLoopSheet: View {
         ]
         if let epic { body["ticket"] = epic }
         if let selectedModel { body["model"] = selectedModel }
-        var request = URLRequest(url: url)
+        var request = SessionHandoff.sidecarRequest(url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)

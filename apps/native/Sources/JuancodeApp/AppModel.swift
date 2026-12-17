@@ -123,6 +123,14 @@ final class AppModel {
     /// records a choice for the NEXT launch and never migrates live sessions.
     let coreSelection: CoreSelection
 
+    /// What the paired Mac this launch drives can start (juancode-5gf0.6). Nil on This
+    /// Mac, before it answers, and from an older remote daemon without `hostInfo`.
+    var remoteHostInfo: RemoteHostInfo?
+
+    /// The providers a launcher offers: on a paired Mac, the ones whose CLI it has;
+    /// every pickable one on This Mac or when the remote cannot say.
+    var pickableProviders: [ProviderId] { RemoteHostInfo.offered(remoteHostInfo) }
+
     /// Non-nil while the connection to a remote core is down, carrying the reason.
     /// A remote core going away has to be visible: the panes it was feeding just
     /// stop, and a frozen terminal that explains nothing is the worst outcome.
@@ -862,6 +870,9 @@ final class AppModel {
         // was deleted or predates a command (the didSet only fires on a change).
         RunCommand.writeMirror(runCommandsByProject)
         _ = mapStore // first build here, not inside some view's body
+        if coreSelection.remoteHost != nil, let rust = core as? RustCoreClient {
+            Task { @MainActor [weak self] in self?.remoteHostInfo = await rust.hostInfo() }
+        }
     }
 
     // MARK: - Turn-end notifications (Dock bounce + unread badge)
@@ -6572,7 +6583,7 @@ final class AppModel {
 
     func refreshAutoHandoffPercent() async {
         guard let url = URL(string: "\(SessionHandoff.sidecarBase)/api/auto-handoff") else { return }
-        var request = URLRequest(url: url)
+        var request = SessionHandoff.sidecarRequest(url)
         request.timeoutInterval = 2
         let body = (try? await URLSession.shared.data(for: request))
             .flatMap { try? JSONSerialization.jsonObject(with: $0.0) as? [String: Any] }

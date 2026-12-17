@@ -141,6 +141,11 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
     private var searchWaiters: [String: SearchWaiter] = [:]
     private var nextSearchId = 1
 
+    /// A paired Mac's `hostInfo` answer, once it landed (juancode-5gf0.6), and the
+    /// callers waiting on it.
+    private var remoteInfo: RemoteHostInfo?
+    private var hostInfoWaiters: [String: CheckedContinuation<RemoteHostInfo?, Never>] = [:]
+
     /// Git writes waiting on the daemon, keyed by their `requestId`. Same reason the
     /// searches are keyed: a panel can have a commit and a message draft in flight at
     /// once, and a draft takes seconds while a commit takes milliseconds.
@@ -527,6 +532,15 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
                        dispatchId: String?, initialInput: String?,
                        fromSessionId: String? = nil, role: String? = nil, ticket: String?,
                        onSeedFailure: (@Sendable (String, String) -> Void)?) throws -> any LiveSession {
+        if let remoteHost {
+            // The daemon is on another Mac: a path from this Mac's disk must not reach it.
+            let roots = sessions().flatMap { [$0.cwd] + ($0.worktreePath.map { [$0] } ?? []) }
+            if let why = RemoteHostInfo.remoteSpawnRefusal(
+                host: remoteHost, cwd: cwd, checkoutPath: opts.workspaceCheckout?.path,
+                roots: roots, home: lock.withLock { remoteInfo }?.home) {
+                throw RemoteSpawnRefused(reason: why)
+            }
+        }
         if opts.workspaceCheckout != nil, !info.has("workspaceCheckout") {
             throw CoreOperationUnsupported(operation: "Selecting a workspace checkout", backend: "rust",
                 detail: "upgrade the daemon to support workspaceCheckout")
@@ -773,6 +787,27 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
         return remote.compactMap { hit in
             mirror.get(hit.sessionId).map { SearchHit(meta: $0, snippet: hit.snippet) }
         }
+    }
+
+    /// What the paired Mac can launch, asked once and kept. Nil on This Mac, from a
+    /// daemon without `hostInfo` (an older remote: callers degrade to every provider),
+    /// or when it does not answer within `timeout` (resolving its CLIs can run its
+    /// login shells, seconds on a heavy zsh).
+    public func hostInfo(timeout: TimeInterval = 30) async -> RemoteHostInfo? {
+        guard remoteHost != nil, info.has("hostInfo") else { return nil }
+        if let known = lock.withLock({ remoteInfo }) { return known }
+        let requestId = "host-\(UUID().uuidString)"
+        let answer = await withCheckedContinuation { (c: CheckedContinuation<RemoteHostInfo?, Never>) in
+            lock.withLock { hostInfoWaiters[requestId] = c }
+            connection.send(["type": "hostInfo", "requestId": requestId])
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeout))
+                guard let self else { return }
+                let late = self.lock.withLock { self.hostInfoWaiters.removeValue(forKey: requestId) }
+                late?.resume(returning: nil)
+            }
+        }
+        return answer
     }
 
     /// Ask the daemon, and wait. `nil` is a timeout — the one case that falls back to
@@ -1806,6 +1841,15 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             guard let id = body["terminalId"] as? String,
                   let requestId = body["requestId"] as? String else { return }
             ephemeral.bindTerminal(requestId: requestId, terminalId: id)
+
+        case "hostInfo":
+            guard let requestId = body["requestId"] as? String else { return }
+            let answer = RemoteHostInfo(frame: body)
+            let waiter = lock.withLock { () -> CheckedContinuation<RemoteHostInfo?, Never>? in
+                remoteInfo = answer
+                return hostInfoWaiters.removeValue(forKey: requestId)
+            }
+            waiter?.resume(returning: answer)
 
         case "searchResults":
             // Correlated on the requestId, never on arrival order: a search box has a

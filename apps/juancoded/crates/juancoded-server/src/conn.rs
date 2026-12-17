@@ -1997,6 +1997,30 @@ fn handle_client_message(
             });
         }
 
+        ClientMessage::HostInfo { request_id } => {
+            let oob = fanout.oob.clone();
+            tokio::task::spawn_blocking(move || {
+                let providers = [
+                    "claude",
+                    "codex",
+                    "opencode",
+                    "kimi",
+                    "antigravity",
+                    "cursor",
+                ]
+                .into_iter()
+                .filter(|p| juancoded_core::provider::resolve_provider_bin(p).is_some())
+                .map(str::to_string)
+                .collect();
+                let home = std::env::var("HOME").unwrap_or_default();
+                let _ = oob.send(ServerMessage::HostInfo {
+                    request_id,
+                    home,
+                    providers,
+                });
+            });
+        }
+
         // The four git writes. All four go the same way: resolve which worktree the
         // frame means, run it off this task, and answer with the `requestId` it came
         // with — so a slow one (a drafted commit message is seconds of a `claude` run)

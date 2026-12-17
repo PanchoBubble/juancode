@@ -5330,7 +5330,7 @@ struct NewSessionView: View {
             }
             Form {
                 Picker("Agent", selection: $provider) {
-                    ForEach(ProviderId.pickable, id: \.self) { p in
+                    ForEach(model.pickableProviders, id: \.self) { p in
                         Text(Providers.spec(for: p).label).tag(p)
                     }
                 }

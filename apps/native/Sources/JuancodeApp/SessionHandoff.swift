@@ -19,11 +19,31 @@ import JuancodeWire
 let contextHandoffTokensKey = "juancode.contextHandoffTokens"
 
 enum SessionHandoff {
-    /// The sidecar's base URL: `ORACLE_MCP_PORT` when this process has it, else the
-    /// sidecar's own default.
+    /// The paired Mac this launch drives, when its pairing link named its sidecar
+    /// (juancode-5gf0.6). Read once: switching hosts relaunches the app.
+    /// A link without `oracle` gets the port Settings → Phone always publishes it on,
+    /// never this Mac's sidecar, which would start the session on the wrong Mac.
+    private static let remoteOracle: (base: URL, token: String)? = RemoteHosts.load().selectedHost
+        .flatMap { host in (host.oracle ?? URL(string: "https://\(host.name):8443")).map { ($0, host.token) } }
+
+    /// The sidecar's base URL: a paired Mac's own sidecar (its `tailscale serve` 8443)
+    /// while driving it, so a dispatch or handoff lands on the Mac whose sessions it
+    /// names; else `ORACLE_MCP_PORT` when this process has it, else the sidecar's default.
     static var sidecarBase: String {
+        if let remoteOracle {
+            let base = remoteOracle.base.absoluteString
+            return base.hasSuffix("/") ? String(base.dropLast()) : base
+        }
         let port = ProcessInfo.processInfo.environment["ORACLE_MCP_PORT"] ?? "4281"
         return "http://127.0.0.1:\(port)"
+    }
+
+    /// A request to the sidecar, carrying the pairing token when it is a paired Mac's
+    /// (its sidecar refuses a tailnet caller without one).
+    static func sidecarRequest(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        if let remoteOracle { request.setValue("Bearer \(remoteOracle.token)", forHTTPHeaderField: "Authorization") }
+        return request
     }
 
     /// Longer than the sidecar's own 15-minute wait for the note, so its answer (a
@@ -113,7 +133,7 @@ extension AppModel {
         else { return }
         handoffsInFlight.insert(id)
         handoffOutcomes[id] = .pending
-        var request = URLRequest(url: url)
+        var request = SessionHandoff.sidecarRequest(url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)

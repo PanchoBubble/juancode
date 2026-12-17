@@ -393,7 +393,7 @@ final class OracleModel {
     private func refreshCompaction() async {
         guard !oracleSessions.isEmpty,
               let url = URL(string: "\(SessionHandoff.sidecarBase)/api/compaction") else { return }
-        var request = URLRequest(url: url)
+        var request = SessionHandoff.sidecarRequest(url)
         request.timeoutInterval = 1
         let next = (try? await URLSession.shared.data(for: request))
             .flatMap { try? JSONDecoder().decode([String: ChatCompaction].self, from: $0.0) } ?? [:]

@@ -1,0 +1,14 @@
+{
+  "id": "host-info",
+  "title": "hostInfo answers with the asker's requestId",
+  "asserts": "a core that advertises `hostInfo` answers it with one `hostInfo` frame carrying the same `requestId`. Which providers resolve depends on the machine, so only the echo is asserted here; the fields are checked by the core's own wire test.",
+  "capabilities": ["hostInfo"],
+  "steps": [
+    {
+      "send": { "type": "hostInfo", "requestId": "$requestId" }
+    },
+    {
+      "expect": { "type": "hostInfo", "requestId": "$requestId" }
+    }
+  ]
+}

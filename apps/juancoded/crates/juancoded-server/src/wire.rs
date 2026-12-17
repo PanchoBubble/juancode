@@ -276,6 +276,9 @@ pub const CAPABILITIES: &[&str] = &[
     // its own chain after a goal-based start.
     "chainEpicSet",
     "workspaceCheckout",
+    // `hostInfo` (juancode-5gf0.6): which provider CLIs resolve on this Mac and its home,
+    // so a client driving it from another Mac offers this Mac's choices, not its own.
+    "hostInfo",
 ];
 
 /// One queued occurrence on the wire.
@@ -978,6 +981,11 @@ pub enum ClientMessage {
         limit: usize,
         request_id: String,
     },
+    /// What this Mac can launch: answered `hostInfo` with the same `requestId`, off
+    /// the connection's task because resolving a CLI can run the user's login shell.
+    HostInfo {
+        request_id: String,
+    },
     /// Stage everything in the session's tree and commit it.
     ///
     /// A frame rather than an HTTP POST, and that is the whole reason the four writes
@@ -1380,6 +1388,9 @@ impl ClientMessage {
                 limit: raw.limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
                 request_id: raw.request_id.ok_or("missing requestId")?,
             }),
+            "hostInfo" => Ok(Self::HostInfo {
+                request_id: raw.request_id.ok_or("missing requestId")?,
+            }),
             "deleteSession" => Ok(Self::DeleteSession {
                 session_id: need_session()?,
             }),
@@ -1681,6 +1692,13 @@ pub enum ServerMessage {
     /// Ids and snippets, and no session rows: the client that asked already holds
     /// every row this core has (it backfilled them with `listSessions`), so sending
     /// metadata back would be a second copy of what it is about to look up anyway.
+    HostInfo {
+        request_id: String,
+        /// This Mac's home directory, the one folder a session can always start in.
+        home: String,
+        /// Provider ids whose CLI resolves here.
+        providers: Vec<String>,
+    },
     SearchResults {
         request_id: String,
         hits: Vec<SearchHit>,
@@ -2161,6 +2179,13 @@ impl ServerMessage {
                 }
                 v
             }
+            Self::HostInfo {
+                request_id,
+                home,
+                providers,
+            } => json!({
+                "type": "hostInfo", "requestId": request_id, "home": home, "providers": providers,
+            }),
             Self::SearchResults { request_id, hits } => json!({
                 "type": "searchResults",
                 "requestId": request_id,
@@ -2943,11 +2968,33 @@ mod tests {
                     "chainWorkspace",
                     "chainEpicSet",
                     "workspaceCheckout",
+                    "hostInfo",
                 ]
                 .contains(advertised),
                 "unimplemented capability advertised: {advertised}"
             );
         }
+    }
+
+    #[test]
+    fn host_info_is_asked_with_a_request_id_and_answered_with_it() {
+        assert_eq!(
+            ClientMessage::decode(r#"{"type":"hostInfo","requestId":"h-1"}"#).unwrap(),
+            ClientMessage::HostInfo {
+                request_id: "h-1".into()
+            }
+        );
+        assert!(ClientMessage::decode(r#"{"type":"hostInfo"}"#).is_err());
+        let v = ServerMessage::HostInfo {
+            request_id: "h-1".into(),
+            home: "/Users/b".into(),
+            providers: vec!["codex".into()],
+        }
+        .to_value();
+        assert_eq!(v["type"], "hostInfo");
+        assert_eq!(v["requestId"], "h-1");
+        assert_eq!(v["home"], "/Users/b");
+        assert_eq!(v["providers"], json!(["codex"]));
     }
 
     #[test]

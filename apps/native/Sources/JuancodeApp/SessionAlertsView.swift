@@ -104,7 +104,7 @@ struct SessionAlertsView: View {
     private func request(method: String = "GET", suffix: String = "",
                          body: [String: String]? = nil) async throws -> Data {
         let url = URL(string: "\(SessionHandoff.sidecarBase)/api/session-subscriptions\(suffix)")!
-        var request = URLRequest(url: url)
+        var request = SessionHandoff.sidecarRequest(url)
         request.httpMethod = method
         request.timeoutInterval = 10
         if let body {

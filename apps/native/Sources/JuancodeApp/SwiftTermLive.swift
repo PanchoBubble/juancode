@@ -429,8 +429,8 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
                     return true
                 }
                 if mods == .command || (mods.isEmpty && !(window.firstResponder is NSTextView)) {
-                    if let number = Int(key), ProviderId.pickable.indices.contains(number - 1) {
-                        entry.selectProvider(ProviderId.pickable[number - 1])
+                    if let number = Int(key), model.pickableProviders.indices.contains(number - 1) {
+                        entry.selectProvider(model.pickableProviders[number - 1])
                         return true
                     }
                     if key == "w", let project = entry.project, model.folderGitState(project)?.git != false {
