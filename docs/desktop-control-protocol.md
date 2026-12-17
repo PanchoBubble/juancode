@@ -284,3 +284,32 @@ The harness also bounds its own lifetime. The regression asserts initialize/list
 ungranted, approve, PNG observation, one fake press, replay rejection and socket
 and fixture-directory removal. This is synthetic identity/AX/capture evidence,
 not proof of production caller identity or interactive desktop permissions.
+
+### Simulated integration matrix fixture controls
+
+The integration suite in `apps/oracle-mcp/src/desktop-control.integration.test.ts`
+uses the same FD3/FD4 XCTest launcher and actual stdio entrypoint as the smoke.
+Build first, then run with `JUANCODE_DESKTOP_HARNESS` as above, replacing the test
+filename with `src/desktop-control.integration.test.ts`.
+
+Test-only identity sources assign the first kernel socket peer to synthetic Claude
+session `fixture` and the next distinct peer to session `other`; both pass the
+real identity algorithm against separate synthetic direct-child process pins.
+Only `fixture` receives local simulated approval. This allows an authenticated
+second stdio client to exercise `wrong_session` without accepting a supplied
+session ID. `session-exit` removes authoritative live sessions;
+`lifetime-unknown` makes process reads throw; `pid-reuse` changes CLI birth.
+`service-exit` stops IPC just like app shutdown. No production identity seam changes.
+
+The selected window retains immutable capture identity 42. `window-replacement`
+changes the independently modeled current window number to 43; validation rejects
+it rather than selecting it. `window-exit`, `permission-loss` and `focus-loss`
+change separate window-lifetime, Accessibility and focus facts. These commands
+leave IPC running so operation/commit validation itself must reject. Capture
+permission remains independent (`capture-permission-loss`). Tests hold capture,
+mutate each fact, release callbacks and verify zero input/no image publication.
+These are simulations, not proof of real OS window/focus/permission behavior.
+
+`expire-targets` advances only the injected AX monotonic clock by 30 seconds;
+production defaults remain unchanged. This tests TTL independently of the IPC
+idle timeout, without issuing a failed press that would invalidate all targets.

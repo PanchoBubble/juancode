@@ -134,15 +134,81 @@ final class DesktopControlGrantTests: XCTestCase {
     }
 }
 
-private struct HarnessProcesses: DesktopProcessSource {
+private final class HarnessProcesses: DesktopProcessSource, @unchecked Sendable {
     static let pin = "2de6e27a-c417-4df4-9b8d-baf104bcf603"
+    static let otherPin = "3de6e27a-c417-4df4-9b8d-baf104bcf603"
+    private let lock = NSLock()
+    private var peers: [Int32: Int32] = [:]
+    private var failure = ""
+    func change(_ value: String) { lock.withLock { failure = value } }
     func process(_ pid: Int32) throws -> DesktopProcessIdentity {
-        DesktopProcessIdentity(pid: pid, parent: pid == 100 ? 1 : (pid == 200 ? 100 : 200), uid: geteuid(),
-            birthSeconds: 1, birthMicroseconds: 2, executable: "/test-only", codeHash: Data([1]),
-            isClaude: pid == 200, arguments: pid == 200 ? ["claude", "--session-id", Self.pin] : [])
+        try lock.withLock {
+            if failure == "lifetime-unknown" { throw DesktopControlError.denied }
+            return DesktopProcessIdentity(pid: pid,
+                parent: pid == 100 ? 1 : ([200, 201].contains(pid) ? 100 : (peers[pid] ?? 200)), uid: geteuid(),
+                birthSeconds: failure == "pid-reuse" && pid == 200 ? 2 : 1,
+                birthMicroseconds: 2, executable: "/test-only", codeHash: Data([1]),
+                isClaude: [200, 201].contains(pid), arguments: [200, 201].contains(pid)
+                    ? ["claude", "--session-id", pid == 200 ? Self.pin : Self.otherPin] : [])
+        }
     }
-    func children(_ pid: Int32) throws -> [Int32] { [200] }
-    func validatePeer(_ peer: DesktopPeer) throws {}
+    func children(_ pid: Int32) throws -> [Int32] { [200, 201] }
+    func validatePeer(_ peer: DesktopPeer) throws {
+        lock.withLock { if peers[peer.pid] == nil { peers[peer.pid] = peers.isEmpty ? 200 : 201 } }
+    }
+    func sessions() -> [SessionMeta] {
+        lock.withLock {
+            if failure == "session-exit" { return [] }
+            return [("fixture", Self.pin), ("other", Self.otherPin)].map { id, pin in
+                SessionMeta(id: id, provider: .claude, cwd: "/", title: "test", status: .running,
+                    exitCode: nil, createdAt: 0, updatedAt: 0, cliSessionId: pin,
+                    skipPermissions: false, worktreePath: nil, usage: nil)
+            }
+        }
+    }
+}
+
+/// Independent selected-window facts; changes never select a replacement window.
+private final class HarnessWindow: DesktopControlAXWindow, DesktopControlCaptureWindow, @unchecked Sendable {
+    let ax = AXFixture()
+    let label = "Fake selected window"
+    var axRoot: any DesktopControlAXNode { ax }
+    let captureIdentity = DesktopCaptureIdentity(windowID: 42, pid: 200,
+        bounds: CGRect(x: 10, y: 20, width: 4000, height: 2000))
+    private let lock = NSLock()
+    private var permission = true
+    private var focused = true
+    private var alive = true
+    private var currentWindowID: UInt32 = 42
+    func change(_ command: String) {
+        lock.withLock {
+            switch command {
+            case "permission-loss": permission = false
+            case "focus-loss": focused = false
+            case "window-exit": alive = false
+            case "window-replacement": currentWindowID = 43
+            default: break
+            }
+        }
+    }
+    func validate() throws {
+        try lock.withLock {
+            guard permission, alive, currentWindowID == captureIdentity.windowID else {
+                throw DesktopControlError.denied
+            }
+        }
+    }
+    func validateForOperation() throws {
+        try validate()
+        try lock.withLock { if !focused { throw DesktopControlError.denied } }
+    }
+}
+
+private final class HarnessClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offset: TimeInterval = 0
+    func now() -> TimeInterval { lock.withLock { ProcessInfo.processInfo.systemUptime + offset } }
+    func expire() { lock.withLock { offset += 30 } }
 }
 
 final class DesktopControlHarness: XCTestCase {
@@ -163,13 +229,11 @@ final class DesktopControlHarness: XCTestCase {
         let home = URL(fileURLWithPath: String(cString: template))
         defer { try? FileManager.default.removeItem(at: home) }
         let source = HarnessProcesses()
-        let identity = DesktopControlIdentity(root: try source.process(100), source: source, sessions: {
-            [SessionMeta(id: "fixture", provider: .claude, cwd: "/", title: "test", status: .running,
-                exitCode: nil, createdAt: 0, updatedAt: 0, cliSessionId: HarnessProcesses.pin,
-                skipPermissions: false, worktreePath: nil, usage: nil)]
-        })
-        let fake = CaptureWindowFixture(); let capture = CaptureFixture()
-        let grant = DesktopControlGrant(backend: DesktopControlCapture(source: capture))
+        let identity = DesktopControlIdentity(root: try source.process(100), source: source,
+            sessions: { source.sessions() })
+        let fake = HarnessWindow(); let capture = CaptureFixture()
+        let clock = HarnessClock()
+        let grant = DesktopControlGrant(backend: DesktopControlCapture(ax: DesktopControlAX(now: { clock.now() }), source: capture))
         let ipc = DesktopControlIPC(identity: identity, handler: { await grant.handle($0) },
                                     invalidate: { grant.invalidate($0, reason: $1) })
         try ipc.start(home: home)
@@ -202,13 +266,13 @@ final class DesktopControlHarness: XCTestCase {
                     guard contexts.count == 1, let context = contexts.first else { try reply(["error": "ambiguous"]); continue }
                     try grant.approve(context, window: fake) { try ipc.revalidateConsent(context) }
                 case "revoke": grant.revoke(); ipc.revoke()
-                case "permission-loss", "window-exit", "pid-reuse", "focus-loss": fake.ax.valid = false; grant.validateOwner()
+                case "permission-loss", "window-exit", "focus-loss", "window-replacement": fake.change(command)
+                case "pid-reuse", "lifetime-unknown", "session-exit": source.change(command)
                 case "capture-permission-loss": capture.permission = false
                 case "capture-hold": capture.hold = true
                 case "capture-release": capture.complete()
-                case "window-replacement":
-                    fake.captureIdentity = .init(windowID: 43, pid: 200, bounds: fake.captureIdentity.bounds)
-                case "session-exit", "app-exit": grant.revoke(); ipc.stop()
+                case "app-exit", "service-exit": grant.revoke(); ipc.stop()
+                case "expire-targets": clock.expire()
                 case "count": break
                 case "quit": try reply(["count": fake.ax.inputs]); return
                 default: throw DesktopControlError.invalid_request
