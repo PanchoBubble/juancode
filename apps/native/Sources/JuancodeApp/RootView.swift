@@ -312,6 +312,7 @@ private struct WindowContent: View {
         .clipped()
         .animation(WorkspaceOverlayMotion.animation(reduceMotion: reduceMotion), value: model.questionsWindow.isDocked)
         .overlay { EditorSpawnOverlay(center: model.editorSpawn) }
+        .overlay(alignment: .bottomTrailing) { FeedbackCornerButton() }
         .background(Color.appSurface.ignoresSafeArea())
     }
 }
