@@ -188,6 +188,7 @@ private struct AgentMapOpenSessionsPopover: View {
                                 HStack(spacing: 8) {
                                     Circle().fill(AgentMapStyle.color(session.status.state))
                                         .frame(width: 7, height: 7)
+                                    ProviderIcon(provider: session.provider, size: 14, tint: session.provider.brandColor)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(session.title).fontWeight(.medium).lineLimit(1)
                                         Text(detail(session)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
