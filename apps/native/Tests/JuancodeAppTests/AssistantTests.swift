@@ -559,4 +559,19 @@ import JuancodeWire
         #expect(groups.map(\.title) == ["Before Release review", "Later today", "This week and later", "No set time"])
         #expect(groups.map(\.items) == [["soon"], ["tonight"], ["friday"], ["free"]])
     }
+
+    @Test func briefBannerNamesEveryUnavailableSource() {
+        func cov(_ kind: String, _ status: String, _ account: String = "a") -> AssistantCoverage {
+            AssistantCoverage(sourceKind: kind, accountId: account, scope: "s", status: status, reason: "\(kind) why")
+        }
+        let healthy = BriefTaskList.staleSummary([cov("gmail", "ok"), cov("slack", "disabled", "unconfigured")])
+        let one = BriefTaskList.staleSummary([cov("gmail", "disabled")])
+        let all = BriefTaskList.staleSummary(["gmail", "calendar", "slack"].map { cov($0, "disabled") })
+        let mixed = BriefTaskList.staleSummary([cov("gmail", "disabled"), cov("slack", "stale")])
+        #expect(healthy == nil)
+        #expect(one?.text == "Gmail data is disabled")
+        #expect(all?.text == "3 sources disabled")
+        #expect(all?.help == "Gmail: gmail why\nCalendar: calendar why\nSlack: slack why")
+        #expect(mixed?.text == "2 sources unavailable")
+    }
 }

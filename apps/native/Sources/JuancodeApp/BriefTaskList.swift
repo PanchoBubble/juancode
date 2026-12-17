@@ -42,6 +42,17 @@ struct BriefTaskList: View {
         }
     }
 
+    /// One banner line for every source that was not ok when the brief was written, and a tooltip with each reason.
+    nonisolated static func staleSummary(_ coverage: [AssistantCoverage]) -> (text: String, help: String)? {
+        let stale = coverage.filter { !["ok", "fixture"].contains($0.status) && $0.accountId != "unconfigured" }
+        guard let first = stale.first else { return nil }
+        let text = stale.count == 1 ? "\(first.sourceKind.capitalized) data is \(first.status)"
+            : Set(stale.map(\.status)).count == 1 ? "\(stale.count) sources \(first.status)"
+            : "\(stale.count) sources unavailable"
+        let help = stale.map { "\($0.sourceKind.capitalized): \($0.reason ?? $0.status)" }.joined(separator: "\n")
+        return (text, help)
+    }
+
     private func header(_ brief: AssistantBrief, total: Int) -> some View {
         HStack(spacing: 6) {
             let at = AssistantModel.date(brief.generatedAt)?.formatted(date: .omitted, time: .shortened)
@@ -49,10 +60,10 @@ struct BriefTaskList: View {
                 .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
             Spacer()
             // From the brief's own snapshot: what was stale when these tasks were written.
-            if let stale = brief.coverage.first(where: { !["ok", "fixture"].contains($0.status) && $0.accountId != "unconfigured" }) {
-                Text("\(stale.sourceKind.capitalized) data is \(stale.status)")
+            if let stale = Self.staleSummary(brief.coverage) {
+                Text(stale.text)
                     .font(.system(size: 11)).foregroundStyle(.orange)
-                    .help(stale.reason ?? "")
+                    .help(stale.help)
             }
             Button("Sources ›") { showingSources = true }
                 .buttonStyle(.link).font(.system(size: 11))

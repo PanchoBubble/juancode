@@ -121,6 +121,11 @@ struct BriefChatView: View {
                 Text(assistant.unreadNotificationCount == 0 ? "Inbox" : "Inbox (\(assistant.unreadNotificationCount))").tag(AssistantModel.BriefSection.inbox)
                 Text("Activity").tag(AssistantModel.BriefSection.activity)
             }.pickerStyle(.segmented).labelsHidden()
+            Button { Task { await assistant.refresh() } } label: {
+                if assistant.refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+            }
+            .disabled(assistant.busy)
+            .help("Refresh brief").accessibilityLabel("Refresh brief").clickCursor()
             Button { showingSources = true } label: { Image(systemName: "slider.horizontal.3") }
                 .help("Manage sources").accessibilityLabel("Manage sources")
                 .popover(isPresented: $showingSources) {
