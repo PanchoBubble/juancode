@@ -11,16 +11,21 @@ struct AgentMapDenseList: View {
     var openSession: (String) -> Void
     /// A click on empty list space, as on the canvas map: tucks the open session panel.
     var backgroundTap: () -> Void = {}
+    static let watchedStorageKey = "agentMap.watchedCards"
+
     @Environment(AppModel.self) private var model
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
+    @AppStorage(Self.watchedStorageKey) private var watchedRaw = "[]"
     @State private var browser: DenseMapList.Card?
     @State private var replying: QuestionItem?
     @State private var olderLimit = DenseMapList.defaultOlderLimit
+    @State private var hoveredCardId: String?
     @Namespace private var cardLayout
 
     var body: some View {
         let sessions = model.resultSessions
         let updatedById = Dictionary(sessions.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: max)
+        let watchedIds = DenseMapList.decodeWatched(watchedRaw)
         let layout = DenseMapList.layout(
             map: map,
             unfilteredMap: model.agentMap,
@@ -31,12 +36,13 @@ struct AgentMapDenseList: View {
             origin: model.agentMapOrigin,
             liveOnly: liveOnly,
             selected: selected,
+            watched: watchedIds,
             olderLimit: olderLimit,
             controlDir: OraclePaths.controlDir,
             projectOf: model.repoRoot(forSession:),
             recency: model.restingRecency
         )
-        let allCards = layout.live + layout.older
+        let allCards = layout.watched + layout.live + layout.older
         let sections = Dictionary(grouping: layout.live) { card in
             DenseMapList.isCompleted(
                 card,
@@ -50,11 +56,21 @@ struct AgentMapDenseList: View {
             let width = max(0, (geometry.size.width - 24 - Double(columns - 1) * 8) / Double(columns))
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                    if !layout.watched.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "eye.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(WorkspaceTheme.accent)
+                            Text("Watching").font(.system(size: 13, weight: .semibold))
+                        }.padding(.bottom, 2)
+                        rows(layout.watched.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById, isWatched: true)
+                        rows(layout.watched.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById, isWatched: true)
+                    }
                     HStack {
                         Text("Agents at work").font(.system(size: 13, weight: .semibold))
                         Spacer()
                         AgentMapHistoryButton(title: "History")
-                    }.padding(.bottom, 4)
+                    }.padding(.top, layout.watched.isEmpty ? 0 : 8).padding(.bottom, 4)
                     // Solo cards are slim: give them their own rows so they never pair with a tall swarm card.
                     rows(active.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById)
                     rows(active.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById)
@@ -75,12 +91,12 @@ struct AgentMapDenseList: View {
                         .font(.system(size: 11, weight: .medium))
                         .padding(.top, 4)
                     }
-                    if layout.live.isEmpty && layout.older.isEmpty {
+                    if layout.watched.isEmpty && layout.live.isEmpty && layout.older.isEmpty {
                         Text("No sessions in this view").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 24)
                     }
                 }.padding(12).padding(.top, 30)
                     // Animate only structural card/section membership changes, not live activity ticks.
-                    .animation(.snappy, value: [active.map(\.id), completed.map(\.id)])
+                    .animation(.snappy, value: [layout.watched.map(\.id), active.map(\.id), completed.map(\.id)])
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
                     // Behind the cards, so they keep their own clicks.
                     .background {
@@ -155,120 +171,163 @@ struct AgentMapDenseList: View {
 
     /// Cards in a row share the tallest card's height; a short last row stretches across the width.
     private func rows(_ cards: [DenseMapList.Card], columns: Int, width: Double,
-                      updatedById: [String: Int], forceCompact: Bool = false) -> some View {
+                      updatedById: [String: Int], forceCompact: Bool = false, isWatched: Bool = false) -> some View {
         ForEach(Array(stride(from: 0, to: cards.count, by: columns)), id: \.self) { start in
             HStack(alignment: .top, spacing: 8) {
                 ForEach(cards[start..<min(start + columns, cards.count)]) { card in
                     // Rows are rebuilt on reorder; this lets a card slide to its new row instead of popping.
-                    cardView(card, width: width, updatedById: updatedById, forceCompact: forceCompact)
+                    cardView(card, width: width, updatedById: updatedById, forceCompact: forceCompact, isWatched: isWatched)
                         .matchedGeometryEffect(id: card.id, in: cardLayout)
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    @ViewBuilder private func cardView(_ card: DenseMapList.Card, width: Double,
-                                       updatedById: [String: Int], forceCompact: Bool = false) -> some View {
+    private func toggleWatch(_ card: DenseMapList.Card) {
+        let updated = DenseMapList.toggleWatched(card, in: DenseMapList.decodeWatched(watchedRaw), chains: model.chains)
+        watchedRaw = DenseMapList.encodeWatched(updated)
+    }
+
+    private func watchButton(_ card: DenseMapList.Card, isWatched: Bool) -> some View {
+        let hovered = hoveredCardId == card.id
+        return Button { toggleWatch(card) } label: {
+            Image(systemName: isWatched ? "eye.fill" : "eye")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isWatched ? WorkspaceTheme.accent : AgentMapStyle.labelDim)
+                .opacity(isWatched ? 1 : (hovered ? 0.9 : 0.35))
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isWatched ? "Stop watching \(card.title)" : "Watch \(card.title)")
+        .accessibilityLabel(isWatched ? "Stop watching \(card.title)" : "Watch \(card.title)")
+        .accessibilityIdentifier("dense-map.watch.\(card.id)")
+    }
+
+    private func cardView(_ card: DenseMapList.Card, width: Double,
+                          updatedById: [String: Int], forceCompact: Bool = false, isWatched: Bool = false) -> some View {
         let pending = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
         let needs = !forceCompact && (pending != nil || card.sessions.contains { $0.status.state == .needsYou })
         let isSelected = card.contains(sessionId: selected)
         let isCompleted = DenseMapList.isCompleted(card, hasPendingQuestion: needs)
-        if Self.isSolo(card), let session = card.sessions.first {
-            let dimmed = (forceCompact || isCompleted) && !isSelected
-            Button { openSession(session.id) } label: {
-                HStack(spacing: 7) {
-                    AgentMapListSessionIcon(session: session, size: 22, interactive: false, open: { openSession(session.id) })
-                    Text(session.title).fontWeight(.medium).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    age(card, updatedById: updatedById)
-                }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).mapHintTarget(card.id) { openSession(session.id) }
-            .background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(isSelected ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge,
-                                                             lineWidth: isSelected ? 1.5 : 1))
-            .opacity(dimmed ? 0.65 : 1)
-        } else if forceCompact || isCompleted {
-            let hasFailed = card.sessions.contains { $0.status.state == .failed }
-            HStack(spacing: 4) {
-                Button { openCard(card) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(card.title, systemImage: hasFailed ? "exclamationmark.triangle" : "checkmark")
-                            .font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        if isSelected, card.sessions.count > 1, let open = selectedMember(in: card) {
-                            Text(open.title).font(.system(size: 10)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
-                        }
-                        HStack(spacing: 3) {
-                            Text("\(card.finished.count)/\(card.sessions.count) · Closed").lineLimit(1)
+        return Group {
+            if Self.isSolo(card), let session = card.sessions.first {
+                let dimmed = !isWatched && (forceCompact || isCompleted) && !isSelected
+                HStack(spacing: 4) {
+                    Button { openSession(session.id) } label: {
+                        HStack(spacing: 7) {
+                            AgentMapListSessionIcon(session: session, size: 22, interactive: false, open: { openSession(session.id) })
+                            Text(session.title).fontWeight(.medium).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                             age(card, updatedById: updatedById)
-                        }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).contentShape(Rectangle())
-                }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
-                Button { browser = card } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isSelected ? WorkspaceTheme.accent : AgentMapStyle.labelDim)
-                        .frame(width: 20, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Browse \(card.sessions.count) sessions in \(card.title)")
-                .accessibilityLabel("Browse \(card.title), \(card.sessions.count) sessions")
-                .mapHintTarget("swarm-sessions:\(card.chain ?? card.sessions.first?.id ?? card.id)") { browser = card }
-            }
-            .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(cardBackground(false), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge,
-                                                             lineWidth: isSelected ? 1.5 : 1))
-            .opacity(isSelected ? 1 : 0.65)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Button { openCard(card) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 3) {
-                            let running = card.sessions.filter(DenseMapList.isWorking).count
-                            (Text(origin(card)) + Text(running > 0 ? (origin(card).isEmpty ? "\(running)" : " · \(running)") : "").foregroundColor(AgentMapStyle.color(.working)))
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            age(card, updatedById: updatedById)
-                        }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                        Text(card.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
+                        }.padding(.leading, 8).padding(.vertical, 8).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                     }
-                }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
-                if let question = pending {
-                    Button { reply(question) } label: {
-                        HStack(alignment: .top, spacing: 6) {
-                            Circle().fill(AgentMapStyle.color(.needsYou)).frame(width: 8, height: 8).padding(.top, 3)
-                            Text(question.text).lineLimit(3).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                        }.padding(6).background(AgentMapStyle.color(.needsYou).opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
-                    }.buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
-                        .mapHintTarget("question:\(question.id)") { reply(question) }
-                } else if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
-                    Button("Needs you · Answer in terminal") { openSession(terminal.id) }
-                        .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
-                        .mapHintTarget("terminal-prompt:\(terminal.id)") { openSession(terminal.id) }
-                } else if let item = latestReply(card), let result = item.result {
-                    // The inbox line opens the swarm's orchestrator, like the card title, not the saved transcript.
-                    Button { openCard(card) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Inbox · \(Providers.spec(for: result.session.provider).label)").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
-                            Text(OutputInbox.orPlaceholder(OutputInbox.preview(result.output))).lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
-                        }.padding(6).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
-                    }.buttonStyle(.plain).mapHintTarget("output:\(item.id)") { openCard(card) }
-                } else {
-                    let running = card.sessions.filter(DenseMapList.isWorking).count
-                    Text(running > 0 ? "\(running) running" : (card.active.isEmpty ? "Done" : "\(card.active.count) active"))
-                        .foregroundStyle(AgentMapStyle.labelDim)
+                    .buttonStyle(.plain).mapHintTarget(card.id) { openSession(session.id) }
+                    watchButton(card, isWatched: isWatched).padding(.trailing, 4)
                 }
-                Spacer(minLength: 0)
-                footer(card, width: width - 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(isSelected ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge,
+                                                                 lineWidth: isSelected ? 1.5 : 1))
+                .opacity(dimmed ? 0.65 : 1)
+            } else if !isWatched && (forceCompact || isCompleted) {
+                let hasFailed = card.sessions.contains { $0.status.state == .failed }
+                HStack(spacing: 4) {
+                    Button { openCard(card) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(card.title, systemImage: hasFailed ? "exclamationmark.triangle" : "checkmark")
+                                .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            if isSelected, card.sessions.count > 1, let open = selectedMember(in: card) {
+                                Text(open.title).font(.system(size: 10)).foregroundStyle(AgentMapStyle.label).lineLimit(1)
+                            }
+                            HStack(spacing: 3) {
+                                Text("\(card.finished.count)/\(card.sessions.count) · Closed").lineLimit(1)
+                                age(card, updatedById: updatedById)
+                            }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
+                    watchButton(card, isWatched: isWatched)
+                    Button { browser = card } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isSelected ? WorkspaceTheme.accent : AgentMapStyle.labelDim)
+                            .frame(width: 20, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Browse \(card.sessions.count) sessions in \(card.title)")
+                    .accessibilityLabel("Browse \(card.title), \(card.sessions.count) sessions")
+                    .mapHintTarget("swarm-sessions:\(card.chain ?? card.sessions.first?.id ?? card.id)") { browser = card }
+                }
+                .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(cardBackground(false), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected ? AgentMapStyle.leadRing : AgentMapStyle.cellEdge,
+                                                                 lineWidth: isSelected ? 1.5 : 1))
+                .opacity(isSelected ? 1 : 0.65)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 4) {
+                        Button { openCard(card) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 3) {
+                                    let running = card.sessions.filter(DenseMapList.isWorking).count
+                                    (Text(origin(card)) + Text(running > 0 ? (origin(card).isEmpty ? "\(running)" : " · \(running)") : "").foregroundColor(AgentMapStyle.color(.working)))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    age(card, updatedById: updatedById)
+                                }.font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                                Text(card.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
+                        watchButton(card, isWatched: isWatched)
+                    }
+                    if let question = pending {
+                        Button { reply(question) } label: {
+                            HStack(alignment: .top, spacing: 6) {
+                                Circle().fill(AgentMapStyle.color(.needsYou)).frame(width: 8, height: 8).padding(.top, 3)
+                                Text(question.text).lineLimit(3).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(6).background(AgentMapStyle.color(.needsYou).opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                        }.buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
+                            .mapHintTarget("question:\(question.id)") { reply(question) }
+                    } else if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
+                        Button("Needs you · Answer in terminal") { openSession(terminal.id) }
+                            .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
+                            .mapHintTarget("terminal-prompt:\(terminal.id)") { openSession(terminal.id) }
+                    } else if let item = latestReply(card), let result = item.result {
+                        // The inbox line opens the swarm's orchestrator, like the card title, not the saved transcript.
+                        Button { openCard(card) } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Inbox · \(Providers.spec(for: result.session.provider).label)").font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                                Text(OutputInbox.orPlaceholder(OutputInbox.preview(result.output))).lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading)
+                            }.padding(6).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
+                        }.buttonStyle(.plain).mapHintTarget("output:\(item.id)") { openCard(card) }
+                    } else {
+                        let running = card.sessions.filter(DenseMapList.isWorking).count
+                        Text(running > 0 ? "\(running) running" : (card.active.isEmpty ? "Done" : "\(card.active.count) active"))
+                            .foregroundStyle(AgentMapStyle.labelDim)
+                    }
+                    Spacer(minLength: 0)
+                    footer(card, width: width - 20)
+                }
+                .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected
+                    ? AgentMapStyle.leadRing : needs ? AgentMapStyle.color(.needsYou).opacity(0.3) : AgentMapStyle.cellEdge,
+                    lineWidth: isSelected ? 1.5 : 1))
             }
-            .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected
-                ? AgentMapStyle.leadRing : needs ? AgentMapStyle.color(.needsYou).opacity(0.3) : AgentMapStyle.cellEdge,
-                lineWidth: isSelected ? 1.5 : 1))
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredCardId = card.id
+            } else if hoveredCardId == card.id {
+                hoveredCardId = nil
+            }
+        }
+        .contextMenu {
+            Button { toggleWatch(card) } label: {
+                Label(isWatched ? "Stop watching" : "Watch", systemImage: isWatched ? "eye.slash" : "eye")
+            }
         }
     }
 

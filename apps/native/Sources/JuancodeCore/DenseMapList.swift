@@ -39,10 +39,53 @@ public enum DenseMapList {
     }
 
     public struct Layout: Equatable, Sendable {
+        public var watched: [Card]
         public var live: [Card]
         public var older: [Card]
         public var totalOlder: Int
         public var remainingOlder: Int { max(0, totalOlder - older.count) }
+
+        public init(watched: [Card] = [], live: [Card], older: [Card], totalOlder: Int) {
+            self.watched = watched
+            self.live = live
+            self.older = older
+            self.totalOlder = totalOlder
+        }
+    }
+
+    public static func decodeWatched(_ raw: String) -> [String] {
+        guard let data = raw.data(using: .utf8),
+              let ids = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        var seen: Set<String> = []
+        return ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    public static func encodeWatched(_ ids: [String]) -> String {
+        var seen: Set<String> = []
+        let unique = ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard let data = try? JSONEncoder().encode(unique),
+              let json = String(data: data, encoding: .utf8) else { return "[]" }
+        return json
+    }
+
+    public static func toggleWatched(_ card: Card, in watched: [String], chains: ChainBook = ChainBook([])) -> [String] {
+        func matches(_ id: String) -> Bool {
+            if id == card.id { return true }
+            if id.hasPrefix("session:") {
+                return card.contains(sessionId: String(id.dropFirst("session:".count)))
+            }
+            if id.hasPrefix("swarm:"), let cardChain = card.chain {
+                let slug = String(id.dropFirst("swarm:".count))
+                var cur = chains[slug], seen: Set<String> = [slug]
+                while let parent = cur?.parent, let next = chains[parent], seen.insert(next.slug).inserted { cur = next }
+                return cur?.slug == cardChain
+            }
+            return false
+        }
+        if watched.contains(where: matches) {
+            return watched.filter { !matches($0) }
+        }
+        return watched + [card.id]
     }
 
     public static func isWorking(_ session: MapSession) -> Bool {
@@ -101,8 +144,9 @@ public enum DenseMapList {
         return ctx.olderCards(excluding: live, project: project, origin: origin)
     }
 
-    /// Resolve the live cards and bounded older page for the Dense List, guaranteeing that
-    /// `selected` always appears (even when hidden behind paging, archived, or outside filters).
+    /// Resolve the watched cards, live cards, and bounded older page for the Dense List,
+    /// guaranteeing that watched cards and `selected` always appear (even when hidden behind
+    /// paging, archived, or outside filters) without duplicates.
     public static func layout(
         map: AgentMap,
         unfilteredMap: AgentMap? = nil,
@@ -113,6 +157,7 @@ public enum DenseMapList {
         origin: MapProjects.OriginFilter? = nil,
         liveOnly: Bool = false,
         selected: String? = nil,
+        watched: [String] = [],
         olderLimit: Int = defaultOlderLimit,
         controlDir: String? = nil,
         projectOf: (SessionMeta) -> String = { projectCwd(for: $0.cwd) },
@@ -123,38 +168,65 @@ public enum DenseMapList {
             map: map, sessions: sessions, chains: chains, activities: activities,
             controlDir: controlDir, projectOf: projectOf, recency: recency
         )
-        let allOlder = liveOnly ? [] : ctx.olderCards(excluding: live, project: project, origin: origin)
+        var allOlder = liveOnly ? [] : ctx.olderCards(excluding: live, project: project, origin: origin)
         let limit = max(1, olderLimit)
 
-        if let selected, !live.contains(where: { $0.contains(sessionId: selected) }) {
+        var watchedCards: [Card] = []
+        if !watched.isEmpty {
+            let unfiltered = unfilteredMap ?? map
+            let unfilteredLive = unfilteredMap != nil ? cards(unfiltered) : live
+            var seenWatched: Set<String> = []
+            for rawId in watched {
+                guard let resolved = ctx.resolveWatched(
+                    rawId, live: live, unfilteredLive: unfilteredLive,
+                    older: allOlder, unfilteredMap: unfiltered
+                ) else { continue }
+                if seenWatched.insert(resolved.id).inserted {
+                    watchedCards.append(resolved)
+                }
+            }
+            if !watchedCards.isEmpty {
+                let watchedSessionIds = Set(watchedCards.flatMap { $0.sessions.flatMap { [$0.id] + $0.predecessors } })
+                func isWatched(_ card: Card) -> Bool {
+                    seenWatched.contains(card.id)
+                        || (!card.sessions.isEmpty && card.sessions.allSatisfy { watchedSessionIds.contains($0.id) })
+                }
+                live.removeAll(where: isWatched)
+                allOlder.removeAll(where: isWatched)
+            }
+        }
+
+        if let selected,
+           !watchedCards.contains(where: { $0.contains(sessionId: selected) }),
+           !live.contains(where: { $0.contains(sessionId: selected) }) {
             if let index = allOlder.firstIndex(where: { $0.contains(sessionId: selected) }) {
                 if index < limit {
-                    return Layout(live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
+                    return Layout(watched: watchedCards, live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
                 }
                 // Promote a selected older card past the page boundary so it stays visible.
                 let promoted = allOlder[index]
                 let rest = allOlder.prefix(max(0, limit - 1))
-                return Layout(live: live, older: [promoted] + rest, totalOlder: allOlder.count)
+                return Layout(watched: watchedCards, live: live, older: [promoted] + rest, totalOlder: allOlder.count)
             }
             if let fallback = ctx.fallbackCard(for: selected, unfilteredMap: unfilteredMap ?? map) {
                 if let existing = live.firstIndex(where: { $0.id == fallback.id }) {
                     live[existing] = fallback
-                    return Layout(live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
+                    return Layout(watched: watchedCards, live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
                 }
                 let isActiveFallback = fallback.sessions.contains {
                     $0.status.state == .needsYou || !$0.status.processGone
                 }
                 if isActiveFallback {
                     live.insert(fallback, at: 0)
-                    return Layout(live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
+                    return Layout(watched: watchedCards, live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
                 }
                 let rest = Array(allOlder.filter { $0.id != fallback.id }.prefix(max(0, limit - 1)))
                 let total = allOlder.contains { $0.id == fallback.id } ? allOlder.count : allOlder.count + 1
-                return Layout(live: live, older: [fallback] + rest, totalOlder: total)
+                return Layout(watched: watchedCards, live: live, older: [fallback] + rest, totalOlder: total)
             }
         }
 
-        return Layout(live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
+        return Layout(watched: watchedCards, live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
     }
 
     /// How many 14pt children fit beside the lead's 22pt circle and the progress chip.
@@ -427,6 +499,63 @@ private struct OlderContext {
             if matchesScope(card, project: project, origin: origin) { cards.append(card) }
         }
         return cards.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+    }
+
+    func resolveWatched(
+        _ watchedId: String,
+        live: [DenseMapList.Card],
+        unfilteredLive: [DenseMapList.Card],
+        older: [DenseMapList.Card],
+        unfilteredMap: AgentMap
+    ) -> DenseMapList.Card? {
+        if watchedId.hasPrefix("swarm:") {
+            let slug = String(watchedId.dropFirst("swarm:".count))
+            let canonicalSlug = chains[slug].map { rootChain(of: $0).slug } ?? slug
+            let canonicalId = "swarm:\(canonicalSlug)"
+            let match: (DenseMapList.Card) -> Bool = { $0.id == canonicalId || $0.id == watchedId }
+            if let card = unfilteredLive.first(where: match) ?? live.first(where: match) ?? older.first(where: match) {
+                return card
+            }
+            return fallbackChainCard(slug: canonicalSlug)
+        }
+        if watchedId.hasPrefix("session:") {
+            let sessionId = String(watchedId.dropFirst("session:".count))
+            let h = head(sessionId)
+            let match: (DenseMapList.Card) -> Bool = { $0.contains(sessionId: sessionId) || $0.contains(sessionId: h) }
+            if let card = unfilteredLive.first(where: match) ?? live.first(where: match) ?? older.first(where: match) {
+                return card
+            }
+            if let hidden = map.hidden.first(where: { $0.id == sessionId || $0.id == h || $0.predecessors.contains(sessionId) }) {
+                return fallbackCard(for: hidden.id, unfilteredMap: unfilteredMap)
+            }
+            return fallbackCard(for: sessionId, unfilteredMap: unfilteredMap)
+        }
+        return unfilteredLive.first { $0.id == watchedId }
+            ?? live.first { $0.id == watchedId }
+            ?? older.first { $0.id == watchedId }
+    }
+
+    func fallbackChainCard(slug: String) -> DenseMapList.Card? {
+        guard let chain = chains[slug] else { return nil }
+        let root = rootChain(of: chain)
+        let subtree = chains.subtree(of: root.slug)
+        func collect(includeArchived: Bool) -> [String] {
+            var heads: [String] = []
+            var seen: Set<String> = []
+            for c in subtree {
+                for m in c.members where m.kind == .session {
+                    let memberHead = head(m.ref)
+                    guard hiddenById[memberHead] != nil || allMeta[memberHead] != nil else { continue }
+                    if !includeArchived, let meta = allMeta[memberHead], meta.archived { continue }
+                    if seen.insert(memberHead).inserted { heads.append(memberHead) }
+                }
+            }
+            return heads
+        }
+        let heads = collect(includeArchived: false)
+        let resolved = heads.isEmpty ? collect(includeArchived: true) : heads
+        guard !resolved.isEmpty else { return nil }
+        return buildChainCard(root: root, heads: resolved, contributingChains: subtree)
     }
 
     /// Synthesize a card for the currently selected session when it was hidden by filters,

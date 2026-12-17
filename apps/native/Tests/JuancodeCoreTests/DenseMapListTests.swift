@@ -390,4 +390,115 @@ import JuancodeWire
         #expect(fallbackLayout.live.contains { $0.id == "swarm:c-other" })
         #expect(!fallbackLayout.older.contains { $0.id == "swarm:c-other" })
     }
+
+    @Test func watchingMovesLiveCompletedAndOlderCardsWithoutDuplicatesAndSurvivesPagingAndLiveOnly() throws {
+        var liveA = session("live-a")
+        liveA.createdAt = 100
+        liveA.updatedAt = 100
+        let closedSwarmOrch = closedSession("closed-orch", title: "Closed lead", updatedAt: 400)
+        let closedSwarmWorker = closedSession("closed-worker", title: "Closed worker", updatedAt: 350, parent: "closed-orch")
+        let olderRows = (1...20).map { i in
+            closedSession("old-\(i)", title: "Old \(i)", updatedAt: i * 10)
+        }
+        let otherProject = closedSession("other-proj", project: "/w/two", title: "Other repo", updatedAt: 50)
+        let rows = [liveA, closedSwarmOrch, closedSwarmWorker, otherProject] + olderRows
+        let chains = ChainBook([
+            Chain(slug: "live-chain", name: "Live chain", state: .active, createdAt: 100,
+                  members: [ChainMember(kind: .session, ref: "live-a", role: "orchestrator")]),
+            Chain(slug: "closed-chain", name: "Closed chain", state: .active, createdAt: 200, closedAt: 420,
+                  members: [
+                      ChainMember(kind: .session, ref: "closed-worker"),
+                      ChainMember(kind: .session, ref: "closed-orch", role: "orchestrator"),
+                  ]),
+        ])
+        let map = AgentMap.build(sessions: rows, activities: ["live-a": .busy], chains: chains,
+                                 handoffs: [], trackedPrs: [], questionAskers: [],
+                                 pinned: ["closed-orch", "closed-worker"])
+
+        // Watch an older card past olderLimit, a completed live chain, an active live chain,
+        // a card outside the project filter, and a non-existent/deleted ID.
+        let watchedIds = [
+            "session:old-1",
+            "swarm:closed-chain",
+            "swarm:live-chain",
+            "session:other-proj",
+            "session:does-not-exist",
+            "swarm:missing-chain",
+        ]
+        let layout = DenseMapList.layout(
+            map: map, unfilteredMap: map, sessions: rows, chains: chains,
+            activities: ["live-a": .busy], project: "/w/one",
+            selected: "old-1", watched: watchedIds, olderLimit: 8, projectOf: \.cwd
+        )
+        #expect(layout.watched.map(\.id) == ["session:old-1", "swarm:closed-chain", "swarm:live-chain", "session:other-proj"])
+        #expect(layout.live.isEmpty)
+        #expect(!layout.older.contains { $0.id == "session:old-1" })
+        #expect(layout.totalOlder == 19)
+        #expect(layout.older.count == 8)
+
+        // Watched cards survive liveOnly filtering even when their sessions are exited/older.
+        let activeMap = AgentMapGeometry.active(map)
+        let liveOnlyLayout = DenseMapList.layout(
+            map: activeMap, unfilteredMap: map, sessions: rows, chains: chains,
+            activities: ["live-a": .busy], project: "/w/one",
+            liveOnly: true, watched: ["session:old-1", "swarm:closed-chain"], olderLimit: 8, projectOf: \.cwd
+        )
+        #expect(liveOnlyLayout.watched.map(\.id) == ["session:old-1", "swarm:closed-chain"])
+        #expect(liveOnlyLayout.older.isEmpty)
+        #expect(liveOnlyLayout.live.map(\.id) == ["swarm:live-chain"])
+
+        // Unwatching returns the card to its regular section.
+        let closedCard = try #require(layout.watched.first { $0.id == "swarm:closed-chain" })
+        let afterUnwatch = DenseMapList.toggleWatched(closedCard, in: watchedIds, chains: chains)
+        #expect(!afterUnwatch.contains("swarm:closed-chain"))
+        let unwatchedLayout = DenseMapList.layout(
+            map: map, unfilteredMap: map, sessions: rows, chains: chains,
+            activities: ["live-a": .busy], project: "/w/one",
+            watched: afterUnwatch, olderLimit: 8, projectOf: \.cwd
+        )
+        #expect(unwatchedLayout.watched.map(\.id) == ["session:old-1", "swarm:live-chain", "session:other-proj"])
+        #expect(unwatchedLayout.live.map(\.id) == ["swarm:closed-chain"])
+    }
+
+    @Test func watchedOrderStaysStableAcrossStateFlipsAndResolvesPredecessorsAndChainMembership() throws {
+        var sA = session("s-a"); sA.createdAt = 100; sA.updatedAt = 100
+        var sB = session("s-b"); sB.createdAt = 200; sB.updatedAt = 200
+        let oldPred = closedSession("old-pred", updatedAt: 50)
+        var succ = session("new-succ"); succ.successorOf = "old-pred"; succ.createdAt = 300; succ.updatedAt = 300
+        let joined = session("joined-solo")
+        let chains = ChainBook([
+            Chain(slug: "joined-chain", name: "Joined", state: .active, createdAt: 400,
+                  members: [ChainMember(kind: .session, ref: "joined-solo", role: "orchestrator")]),
+        ])
+        let rows1 = [sA, sB, oldPred, succ, joined]
+        let map1 = AgentMap.build(sessions: rows1, activities: ["s-a": .busy, "s-b": .idle, "new-succ": .busy, "joined-solo": .busy],
+                                  chains: chains, handoffs: [], trackedPrs: [], questionAskers: [])
+        let watchedIds = ["session:s-b", "session:old-pred", "session:joined-solo", "session:s-a"]
+        let layout1 = DenseMapList.layout(map: map1, sessions: rows1, chains: chains, watched: watchedIds)
+        #expect(layout1.watched.map(\.id) == ["session:s-b", "session:new-succ", "swarm:joined-chain", "session:s-a"])
+        #expect(layout1.live.isEmpty)
+        #expect(layout1.older.isEmpty)
+
+        // Flip states and tick updatedAt; watched order must never reshuffle.
+        var tickedA = sA; tickedA.updatedAt = 9_999
+        var exitedB = sB; exitedB.status = .exited; exitedB.exitCode = 0; exitedB.updatedAt = 1
+        let rows2 = [tickedA, exitedB, oldPred, succ, joined]
+        let map2 = AgentMap.build(sessions: rows2, activities: ["s-a": .idle, "new-succ": .idle, "joined-solo": .idle],
+                                  chains: chains, handoffs: [], trackedPrs: [], questionAskers: [])
+        let layout2 = DenseMapList.layout(map: map2, sessions: rows2, chains: chains, watched: watchedIds)
+        #expect(layout2.watched.map(\.id) == ["session:s-b", "session:new-succ", "swarm:joined-chain", "session:s-a"])
+
+        // Unwatching via the resolved successor or chain card removes the original watched ID.
+        let succCard = try #require(layout2.watched.first { $0.id == "session:new-succ" })
+        let chainCard = try #require(layout2.watched.first { $0.id == "swarm:joined-chain" })
+        let after1 = DenseMapList.toggleWatched(succCard, in: watchedIds, chains: chains)
+        #expect(after1 == ["session:s-b", "session:joined-solo", "session:s-a"])
+        let after2 = DenseMapList.toggleWatched(chainCard, in: after1, chains: chains)
+        #expect(after2 == ["session:s-b", "session:s-a"])
+
+        // Encode/decode round-trip preserves order and deduplicates safely.
+        let encoded = DenseMapList.encodeWatched(["session:s-b", "session:s-a", "session:s-b", ""])
+        #expect(DenseMapList.decodeWatched(encoded) == ["session:s-b", "session:s-a"])
+        #expect(DenseMapList.decodeWatched("not-json") == [])
+    }
 }

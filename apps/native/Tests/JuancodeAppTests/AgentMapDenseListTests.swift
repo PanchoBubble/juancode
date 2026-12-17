@@ -413,4 +413,111 @@ import JuancodeWire
         #expect(AgentMapSwarmBrowser.visibleSessions(in: allExited, filter: .all, expanded: false).map(\.id)
                 == ["a", "b"])
     }
+
+    @Test func eyeToggleWatchesAndUnwatchesCompletedCardAsFullCardWithoutOpeningSession() async throws {
+        _ = NSApplication.shared
+        let savedWatched = UserDefaults.standard.object(forKey: AgentMapDenseList.watchedStorageKey)
+        UserDefaults.standard.set("[]", forKey: AgentMapDenseList.watchedStorageKey)
+        defer {
+            if let savedWatched {
+                UserDefaults.standard.set(savedWatched, forKey: AgentMapDenseList.watchedStorageKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AgentMapDenseList.watchedStorageKey)
+            }
+        }
+
+        func pebble(_ id: String, _ state: MapState, gone: Bool, role: String? = nil) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, role: role,
+                       status: MapStatus(state: state, processGone: gone),
+                       predecessors: [], children: [], subchains: [])
+        }
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let closedOrch = SessionMeta(id: "closed-orch", provider: .claude, cwd: "/tmp/one", title: "Closed orch",
+                                     status: .exited, exitCode: 0, createdAt: now, updatedAt: now,
+                                     cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let closedChild = SessionMeta(id: "closed-child", provider: .codex, cwd: "/tmp/one", title: "Closed child",
+                                      status: .exited, exitCode: 0, createdAt: now, updatedAt: now,
+                                      cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil,
+                                      parentSessionId: "closed-orch")
+        let model = AppModel(core: FakeOracleCore([closedOrch, closedChild]))
+        let savedProject = model.agentMapProject
+        model.agentMapProject = nil
+        model.agentMapOrigin = nil
+        defer { model.agentMapProject = savedProject }
+        model.sessions = [closedOrch, closedChild]
+        let map = AgentMap(
+            chains: [
+                MapChain(slug: "closed", name: "Closed swarm", roots: [
+                    MapSession(id: "closed-orch", seatKey: "closed-orch", title: "Closed orch", role: "orchestrator",
+                               status: MapStatus(state: .done, processGone: true),
+                               predecessors: [], children: [pebble("closed-child", .exited, gone: true)], subchains: []),
+                ], subchains: []),
+            ],
+            unchained: [], links: []
+        )
+        let groups = MapProjects.groups(map) { _ in "/tmp/one" }
+        var opened: [String] = []
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: nil,
+                                                             openSession: { opened.append($0) }).environment(model))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+
+        func click(_ point: CGPoint) async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                               pressure: type == .leftMouseDown ? 1 : 0)
+                if let event { window.sendEvent(event) }
+                await Nap.ms(30)
+            }
+            await Nap.ms(100)
+        }
+
+        // Initially unwatched: completed card renders compactly below History (History + card body + chevron = 3 targets).
+        let initialTargets = HintRegistry.shared.targets(in: window)
+        #expect(initialTargets.count == 3)
+        let compactBody = initialTargets[1]
+        let compactChevron = initialTargets[2]
+        // The eye toggle sits between the compact card body and the chevron button.
+        let compactEyePoint = CGPoint(x: (compactBody.frame.maxX + compactChevron.frame.minX) / 2, y: compactChevron.frame.midY)
+        await click(compactEyePoint)
+        for _ in 0..<80 where HintRegistry.shared.targets(in: window).count != 5 { await Nap.ms(20) }
+        host.layoutSubtreeIfNeeded()
+
+        // Watching persists to UserDefaults, never opens the session, and promotes the exited swarm
+        // into the Watching section above Agents at work/History as a full card
+        // (watched card header + closed-orch icon + closed-child icon + footer browser + History = 5 targets).
+        #expect(opened.isEmpty)
+        let persisted = UserDefaults.standard.string(forKey: AgentMapDenseList.watchedStorageKey) ?? ""
+        #expect(DenseMapList.decodeWatched(persisted) == ["swarm:closed"])
+        let watchedTargets = HintRegistry.shared.targets(in: window)
+        #expect(watchedTargets.count == 5)
+        // Watching section renders above the Agents at work header (which holds History), so History is last.
+        let watchedHeader = watchedTargets[0]
+        let historyTarget = watchedTargets[4]
+        #expect(watchedHeader.frame.midY > historyTarget.frame.midY)
+        // Interactive session icons prove the exited watched swarm rendered as a full card, not compact Completed.
+        watchedTargets[1].activate()
+        watchedTargets[2].activate()
+        #expect(opened == ["closed-orch", "closed-child"])
+        opened.removeAll()
+
+        // Clicking the eye in the full watched card header unwatches it without opening the session
+        // and returns it to the compact Completed card below History.
+        let fullEyePoint = CGPoint(x: watchedHeader.frame.maxX + 14, y: watchedHeader.frame.maxY - 10)
+        await click(fullEyePoint)
+        for _ in 0..<80 where HintRegistry.shared.targets(in: window).count != 3 { await Nap.ms(20) }
+        host.layoutSubtreeIfNeeded()
+
+        #expect(opened.isEmpty)
+        let persistedAfter = UserDefaults.standard.string(forKey: AgentMapDenseList.watchedStorageKey) ?? ""
+        #expect(DenseMapList.decodeWatched(persistedAfter).isEmpty)
+        #expect(HintRegistry.shared.targets(in: window).count == 3)
+    }
 }
