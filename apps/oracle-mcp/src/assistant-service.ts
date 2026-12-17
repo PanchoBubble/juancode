@@ -166,8 +166,11 @@ export class AssistantService {
   ];
   private threadScopes: Record<string, string>;
   private lifetime = new AbortController();
-  private operation = new AbortController();
+  private revocation = new AbortController();
+  private workSignal: AbortSignal = this.lifetime.signal;
+  private chatSignal: AbortSignal = this.lifetime.signal;
   private queue: Promise<unknown> = Promise.resolve();
+  private chatQueue: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private ticking = false;
@@ -201,23 +204,29 @@ export class AssistantService {
     store.ensureAssistant(this.assistantId);
     if (!store.conversations(this.assistantId).includes(this.conversationId))
       store.createConversation(this.assistantId, this.conversationId);
-    const generate: typeof generateAssistant = (request, schema, settings) => {
-      if (!this.enabled("chat", "owner"))
-        return Promise.reject(new Error("Analysis consent required"));
-      const signal = AbortSignal.any([
-        this.lifetime.signal,
-        this.operation.signal,
-        ...(settings?.signal ? [settings.signal] : []),
-      ]);
-      signal.throwIfAborted();
-      return (options.generate ?? generateAssistant)(request, schema, { ...settings, signal }).then(
-        (result) => {
+    const makeGenerate =
+      (lane: "work" | "chat"): typeof generateAssistant =>
+      (request, schema, settings) => {
+        if (!this.enabled("chat", "owner"))
+          return Promise.reject(new Error("Analysis consent required"));
+        const signal = AbortSignal.any([
+          this.lifetime.signal,
+          this.revocation.signal,
+          lane === "chat" ? this.chatSignal : this.workSignal,
+          ...(settings?.signal ? [settings.signal] : []),
+        ]);
+        signal.throwIfAborted();
+        return (options.generate ?? generateAssistant)(request, schema, {
+          ...settings,
+          signal,
+        }).then((result) => {
           signal.throwIfAborted();
           return result;
-        },
-      );
-    };
-    this.generate = generate;
+        });
+      };
+    const workGenerate = makeGenerate("work");
+    const chatGenerate = makeGenerate("chat");
+    this.generate = workGenerate;
     this.notify = options.notify;
     this.memory = new AssistantMemory(store, {
       assistantId: this.assistantId,
@@ -227,11 +236,11 @@ export class AssistantService {
         ...options.identities,
       },
       threadScopes: this.threadScopes,
-      generate,
+      generate: workGenerate,
     });
     this.context = new AssistantContext(store, {
       assistantId: this.assistantId,
-      generate,
+      generate: chatGenerate,
       now: this.now,
     });
     this.plan = new AssistantPlan(store, {
@@ -245,7 +254,7 @@ export class AssistantService {
           adapter?.includesRecord?.(record) === true
         );
       },
-      generate,
+      generate: workGenerate,
       now: this.now,
       fyi: () => this.triageFyi(),
       conversationId: this.conversationId,
@@ -254,10 +263,6 @@ export class AssistantService {
       store,
       this.assistantId,
       (request) => {
-        const operation = this.operation;
-        const cancel = () => operation.abort();
-        request.signal.addEventListener("abort", cancel, { once: true });
-        if (request.signal.aborted) cancel();
         const work = (async () => {
           // Only the plan runs here: tick() has just polled and extracted, and the scheduler's
           // 60 s budget cannot also fit a forced poll plus extraction calls (juancode-66ma).
@@ -266,7 +271,7 @@ export class AssistantService {
           this.store.putServiceState(TRIAGE_FYI, []);
           this.store.putServiceState(TRIAGE_DROPPED, 0);
           return result;
-        })().finally(() => request.signal.removeEventListener("abort", cancel));
+        })();
         this.briefing = work;
         return work;
       },
@@ -448,26 +453,61 @@ export class AssistantService {
       })),
     };
   }
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const work = this.queue
+  private serial<T>(fn: () => Promise<T>, lane: "queue" | "chatQueue" = "queue"): Promise<T> {
+    const work = this[lane]
       .catch(() => undefined)
       .then(() => {
         if (this.closed) throw new Error("Assistant stopped");
         return fn();
       });
-    this.queue = work;
+    this[lane] = work;
     return work;
+  }
+  private beginOperation(lane: "work" | "chat", callerSignal?: AbortSignal) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    callerSignal?.addEventListener("abort", cancel, { once: true });
+    if (callerSignal?.aborted) cancel();
+    const signal = AbortSignal.any([
+      this.lifetime.signal,
+      this.revocation.signal,
+      controller.signal,
+    ]);
+    if (lane === "work") this.workSignal = signal;
+    else this.chatSignal = signal;
+    return {
+      signal,
+      finish: () => {
+        callerSignal?.removeEventListener("abort", cancel);
+        if (lane === "work" && this.workSignal === signal) this.workSignal = this.lifetime.signal;
+        if (lane === "chat" && this.chatSignal === signal) this.chatSignal = this.lifetime.signal;
+      },
+    };
+  }
+  private revokeOperations() {
+    this.revocation.abort();
+    this.revocation = new AbortController();
   }
   private pollSoon() {
     void this.serial(async () => {
-      await this.poll(this.lifetime.signal);
-      if (this.enabled("chat", "owner")) await this.extractMemory();
+      const op = this.beginOperation("work");
+      try {
+        await this.poll(op.signal);
+        op.signal.throwIfAborted();
+        if (this.enabled("chat", "owner")) await this.extractMemory();
+      } finally {
+        op.finish();
+      }
     }).catch(() => undefined);
   }
   private extractMemorySoon() {
     void this.serial(async () => {
-      this.operation = new AbortController();
-      if (this.enabled("chat", "owner")) await this.extractMemory();
+      const op = this.beginOperation("work");
+      try {
+        if (this.enabled("chat", "owner")) await this.extractMemory();
+      } finally {
+        op.finish();
+      }
     }).catch(() => undefined);
   }
   start() {
@@ -477,13 +517,21 @@ export class AssistantService {
       if (this.ticking) return;
       this.ticking = true;
       void this.serial(async () => {
-        this.operation = new AbortController();
-        await this.poll(this.lifetime.signal);
-        await this.checkUpcomingMeetings();
-        await this.triageNew();
-        if (this.enabled("chat", "owner")) await this.extractMemory();
-        await this.scheduler.tick();
-        await this.briefing?.catch(() => undefined);
+        const op = this.beginOperation("work");
+        try {
+          await this.poll(op.signal);
+          op.signal.throwIfAborted();
+          await this.checkUpcomingMeetings();
+          op.signal.throwIfAborted();
+          await this.triageNew();
+          op.signal.throwIfAborted();
+          if (this.enabled("chat", "owner")) await this.extractMemory();
+          op.signal.throwIfAborted();
+          await this.scheduler.tick();
+          await this.briefing?.catch(() => undefined);
+        } finally {
+          op.finish();
+        }
       })
         .catch(() => undefined)
         .finally(() => {
@@ -502,7 +550,10 @@ export class AssistantService {
       adapter.disconnect?.();
       adapter.revoke?.();
     }
-    await this.queue.catch(() => undefined);
+    await Promise.all([
+      this.queue.catch(() => undefined),
+      this.chatQueue.catch(() => undefined),
+    ]);
   }
   /** Memory is best-effort for the day plan: one rejected extraction (rolled back, retried
    *  later) must not stop the brief, or a single bad claim blocks every refresh. */
@@ -643,7 +694,8 @@ export class AssistantService {
     for (const [key, adapter] of this.adapters) {
       const deadline = AbortSignal.any([
         signal,
-        this.operation.signal,
+        this.workSignal,
+        this.revocation.signal,
         this.lifetime.signal,
         AbortSignal.timeout(60_000),
       ]);
@@ -782,7 +834,7 @@ export class AssistantService {
         (action.type === "source" && !action.enabled))
     ) {
       this.validate(action);
-      this.operation.abort();
+      this.revokeOperations();
       if (action.type === "source") {
         const adapter = this.adapters.get(accountKey(action.sourceKind, action.accountId));
         adapter?.disconnect?.();
@@ -813,6 +865,7 @@ export class AssistantService {
       });
     }
     signal?.throwIfAborted();
+    const chatLane = action.type === "message" || action.type === "reconcile";
     return this.serial(async () => {
       signal?.throwIfAborted();
       const key = `receipt:${action.key}`;
@@ -830,12 +883,9 @@ export class AssistantService {
         )
           return { ...this.snapshot(), requestState: previous.state };
       }
-      this.operation = new AbortController();
-      const cancel = () => this.operation.abort();
-      signal?.addEventListener("abort", cancel, { once: true });
-      if (signal?.aborted) cancel();
+      const op = this.beginOperation(chatLane ? "chat" : "work", signal);
       try {
-        this.operation.signal.throwIfAborted();
+        op.signal.throwIfAborted();
         this.validate(action);
         if (action.type !== "message")
           this.store.putServiceState(key, { digest: hash, state: "pending" });
@@ -885,8 +935,10 @@ export class AssistantService {
             });
           await this.context.turn(action.conversationId, action.text, false, messageId);
         } else if (action.type === "refresh") {
-          await this.poll(this.operation.signal, true);
+          await this.poll(op.signal, true);
+          op.signal.throwIfAborted();
           await this.extractMemory();
+          op.signal.throwIfAborted();
           await this.plan.refresh({
             occurrenceId: `refresh-${digest(action.key)}`,
             assistantId: this.assistantId,
@@ -899,7 +951,7 @@ export class AssistantService {
             timezone: action.timezone,
             dueAt: this.now(),
             late: false,
-            signal: this.operation.signal,
+            signal: op.signal,
           });
         } else if (action.type === "importCall") {
           for (const [key, selected] of this.adapters) {
@@ -943,7 +995,8 @@ export class AssistantService {
             scope: adapter.scope,
             nextPollAt: 0,
           });
-          await this.poll(this.operation.signal, true);
+          await this.poll(op.signal, true);
+          op.signal.throwIfAborted();
           await this.memory.runPending(10);
         } else {
           const result = this.store.transaction(() => {
@@ -965,9 +1018,9 @@ export class AssistantService {
           this.store.putServiceState(key, { digest: hash, state: "interrupted" });
         throw new Error("Assistant request failed; reload for persisted state and recovery");
       } finally {
-        signal?.removeEventListener("abort", cancel);
+        op.finish();
       }
-    });
+    }, chatLane ? "chatQueue" : "queue");
   }
   private validate(action: AssistantMutation) {
     if (

@@ -1564,23 +1564,27 @@ it("can retry a saved preflight failure without duplicating its message", async 
 
 it("rejects already-aborted and queued-aborted chat messages without mutating DB or wedging turnId", async () => {
   const store = storeAt();
-  let enteredRefresh!: () => void;
-  const refreshEntered = new Promise<void>((r) => {
-    enteredRefresh = r;
+  let enteredFirstChat!: () => void;
+  const firstChatEntered = new Promise<void>((r) => {
+    enteredFirstChat = r;
   });
-  let releaseRefresh!: () => void;
-  const refreshGate = new Promise<void>((r) => {
-    releaseRefresh = r;
+  let releaseFirstChat!: () => void;
+  const firstChatGate = new Promise<void>((r) => {
+    releaseFirstChat = r;
   });
+  let blockNextChat = false;
   const base = generator(store);
-  const generate = vi.fn(async (request: unknown, schema: z.ZodTypeAny, options?: { signal?: AbortSignal }) => {
-    const task = (request as { task: string }).task;
-    if (!task.startsWith("Return JSON") && !task.startsWith("Extract")) {
-      enteredRefresh();
-      await refreshGate;
-    }
-    return base(request, schema, options);
-  });
+  const generate = vi.fn(
+    async (request: unknown, schema: z.ZodTypeAny, options?: { signal?: AbortSignal }) => {
+      const task = (request as { task: string }).task;
+      if (task.startsWith("Return JSON") && blockNextChat) {
+        blockNextChat = false;
+        enteredFirstChat();
+        await firstChatGate;
+      }
+      return base(request, schema, options);
+    },
+  );
   const s = setup(store, {
     generate: async (request, schema, options) =>
       schema.parse(await generate(request, schema, options)),
@@ -1593,23 +1597,24 @@ it("rejects already-aborted and queued-aborted chat messages without mutating DB
   expect(store.generationState(s.conversationId).turnId).toBeNull();
   expect(generate).not.toHaveBeenCalled();
 
-  const slowRefresh = s.mutate(refresh("blocking-refresh"));
-  await refreshEntered;
+  blockNextChat = true;
+  const slowChat = s.mutate(chat("blocking-chat"));
+  await firstChatEntered;
   const controller = new AbortController();
   const queued = s.mutate(chat("queued-aborted"), controller.signal);
   const queuedRejection = expect(queued).rejects.toThrow();
   controller.abort();
-  releaseRefresh();
-  await slowRefresh;
+  releaseFirstChat();
+  await slowChat;
   await queuedRejection;
 
-  expect(store.messages(s.conversationId).filter((m) => m.role === "user")).toEqual([]);
+  expect(store.messages(s.conversationId).filter((m) => m.role === "user")).toHaveLength(1);
   expect(store.serviceState("receipt:queued-aborted", z.unknown())).toBeUndefined();
   expect(store.generationState(s.conversationId).turnId).toBeNull();
 
   const reply = await s.mutate(chat("after-abort"));
   expect(reply.requestState).toBe("done");
-  expect(reply.messages.filter((m) => m.role === "user")).toHaveLength(1);
+  expect(reply.messages.filter((m) => m.role === "user")).toHaveLength(2);
 });
 
 it("refuses new chat messages while conversation is fenced by turnId or actionKey without appending orphaned user messages", async () => {
@@ -1701,4 +1706,247 @@ it("returns done immediately for chat replies even when memory extraction fails 
   expect(slowStore.serviceState("receipt:slow-extract", receiptState)?.state).toBe("done");
   releaseExtract();
   await vi.waitFor(() => expect(slowService.snapshot().memories[0]?.value).toBe(text));
+});
+
+it("completes chat message and reconcile while a slow background tick poll and memory extraction are in flight without clobbering signals", async () => {
+  const store = storeAt();
+  const base = generator(store);
+  const fixture = createFixtureSourceAdapter({ version: 1, coverage, records: [source] });
+  const waitGate = (gate: Promise<void>, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(signal?.reason ?? new Error("Aborted"));
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void gate.then(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
+
+  let pollEntered!: () => void;
+  const pollStarted = new Promise<void>((r) => {
+    pollEntered = r;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>((r) => {
+    releasePoll = r;
+  });
+  let pollSignal: AbortSignal | undefined;
+
+  let extractEntered!: () => void;
+  const extractStarted = new Promise<void>((r) => {
+    extractEntered = r;
+  });
+  let releaseExtract!: () => void;
+  const extractGate = new Promise<void>((r) => {
+    releaseExtract = r;
+  });
+  let extractSignal: AbortSignal | undefined;
+  let holdFirstExtract = true;
+
+  let holdCancelledChat = false;
+  let cancelledChatEntered!: () => void;
+  const cancelledChatStarted = new Promise<void>((r) => {
+    cancelledChatEntered = r;
+  });
+
+  const s = setup(store, {
+    sources: () => [
+      {
+        ...fixture,
+        readPage: async (request) => {
+          pollSignal = request?.signal;
+          pollEntered();
+          await waitGate(pollGate, request?.signal);
+          return fixture.readPage(request);
+        },
+      },
+    ],
+    identities: { '["slack","synthetic","owner"]': "owner:owner" },
+    threadScopes: { '["slack","synthetic","t1"]': "owner-assistant" },
+    generate: async (request, schema, options) => {
+      const task = (request as { task: string }).task;
+      if (task.startsWith("Extract") && holdFirstExtract) {
+        holdFirstExtract = false;
+        extractSignal = options?.signal;
+        extractEntered();
+        await waitGate(extractGate, options?.signal);
+      } else if (task.startsWith("Return JSON") && holdCancelledChat) {
+        holdCancelledChat = false;
+        cancelledChatEntered();
+        await waitGate(new Promise<void>(() => {}), options?.signal);
+      }
+      return base(request, schema, options);
+    },
+  });
+
+  await enable(s);
+  await s.mutate({
+    version: 1,
+    key: "slack-consent",
+    type: "source",
+    sourceKind: "slack",
+    accountId: "synthetic",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+
+  s.start();
+  await pollStarted;
+
+  const duringPoll = await s.mutate(chat("during-poll"));
+  expect(duringPoll.requestState).toBe("done");
+  expect(duringPoll.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  expect(pollSignal?.aborted).toBe(false);
+
+  // Caller aborting an interactive chat turn must not abort the in-flight background poll,
+  // and reconcile must complete immediately on the chat queue while poll is still blocked.
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    holdCancelledChat = true;
+    const caller = new AbortController();
+    const abortedTurn = s.mutate(chat("caller-cancelled"), caller.signal);
+    const abortedExpectation = expect(abortedTurn).rejects.toThrow();
+    await cancelledChatStarted;
+    caller.abort();
+    await abortedExpectation;
+    expect(pollSignal?.aborted).toBe(false);
+    const recovery = s.snapshot().recovery;
+    expect(recovery).toBeTruthy();
+    const reconciled = await s.mutate({
+      version: 1,
+      key: "reconcile-during-poll",
+      type: "reconcile",
+      conversationId: s.conversationId,
+      turnId: recovery!,
+    });
+    expect(reconciled.requestState).toBe("done");
+    expect(reconciled.recovery).toBeNull();
+    expect(pollSignal?.aborted).toBe(false);
+  } finally {
+    errorSpy.mockRestore();
+  }
+
+  releasePoll();
+  await extractStarted;
+
+  const duringExtract = await s.mutate(chat("during-extract"));
+  expect(duringExtract.requestState).toBe("done");
+  expect(extractSignal?.aborted).toBe(false);
+
+  releaseExtract();
+  await vi.waitFor(() => expect(s.snapshot().memories[0]?.value).toBe(text));
+  await s.stop();
+});
+
+it("aborts both in-flight background tick and in-flight chat message immediately on owner revocation/correction", async () => {
+  const store = storeAt();
+  const base = generator(store);
+  const fixture = createFixtureSourceAdapter({ version: 1, coverage, records: [source] });
+  const waitAbort = (signal?: AbortSignal) =>
+    new Promise<never>((_resolve, reject) => {
+      const onAbort = () => reject(signal?.reason ?? new Error("Aborted"));
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+
+  let pollEntered!: () => void;
+  const pollStarted = new Promise<void>((r) => {
+    pollEntered = r;
+  });
+  let pollSignal: AbortSignal | undefined;
+  let holdPoll = false;
+
+  let chatEntered!: () => void;
+  const chatStarted = new Promise<void>((r) => {
+    chatEntered = r;
+  });
+  let chatSignal: AbortSignal | undefined;
+  let holdChat = false;
+
+  const s = setup(store, {
+    sources: () => [
+      {
+        ...fixture,
+        readPage: async (request) => {
+          if (holdPoll) {
+            holdPoll = false;
+            pollSignal = request?.signal;
+            pollEntered();
+            await waitAbort(request?.signal);
+          }
+          return fixture.readPage(request);
+        },
+      },
+    ],
+    identities: { '["slack","synthetic","owner"]': "owner:owner" },
+    threadScopes: { '["slack","synthetic","t1"]': "owner-assistant" },
+    generate: async (request, schema, options) => {
+      const task = (request as { task: string }).task;
+      if (task.startsWith("Return JSON") && holdChat) {
+        holdChat = false;
+        chatSignal = options?.signal;
+        chatEntered();
+        await waitAbort(options?.signal);
+      }
+      return base(request, schema, options);
+    },
+  });
+
+  await enable(s);
+  await s.mutate(chat("seed"));
+  await vi.waitFor(() => expect(s.snapshot().memories).toHaveLength(1));
+  const memoryId = s.snapshot().memories[0]!.id;
+
+  await s.mutate({
+    version: 1,
+    key: "slack-consent",
+    type: "source",
+    sourceKind: "slack",
+    accountId: "synthetic",
+    enabled: true,
+    disclosure: "analysis-v1",
+  });
+
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    holdPoll = true;
+    s.start();
+    await pollStarted;
+
+    holdChat = true;
+    const inFlightChat = s.mutate(chat("revoked-turn"));
+    const chatRejected = expect(inFlightChat).rejects.toThrow();
+    await chatStarted;
+
+    expect(pollSignal?.aborted).toBe(false);
+    expect(chatSignal?.aborted).toBe(false);
+
+    await s.mutate({
+      version: 1,
+      key: "correct-memory",
+      type: "correct",
+      memoryId,
+      value: "Owner corrected preference",
+    });
+
+    expect(pollSignal?.aborted).toBe(true);
+    expect(chatSignal?.aborted).toBe(true);
+    await chatRejected;
+
+    const recovery = s.snapshot().recovery;
+    expect(recovery).toBeTruthy();
+    await s.mutate({
+      version: 1,
+      key: "reconcile-after-correct",
+      type: "reconcile",
+      conversationId: s.conversationId,
+      turnId: recovery!,
+    });
+    const after = await s.mutate(chat("after-correct"));
+    expect(after.requestState).toBe("done");
+    await s.stop();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
