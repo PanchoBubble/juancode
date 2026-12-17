@@ -854,7 +854,7 @@ export interface TrackedPrInfo {
 let trackedPrList: TrackedPrInfo[] | null = null;
 let trackedPrsSubscribed = false;
 
-/** The daemon's tracked-PR watch list, subscribing on first call; null until it has sent one. */
+/** The daemon's tracked-PR watch list, subscribing once per socket (on the handshake, or here if first); null until it has sent one. */
 export function trackedPrs(): TrackedPrInfo[] | null {
   if (!trackedPrsSubscribed && nativeCapabilities.includes("trackedPrs")) {
     trackedPrsSubscribed = true;
@@ -1427,6 +1427,8 @@ function handleMessage(raw: string): void {
     if (chainsListeners.length > 0) subscribeChains();
     if (reaperProtected.length > 0)
       sendToNative({ type: "setReaperProtectedIds", sessionIds: reaperProtected });
+    // Subscribe now, not on the first GitHub poll, so that poll already has the list.
+    trackedPrs();
     return;
   }
   if (msg.type === "chainResult") {

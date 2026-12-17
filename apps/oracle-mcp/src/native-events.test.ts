@@ -12,6 +12,7 @@ import {
   parseChain,
   setChainMember,
   subscribeChains,
+  trackedPrs,
   supportsChains,
   heavyCancel,
   heavyMoveToFrontPriority,
@@ -680,6 +681,32 @@ describe("chains over the shared native WS", () => {
     while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     expect(cond()).toBe(true);
   };
+
+  it("subscribes to trackedPrs on the handshake, once per socket, before any poll asks", async () => {
+    const hello = JSON.stringify({
+      type: "serverInfo",
+      protocolVersion: 1,
+      capabilities: ["trackedPrs"],
+    });
+    const subs = () => received.filter((m) => m.type === "subscribeTrackedPrs").length;
+    startActivityListener();
+    await until(() => server !== null);
+    server!.send(hello);
+    await until(() => subs() === 1);
+    // The first reader finds the list already requested and does not ask again.
+    expect(trackedPrs()).toBeNull();
+    expect(subs()).toBe(1);
+    server!.send(JSON.stringify({ type: "trackedPrs", tracked: [] }));
+    await until(() => trackedPrs() !== null);
+
+    // A reconnect drops the list and the subscription; the next handshake renews both.
+    const first = server;
+    server!.close();
+    await until(() => server !== first && server !== null);
+    server!.send(hello);
+    await until(() => subs() === 2);
+    expect(trackedPrs()).toBeNull();
+  });
 
   it("fails closed before the handshake, then mirrors the book and correlates writes", async () => {
     const seen: string[][] = [];
