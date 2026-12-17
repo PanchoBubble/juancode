@@ -61,8 +61,6 @@ struct AssistantConnectionSettings: View {
         @State private var account = ""
         @State private var calendar = "primary"
         @State private var labels = "INBOX"
-        @State private var from = Date.now.addingTimeInterval(-7 * 86_400)
-        @State private var to = Date.now.addingTimeInterval(7 * 86_400)
         @State private var task: Task<Void, Never>?
         @State private var error: String?
 
@@ -81,8 +79,10 @@ struct AssistantConnectionSettings: View {
                     } else {
                         TextField("Calendar ID", text: $calendar)
                     }
-                    DatePicker("Read from", selection: $from)
-                    DatePicker("Read until", selection: $to)
+                    Text(provider == .gmail
+                         ? "Reads the last 7 days of mail on every refresh."
+                         : "Reads from yesterday to 7 days ahead on every refresh.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
                     Button(provider == .slack ? "Choose Slack grant JSON…" : "Choose Google client JSON…") {
@@ -103,7 +103,7 @@ struct AssistantConnectionSettings: View {
                     Spacer()
                     Button(provider == .slack ? "Import grant" : "Continue in browser") { connect() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(task != nil || (provider == .slack ? file == nil : from >= to))
+                        .disabled(task != nil || (provider == .slack && file == nil))
                 }
             }
             .padding(24)
@@ -114,8 +114,6 @@ struct AssistantConnectionSettings: View {
                 case .failure: error = "Could not select the JSON file."
                 }
             }
-            // Mail cannot arrive from the future, so a far end date only keeps Gmail from going stale.
-            .onAppear { if provider == .gmail { to = .now.addingTimeInterval(365 * 86_400) } }
             .onDisappear { task?.cancel() }
         }
 
@@ -123,11 +121,7 @@ struct AssistantConnectionSettings: View {
             var payload: [String: Any] = ["kind": provider.rawValue]
             if let file { payload["path"] = file.path } else if provider == .slack { return }
             if provider != .slack {
-                let dates = ISO8601DateFormatter()
-                var selection: [String: Any] = [
-                    "from": dates.string(from: from),
-                    "to": dates.string(from: to)
-                ]
+                var selection: [String: Any] = [:]
                 let email = account.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !email.isEmpty { selection["accountId"] = email }
                 if provider == .gmail {

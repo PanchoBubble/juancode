@@ -70,6 +70,22 @@ export async function boundedSourceJson(response: Response, maxBytes: number): P
   }
 }
 
+// Diagnostics only: Zod issue paths/codes or the error class, never provider payloads or tokens.
+export function sourceErrorSummary(error: unknown): string {
+  if (error instanceof z.ZodError)
+    return error.issues
+      .slice(0, 5)
+      .map((issue) => `${issue.path.join(".") || "(root)"}:${issue.code}`)
+      .join(", ");
+  // JSON.parse messages quote the body, so only our own errors keep their message.
+  if (error instanceof SyntaxError) return "invalid JSON";
+  return error instanceof Error && error.name === "Error"
+    ? error.message
+    : error instanceof Error
+      ? error.name
+      : "unknown error";
+}
+
 type Credential = { accessToken: string; scopes: string[]; expiresAt: string };
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const calendarUrl = "https://calendar.google.com/calendar/";
@@ -170,6 +186,7 @@ export function createCalendarSource(
         });
         if (!response.ok) {
           await response.body?.cancel();
+          console.warn(`[assistant] Calendar read failed: HTTP ${response.status}`);
           if (response.status === 429)
             return failed(
               "partial",
@@ -222,8 +239,10 @@ export function createCalendarSource(
           }
         }
         for (const record of records) retained.delete(record.externalId);
-        for (const prior of retained.values()) {
-          if (prior.deleted) continue;
+        // At most 100 records per page: stale events beyond that are tombstoned on later polls.
+        const stale = [...retained.values()].filter((prior) => !prior.deleted);
+        const tombstones = stale.slice(0, Math.max(0, 100 - records.length));
+        for (const prior of tombstones) {
           const { contentHash: _contentHash, ...record } = prior as SourceRecord & {
             contentHash?: string;
           };
@@ -235,20 +254,22 @@ export function createCalendarSource(
             text: "",
           });
         }
-        if (records.length > 100) return failed("partial", "Calendar reconciliation limit reached");
         const page = SourcePageSchema.parse({
           version: 1,
           records,
           coverage: result.nextPageToken
             ? coverage("partial", "Calendar event limit reached")
-            : coverage("ok", null),
+            : tombstones.length < stale.length
+              ? coverage("partial", "Calendar reconciliation in progress")
+              : coverage("ok", null),
           nextCursor: null,
         });
         if (Buffer.byteLength(JSON.stringify(page)) > (request.maxBytes ?? 262_144))
           return failed("partial", "Calendar evidence exceeded its byte limit");
         return page;
-      } catch {
+      } catch (error) {
         request.signal?.throwIfAborted();
+        console.warn(`[assistant] Calendar read failed: ${sourceErrorSummary(error)}`);
         return failed("unavailable", "Calendar response unavailable or invalid");
       }
     },

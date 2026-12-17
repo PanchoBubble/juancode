@@ -248,3 +248,88 @@ it("reads Calendar for today even when the stored window has lapsed", async () =
   expect(Date.parse(url.searchParams.get("timeMin")!)).toBeLessThanOrEqual(now.getTime());
   expect(Date.parse(url.searchParams.get("timeMax")!)).toBeGreaterThan(now.getTime());
 });
+
+it("tombstones more than 100 stale Calendar events across bounded polls", async () => {
+  const db = new AssistantStore(":memory:");
+  try {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ items: [] }));
+    const source = createCalendarSource(selection, {
+      store: db,
+      fetch,
+      credential: async () => ({
+        accessToken: "test-only",
+        scopes: [CALENDAR_READONLY_SCOPE],
+        expiresAt: "2027-01-01T00:00:00.000Z",
+      }),
+      now: () => "2026-12-02T12:00:00.000Z",
+    });
+    const prefix = source.scope.slice(0, 25) + ":";
+    for (let i = 0; i < 130; i++) {
+      db.putSource({
+        version: 1,
+        sourceKind: "calendar",
+        accountId: selection.accountId,
+        externalId: `${prefix}stale-${i}`,
+        threadId: `${prefix}stale-${i}`,
+        revision: "2026-11-01T00:00:00Z:old",
+        authorId: selection.calendarId,
+        occurredAt: "2026-11-02T10:00:00.000Z",
+        fetchedAt: "2026-11-01T00:00:00.000Z",
+        uri: "https://calendar.google.com/calendar/",
+        text: "Old event",
+        ownerAuthored: false,
+      });
+    }
+    // Each revision is its own row; the newest one per event decides whether it is live.
+    const live = () =>
+      [...new Map(db.sources().map((record) => [record.externalId, record])).values()].filter(
+        (record) => !record.deleted,
+      ).length;
+    const first = await source.readPage();
+    expect(first.coverage).toMatchObject({
+      status: "partial",
+      reason: "Calendar reconciliation in progress",
+    });
+    expect(first.records).toHaveLength(100);
+    db.ingest({ sources: first.records, coverage: first.coverage, cursor: "" });
+    expect(live()).toBe(30);
+    const second = await source.readPage();
+    expect(second.coverage.status).toBe("ok");
+    db.ingest({ sources: second.records, coverage: second.coverage, cursor: "" });
+    expect(live()).toBe(0);
+  } finally {
+    db.close();
+  }
+});
+
+it("logs Google token and Calendar failures without tokens or response bodies", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const [source] = createConnectedSources(
+    { version: 1, calendar: { ...selection, grant } },
+    store,
+    fetch,
+  );
+  fetch.mockResolvedValueOnce(
+    Response.json(
+      { error: "invalid_grant", error_description: "Token has been revoked secret-detail" },
+      { status: 400 },
+    ),
+  );
+  expect((await source!.readPage()).coverage.status).toBe("unauthorized");
+  fetch.mockResolvedValueOnce(
+    Response.json({
+      access_token: "fresh-token-secret",
+      token_type: "Bearer",
+      expires_in: 3600,
+      scope: CALENDAR_READONLY_SCOPE,
+    }),
+  );
+  fetch.mockResolvedValueOnce(Response.json({ items: [{ id: "x", summary: "Private meeting" }] }));
+  expect((await source!.readPage()).coverage.status).toBe("unavailable");
+  const logged = warn.mock.calls.map((call) => call.join(" "));
+  expect(logged[0]).toBe("[assistant] Google token refresh failed: HTTP 400 (invalid_grant)");
+  expect(logged[1]).toMatch(/^\[assistant\] Calendar read failed: items\.0\.\w+:invalid_type/);
+  for (const line of logged)
+    expect(line).not.toMatch(/secret|test-only|Private meeting|Bearer|revoked/);
+});

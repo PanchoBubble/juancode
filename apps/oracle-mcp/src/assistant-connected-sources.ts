@@ -82,6 +82,8 @@ const tokenResponse = z.object({
   scope: z.string().optional(),
 });
 
+const oauthError = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
+
 function googleCredential(
   grant: z.infer<typeof googleGrant>,
   scope: string,
@@ -103,13 +105,23 @@ function googleCredential(
       }),
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      // Only Google's OAuth error code (e.g. invalid_grant) is logged, never the body.
+      const code = await boundedSourceJson(response, 16_384).then(
+        (body) => oauthError.safeParse(body).data?.error,
+        () => undefined,
+      );
+      console.warn(
+        `[assistant] Google token refresh failed: HTTP ${response.status}${code ? ` (${code})` : ""}`,
+      );
       return null;
     }
     const data = tokenResponse.parse(await boundedSourceJson(response, 16_384));
     // Gmail and Calendar grants are independent. Combined or unverified scopes
     // must not be represented to either adapter as a single approved scope.
-    if (data.scope !== scope) return null;
+    if (data.scope !== scope) {
+      console.warn("[assistant] Google token refresh returned a different scope than approved");
+      return null;
+    }
     token = {
       accessToken: data.access_token,
       scopes: [scope],
