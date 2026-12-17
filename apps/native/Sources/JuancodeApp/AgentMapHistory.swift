@@ -33,6 +33,11 @@ enum AgentMapHistory {
         }
     }
 
+    /// Sessions still active on the map: anything not both finished and exited (`!MapExit.settled`).
+    static func activeSessionIds(in map: AgentMap) -> Set<String> {
+        Set(map.sessions.filter { !MapExit.settled($0.status) }.map(\.id))
+    }
+
     static func entries(sessions: [SessionMeta], results: [AttentionItem], active: Set<String>,
                         chain: (String) -> (id: String, title: String)?) -> [Entry] {
         let newest = results.sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
@@ -82,7 +87,7 @@ struct AgentMapHistoryView: View {
     @State private var expanded: String?
 
     private var entries: [AgentMapHistory.Entry] {
-        let active = Set(model.agentMap.sessions.filter { $0.status.state != .done && $0.status.state != .exited }.map(\.id))
+        let active = AgentMapHistory.activeSessionIds(in: model.agentMap)
         return AgentMapHistory.entries(sessions: model.sessions, results: model.savedResults, active: active) { id in
             AgentMapHistory.swarm(for: id, in: model.chains)
         }

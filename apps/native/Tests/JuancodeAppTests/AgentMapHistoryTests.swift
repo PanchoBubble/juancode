@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import JuancodeCore
+@testable import JuancodeCore
 import JuancodeWire
 @testable import JuancodeApp
 
@@ -56,5 +56,59 @@ import JuancodeWire
         #expect(entries[0].finalReply?.result?.output == "latest")
         #expect(entries[0].title == "Retained swarm")
         #expect(entries[0].updatedAt == 40)
+    }
+
+    @Test func liveDoneSessionsStayActiveAndAreExcludedFromHistory() throws {
+        func meta(_ id: String, status: SessionStatus, time: Int = 20) -> SessionMeta {
+            SessionMeta(id: id, provider: .codex, cwd: "/project", title: id,
+                        status: status, exitCode: status == .exited ? 0 : nil,
+                        createdAt: time, updatedAt: time, cliSessionId: nil,
+                        skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        func pebble(_ id: String, _ state: MapState, gone: Bool, children: [MapSession] = []) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id,
+                       status: MapStatus(state: state, processGone: gone),
+                       predecessors: [], children: children, subchains: [])
+        }
+        func savedResult(_ id: String, for session: SessionMeta) throws -> AttentionItem {
+            let body: [String: Any] = [
+                "id": id, "sessionId": session.id, "kind": "completion", "createdAt": session.updatedAt,
+                "updatedAt": session.updatedAt, "acknowledged": false, "resolved": true,
+                "result": ["session": try JSONSerialization.jsonObject(with: JSONEncoder().encode(session)),
+                           "messages": [], "output": "output-\(session.id)", "role": "solo"],
+            ]
+            return try JSONDecoder().decode(AttentionItem.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+
+        let liveOrch = meta("live-orch", status: .running, time: 50)
+        let exitedChild = meta("exited-child", status: .exited, time: 45)
+        let liveSolo = meta("live-solo", status: .running, time: 40)
+        let exitedDoneSolo = meta("exited-done", status: .exited, time: 30)
+        let exitedSolo = meta("exited-solo", status: .exited, time: 20)
+
+        let map = AgentMap(
+            chains: [
+                MapChain(slug: "live-swarm", name: "Live swarm", roots: [
+                    pebble("live-orch", .done, gone: false, children: [pebble("exited-child", .done, gone: true)]),
+                ], subchains: []),
+            ],
+            unchained: [
+                pebble("live-solo", .done, gone: false),
+                pebble("exited-done", .done, gone: true),
+                pebble("exited-solo", .exited, gone: true),
+                pebble("needs-you-exited", .needsYou, gone: true),
+            ],
+            links: []
+        )
+
+        let active = AgentMapHistory.activeSessionIds(in: map)
+        #expect(active == ["live-orch", "live-solo", "needs-you-exited"])
+
+        let allRows = [liveOrch, exitedChild, liveSolo, exitedDoneSolo, exitedSolo]
+        let results = try allRows.map { try savedResult("res-\($0.id)", for: $0) }
+        let entries = AgentMapHistory.entries(sessions: allRows, results: results, active: active) { id in
+            (id == "live-orch" || id == "exited-child") ? ("live-swarm", "Live swarm") : nil
+        }
+        #expect(entries.map(\.id) == ["session:exited-done", "session:exited-solo"])
     }
 }

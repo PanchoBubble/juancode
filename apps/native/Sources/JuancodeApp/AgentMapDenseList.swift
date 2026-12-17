@@ -376,17 +376,30 @@ struct AgentMapSwarmBrowser: View {
     @State private var filter = Filter.all
     @State private var expanded = false
 
-    private enum Filter: String, CaseIterable { case all = "All", needsYou = "Needs you", running = "Running", finished = "Done" }
+    enum Filter: String, CaseIterable { case all = "All", needsYou = "Needs you", running = "Running", finished = "Done" }
 
-    private var shown: [MapSession] {
-        card.sessions.filter { session in
+    static func collapsibleFinished(in card: DenseMapList.Card) -> [MapSession] {
+        card.sessions.filter { DenseMapList.isFinished($0) && $0.status.processGone }
+    }
+
+    static func visibleSessions(in card: DenseMapList.Card, filter: Filter, expanded: Bool) -> [MapSession] {
+        let showAll = expanded || DenseMapList.isCompleted(card)
+        func sortRank(_ session: MapSession) -> Int {
+            if !DenseMapList.isFinished(session) { return 0 }
+            return session.status.processGone ? 2 : 1
+        }
+        return card.sessions.filter { session in
             switch filter {
-            case .all: expanded || card.active.isEmpty || !DenseMapList.isFinished(session)
+            case .all: showAll || !DenseMapList.isFinished(session) || !session.status.processGone
             case .running: session.status.state == .working || session.status.state == .starting
             case .needsYou: session.status.state == .needsYou
             case .finished: DenseMapList.isFinished(session)
             }
-        }.sorted { !DenseMapList.isFinished($0) && DenseMapList.isFinished($1) }
+        }.sorted { sortRank($0) < sortRank($1) }
+    }
+
+    private var shown: [MapSession] {
+        Self.visibleSessions(in: card, filter: filter, expanded: expanded)
     }
 
     var body: some View {
@@ -415,8 +428,9 @@ struct AgentMapSwarmBrowser: View {
                         ForEach(byProject[project] ?? []) { session in row(session) }
                     }
                     if shown.isEmpty { Text("No sessions match this filter").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 16) }
-                    if filter == .all && !card.active.isEmpty && !card.finished.isEmpty {
-                        Button(expanded ? "Hide \(card.finished.count) finished sessions" : "Show \(card.finished.count) finished sessions") { expanded.toggle() }
+                    let collapsible = Self.collapsibleFinished(in: card)
+                    if filter == .all && !DenseMapList.isCompleted(card) && !collapsible.isEmpty {
+                        Button(expanded ? "Hide \(collapsible.count) finished sessions" : "Show \(collapsible.count) finished sessions") { expanded.toggle() }
                             .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent).padding(.vertical, 5)
                     }
                 }

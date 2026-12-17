@@ -98,10 +98,18 @@ import JuancodeWire
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: gone),
                        predecessors: [], children: [], subchains: [])
         }
+        let liveDoneSolo = DenseMapList.Card(
+            id: "session:live-done", title: "Live Solo",
+            sessions: [pebble("live-solo", .done, gone: false)]
+        )
+        #expect(liveDoneSolo.finished.count == 1)
+        #expect(!DenseMapList.isCompleted(liveDoneSolo))
+
         let liveDoneBetweenTurns = DenseMapList.Card(
             id: "swarm:live-done", title: "Live", chain: "live-done",
             sessions: [pebble("lead", .done, gone: false), pebble("worker", .done, gone: true)]
         )
+        #expect(liveDoneBetweenTurns.finished.count == 2)
         #expect(!DenseMapList.isCompleted(liveDoneBetweenTurns))
 
         let genuinelyClosed = DenseMapList.Card(

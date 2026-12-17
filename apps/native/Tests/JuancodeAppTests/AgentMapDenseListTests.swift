@@ -317,4 +317,100 @@ import JuancodeWire
         #expect(opened == initialOpenedOrder)
         #expect([updatedTargets[1].frame, updatedTargets[2].frame] == initialActiveFrames)
     }
+
+    @Test func liveDoneCardsStayActiveAndUnclosedWhileExitedDoneCardsMoveToCompleted() async throws {
+        _ = NSApplication.shared
+        func pebble(_ id: String, _ state: MapState, gone: Bool, role: String? = nil) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, role: role,
+                       status: MapStatus(state: state, processGone: gone),
+                       predecessors: [], children: [], subchains: [])
+        }
+        // Rendered check: the live .done swarm keeps its full active card (with interactive session icon targets),
+        // while the exited .done swarm renders in the compact Completed/Closed layout (no session icon targets).
+        let now = Int(Date.now.timeIntervalSince1970 * 1000)
+        let liveOrchMeta = SessionMeta(id: "live-orch", provider: .claude, cwd: "/tmp/one", title: "Live orch",
+                                       status: .running, exitCode: nil, createdAt: now, updatedAt: now,
+                                       cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let closedOrchMeta = SessionMeta(id: "closed-orch", provider: .claude, cwd: "/tmp/one", title: "Closed orch",
+                                         status: .exited, exitCode: 0, createdAt: now, updatedAt: now,
+                                         cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let model = AppModel(core: FakeOracleCore([liveOrchMeta, closedOrchMeta]))
+        model.sessions = [liveOrchMeta, closedOrchMeta]
+        let map = AgentMap(
+            chains: [
+                MapChain(slug: "live", name: "Live swarm", roots: [
+                    MapSession(id: "live-orch", seatKey: "live-orch", title: "Live orch", role: "orchestrator",
+                               status: MapStatus(state: .done, processGone: false),
+                               predecessors: [], children: [pebble("exited-child", .done, gone: true)], subchains: []),
+                ], subchains: []),
+                MapChain(slug: "closed", name: "Closed swarm", roots: [
+                    MapSession(id: "closed-orch", seatKey: "closed-orch", title: "Closed orch", role: "orchestrator",
+                               status: MapStatus(state: .done, processGone: true),
+                               predecessors: [], children: [pebble("closed-child", .exited, gone: true)], subchains: []),
+                ], subchains: []),
+            ],
+            unchained: [], links: []
+        )
+        let groups = MapProjects.groups(map) { _ in "/tmp/one" }
+        var opened: [String] = []
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: nil,
+                                                             openSession: { opened.append($0) }).environment(model))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+
+        // Active card registers interactive icon targets for live-orch + exited-child; compact Closed card does not.
+        // Targets: History button, live card body, live-orch icon, exited-child icon, live footer browser,
+        //          closed card body, closed chevron.
+        let targets = HintRegistry.shared.targets(in: window)
+        #expect(targets.count == 7)
+        targets[2].activate()
+        targets[3].activate()
+        #expect(opened == ["live-orch", "exited-child"])
+    }
+
+    @Test func swarmBrowserKeepsLiveDoneSessionsVisibleUnderDefaultAllFilter() {
+        func pebble(_ id: String, _ state: MapState, gone: Bool, role: String? = nil) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, role: role,
+                       status: MapStatus(state: state, processGone: gone),
+                       predecessors: [], children: [], subchains: [])
+        }
+        let mixed = DenseMapList.Card(
+            id: "swarm:m", title: "Mixed", chain: "m",
+            sessions: [
+                pebble("live-orch", .done, gone: false, role: "orchestrator"),
+                pebble("working-child", .working, gone: false),
+                pebble("exited-child", .done, gone: true),
+            ]
+        )
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .all, expanded: false).map(\.id)
+                == ["working-child", "live-orch"])
+        #expect(AgentMapSwarmBrowser.collapsibleFinished(in: mixed).map(\.id) == ["exited-child"])
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .all, expanded: true).map(\.id)
+                == ["working-child", "live-orch", "exited-child"])
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .finished, expanded: false).map(\.id)
+                == ["live-orch", "exited-child"])
+
+        // When only live .done + exited .done exist, default All still shows live .done and collapses exited .done.
+        let doneOnlyWithLive = DenseMapList.Card(
+            id: "swarm:l", title: "Live only", chain: "l",
+            sessions: [pebble("live-orch", .done, gone: false), pebble("exited-child", .done, gone: true)]
+        )
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: doneOnlyWithLive, filter: .all, expanded: false).map(\.id)
+                == ["live-orch"])
+        #expect(AgentMapSwarmBrowser.collapsibleFinished(in: doneOnlyWithLive).map(\.id) == ["exited-child"])
+
+        // Fully exited card shows every session immediately under default All.
+        let allExited = DenseMapList.Card(
+            id: "swarm:e", title: "Exited", chain: "e",
+            sessions: [pebble("a", .done, gone: true), pebble("b", .exited, gone: true)]
+        )
+        #expect(AgentMapSwarmBrowser.visibleSessions(in: allExited, filter: .all, expanded: false).map(\.id)
+                == ["a", "b"])
+    }
 }
