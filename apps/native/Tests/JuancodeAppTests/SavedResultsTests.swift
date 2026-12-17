@@ -6,10 +6,11 @@ import JuancodeCore
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct SavedResultsTests {
-    private func completion(_ id: String, read: Bool = false, resultID: String? = nil, cliID: String? = nil, createdAt: Int = 1) throws -> AttentionItem {
+    private func completion(_ id: String, read: Bool = false, resultID: String? = nil, cliID: String? = nil,
+                            worktreePath: String? = nil, createdAt: Int = 1) throws -> AttentionItem {
         let meta = SessionMeta(id: id, provider: .codex, cwd: "/project", title: id,
                                status: .running, exitCode: 0, createdAt: 1, updatedAt: 2,
-                               cliSessionId: cliID, skipPermissions: false, worktreePath: nil, usage: nil)
+                               cliSessionId: cliID, skipPermissions: false, worktreePath: worktreePath, usage: nil)
         let body: [String: Any] = [
             "id": resultID ?? "result-\(id)", "sessionId": id, "kind": "completion", "createdAt": createdAt,
             "updatedAt": 2, "acknowledged": read, "resolved": true,
@@ -259,5 +260,57 @@ import JuancodeCore
         // Other map opens still show the saved output.
         #expect(!app.openMapSession("orchestrator"))
         #expect(app.savedOutputId != nil)
+    }
+
+    @Test func closedReadResultReopensOffMapAndFallsBackWhenWorktreeWasReleased() async throws {
+        _ = NSApplication.shared
+        let releasedWorktree = try completion("wt-closed", read: true, cliID: "cli-wt", worktreePath: "/worktrees/slot-18")
+        let storedRead = try completion("stored-read", read: true, cliID: nil)
+        var storedMeta = try #require(storedRead.result?.session)
+        storedMeta.status = .exited
+        let reopenableOnly = try completion("reopenable-only", read: true, cliID: "cli-solo")
+
+        let core = FakeOracleCore([storedMeta])
+        let app = AppModel(core: core)
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([releasedWorktree, storedRead, reopenableOnly])
+        for _ in 0..<100 where app.savedResults.count != 3 { await Nap.ms(10) }
+        app.mapStore.rebuild()
+
+        // Released worktree snapshot without a daemon row cannot be reopened; on-map click falls back to SavedResultViewer.
+        app.showingAgentMap = true
+        #expect(!app.canOpenMapTerminal("wt-closed"))
+        #expect(!app.canReopenSession("wt-closed"))
+        #expect(!app.openMapSession("wt-closed"))
+        #expect(app.savedOutputId == releasedWorktree.id)
+        #expect(core.reopenedIds.withLock { $0 }.isEmpty)
+
+        // Stored closed session with ✓ Read whose resume fails falls back to saved output on the map.
+        #expect(app.pickOnAgentMap(.session("stored-read")))
+        #expect(app.openMapSession("stored-read"))
+        for _ in 0..<100 where app.isActivating("stored-read") { await Nap.ms(10) }
+        #expect(app.savedOutputId == storedRead.id)
+
+        // Off-map: clicking a closed ✓ Read session shows SavedResultViewer, and "Open terminal" reopens it.
+        app.showingAgentMap = false
+        app.closeSavedOutput()
+        app.selectSidebarSession("stored-read")
+        #expect(app.savedOutputId == storedRead.id)
+        #expect(app.canReopenSession("stored-read"))
+        let tokenBefore = app.paneOpenToken
+        app.reopenSavedResultSession("stored-read")
+        #expect(app.savedOutputId == nil)
+        #expect(app.selection == "stored-read")
+        #expect(app.isActivating("stored-read"))
+        #expect(app.paneOpenToken == tokenBefore + 1)
+
+        // Off-map saved-result-only session: canReopenSession is true and failed reopenResult restores SavedResultViewer.
+        app.selectSidebarSession("reopenable-only")
+        #expect(app.savedOutputId == reopenableOnly.id)
+        #expect(app.canReopenSession("reopenable-only"))
+        app.reopenSavedResultSession("reopenable-only")
+        for _ in 0..<100 where app.isActivating("reopenable-only") { await Nap.ms(10) }
+        #expect(core.reopenedIds.withLock { $0 } == ["reopenable-only"])
+        #expect(app.savedOutputId == reopenableOnly.id)
     }
 }

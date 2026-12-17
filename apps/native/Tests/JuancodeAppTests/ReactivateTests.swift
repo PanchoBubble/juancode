@@ -104,6 +104,27 @@ import JuancodeWire
         #expect(rollback?.meta.status == .exited)
         #expect(rollback?.scrollback == prior)
     }
+
+    @Test func openMapSessionFallsBackToFreshStartWhenStoredDormantSessionCannotResume() async {
+        _ = NSApplication.shared
+        let unresumable = SessionMeta(id: "s5", provider: .codex, cwd: "/luma-desktop",
+                                      title: "Complete OAuth desktop artifact", status: .exited,
+                                      exitCode: 0, createdAt: 1, updatedAt: 2, cliSessionId: nil,
+                                      skipPermissions: false, worktreePath: "/worktrees/slot-13",
+                                      usage: nil, dormant: true)
+        let core = ReactivateFakeCore([unresumable], capabilities: ["restartFresh"])
+        let app = AppModel(core: core)
+        core.resetCounters()
+
+        #expect(app.openMapSession("s5"))
+        let deadline = Date().addingTimeInterval(3)
+        while app.isActivating("s5"), Date() < deadline { await Nap.ms(20) }
+
+        #expect(!app.isActivating("s5"))
+        #expect(core.resumedIds.withLock { $0 }.isEmpty)
+        #expect(core.restartedFreshIds.withLock { $0 } == ["s5"])
+        #expect(app.isLive("s5"))
+    }
 }
 
 private final class ReactivateFakeSession: LiveSession, @unchecked Sendable {
@@ -144,7 +165,7 @@ private final class ReactivateFakeSession: LiveSession, @unchecked Sendable {
 }
 
 private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
-    let info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: [])
+    let info: CoreServerInfo
     let globalPause = GlobalPauseBook(storage: .memory())
     let metas: OSAllocatedUnfairLock<[SessionMeta]>
     let scrollbacks: OSAllocatedUnfairLock<[String: [UInt8]]>
@@ -156,7 +177,8 @@ private final class ReactivateFakeCore: CoreClient, @unchecked Sendable {
     let recentSessionsOnMain = OSAllocatedUnfairLock<Int>(initialState: 0)
     var exitAfterResumeMs: Int?
 
-    init(_ initial: [SessionMeta], scrollback: [String: [UInt8]] = [:]) {
+    init(_ initial: [SessionMeta], scrollback: [String: [UInt8]] = [:], capabilities: [String] = []) {
+        self.info = CoreServerInfo(protocolVersion: WireProtocol.version, capabilities: capabilities)
         self.metas = OSAllocatedUnfairLock(initialState: initial)
         self.scrollbacks = OSAllocatedUnfairLock(initialState: scrollback)
     }

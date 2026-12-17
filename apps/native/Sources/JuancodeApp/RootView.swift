@@ -2213,15 +2213,7 @@ struct SidebarView: View {
                 get: { model.showingGitHub || model.showingBeads || model.showingBrief || model.showingAgentMap || model.showingDiffReview || model.chainView != nil || !multiSelected.isEmpty ? nil : model.selection },
                 set: { newValue in
                     guard let newValue else { return }
-                    // ⇧-click selects the row for a bulk action instead of opening it.
-                    if NSEvent.modifierFlags.contains(.shift) { toggleMultiSelected(newValue); return }
-                    multiSelected = []
-                    if model.showingGitHub { model.showingGitHub = false }
-                    // With the map open a click selects the pebble; double-click opens the session
-                    // (juancode-l4im.12). A key-driven selection has no click count.
-                    let doubled = NSApp.currentEvent.map { $0.type == .leftMouseDown && $0.clickCount >= 2 } ?? false
-                    if !doubled, model.pickOnAgentMap(.session(newValue)) { return }
-                    model.selectSidebarSession(newValue)
+                    activateSidebarSession(newValue)
                 }
             )) {
                 pinnedSection(content.pinned, chainProgress: chainProgress)
@@ -2591,7 +2583,7 @@ struct SidebarView: View {
                 VStack(spacing: 0) {
                     let guides = elbowGuides(group.idle, in: group)
                     ForEach(group.idle, id: \.id) { meta in
-                        nativeRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
+                        scrollRow(meta, in: group, guides: guides[meta.id] ?? [], railed: true)
                     }
                     if !group.allDone.isEmpty {
                         foldHeader("DONE · \(group.allDone.count)") {
@@ -2792,16 +2784,31 @@ struct SidebarView: View {
             .contextMenu { rowContextMenu(meta) }
     }
 
+    /// Shared click handler for both native `List` rows and rows inside `ContainedScroll`.
+    private func activateSidebarSession(_ id: String) {
+        // ⇧-click selects the row for a bulk action instead of opening it.
+        if NSEvent.modifierFlags.contains(.shift) { toggleMultiSelected(id); return }
+        multiSelected = []
+        if model.showingGitHub { model.showingGitHub = false }
+        // With the map open a click selects the pebble; double-click opens the session
+        // (juancode-l4im.12). A key-driven selection has no click count.
+        let doubled = NSApp.currentEvent.map { $0.type == .leftMouseDown && $0.clickCount >= 2 } ?? false
+        if !doubled, model.pickOnAgentMap(.session(id)) { return }
+        model.selectSidebarSession(id)
+    }
+
     /// A row inside the scroll box: manual tap-to-select + highlight (the List's own
     /// selection machinery doesn't reach views nested in a ScrollView).
     @ViewBuilder
-    private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool]) -> some View {
+    private func scrollRow(_ meta: SessionMeta, in group: FolderGroup, guides: [Bool],
+                           railed: Bool = false) -> some View {
         let meta = currentMeta(meta)
         let external = model.isExternal(meta.id)
         sessionRow(meta, external: external, guides: guides,
                    fold: group.folds[meta.id], title: looseTitle(meta, in: group))
             .modifier(SessionSidebarDrag(meta: meta, enabled: !external && meta.kind != .editor, model: model))
             .modifier(SidebarRowChrome(selected: external ? nil : isRowSelected(meta.id)))
+            .bodyRail(on: railed)
             .pointerCursor(enabled: !external)
             .id(meta.id).panelRowFocus(.sessions, id: meta.id)
             .background {
@@ -2809,15 +2816,9 @@ struct SidebarView: View {
                     || isRowSelected(meta.id))
                     .allowsHitTesting(false)
             }
+            .contentShape(Rectangle())
             .onTapGesture {
-                if !external {
-                    if NSEvent.modifierFlags.contains(.shift) { toggleMultiSelected(meta.id); return }
-                    multiSelected = []
-                    // With the map open a click selects the pebble and shows its terminal there (juancode-l4im.12).
-                    if model.pickOnAgentMap(.session(meta.id)) { return }
-                    model.selectSidebarSession(meta.id)
-                    if model.showingGitHub { model.showingGitHub = false }
-                }
+                if !external { activateSidebarSession(meta.id) }
             }
             // Also for a tracked-PR row in the main checkout: its capsule now carries
             // the PR's diff size, which lives on the cached PR list.
@@ -4546,7 +4547,7 @@ struct SessionContainer: View {
         // announces a "restored from disk" banner (juancode-mya) on a session's first
         // revival this run. The pane-pool note backstops the synchronous one in the
         // `selection` setter for opens that reach here by another route.
-        .task(id: meta.id) {
+        .task(id: "\(meta.id)#\(model.paneOpenToken)") {
             await model.openPersistedPane(meta.id)
             model.noteLivePaneVisible(meta.id)
             // So the header can tell whether this branch has an open PR.

@@ -81,8 +81,8 @@ struct SavedResultViewer: View {
                             }
                         }.disabled(pending)
                     }
-                    if model.showingAgentMap, model.canOpenMapTerminal(item.sessionId) {
-                        Button("Open terminal", systemImage: "terminal") { model.agentMap(.terminal(item.sessionId)) }
+                    if model.canReopenSession(item.sessionId) {
+                        Button("Open terminal", systemImage: "terminal") { model.reopenSavedResultSession(item.sessionId) }
                     }
                     Button("Close") { model.closeSavedOutput() }
                     Spacer(minLength: 0)

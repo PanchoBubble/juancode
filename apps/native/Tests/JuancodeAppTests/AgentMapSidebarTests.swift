@@ -189,4 +189,42 @@ import JuancodeWire
         #expect(app.terminalFocusToken == token + 2)
         #expect(keys == [.focusTerminal])
     }
+
+    /// Clicking a closed/dormant sidebar session without saved output routes on-map through
+    /// `agentMap.hidden`, and off-map bumps `paneOpenToken` even when already selected so
+    /// `SessionContainer` re-runs `openPersistedPane`.
+    @Test func closedDormantSidebarSessionReopensOnMapAndOffMapIncludingRepeatedSelection() {
+        _ = NSApplication.shared
+        let id = UUID().uuidString
+        let dormant = SessionMeta(id: id, provider: .codex, cwd: "/luma-desktop",
+                                  title: "Fix desktop chat entry", status: .exited, exitCode: 0,
+                                  createdAt: 1, updatedAt: 2, cliSessionId: "cli-slot-18",
+                                  skipPermissions: false, worktreePath: "/worktrees/slot-18",
+                                  usage: nil, dormant: true)
+        let app = AppModel(core: FakeOracleCore([dormant]))
+        app.sessions = [dormant]
+        app.mapStore.rebuild()
+
+        // On-map: dormant session sits in agentMap.hidden and sidebar click targets it.
+        app.showingAgentMap = true
+        #expect(app.agentMap.hidden.contains { $0.id == id })
+        #expect(app.pickOnAgentMap(.session(id)))
+        #expect(app.agentMapSidebarRequest == .session(id))
+
+        // Off-map: first selection and repeated selection both mark opening and bump paneOpenToken.
+        app.showingAgentMap = false
+        let t0 = app.paneOpenToken
+        app.selectSidebarSession(id)
+        #expect(app.selection == id)
+        #expect(app.isActivating(id))
+        #expect(app.paneOpenToken == t0 + 1)
+
+        // Re-selecting the same dormant session (e.g. after returning from map) re-triggers open.
+        app.showingAgentMap = true
+        app.selectSidebarSession(id)
+        #expect(!app.showingAgentMap)
+        #expect(app.selection == id)
+        #expect(app.isActivating(id))
+        #expect(app.paneOpenToken == t0 + 2)
+    }
 }

@@ -239,6 +239,9 @@ final class AppModel {
     func isActivating(_ id: String) -> Bool { activatingSessions.contains(id) }
     /// Ids with an `openPersistedPane` actually in flight, as opposed to merely marked.
     @ObservationIgnored private var panesReviving: Set<String> = []
+    /// Bumped whenever `selection` targets a non-live owned session so `SessionContainer`'s
+    /// `.task` re-runs `openPersistedPane` even if `selection` already held the same id.
+    private(set) var paneOpenToken = 0
 
     /// Mark a pane as opening the moment its row is selected, ahead of the async
     /// `openPersistedPane` that clears it. Only for our own not-yet-live sessions:
@@ -247,6 +250,7 @@ final class AppModel {
     private func markPaneOpening(_ id: String) {
         guard !isLive(id), !isExternal(id), sessions.contains(where: { $0.id == id }) else { return }
         activatingSessions.insert(id)
+        if !panesReviving.contains(id) { paneOpenToken &+= 1 }
     }
 
     /// Live sessions whose pty has emitted at least one byte, so their pane has
@@ -6354,7 +6358,8 @@ final class AppModel {
     }
     /// Closed result rows must never take the resume/activation path.
     @discardableResult func openClosedResult(sessionId: String) -> Bool {
-        guard sessions.first(where: { $0.id == sessionId })?.status != .running,
+        guard !isLive(sessionId),
+              sessions.first(where: { $0.id == sessionId })?.status != .running,
               let item = savedResults.first(where: { $0.sessionId == sessionId }) else { return false }
         openSavedOutput(id: item.id)
         return true
@@ -6772,10 +6777,65 @@ final class AppModel {
     /// The chains that lens lights, for the sidebar's synced outline; the map keeps it current.
     var agentMapFocusChains: Set<String> = []
 
+    private func canReopenSavedResult(_ meta: SessionMeta) -> Bool {
+        core.info.has("reopenResult") && meta.cliSessionId != nil && meta.worktreePath == nil
+    }
+
     func canOpenMapTerminal(_ id: String) -> Bool {
         guard let target = sessionOnAgentMap(id)?.id else { return false }
-        return core.session(target) != nil || (core.info.has("reopenResult") &&
-            savedResults.contains { $0.sessionId == target && $0.result?.session.cliSessionId != nil })
+        return core.session(target) != nil
+            || savedResults.contains { $0.sessionId == target && ($0.result?.session).map(canReopenSavedResult) == true }
+    }
+
+    /// True when a closed session can be reopened either from its stored daemon row
+    /// or via the daemon's `reopenResult` path (on or off the Agent Map).
+    func canReopenSession(_ id: String) -> Bool {
+        let target = sessionOnAgentMap(id)?.id ?? id
+        return core.session(target) != nil
+            || savedResults.contains { $0.sessionId == target && ($0.result?.session).map(canReopenSavedResult) == true }
+    }
+
+    /// Reopen a closed session from its saved result viewer, on the map or in Sessions view.
+    func reopenSavedResultSession(_ id: String) {
+        if showingAgentMap, sessionOnAgentMap(id) != nil {
+            agentMap(.terminal(id))
+            return
+        }
+        let target = sessionOnAgentMap(id)?.id ?? id
+        savedOutputId = nil
+        if core.session(target) != nil {
+            beginNavigationChange()
+            defer { endNavigationChange() }
+            let wasReviewing = showingDiffReview
+            chainView = nil
+            selection = target
+            if wasReviewing { focusTerminal() }
+            return
+        }
+        guard !isLive(target), !isActivating(target),
+              let meta = savedResults.first(where: { $0.sessionId == target })?.result?.session,
+              canReopenSavedResult(meta) else {
+            _ = openClosedResult(sessionId: id)
+            return
+        }
+        stoppedPanes.remove(target)
+        activatingSessions.insert(target)
+        Task {
+            defer { activatingSessions.remove(target) }
+            let grid = resumeGrid(for: meta)
+            do {
+                _ = try await offMain { [core] in
+                    try core.reopenResult(target, cols: grid.cols, rows: grid.rows)
+                }
+                refresh()
+                chainView = nil
+                selection = target
+                focusTerminal()
+            } catch {
+                errorMessage = "Failed to reopen session: \(error.localizedDescription)"
+                _ = openClosedResult(sessionId: id)
+            }
+        }
     }
 
     func openSessionFromMap(_ id: String) {
@@ -6799,7 +6859,7 @@ final class AppModel {
             return true
         }
         guard let meta = stored ?? savedResults.first(where: { $0.sessionId == id })?.result?.session,
-              stored != nil || (meta.cliSessionId != nil && core.info.has("reopenResult")) else {
+              stored != nil || canReopenSavedResult(meta) else {
             return !(savedOutput && openClosedResult(sessionId: id))
         }
         stoppedPanes.remove(id)
@@ -6807,7 +6867,15 @@ final class AppModel {
         Task {
             defer { activatingSessions.remove(id) }
             if stored != nil {
-                await reactivate(id, settleMs: ResumeGrace.settleMs)
+                if await reactivate(id, settleMs: ResumeGrace.settleMs) { return }
+                if savedOutput, openClosedResult(sessionId: id) {
+                    errorMessage = nil
+                    return
+                }
+                if core.supports(.restartFresh) {
+                    errorMessage = nil
+                    await startFreshInPlace(id)
+                }
                 return
             }
             let grid = resumeGrid(for: meta)
@@ -6818,6 +6886,7 @@ final class AppModel {
                 refresh()
             } catch {
                 errorMessage = "Failed to reopen session: \(error.localizedDescription)"
+                if savedOutput { _ = openClosedResult(sessionId: id) }
             }
         }
         return true
