@@ -96,8 +96,7 @@ struct JumpPaletteView: View {
             .map { (id: $0.id, number: $0.pr.number, title: $0.pr.title) }
     }
 
-    /// On the map its hits lead and stand in for their sessions' rows; elsewhere chains and
-    /// PRs follow the sessions.
+    /// Static views, tools, tickets and designs searched alongside chains and sessions.
     private var workspaceResults: [WorkspaceJumpItem] {
         var items: [WorkspaceJumpItem] = [
             .init(id: "view:designs", title: "Designs", detail: "Browse design files", icon: "square.grid.2x2", destination: .view(.designs)),
@@ -125,16 +124,65 @@ struct JumpPaletteView: View {
         return Array(items.lazy.filter { item in words.allSatisfy { (item.title + " " + item.detail).localizedCaseInsensitiveContains($0) } }.prefix(100))
     }
 
+    /// Lookup across every known session (owned + discovered) so chain recency and
+    /// off-map chain display names see members outside `visibleSessions`.
+    private var sessionsById: [String: SessionMeta] {
+        var out: [String: SessionMeta] = [:]
+        for meta in model.sessions { out[meta.id] = meta }
+        for meta in model.sidebarUniverse where out[meta.id] == nil { out[meta.id] = meta }
+        return out
+    }
+
+    private func chainDisplayName(_ chain: Chain, byId: [String: SessionMeta]) -> String {
+        let firstMember = chain.members.first { $0.kind == .session }
+        let meta = firstMember.flatMap { byId[$0.ref] }
+        let project = meta.map { URL(fileURLWithPath: projectCwd(for: $0.cwd)).lastPathComponent } ?? ""
+        let metaTitle = meta?.title.trimmingCharacters(in: .whitespaces)
+        let title = (metaTitle?.isEmpty == false ? metaTitle : nil) ?? firstMember?.title
+        return ChainFold.displayName(chain.name, project: project, firstMemberTitle: title)
+    }
+
     private var results: [JumpRow] {
         let onMap = model.showingAgentMap
-        let hits = MapFind.paletteHits(query, map: model.agentMap, prs: prs, onMap: onMap)
-        let covered = Set(hits.compactMap(\.sessionId))
-        let sessions = sessionResults.filter { !covered.contains($0.id) }.map(JumpRow.session)
-        let found = hits.map(JumpRow.hit)
+        let byId = sessionsById
+        let updatedAt = byId.mapValues { max($0.updatedAt, $0.createdAt) }
+        let hits = MapFind.paletteHits(
+            query,
+            map: model.agentMap,
+            prs: prs,
+            chains: model.chains,
+            sessionUpdatedAt: updatedAt,
+            chainDisplayName: { chainDisplayName($0, byId: byId) },
+            onMap: onMap
+        )
+        let chainRows = hits.filter { if case .chain = $0 { return true }; return false }.map(JumpRow.hit)
+        let prRows = hits.filter { if case .pr = $0 { return true }; return false }.map(JumpRow.hit)
+        let sessionHits = hits.filter { $0.sessionId != nil }
+        let covered = Set(sessionHits.compactMap(\.sessionId))
+        let uncoveredSessions = sessionResults.filter { !covered.contains($0.id) }
+        let sessionRows: [JumpRow]
+        if onMap {
+            let combined: [(row: JumpRow, lastUse: Int, createdAt: Int, id: String)] =
+                sessionHits.map { hit in
+                    let sid = hit.sessionId ?? hit.id
+                    return (JumpRow.hit(hit), updatedAt[sid] ?? 0, byId[sid]?.createdAt ?? 0, sid)
+                } + uncoveredSessions.map { meta in
+                    (JumpRow.session(meta), max(meta.updatedAt, meta.createdAt), meta.createdAt, meta.id)
+                }
+            sessionRows = combined.sorted { a, b in
+                if a.lastUse != b.lastUse { return a.lastUse > b.lastUse }
+                if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+                return a.id < b.id
+            }.map(\.row)
+        } else {
+            sessionRows = uncoveredSessions.map(JumpRow.session)
+        }
         let workspace = workspaceResults
         let isCommand: (WorkspaceJumpItem) -> Bool = { $0.id.hasPrefix("view:") || $0.id.hasPrefix("tool:") }
-        return workspace.filter(isCommand).map(JumpRow.workspace)
-            + (onMap ? found + sessions : sessions + found)
+        return chainRows
+            + sessionRows
+            + workspace.filter(isCommand).map(JumpRow.workspace)
+            + prRows
             + workspace.filter { !isCommand($0) }.map(JumpRow.workspace)
     }
 
@@ -173,7 +221,7 @@ struct JumpPaletteView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.right.circle").font(.system(size: 12)).foregroundStyle(.secondary)
-            TextField("Search sessions, designs, tickets, views and tools…", text: $query)
+            TextField("Search chains, sessions, designs, tickets, views and tools…", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($searchFocused)
@@ -343,8 +391,13 @@ struct JumpPaletteView: View {
             }
             return
         case let .hit(hit):
-            // Opens the map first when it is closed (a chain or PR picked from anywhere).
-            model.agentMap(.go(hit))
+            if case let .chain(slug, _) = hit,
+               MapNavigation.members(ofChain: slug, in: model.agentMap).isEmpty {
+                model.openChain(slug: slug)
+            } else {
+                // Opens the map first when it is closed (a chain or PR picked from anywhere).
+                model.agentMap(.go(hit))
+            }
             dismiss()
             return
         case let .session(m): meta = m

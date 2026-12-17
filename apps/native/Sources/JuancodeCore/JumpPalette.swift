@@ -243,13 +243,21 @@ public struct JumpCandidate: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Filter + order the palette's rows. Empty query → pure smart sort. With a
-/// query, non-matching candidates drop out and the survivors keep attention as
-/// the primary order (a waiting session should top the list even against a
-/// slightly better textual match), with match quality then recency breaking ties.
+/// Filter + order the ⌘K palette's session rows by last use (most recently used
+/// first), preserving fuzzy match filtering when typing and breaking ties
+/// deterministically. Sidebar ordering stays in `manualRestingPrecedes` /
+/// `manualWithBubblePrecedes` / `sidebarOrderAttention`.
 public func jumpResults(_ candidates: [JumpCandidate], query: String) -> [JumpCandidate] {
+    func lastUse(_ key: SessionSortKey) -> Int { max(key.updatedAt, key.createdAt) }
     let q = query.trimmingCharacters(in: .whitespaces)
-    if q.isEmpty { return candidates.sorted { smartSortPrecedes($0.key, $1.key) } }
+    if q.isEmpty {
+        return candidates.sorted { a, b in
+            let la = lastUse(a.key), lb = lastUse(b.key)
+            if la != lb { return la > lb }
+            if a.key.createdAt != b.key.createdAt { return a.key.createdAt > b.key.createdAt }
+            return a.id < b.id
+        }
+    }
     let scored: [(JumpCandidate, Int)] = candidates.compactMap { c in
         let title = fuzzyScore(query: q, in: c.title).map { $0 * 2 }
         let subtitle = fuzzyScore(query: q, in: c.subtitle)
@@ -257,9 +265,11 @@ public func jumpResults(_ candidates: [JumpCandidate], query: String) -> [JumpCa
         return (c, max(title ?? Int.min, subtitle ?? Int.min))
     }
     return scored.sorted { a, b in
-        if a.0.key.attention != b.0.key.attention { return a.0.key.attention < b.0.key.attention }
+        let la = lastUse(a.0.key), lb = lastUse(b.0.key)
+        if la != lb { return la > lb }
         if a.1 != b.1 { return a.1 > b.1 }
-        return smartSortPrecedes(a.0.key, b.0.key)
+        if a.0.key.createdAt != b.0.key.createdAt { return a.0.key.createdAt > b.0.key.createdAt }
+        return a.0.id < b.0.id
     }
     .map(\.0)
 }

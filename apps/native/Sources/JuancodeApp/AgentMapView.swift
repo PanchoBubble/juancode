@@ -1087,7 +1087,13 @@ struct AgentMapView: View {
     private func find(_ hit: MapFind.Hit, _ f: Frame) {
         switch hit {
         case let .session(id, _): travel(id, f)
-        case let .chain(slug, _): follow(.chain(slug), f)
+        case let .chain(slug, _):
+            let ids = MapNavigation.members(ofChain: slug, in: f.map)
+            if ids.contains(where: { f.shownById[$0] != nil }) {
+                follow(.chain(slug), f)
+            } else {
+                model.openChain(slug: slug)
+            }
         case let .pr(id, _, _):
             panel = .prs
             selectedPr = id

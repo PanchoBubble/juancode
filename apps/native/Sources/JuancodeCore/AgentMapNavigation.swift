@@ -106,10 +106,10 @@ public enum MapAttention {
     }
 }
 
-/// The top bar's Find (juancode-l4im.26): sessions, chains and PRs whose name contains the
-/// query, case and diacritics ignored. Requests first, then sessions, chains, PRs, each in
-/// map order, so the first hit is what Return travels to; last, sessions kept off the field
-/// (juancode-l4im.47), which open in History rather than on the map.
+/// The top bar's Find (juancode-l4im.26) and ⌘K search: chains first (ordered by last use),
+/// then sessions on the field (ordered by last use), then sessions kept off the field
+/// (juancode-l4im.47), then PRs. Matches case/diacritic-insensitively or by fuzzy subsequence,
+/// and surfaces recent chains and sessions when the query is empty.
 public enum MapFind {
     public enum Hit: Equatable, Sendable {
         case session(id: String, title: String)
@@ -155,30 +155,163 @@ public enum MapFind {
         }
     }
 
-    public static func hits(_ query: String, map: AgentMap, prs: [(id: String, number: Int, title: String)],
-                            limit: Int = 8) -> [Hit] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return [] }
-        func has(_ s: String) -> Bool { s.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-        let number = Int(q.hasPrefix("#") ? String(q.dropFirst()) : q)
-        func chains(_ c: MapChain) -> [MapChain] {
-            func inSession(_ s: MapSession) -> [MapChain] { s.subchains.flatMap(chains) + s.children.flatMap(inSession) }
-            return [c] + c.subchains.flatMap(chains) + c.roots.flatMap(inSession)
+    /// Most recent activity timestamp (ms since epoch) for a chain: max member session
+    /// `updatedAt` across the chain and its nested subchains (in `chains` and on `map`),
+    /// falling back to member `addedAt`, `closedAt`, and `createdAt`.
+    public static func chainLastUsedAt(
+        slug: String,
+        chains: ChainBook,
+        map: AgentMap? = nil,
+        sessionUpdatedAt: [String: Int]
+    ) -> Int {
+        var best = 0
+        for c in chains.subtree(of: slug) {
+            best = max(best, c.createdAt, c.closedAt ?? 0)
+            for member in c.members {
+                best = max(best, member.addedAt)
+                if member.kind == .session, let t = sessionUpdatedAt[member.ref] {
+                    best = max(best, t)
+                }
+            }
         }
-        let sessions = (MapAttention.requests(map) + map.sessions.filter { $0.status.state != .needsYou })
-            .filter { has($0.title) }.map { Hit.session(id: $0.id, title: $0.title) }
-        let named = map.chains.flatMap(chains).filter { has($0.name) || $0.slug == q }
+        if let map {
+            for id in MapNavigation.members(ofChain: slug, in: map) {
+                if let t = sessionUpdatedAt[id] {
+                    best = max(best, t)
+                }
+            }
+        }
+        return best
+    }
+
+    private struct GroupedHits {
+        var chains: [Hit]
+        var sessions: [Hit]
+        var offMap: [Hit]
+        var prs: [Hit]
+    }
+
+    private static func grouped(
+        _ query: String,
+        map: AgentMap,
+        prs: [(id: String, number: Int, title: String)],
+        chains book: ChainBook,
+        sessionUpdatedAt: [String: Int],
+        chainDisplayName: (Chain) -> String
+    ) -> GroupedHits {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        func has(_ s: String) -> Bool {
+            s.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        func matches(_ s: String) -> Bool {
+            q.isEmpty || has(s) || fuzzyScore(query: q, in: s) != nil
+        }
+        func allMapChains(_ c: MapChain) -> [MapChain] {
+            func inSession(_ s: MapSession) -> [MapChain] {
+                s.subchains.flatMap(allMapChains) + s.children.flatMap(inSession)
+            }
+            return [c] + c.subchains.flatMap(allMapChains) + c.roots.flatMap(inSession)
+        }
+        func sessionRecency(_ s: MapSession) -> Int {
+            ([s.id] + s.predecessors).compactMap { sessionUpdatedAt[$0] }.max() ?? 0
+        }
+
+        // Map chains first, then any off-map chains from the book, deduped by slug.
+        var seenSlugs = Set<String>()
+        var chainEntries: [(slug: String, name: String, rawName: String?, lastUsedAt: Int, createdAt: Int)] = []
+        for mc in map.chains.flatMap(allMapChains) where seenSlugs.insert(mc.slug).inserted {
+            let bookChain = book[mc.slug]
+            chainEntries.append((
+                slug: mc.slug,
+                name: mc.name,
+                rawName: bookChain?.name,
+                lastUsedAt: chainLastUsedAt(slug: mc.slug, chains: book, map: map, sessionUpdatedAt: sessionUpdatedAt),
+                createdAt: bookChain?.createdAt ?? 0
+            ))
+        }
+        for c in book.chains where seenSlugs.insert(c.slug).inserted {
+            chainEntries.append((
+                slug: c.slug,
+                name: chainDisplayName(c),
+                rawName: c.name,
+                lastUsedAt: chainLastUsedAt(slug: c.slug, chains: book, map: map, sessionUpdatedAt: sessionUpdatedAt),
+                createdAt: c.createdAt
+            ))
+        }
+        let named = chainEntries
+            .filter { entry in
+                q.isEmpty
+                    || matches(entry.name)
+                    || has(entry.slug)
+                    || (entry.rawName.map(has) ?? false)
+            }
+            .sorted { a, b in
+                if a.lastUsedAt != b.lastUsedAt { return a.lastUsedAt > b.lastUsedAt }
+                if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+                return a.slug < b.slug
+            }
             .map { Hit.chain(slug: $0.slug, name: $0.name) }
-        let pulls = prs.filter { $0.number == number || has($0.title) }.map { Hit.pr(id: $0.id, number: $0.number, title: $0.title) }
-        let kept = map.hidden.filter { has($0.title) }.map { Hit.offMap(id: $0.id, title: $0.title) }
-        return Array((sessions + named + pulls + kept).prefix(limit))
+
+        let orderedSessions = MapAttention.requests(map) + map.sessions.filter { $0.status.state != .needsYou }
+        let sessions = orderedSessions.enumerated()
+            .filter { matches($0.element.title) }
+            .sorted { a, b in
+                let ra = sessionRecency(a.element), rb = sessionRecency(b.element)
+                if ra != rb { return ra > rb }
+                return a.offset < b.offset
+            }
+            .map { Hit.session(id: $0.element.id, title: $0.element.title) }
+
+        let kept = map.hidden.enumerated()
+            .filter { matches($0.element.title) }
+            .sorted { a, b in
+                let ra = sessionRecency(a.element), rb = sessionRecency(b.element)
+                if ra != rb { return ra > rb }
+                return a.offset < b.offset
+            }
+            .map { Hit.offMap(id: $0.element.id, title: $0.element.title) }
+
+        let number = q.isEmpty ? nil : Int(q.hasPrefix("#") ? String(q.dropFirst()) : q)
+        let pulls = prs
+            .filter { q.isEmpty || $0.number == number || has($0.title) }
+            .map { Hit.pr(id: $0.id, number: $0.number, title: $0.title) }
+
+        return GroupedHits(chains: named, sessions: sessions, offMap: kept, prs: pulls)
+    }
+
+    public static func hits(
+        _ query: String,
+        map: AgentMap,
+        prs: [(id: String, number: Int, title: String)],
+        chains: ChainBook = ChainBook(),
+        sessionUpdatedAt: [String: Int] = [:],
+        chainDisplayName: (Chain) -> String = { $0.name },
+        limit: Int = 8
+    ) -> [Hit] {
+        let g = grouped(query, map: map, prs: prs, chains: chains,
+                        sessionUpdatedAt: sessionUpdatedAt, chainDisplayName: chainDisplayName)
+        return Array((g.chains + g.sessions + g.offMap + g.prs).prefix(limit))
     }
 
     /// The map's hits the ⌘K palette lists (juancode-l4im.63). On the map every kind, so a
     /// pick travels there; elsewhere only chains and PRs, since sessions are already rows.
-    public static func paletteHits(_ query: String, map: AgentMap, prs: [(id: String, number: Int, title: String)],
-                                   onMap: Bool) -> [Hit] {
-        let all = hits(query, map: map, prs: prs, limit: 40)
-        return onMap ? all : all.filter { $0.sessionId == nil }
+    /// Chains always precede sessions and PRs, ordered by last use.
+    public static func paletteHits(
+        _ query: String,
+        map: AgentMap,
+        prs: [(id: String, number: Int, title: String)],
+        chains: ChainBook = ChainBook(),
+        sessionUpdatedAt: [String: Int] = [:],
+        chainDisplayName: (Chain) -> String = { $0.name },
+        onMap: Bool,
+        limit: Int = 40
+    ) -> [Hit] {
+        let g = grouped(query, map: map, prs: prs, chains: chains,
+                        sessionUpdatedAt: sessionUpdatedAt, chainDisplayName: chainDisplayName)
+        let chainsPart = Array(g.chains.prefix(limit))
+        let prsPart = Array(g.prs.prefix(limit))
+        guard onMap else { return chainsPart + prsPart }
+        let sessionsPart = Array((g.sessions + g.offMap).prefix(limit))
+        return chainsPart + sessionsPart + prsPart
     }
 }
