@@ -24,8 +24,8 @@
 //! look like that output, so an unverified paste needs the activity classifier's turn
 //! signal.
 //! What is never done is the thing the Swift bugs
-//! (juancode-8sta, juancode-g4id) were about: a re-paste without positive evidence
-//! that the first one was lost.
+//! (juancode-8sta, juancode-g4id) were about: a re-paste. A written paste may have
+//! reached the CLI whatever the screen does next, so it goes out exactly once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,7 +161,8 @@ pub struct SeedTiming {
     pub ready_poll_ms: u64,
     /// Per-round budget for the paste to show up on screen.
     pub land_ms: u64,
-    /// Total budget for the paste to land, across re-pastes.
+    /// Total budget for a paste that moved the screen without visibly landing to show
+    /// up late. There is only ever one paste.
     pub land_deadline_ms: u64,
     /// Gap between the paste's end marker and the submitting Enter, so the CR is not
     /// swallowed as a literal newline by a still-open paste.
@@ -171,10 +172,6 @@ pub struct SeedTiming {
     pub poll_ms: u64,
     /// Enter attempts before the delivery is called failed.
     pub max_enter_attempts: usize,
-    /// Hard cap on pastes for one delivery, re-pastes included. Every one of them
-    /// needs evidence the previous one was lost; this is the backstop for the case
-    /// where that evidence is wrong.
-    pub max_pastes: usize,
     /// Rows of the bottom of the screen treated as the input box.
     pub input_rows: usize,
 }
@@ -191,7 +188,6 @@ impl Default for SeedTiming {
             submit_ms: 4_000,
             poll_ms: 150,
             max_enter_attempts: 3,
-            max_pastes: 3,
             input_rows: 16,
         }
     }
@@ -280,48 +276,43 @@ pub async fn deliver_text(
     let footer_chips = || occurrences(&bottom(&sessions, id, timing.input_rows), &[]);
     let chips_before = footer_chips();
 
-    // 2) Paste, then confirm it landed. A round that ends with the screen exactly as
-    // it was before the paste is a child that echoes nothing, not a lost paste, and
-    // re-pasting into it would deliver the prompt twice with nothing to show for it.
-    let mut pastes = 0usize;
-    let mut elapsed = 0u64;
-    let mut landed = None;
-    while elapsed < timing.land_deadline_ms && pastes < timing.max_pastes {
-        if !sessions.is_running(id) {
-            return SeedOutcome::stopped(wrote, "the session exited before the prompt was typed");
-        }
-        if seed_landed() {
-            landed = Some(true);
-            break;
-        }
+    // 2) Paste exactly once, then confirm it landed. Nothing on screen proves a
+    // written paste was lost, so it is never written again. A screen exactly as it
+    // was is a child that echoes nothing; one that moved without showing the prompt
+    // (an unrecognized render, a repaint, a resize) may already hold it, so it is only
+    // watched for a late landing and otherwise reported as unverified.
+    if !sessions.is_running(id) {
+        return SeedOutcome::stopped(wrote, "the session exited before the prompt was typed");
+    }
+    let verified_land = if seed_landed() {
+        true
+    } else {
         let before = screen(&sessions, id);
-        pastes += 1;
-        debug!(session = id, attempt = pastes, "seed: paste");
+        let started = std::time::Instant::now();
+        debug!(session = id, "seed: paste");
         if let Err(e) = sessions.input(id, &payload) {
             return SeedOutcome::stopped(wrote, format!("the pty refused the paste: {e}"));
         }
         wrote = true;
         if wait_until(timing.land_ms, timing.poll_ms, seed_landed).await {
-            landed = Some(true);
-            break;
-        }
-        elapsed += timing.land_ms;
-        if screen(&sessions, id) == before {
+            true
+        } else if screen(&sessions, id) == before {
             debug!(session = id, "seed: nothing echoes, submitting unverified");
-            landed = Some(false);
-            break;
-        }
-    }
-    let verified_land = match landed {
-        Some(v) => v,
-        None => {
-            return SeedOutcome::stopped(
-                wrote,
-                format!(
-                    "the prompt never appeared on screen after {}s",
-                    timing.land_deadline_ms / 1_000
-                ),
-            )
+            false
+        } else {
+            let rest = timing.land_deadline_ms.saturating_sub(timing.land_ms);
+            if !wait_until(rest, timing.poll_ms, seed_landed).await {
+                return SeedOutcome::stopped(
+                    wrote,
+                    format!(
+                        "the prompt was pasted once and the screen changed, but the prompt \
+                         was not recognized on it after {:.1}s; it may be in the input box \
+                         unsubmitted",
+                        started.elapsed().as_secs_f64()
+                    ),
+                );
+            }
+            true
         }
     };
 
@@ -998,6 +989,63 @@ mod tests {
             child.written(),
             expected,
             "uncertain input must not be pasted again"
+        );
+    }
+
+    /// A child that takes the paste and paints something the engine does not read as
+    /// it: cursor-agent's composer in a shape no signature matches, or a status repaint.
+    fn unrecognized_render() -> Arc<FakeChild> {
+        let mut child = FakeChild::new(true);
+        Arc::get_mut(&mut child).unwrap().paste_chip = b"~ composing ~";
+        child.collapses_paste.store(true, Ordering::Relaxed);
+        child
+    }
+
+    #[tokio::test]
+    async fn a_paste_that_moves_the_screen_unrecognized_is_written_once_and_fails() {
+        let child = unrecognized_render();
+        let prompt = "fixed synthetic marker";
+        let outcome = deliver_seed(child.api(), "fake", prompt, fast()).await;
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(prompt, true)],
+            "neither a re-paste nor an Enter on an unverified box"
+        );
+        let SeedOutcome::Failed { reason } = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(reason.contains("pasted once"), "{reason}");
+        // The real elapsed time, not the 24s default deadline nor a fixed figure.
+        let secs: f64 = reason
+            .split(" after ")
+            .nth(1)
+            .and_then(|r| r.split('s').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{reason}"));
+        assert!((0.9..5.0).contains(&secs), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_late_landing_after_an_unrelated_repaint_still_submits_one_paste() {
+        let child = unrecognized_render();
+        let prompt = "fixed synthetic marker";
+        let late = child.clone();
+        // After the first land round (300ms) and before the deadline (900ms).
+        let painter = tokio::spawn(async move {
+            sleep_ms(500).await;
+            late.paint(b"\x1b[23;1Hfixed synthetic marker");
+        });
+        let outcome = deliver_seed(child.api(), "fake", prompt, fast()).await;
+        painter.await.unwrap();
+        assert_eq!(
+            outcome,
+            SeedOutcome::Submitted {
+                verified_land: true
+            }
+        );
+        assert_eq!(
+            child.written(),
+            vec![paste_bytes(prompt, true), b"\r".to_vec()]
         );
     }
 
