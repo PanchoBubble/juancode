@@ -1234,17 +1234,65 @@ struct DesignDocLayout {
     }
 }
 
+/// Shared bounded in-memory cache of decoded design frame PNGs, keyed by versioned URL
+/// (which carries path, frame id, render scale and `frameVersion`).
+@MainActor
+final class DesignFrameImageCache {
+    static let shared = DesignFrameImageCache()
+    static let defaultByteLimit = 256 * 1024 * 1024
+
+    private let storage = NSCache<NSURL, NSImage>()
+    let totalCostLimit: Int
+
+    init(totalCostLimit: Int = defaultByteLimit) {
+        let limit = max(1, totalCostLimit)
+        self.totalCostLimit = limit
+        storage.totalCostLimit = limit
+    }
+
+    func image(for url: URL) -> NSImage? {
+        storage.object(forKey: url as NSURL)
+    }
+
+    func store(_ image: NSImage, for url: URL) {
+        let cost = Self.byteCost(of: image)
+        guard cost <= totalCostLimit else { return }
+        storage.setObject(image, forKey: url as NSURL, cost: cost)
+    }
+
+    /// Estimated decoded RGBA byte size from the image's largest pixel representation.
+    static func byteCost(of image: NSImage) -> Int {
+        if let rep = image.representations.max(by: { $0.pixelsWide * $0.pixelsHigh < $1.pixelsWide * $1.pixelsHigh }),
+           rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            return max(1, rep.pixelsWide * rep.pixelsHigh * 4)
+        }
+        let width = max(Int(ceil(image.size.width)), 0)
+        let height = max(Int(ceil(image.size.height)), 0)
+        return max(1, width * height * 4)
+    }
+}
+
 /// A frame render. Keeps the last image up while a newer version loads, so an
 /// agent's edit swaps the picture in place instead of blinking to a spinner.
 struct DesignFrameImage: View {
     let url: URL
+    let cache: DesignFrameImageCache
+    let session: URLSession
     @State private var image: NSImage?
     @State private var failed = false
 
+    init(url: URL, cache: DesignFrameImageCache = .shared, session: URLSession = .shared) {
+        self.url = url
+        self.cache = cache
+        self.session = session
+        _image = State(initialValue: cache.image(for: url))
+    }
+
     var body: some View {
+        let displayed = cache.image(for: url) ?? image
         ZStack {
-            if let image {
-                Image(nsImage: image).resizable().interpolation(.high)
+            if let displayed {
+                Image(nsImage: displayed).resizable().interpolation(.high)
             } else if failed {
                 Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
             } else {
@@ -1253,18 +1301,25 @@ struct DesignFrameImage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: url) {
+            if let cached = cache.image(for: url) {
+                image = cached
+                failed = false
+                return
+            }
+            if image == nil { failed = false }
             // A burst of agent edits moves the URL per call: wait out the burst, so only the
             // newest render is fetched (a newer URL cancels this task).
             if image != nil {
                 await Nap.ms(150)
                 if Task.isCancelled { return }
             }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
+            guard let (data, response) = try? await session.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200,
                   let loaded = NSImage(data: data) else {
                 if !Task.isCancelled { failed = image == nil }
                 return
             }
+            cache.store(loaded, for: url)
             image = loaded
             failed = false
         }
