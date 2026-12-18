@@ -403,7 +403,10 @@ public final class RustCoreClient: CoreClient, RemoteSessionTransport, @unchecke
             liveSessions: { [weak self] in
                 guard let self else { return [] }
                 return self.liveSessions().compactMap { self.session($0.id) }
-            })
+            },
+            // Every row and live-handle change writes the mirror, so its revision
+            // covers the recent list's live ids too.
+            revision: { [mirror] in mirror.revision })
         let upstream = baseURL
         Task.detached {
             do {

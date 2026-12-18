@@ -136,6 +136,62 @@ final class CoreProxyServerTests: XCTestCase {
         }
     }
 
+    /// The encoded listings are cached on the store's revision (juancode-znj8.7), so
+    /// every kind of mirror write must show up in the next answer: a backfill that
+    /// adds and drops rows, an upsert that renames one, and a delete.
+    func testCachedSessionListFollowsEveryMirrorWrite() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("proxy-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try GRDBStore(path: dir.appendingPathComponent("mirror.db").path)
+        let source = CoreProxyServer.Source(
+            sessions: { store.list() },
+            session: { store.get($0) },
+            searchSessions: { _, _ in [] },
+            kill: { _ in },
+            deleteSession: { _ = store.delete($0) },
+            backendName: "rust",
+            recentSessions: { store.listRecent(perProject: 50).sessions },
+            revision: { store.revision })
+        store.insert(Self.meta("s1"))
+
+        try await withProxy(source: source) { client in
+            func titles(_ uri: String) async throws -> [String: String] {
+                try await client.execute(uri: uri, method: .get) { res in
+                    let rows = Self.json(res) as? [[String: Any]] ?? []
+                    return Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+                        (row["id"] as? String).map { ($0, row["title"] as? String ?? "") }
+                    })
+                }
+            }
+            for uri in ["/api/sessions?all=1", "/api/sessions"] {
+                let first = try await titles(uri), cached = try await titles(uri)
+                XCTAssertEqual(Set(first.keys), ["s1"])
+                XCTAssertEqual(Set(cached.keys), ["s1"])
+            }
+
+            _ = store.reconcile([Self.meta("s2"), Self.meta("s3")], keep: [])
+            for uri in ["/api/sessions?all=1", "/api/sessions"] {
+                let rows = try await titles(uri)
+                XCTAssertEqual(Set(rows.keys), ["s2", "s3"], "backfill, \(uri)")
+            }
+
+            var renamed = Self.meta("s2")
+            renamed.title = "renamed"
+            store.updateMeta(renamed)
+            for uri in ["/api/sessions?all=1", "/api/sessions"] {
+                let rows = try await titles(uri)
+                XCTAssertEqual(rows["s2"], "renamed", "upsert, \(uri)")
+            }
+
+            try await client.execute(uri: "/api/sessions/s3", method: .delete) { _ in }
+            for uri in ["/api/sessions?all=1", "/api/sessions"] {
+                let rows = try await titles(uri)
+                XCTAssertEqual(Set(rows.keys), ["s2"], "delete, \(uri)")
+            }
+        }
+    }
+
     func testSessionByIdAndMissingOne() async throws {
         let mirror = FakeMirror([Self.meta("s1")])
         try await withProxy(mirror) { client in

@@ -25,7 +25,22 @@ public struct SessionLoad: Sendable, Equatable {
 }
 
 public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedPrStore, @unchecked Sendable {
-    private let dbQueue: DatabaseQueue
+    /// A WAL `DatabasePool` on disk, so readers never wait on each other or on the
+    /// writer: a `GET /api/sessions?all=1` listing thousands of rows used to hold the
+    /// serial queue while the daemon's `upsert` sat behind it (juancode-znj8.7).
+    private let dbQueue: any DatabaseWriter
+    /// Bumped after every write, so a caller can cache what it built from a read.
+    private let revisionCounter = OSAllocatedUnfairLock(initialState: UInt64(0))
+
+    /// Changes whenever any write has gone through. A value read BEFORE a read names
+    /// a state that read is at least as new as.
+    public var revision: UInt64 { revisionCounter.withLock { $0 } }
+
+    /// Every write goes through here so `revision` moves after it commits.
+    private func write<T>(_ updates: (Database) throws -> T) throws -> T {
+        defer { revisionCounter.withLock { $0 &+= 1 } }
+        return try dbQueue.write(updates)
+    }
 
     /// Open (creating if needed) the database at `path`. Defaults to
     /// `<Config.dataDir>/juancode.db`, mirroring the Node server's location.
@@ -35,11 +50,8 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             atPath: (dbPath as NSString).deletingLastPathComponent,
             withIntermediateDirectories: true
         )
-        var config = Configuration()
-        // Match better-sqlite3's `journal_mode = WAL`.
-        config.prepareDatabase { db in try db.execute(sql: "PRAGMA journal_mode = WAL") }
-        dbQueue = try DatabaseQueue(path: dbPath, configuration: config)
-        dbQueue.inDatabase { $0.add(function: Self.projectCwdFunction) }
+        // A pool opens in WAL itself, matching better-sqlite3's `journal_mode = WAL`.
+        dbQueue = try DatabasePool(path: dbPath, configuration: Self.configuration())
         try migrate()
     }
 
@@ -49,9 +61,15 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// recovery banner offering to reset the on-disk file (juancode-4zk).
     public init(inMemory: Bool) throws {
         precondition(inMemory, "use init(path:) for an on-disk store")
-        dbQueue = try DatabaseQueue() // no path ⇒ in-memory
-        dbQueue.inDatabase { $0.add(function: Self.projectCwdFunction) }
+        dbQueue = try DatabaseQueue(configuration: Self.configuration()) // no path ⇒ in-memory
         try migrate()
+    }
+
+    /// Every connection (each pool reader too) needs the SQL function.
+    private static func configuration() -> Configuration {
+        var config = Configuration()
+        config.prepareDatabase { db in db.add(function: projectCwdFunction) }
+        return config
     }
 
     public static func defaultPath() -> String {
@@ -61,7 +79,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     // MARK: - schema + migrations
 
     private func migrate() throws {
-        let droppedFts = try dbQueue.write { db -> Bool in
+        let droppedFts = try write { db -> Bool in
             try db.execute(sql: """
                 CREATE TABLE IF NOT EXISTS sessions (
                     id               TEXT PRIMARY KEY,
@@ -209,7 +227,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
         }
         // Outside the migration's transaction, because VACUUM cannot run inside one.
         if droppedFts {
-            try? dbQueue.writeWithoutTransaction { db in try db.execute(sql: "VACUUM") }
+            try? dbQueue.barrierWriteWithoutTransaction { db in try db.execute(sql: "VACUUM") }
         }
     }
 
@@ -277,7 +295,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     @discardableResult
     public func performMaintenance(vacuumIfFreelistPagesExceeds threshold: Int = 2_000) throws -> MaintenanceReport {
         // VACUUM cannot run inside a transaction, so this deliberately avoids `write`.
-        try dbQueue.writeWithoutTransaction { db in
+        try dbQueue.barrierWriteWithoutTransaction { db in
             let freelist = try Int.fetchOne(db, sql: "PRAGMA freelist_count") ?? 0
 
             var vacuumed = false
@@ -345,7 +363,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     // MARK: - SessionStore (write-path)
 
     public func insert(_ meta: SessionMeta) {
-        try? dbQueue.write { db in try Self.insert(meta, db) }
+        try? write { db in try Self.insert(meta, db) }
     }
 
     private static func insert(_ meta: SessionMeta, _ db: Database) throws {
@@ -363,7 +381,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     public func update(_ meta: SessionMeta, scrollback: [UInt8]) {
         let text = Self.scrollbackText(scrollback)
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(sql: """
                 UPDATE sessions
                 SET title = ?, status = ?, exit_code = ?, cli_session_id = ?, scrollback = ?,
@@ -380,7 +398,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// Persist a metadata edit without rewriting the (up to 256KiB) scrollback column
     /// (juancode-5qw.1).
     public func updateMeta(_ meta: SessionMeta) {
-        try? dbQueue.write { db in try Self.updateMeta(meta, db) }
+        try? write { db in try Self.updateMeta(meta, db) }
     }
 
     private static func updateMeta(_ meta: SessionMeta, _ db: Database) throws {
@@ -400,7 +418,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// `updated_at`, nothing else.
     public func updateScrollback(_ id: String, scrollback: [UInt8], updatedAt: Int) {
         let text = Self.scrollbackText(scrollback)
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(
                 sql: "UPDATE sessions SET scrollback = ?, updated_at = ? WHERE id = ?",
                 arguments: [text, updatedAt, id]
@@ -412,7 +430,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// edge (spawn, resize), not per flush — see `SessionStore.setScrollbackGrid`.
     public func setScrollbackGrid(_ id: String, cols: Int, rows: Int) {
         guard cols > 0, rows > 0 else { return }
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(
                 sql: "UPDATE sessions SET scrollback_cols = ?, scrollback_rows = ? WHERE id = ?",
                 arguments: [cols, rows, id]
@@ -433,7 +451,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     }
 
     public func setCliSessionId(_ id: String, cliSessionId: String) {
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(
                 sql: "UPDATE sessions SET cli_session_id = ? WHERE id = ?",
                 arguments: [cliSessionId, id]
@@ -442,7 +460,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     }
 
     public func setTitle(_ id: String, title: String) {
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(
                 sql: "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
                 arguments: [title, nowMs(), id]
@@ -451,7 +469,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     }
 
     public func setArchived(_ id: String, archived: Bool) {
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(
                 sql: "UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?",
                 arguments: [archived ? 1 : 0, nowMs(), id]
@@ -463,7 +481,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// `updated_at` alone: this is a liveness marker for the next launch, not a
     /// content change, and bumping it would reshuffle every recency-ordered list.
     public func setMidTurn(_ id: String, _ midTurn: Bool) {
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(
                 sql: "UPDATE sessions SET mid_turn = ? WHERE id = ?",
                 arguments: [midTurn ? 1 : 0, id]
@@ -598,7 +616,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     /// that builds the pre-migration file by hand is the only test that proves the
     /// migration does anything.
     func rawWriteForTesting(_ sql: String) throws {
-        try dbQueue.write { db in try db.execute(sql: sql) }
+        try write { db in try db.execute(sql: sql) }
     }
 
     /// The first column of every row `sql` returns, as strings. Same caller, same
@@ -657,7 +675,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func delete(_ id: String) -> Bool {
-        (try? dbQueue.write { db in try Self.delete(id, db) }) ?? false
+        (try? write { db in try Self.delete(id, db) }) ?? false
     }
 
     private static func delete(_ id: String, _ db: Database) throws -> Bool {
@@ -676,7 +694,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     @discardableResult
     public func reconcile(_ metas: [SessionMeta], keep: Set<String>)
         -> (inserted: Int, updated: Int, dropped: Int) {
-        (try? dbQueue.write { db -> (Int, Int, Int) in
+        (try? write { db -> (Int, Int, Int) in
             var existing: [String: SessionMeta] = [:]
             for row in try Row.fetchAll(db, sql: Self.listSQL) {
                 let meta = rowToMeta(row)
@@ -744,7 +762,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func markOrphansDormant() -> [String] {
-        (try? dbQueue.write { db -> [String] in
+        (try? write { db -> [String] in
             let ids = try String.fetchAll(
                 db, sql: "SELECT id FROM sessions WHERE status = 'running'")
             guard !ids.isEmpty else { return [] }
@@ -756,7 +774,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func takeMidTurnIds() -> Set<String> {
-        (try? dbQueue.write { db -> Set<String> in
+        (try? write { db -> Set<String> in
             let ids = try String.fetchAll(db, sql: "SELECT id FROM sessions WHERE mid_turn = 1")
             guard !ids.isEmpty else { return [] }
             try db.execute(sql: "UPDATE sessions SET mid_turn = 0 WHERE mid_turn = 1")
@@ -767,7 +785,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     // MARK: - PersistentStore: comments
 
     public func addComment(_ c: DiffComment) {
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(sql: """
                 INSERT INTO diff_comments (id, session_id, file, side, line, end_line, body, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -791,7 +809,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func removeComment(_ sessionId: String, _ id: String) -> Bool {
-        (try? dbQueue.write { db -> Bool in
+        (try? write { db -> Bool in
             try db.execute(sql: "DELETE FROM diff_comments WHERE id = ? AND session_id = ?",
                            arguments: [id, sessionId])
             return db.changesCount > 0
@@ -800,7 +818,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func clearComments(_ sessionId: String) -> Int {
-        (try? dbQueue.write { db -> Int in
+        (try? write { db -> Int in
             try db.execute(sql: "DELETE FROM diff_comments WHERE session_id = ?", arguments: [sessionId])
             return db.changesCount
         }) ?? 0
@@ -811,7 +829,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     public func saveReview(_ sessionId: String, _ result: ReviewResult) {
         guard let data = try? JSONEncoder().encode(result) else { return }
         let payload = String(decoding: data, as: UTF8.self)
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(sql: """
                 INSERT INTO diff_reviews (session_id, payload, created_at)
                 VALUES (?, ?, ?)
@@ -843,7 +861,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     public func replaceTrackedPrPayloads(_ payloads: [String: String]) {
         let now = nowMs()
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(sql: "DELETE FROM tracked_prs")
             for (id, payload) in payloads {
                 try db.execute(
@@ -859,7 +877,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     @discardableResult
     public func add(_ sessionId: String, text: String) -> QueuedMessage {
         let item = QueuedMessage(text: text)
-        try? dbQueue.write { db in
+        try? write { db in
             try db.execute(sql: """
                 INSERT INTO message_queue (id, session_id, text, created_at)
                 VALUES (?, ?, ?, ?)
@@ -890,7 +908,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
 
     @discardableResult
     public func remove(_ sessionId: String, _ id: String) -> Bool {
-        (try? dbQueue.write { db -> Bool in
+        (try? write { db -> Bool in
             try db.execute(sql: "DELETE FROM message_queue WHERE id = ? AND session_id = ?",
                            arguments: [id, sessionId])
             return db.changesCount > 0

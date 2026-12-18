@@ -90,6 +90,10 @@ public enum CoreProxyServer {
         /// at all — which leaves the 501 below, naming the missing capability, instead
         /// of a 200 for a commit that never happened.
         public let gitWrite: (@Sendable (GitWrite) async -> GitWriteOutcome)?
+        /// A number that moves whenever the rows behind `sessions`/`recentSessions`
+        /// change. Given one, the relay keeps their encoded JSON until it moves, so a
+        /// poller asking again re-reads nothing (juancode-znj8.7). Nil: no cache.
+        public let revision: (@Sendable () -> UInt64)?
 
         public init(sessions: @escaping @Sendable () -> [SessionMeta],
                     session: @escaping @Sendable (String) -> SessionMeta?,
@@ -101,7 +105,9 @@ public enum CoreProxyServer {
                     forwardPrWebhook: (@Sendable (String, Int) -> Bool)? = nil,
                     gitWrite: (@Sendable (GitWrite) async -> GitWriteOutcome)? = nil,
                     recentSessions: (@Sendable () -> [SessionMeta])? = nil,
-                    liveSessions: (@Sendable () -> [SessionMeta])? = nil) {
+                    liveSessions: (@Sendable () -> [SessionMeta])? = nil,
+                    revision: (@Sendable () -> UInt64)? = nil) {
+            self.revision = revision
             self.sessions = sessions
             self.recentSessions = recentSessions
             self.liveSessions = liveSessions
@@ -418,15 +424,18 @@ public enum CoreProxyServer {
         }
 
         // Same row shape in all three; only how many rows (juancode-bknf).
-        router.get("/api/sessions") { req, _ -> [SessionMeta] in
+        let listings = EncodedListings()
+        router.get("/api/sessions") { req, _ -> Response in
             let flag = { (name: String) in
                 req.uri.queryParameters[Substring(name)].map { $0 != "0" && $0 != "false" } ?? false
             }
             if flag("live") {
-                return source.liveSessions?() ?? source.sessions().filter { $0.status == .running }
+                return jsonResponse(source.liveSessions?() ?? source.sessions().filter { $0.status == .running })
             }
-            if flag("all") { return source.sessions() }
-            return (source.recentSessions ?? source.sessions)()
+            let all = flag("all")
+            let rows = all ? source.sessions : (source.recentSessions ?? source.sessions)
+            guard let revision = source.revision else { return jsonResponse(rows()) }
+            return rawJSONResponse(listings.body(all: all, revision: revision(), build: rows))
         }
 
         router.get("/api/search") { req, _ in
@@ -703,4 +712,22 @@ struct ProxyHealth: Encodable {
     let ok: Bool
     let core: String
     let relayingTo: String
+}
+
+/// The encoded `GET /api/sessions` bodies, each kept until the store's revision moves.
+///
+/// The revision is read before the rows, so a write landing mid-build leaves the body
+/// filed under the older number and the next request rebuilds it.
+final class EncodedListings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cached: [Bool: (revision: UInt64, body: Data)] = [:]
+
+    func body(all: Bool, revision: UInt64, build: () -> [SessionMeta]) -> Data {
+        if let hit = lock.withLock({ cached[all] }), hit.revision == revision { return hit.body }
+        let body = (try? JSONEncoder().encode(build())) ?? Data("[]".utf8)
+        lock.withLock {
+            if (cached[all]?.revision ?? 0) <= revision { cached[all] = (revision, body) }
+        }
+        return body
+    }
 }
