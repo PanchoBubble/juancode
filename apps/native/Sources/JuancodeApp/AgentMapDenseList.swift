@@ -21,6 +21,10 @@ struct AgentMapDenseList: View {
     /// How many day groups of Older are open; "Show <day>" opens one more (juancode-jx9m.14).
     @State private var olderDays = 2
     @State private var hoveredCardId: String?
+    /// A session menu's Hand Off… / Kill… / Delete… awaiting the same confirmation the sidebar asks.
+    @State private var handingOff: SessionMeta?
+    @State private var killing: SessionMeta?
+    @State private var deleting: SessionMeta?
     @Namespace private var cardLayout
 
     var body: some View {
@@ -120,6 +124,33 @@ struct AgentMapDenseList: View {
             case let .handoff(handoff): WorkspaceReplyModal(question: handoff, openSession: openSession)
             case .prose: ProseReplySheet(question: question, openSession: openSession)
             }
+        }
+        .confirmationDialog("Hand off “\(handingOff?.title ?? "")” to a fresh session?",
+                            isPresented: Binding(get: { handingOff != nil }, set: { if !$0 { handingOff = nil } }),
+                            titleVisibility: .visible) {
+            Button("Hand Off") { handingOff.map { model.handOffSession($0.id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It writes a short note first, which can take up to 15 minutes. The new session "
+                 + "starts in the same checkout with the note, then this one goes to sleep.")
+        }
+        .alert("Delete \"\(deleting?.title ?? "session")\"?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { meta in
+            Button("Cancel", role: .cancel) {}
+            if model.deleteBlockReason(forSession: meta) == nil {
+                Button("Delete Session", role: .destructive) { model.delete(meta.id) }
+            }
+        } message: { meta in
+            Text(model.deleteBlockReason(forSession: meta) ?? model.closeWarning(meta))
+        }
+        .alert("Kill “\(killing?.title ?? "agent")”?", isPresented: Binding(
+            get: { killing != nil }, set: { if !$0 { killing = nil } }
+        ), presenting: killing) { meta in
+            Button("Cancel", role: .cancel) {}
+            Button("Kill Agent", role: .destructive) { model.killSession(meta.id) }
+        } message: { _ in
+            Text("Stops the running agent. Session history and the worktree are kept.")
         }
     }
 
@@ -292,8 +323,42 @@ struct AgentMapDenseList: View {
         .contextMenu { watchMenu(card) }
     }
 
-    @ViewBuilder private func watchMenu(_ card: DenseMapList.Card) -> some View {
-        Button { toggleWatch(card) } label: { Label("Watch", systemImage: "eye") }
+    @ViewBuilder private func watchMenu(_ card: DenseMapList.Card, isWatched: Bool = false) -> some View {
+        if let id = card.terminalSessionId ?? card.sessions.first?.id {
+            sessionMenu(id)
+            Divider()
+        }
+        Button { toggleWatch(card) } label: {
+            Label(isWatched ? "Stop watching" : "Watch", systemImage: isWatched ? "eye.slash" : "eye")
+        }
+    }
+
+    /// A session's right-click actions, as the deleted map pebble had them (sidebar row menu, tucked handle).
+    @ViewBuilder private func sessionMenu(_ id: String) -> some View {
+        if let meta = model.sessions.first(where: { $0.id == id }) {
+            Text(meta.title)
+            if model.splitTarget(for: id) != nil {
+                Button("Open in Split") { model.openInSplit(id) }
+            }
+            Button("Open Terminal") { openSession(id) }
+            if TerminalBackend.shared.useGhostty, model.liveSession(id) != nil,
+               !model.sessionPopOuts.poppedOut.contains(id) {
+                Button("Pop Out") {
+                    let title = meta.title
+                    model.sessionPopOuts.popOut(id) { SessionPopOuts.window(for: id, title: title, model: model) }
+                }
+            }
+            if model.isLive(id) {
+                if model.activities[id] == .busy {
+                    Button("Stop Turn") { model.liveSession(id)?.write(AssistantChatView.stopKeystroke) }
+                }
+                if meta.kind == .agent {
+                    Button("Hand Off…") { handingOff = meta }.disabled(model.handoffsInFlight.contains(id))
+                }
+                Button("Kill Agent…", role: .destructive) { killing = meta }
+            }
+            Button("Delete Session…", role: .destructive) { deleting = meta }
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -539,11 +604,7 @@ struct AgentMapDenseList: View {
                 hoveredCardId = nil
             }
         }
-        .contextMenu {
-            Button { toggleWatch(card) } label: {
-                Label(isWatched ? "Stop watching" : "Watch", systemImage: isWatched ? "eye.slash" : "eye")
-            }
-        }
+        .contextMenu { watchMenu(card, isWatched: isWatched) }
     }
 
     /// Closed cards: Done, grey ended early, or the attention colour when something still needs acting on.
@@ -571,9 +632,11 @@ struct AgentMapDenseList: View {
         return HStack(spacing: 3) {
             if let lead = card.sessions.first {
                 AgentMapListSessionIcon(session: lead, size: 26, ringState: card.leadState, open: { openSession(lead.id) })
+                    .contextMenu { sessionMenu(lead.id) }
             }
             ForEach(Array(shown)) { session in
                 AgentMapListSessionIcon(session: session, size: 14, open: { openSession(session.id) })
+                    .contextMenu { sessionMenu(session.id) }
             }
             Spacer(minLength: 3)
             Button { browser = card } label: {
