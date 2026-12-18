@@ -90,17 +90,29 @@ import Testing
                              updatedAt: 2, acknowledged: resolved, resolved: resolved, source: nil, result: saved)
     }
 
-    @Test func workerCompletionWithoutSavedOutputCountsUntilWorkResumes() {
+    @Test func workerTurnEndAttentionLeavesLiveWorkIdle() {
         let completion = AttentionItem(id: "c", sessionId: "kid", kind: "completion", createdAt: 1,
-                                       updatedAt: 1, acknowledged: true, resolved: false, source: nil, result: nil)
-        func state(_ activity: SessionActivity) -> MapState? {
-            AgentMap.build(sessions: [meta("kid")], activities: ["kid": activity], chains: ChainBook([]),
-                           handoffs: [], trackedPrs: [], questionAskers: [], results: [completion])
-                .sessions.first?.status.state
+                                       updatedAt: 1, acknowledged: false, resolved: false, source: nil, result: nil)
+        func map(_ activity: SessionActivity, done: Bool = false, asks: Bool = false,
+                 row: SessionMeta? = nil) -> AgentMap {
+            var member = ChainMember(kind: .session, ref: "kid")
+            member.done = done
+            return AgentMap.build(sessions: [row ?? meta("kid", provider: .cursor)],
+                                  activities: ["kid": activity], chains: ChainBook([Chain(slug: "c", members: [member])]),
+                                  handoffs: [], trackedPrs: [], questionAskers: asks ? ["kid"] : [], results: [completion])
         }
-        #expect(state(.idle) == .done)
-        #expect(state(.busy) == .working)
-        #expect(state(.waitingInput) == .needsYou)
+        let idle = map(.idle)
+        #expect(idle.sessions.first?.status == MapStatus(state: .idle, processGone: false))
+        #expect(idle.tally[.done, default: 0] == 0)
+        #expect(map(.busy).sessions.first?.status.state == .working)
+        #expect(map(.waitingInput).sessions.first?.status.state == .needsYou)
+        #expect(map(.idle, done: true).sessions.first?.status.state == .done)
+        #expect(map(.busy, done: true).sessions.first?.status.state == .working)
+        #expect(map(.idle, done: true, asks: true).sessions.first?.status.state == .needsYou)
+        #expect(map(.idle, row: meta("kid", delivery: "failed")).sessions.first?.status.state == .failed)
+        let exited = map(.idle, row: meta("kid", .exited, exit: 0))
+        #expect((exited.sessions + exited.hidden).first?.status == MapStatus(state: .done, processGone: true))
+        #expect(!completion.acknowledged && !completion.resolved)
     }
 
     @Test func liveSessionOrOrchestratorWithHistoricalSavedResultsIsNeverDone() {
@@ -149,8 +161,8 @@ import Testing
                                   questionAskers: [], results: results)
         #expect(idle.sessions.first { $0.id == "orch" }?.status == MapStatus(state: .idle, processGone: false))
         #expect(idle.sessions.first { $0.id == "disp" }?.status == MapStatus(state: .idle, processGone: false))
-        // Non-orchestrator worker completion still marks the worker done while idle.
-        #expect(idle.sessions.first { $0.id == "kid" }?.status == MapStatus(state: .done, processGone: false))
+        // A worker turn ending does not assert task completion.
+        #expect(idle.sessions.first { $0.id == "kid" }?.status == MapStatus(state: .idle, processGone: false))
 
         let starting = AgentMap.build(sessions: [orch, kid, unroled, subLead],
                                       activities: ["kid": .busy, "subLead": .busy],

@@ -217,8 +217,7 @@ public struct AgentMap: Equatable, Sendable {
                              pinned: Set<String> = [], results: [AttentionItem] = [],
                              oracleControlDir: String? = nil,
                              ignoredWaiting: Set<String> = []) -> AgentMap {
-        // Saved results persist across turns and reactivation; unresolved turn-end completions
-        // only mark non-orchestrator workers until work resumes.
+        // Saved results persist across turns; turn-end attention alone never completes live work.
         let savedResults = Set(results.compactMap { $0.result != nil ? $0.sessionId : nil })
         let unresolvedCompletions = Set(results.compactMap { item in
             item.kind == "completion" && !item.resolved && item.source != "program" ? item.sessionId : nil
@@ -288,19 +287,6 @@ public struct AgentMap: Equatable, Sendable {
             return lead.flatMap { dispatchedBy(head($0.ref)) }
         }
 
-        let liveDispatchers = Set(rows.compactMap { r -> String? in
-            let h = head(r.id)
-            guard meta[h]?.status == .running, meta[h]?.dormant == false,
-                  let p = dispatchedBy(h), p != h else { return nil }
-            return p
-        })
-        func hasLiveSession(_ s: MapSession) -> Bool {
-            !s.status.processGone || s.children.contains(where: hasLiveSession)
-                || s.subchains.contains(where: hasLiveChain)
-        }
-        func hasLiveChain(_ c: MapChain) -> Bool {
-            c.roots.contains(where: hasLiveSession) || c.subchains.contains(where: hasLiveChain)
-        }
         var placed = Set<String>()
         func pebble(_ headId: String, member: [String: ChainMember], childrenOf: [String: [String]],
                     chainsUnder: [String: [Chain]]) -> MapSession {
@@ -316,12 +302,8 @@ public struct AgentMap: Equatable, Sendable {
             let role = line.reversed().lazy.compactMap { member[$0]?.role ?? roles[$0] }.first
             let running = row?.status == .running && row?.dormant == false
             let hasSavedResult = line.contains(where: savedResults.contains)
-            let isOrchestratorOrDispatcher = role == "orchestrator" || hasSavedResult
-                || liveDispatchers.contains(headId)
-                || kids.contains(where: hasLiveSession) || subchains.contains(where: hasLiveChain)
-            let completionDone = running
-                ? (!isOrchestratorOrDispatcher && line.contains(where: unresolvedCompletions.contains))
-                : (hasSavedResult || line.contains(where: unresolvedCompletions.contains))
+            let completionDone = !running
+                && (hasSavedResult || line.contains(where: unresolvedCompletions.contains))
             var status = MapStatus.of(row, activity: activities[headId],
                                       openQuestion: line.contains(where: questionAskers.contains),
                                       stalledHandoff: stalledOwners.contains(headId),
