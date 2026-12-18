@@ -206,8 +206,6 @@ struct AgentMapView: View {
     /// Follow the repo of the session selected in the sidebar.
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
-    @State private var briefOpen = false
-    @State private var panelBeforeAssistant: (tab: MapPanelTab?, brief: Bool)?
     @AppStorage("workspace.outputs.allProjects") private var allOutputProjects = true
     @State private var compactInboxOpen = false
     @FocusState private var inboxToggleFocused: Bool
@@ -219,7 +217,6 @@ struct AgentMapView: View {
     // The Assistant (juancode-l4im.11): also in the session panel's place, at its snap widths.
     /// The Assistant panel's dragged width; it opens at 521.
     @State private var assistantWidth = AgentMapPanelWidth.peekWidth
-    @State private var assistantScope: MapAssistantScope?
     // The design the Designs button reopens.
     @State private var lastDesign: ShownDesignFrame?
     // The Designs tab (juancode-l4im.42): its scope chip and the chat pin shared with the canvas.
@@ -399,9 +396,9 @@ struct AgentMapView: View {
                     if let tab {
                         MapPartHost(key: RightPanelKey.make(
                             tab: tab, map: map, nav: nav, selected: selected,
-                            prScope: prScope, selectedPr: selectedPr, assistantScope: assistantScope,
+                            prScope: prScope, selectedPr: selectedPr,
                             designsAll: designsAll, designPin: designPin,
-                            ticketScope: ticketScope, pickedTicket: pickedTicket, briefOpen: briefOpen,
+                            ticketScope: ticketScope, pickedTicket: pickedTicket,
                             projectFilter: project
                         )) {
                             rightPanel(tab)
@@ -593,7 +590,6 @@ struct AgentMapView: View {
                 model.agentMapFocusRequest = nil
                 openTerminal(id)
             }
-            .onChange(of: panel == .assistant && !briefOpen, initial: true) { _, open in model.agentMapAssistantOpen = open }
             .onChange(of: model.agentMapCommand, initial: true) { _, command in
                 guard let command else { return }
                 model.agentMapCommand = nil
@@ -639,15 +635,14 @@ struct AgentMapView: View {
 
         case prs(watchers: [PrWatcher], selectedChain: String?, scope: MapPrScope?, selectedPr: String?)
         case assistantBrief
-        case assistant(selected: String?, scope: MapAssistantScope?, titles: [String: String], chains: [String: [String]])
         case designs(onMap: [String: DesignSession], all: Bool?, pin: String?)
         case tickets(selected: String?, scope: MapTicketScope?, picked: String?, projectFilter: String?, sessions: [TicketSession])
 
         static func make(
             tab: MapPanelTab, map: AgentMap, nav: MapNavigation, selected: String?,
-            prScope: MapPrScope?, selectedPr: String?, assistantScope: MapAssistantScope?,
+            prScope: MapPrScope?, selectedPr: String?,
             designsAll: Bool?, designPin: String?,
-            ticketScope: MapTicketScope?, pickedTicket: String?, briefOpen: Bool,
+            ticketScope: MapTicketScope?, pickedTicket: String?,
             projectFilter: String?
         ) -> Self {
             switch tab {
@@ -658,9 +653,7 @@ struct AgentMapView: View {
                                      title: nav.titles[$0.value], chains: nav.chains[$0.value] ?? []) }
                 let selectedChain = selected.flatMap { nav.chains[$0]?.first }
                 return .prs(watchers: watchers, selectedChain: selectedChain, scope: prScope, selectedPr: selectedPr)
-            case .assistant:
-                if briefOpen { return .assistantBrief }
-                return .assistant(selected: selected, scope: assistantScope, titles: nav.titles, chains: nav.chains)
+            case .assistant: return .assistantBrief
             case .designs:
                 var onMap: [String: DesignSession] = [:]
                 for s in map.sessions {
@@ -798,16 +791,14 @@ struct AgentMapView: View {
         switch tab {
         case .prs: prsPanel(prRows(map: f.map, nav: f.nav), nav: f.nav)
         case .assistant:
-            if briefOpen {
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("Assistant").font(WorkspaceTheme.Typography.heading)
-                        Spacer()
-                        MapCloseButton(action: closePanel)
-                    }.padding(12)
-                    WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
-                }.background(WorkspaceTheme.panel)
-            } else { assistantPanel(f) }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Assistant").font(WorkspaceTheme.Typography.heading)
+                    Spacer()
+                    MapCloseButton(action: closePanel)
+                }.padding(12)
+                WorkspaceAssistantDestination(showsInbox: false, close: closePanel)
+            }.background(WorkspaceTheme.panel)
         case .designs: designsPanel(f)
         case .tickets:
             if let host = model.coreSelection.remoteHost {
@@ -826,7 +817,6 @@ struct AgentMapView: View {
 
     private func tabs(_ active: MapPanelTab) -> AgentMapPanelTabs {
         AgentMapPanelTabs(active: active, prs: model.viewerPrs.rows.count, unseenDesigns: model.designs.unseenCount, pick: { t in
-            if t == .assistant, panel != .assistant { panelBeforeAssistant = (panel, briefOpen) }
             if panel != t { LocalAnalytics.track("map.panel.\(t)") }
             panel = t
             // Designs reopens the last design over the map; the other tabs sit beside an open one.
@@ -935,24 +925,6 @@ struct AgentMapView: View {
             .onAppear { model.refreshViewerPrs() }
     }
 
-    /// The Assistant panel (juancode-l4im.11): the scope follows the selection unless a chip
-    /// the selection still offers was picked.
-    private func assistantPanel(_ f: Frame) -> some View {
-        let nav = f.nav
-        let chips = AgentMapAssistantPanel.chips(selected: selected, nav: nav)
-        let scope = assistantScope.flatMap { s in chips.contains { $0.scope == s } ? s : nil } ?? chips[0].scope
-        return AgentMapAssistantPanel(
-            chips: chips,
-            scope: Binding(get: { scope }, set: { assistantScope = $0 }),
-            hooks: AssistantMapHooks(
-                scopeNote: AgentMapAssistantPanel.note(scope, nav: nav),
-                sessions: nav.titles.map { (id: $0.key, title: $0.value) },
-                select: openTerminal),
-            map: f.map, groups: f.groups, nav: nav,
-            questions: $questionStore,
-            openTerminal: { openTerminal($0) })
-    }
-
     /// The selected session in the side panel (juancode-l4im.7).
     private func sessionPanel(_ s: MapSession, deferResize: Bool) -> some View {
         PerfMonitor.record(.mapSessionPanel)
@@ -1000,10 +972,6 @@ struct AgentMapView: View {
 
     /// Browsing can show a stopped session without reviving it.
     private func showTerminalPanel(_ id: String) {
-        if model.isOracleSession(id) {
-            model.openAssistantChat?(id)
-            return
-        }
         model.beginNavigationChange()
         defer { model.endNavigationChange() }
         compactInboxOpen = false
@@ -1141,15 +1109,8 @@ struct AgentMapView: View {
             travel(selected.flatMap(asks.firstIndex(of:)).map { asks[($0 + 1) % asks.count] } ?? asks[0], f)
         case .prs: toggle(.prs)
         case .assistant:
-            if panel == .assistant && !briefOpen { closePanel() } else { showAssistant() }
-        case .brief: briefOpen = true; panel = .assistant
-        case .showAssistant: showAssistant()
-        case .hideAssistant:
-            guard panel == .assistant, !briefOpen else { return }
-            panel = panelBeforeAssistant?.tab
-            briefOpen = panelBeforeAssistant?.brief ?? false
-            panelBeforeAssistant = nil
-            focused = true
+            if panel == .assistant { closePanel() } else { showAssistant() }
+        case .brief, .showAssistant: showAssistant()
         case let .compose(addTask): compose(addTask: addTask)
         case .tickets: toggle(.tickets)
         case let .ticket(key): ticketDetail = key
@@ -1170,9 +1131,7 @@ struct AgentMapView: View {
     }
 
     private func showAssistant() {
-        if panel != .assistant || briefOpen { panelBeforeAssistant = (panel, briefOpen) }
         if panel != .assistant { LocalAnalytics.track("map.panel.assistant") }
-        briefOpen = false
         panel = .assistant
     }
 
@@ -1305,7 +1264,7 @@ enum AgentMapCommand: Equatable {
     case ticket(WorkspaceTicketKey)
     /// A ⌘K palette pick, travelled to on the map (juancode-l4im.63).
     case go(MapFind.Hit)
-    case showAssistant, hideAssistant
+    case showAssistant
     /// ⌘N / the top bar's + New open the work composer; ⌘⇧N (`addTask`) adds a task to the
     /// focused chain (juancode-tsoj.6).
     case compose(addTask: Bool)

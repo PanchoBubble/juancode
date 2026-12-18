@@ -20,7 +20,6 @@ import JuancodeServices
 final class OracleModel {
     private let app: AppModel
     let assistant = AssistantModel()
-    let workspaceAssistant = WorkspaceAssistantState()
 
     var workspaceChats: [SessionMeta] {
         app.sessions.filter { $0.cwd == controlDir }.sorted(by: sessionCreationPrecedes)
@@ -30,17 +29,8 @@ final class OracleModel {
     var ready = false
     /// Whatever went wrong during bootstrap.
     var setupError: String?
-    /// How many agent spawns / revives are in flight. Drives `chatState`: while one
-    /// is running the chat shows "Starting Oracle…" rather than the start CTA, so
-    /// opening a chat over a booting agent doesn't flash a dead-end button.
+    /// How many agent spawns / revives are in flight.
     private(set) var startingAgents = 0
-
-    /// What the chat renders: the live terminal, a spawn in flight, or the CTA.
-    var chatState: OracleChatState {
-        OracleChatRouting.chatState(hasSession: session != nil,
-                                    starting: startingAgents > 0,
-                                    canResume: canResumeActiveOracle)
-    }
 
     /// The Oracle agent session currently shown in the chat. You can run several
     /// Oracles in parallel (all live in the control dir); this points at the active
@@ -49,18 +39,9 @@ final class OracleModel {
         didSet { app.activeOracleSessionId = oracleSessionId }
     }
 
-    /// Bumped to ask the main-pane chat to focus its composer (⌃Space).
-    var chatFocusToken = 0
-
-    /// Files dropped elsewhere (the Today pane) for the Assistant chat to attach; it takes them.
-    var handedFiles: [URL] = []
-    /// A prompt drafted elsewhere (the Daily brief) for the Assistant chat's composer; it
-    /// is added after any unsent text there and never sent on its own.
-    var handedDraft: String?
-
-    /// The assistant composer holds focus. It is a text field, but ⌃F still opens
-    /// hint mode there, as it did when the assistant was a terminal.
-    var composerFocused = false
+    /// What the Daily brief handed the Oracle (a drafted prompt, dropped file paths), typed
+    /// into its terminal unsent once one runs.
+    private var handoff = ""
 
     /// Each Assistant chat's in-place compaction, by session id, as the sidecar
     /// publishes it at `GET /api/compaction` (juancode-ioxf). Absent: none under way, so
@@ -125,12 +106,7 @@ final class OracleModel {
 
     /// Toggle the last-used chat, starting one when there is none.
     func toggleLastChat() {
-        if app.showingAgentMap {
-            if app.agentMapAssistantOpen {
-                app.agentMap(.hideAssistant)
-                return
-            }
-        } else if let id = app.selection, app.isOracleSession(id), !showTerminal,
+        if !app.showingAgentMap, let id = app.selection, app.isOracleSession(id),
                   !app.showingGitHub, !app.showingBeads, !app.showingBrief, !app.showingDiffReview,
                   app.chainView == nil, app.designs.shown == nil {
             app.goBack(clearingSelectionIfExhausted: true)
@@ -138,28 +114,14 @@ final class OracleModel {
         }
         if let id = oracleSessionId ?? oracleSessions.first?.id {
             openAssistantChat(id)
-            focusChat()
         } else {
             newAssistantChat()
         }
     }
 
-    /// The chat shows the agent's raw terminal instead of messages: for interactive
-    /// prompts the transcript doesn't carry.
-    var showTerminal = false
-
-    func focusChat() {
-        chatFocusToken += 1
-    }
-
     init(app: AppModel) {
         self.app = app
         app.openAssistantChat = { [weak self] id in self?.openAssistantChat(id) }
-        app.focusAssistantChat = { [weak self] id in
-            guard let self, !showTerminal, app.isOracleSession(id) else { return false }
-            focusChat()
-            return true
-        }
     }
 
     deinit { loop?.cancel() }
@@ -211,20 +173,17 @@ final class OracleModel {
             mostRecent: oracleSessions.first?.id))
     }
 
-    /// Whether the chat's CTA is continuing an existing conversation (vs. starting a
-    /// brand-new Oracle), so the button can say which.
-    var canResumeActiveOracle: Bool {
-        guard let id = oracleSessionId, app.liveSession(id) == nil else { return false }
-        return workspaceChats.contains { $0.id == id }
-    }
-
-    /// Open an assistant chat as messages in the main pane (juancode-i2hv.9): select it
-    /// there, make it the active Oracle, and revive it if it has exited. The one entry
-    /// point for the sidebar's Assistant group and every other caller.
+    /// Open an Oracle session as its terminal, like any other session: make it the active
+    /// Oracle and revive it if it has exited. The one entry point for the sidebar's
+    /// Assistant group and every other caller.
     func openAssistantChat(_ id: String) {
-        showTerminal = false
-        // On Agents at work the chat opens in the map's Assistant panel, not over the map.
-        if app.showingAgentMap { app.agentMap(.showAssistant) } else { app.selection = id }
+        // On Agents at work its pebble's terminal panel opens, which revives it as any session's does.
+        if app.showingAgentMap, app.sessionOnAgentMap(id) != nil {
+            oracleSessionId = id
+            app.agentMap(.terminal(id))
+            return
+        }
+        app.selection = id
         apply(OracleChatRouting.select(id, active: oracleSessionId, isLive: app.liveSession(id) != nil))
     }
 
@@ -236,10 +195,8 @@ final class OracleModel {
             return
         case let .focus(id), let .adopt(id):
             oracleSessionId = id
-            focusChat()
         case let .revive(id):
             oracleSessionId = id
-            focusChat()
             reviveOracle(id)
         case .spawnFresh:
             spawnAgent(provider: oracleProvider)
@@ -411,6 +368,7 @@ final class OracleModel {
 
     /// One pass: publish the live state snapshot and process any new dispatch + ask lines.
     private func tick() async {
+        deliverHandoff()
         await writeState()
         await refreshCompaction()
         // The mailboxes are read whole each pass, so off main (juancode-kelq.2).
@@ -530,11 +488,18 @@ struct ChatCompaction: Decodable, Equatable {
 }
 
 extension OracleModel {
-    /// Browsing history must not revive a CLI or replace a retained conversation.
-    func browseWorkspaceChat(_ id: String) {
-        guard workspaceChats.contains(where: { $0.id == id }) else { return }
-        oracleSessionId = id
-        showTerminal = false
-        focusChat()
+    /// Hand the Oracle a prompt or files from the Daily brief: typed into its terminal after
+    /// anything already there, never sent. Waits for the next tick when no Oracle runs yet.
+    func handToOracle(text: String = "", files: [URL] = []) {
+        let typed = files.map { shellQuote($0.path) + " " }.joined() + text
+        guard !typed.isEmpty else { return }
+        handoff += typed
+        deliverHandoff()
+    }
+
+    fileprivate func deliverHandoff() {
+        guard !handoff.isEmpty, let session else { return }
+        session.insert(handoff)
+        handoff = ""
     }
 }

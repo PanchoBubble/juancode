@@ -37,7 +37,7 @@ struct AgentMapPanelTabs: View {
         switch t {
         case .prs: "PRs \(prs)"
         case .designs: unseenDesigns > 0 ? "Designs \(unseenDesigns)" : "Designs"
-        case .assistant: "Oracle"
+        case .assistant: "Assistant"
         case .tickets: "Tickets"
         }
     }

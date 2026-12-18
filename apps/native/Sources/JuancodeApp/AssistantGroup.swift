@@ -260,7 +260,7 @@ struct AssistantGroup: View {
     /// The pinned Assistant row (juancode-i2hv.11, juancode-la7e): always first; opens the brief chat.
     private var briefRow: some View {
         let assistant = oracle.assistant
-        let selected = model.showingBrief || (model.showingAgentMap && model.agentMapActivePanel == .assistant && !model.agentMapAssistantOpen)
+        let selected = model.showingBrief || (model.showingAgentMap && model.agentMapActivePanel == .assistant)
         func open(_ section: AssistantModel.BriefSection) {
             assistant.briefSection = section
             if model.showingAgentMap { model.agentMap(.brief) }
@@ -314,7 +314,7 @@ struct AssistantGroup: View {
 
     private func row(_ chat: SessionMeta, asks: Int, kids: [String], work: AssistantWorkRollup?) -> some View {
         let selected = model.showingAgentMap
-            ? model.agentMapAssistantOpen && oracle.oracleSessionId == chat.id
+            ? model.agentMapSelection.contains(chat.id)
             : model.selection.map(model.isOracleSession) == true && oracle.oracleSessionId == chat.id && !model.showingBrief
         let running = kids.filter { model.isLive($0) }.count
         // The chat's own chain, else the chain its dispatches joined.

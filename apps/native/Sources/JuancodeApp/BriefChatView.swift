@@ -87,11 +87,11 @@ struct BriefChatView: View {
         }
         .background(WorkspaceTheme.field)
         .sheet(item: $replying) { WorkspaceReplyModal(question: $0, openSession: model.revealSession) }
-        // Today's runner has no tools to read a file, so a drop goes to the Assistant chat's composer.
+        // Today's runner has no tools to read a file, so a drop goes to the Oracle's terminal.
         .dropDestination(for: URL.self) { urls, _ in
             let files = AssistantChatView.adding(urls, to: [])
             guard !files.isEmpty else { return false }
-            oracle.handedFiles = AssistantChatView.adding(files, to: oracle.handedFiles)
+            oracle.handToOracle(files: files)
             openAgentChat()
             return true
         } isTargeted: { dropTargeted = $0 }
@@ -117,10 +117,10 @@ struct BriefChatView: View {
         if let id = oracle.oracleSessionId { oracle.openAssistantChat(id) } else { oracle.startAgent() }
     }
 
-    /// "Draft a prompt for this task in agent chat": the prompt lands in the agent chat's
-    /// composer after any unsent text, with no attachments, and waits for Send.
+    /// "Draft a prompt for this task in agent chat": the prompt is typed into the Oracle's
+    /// terminal after any unsent text, and waits for Enter.
     private func draftInAgentChat(_ item: AssistantItem) {
-        oracle.handedDraft = BriefTaskList.agentPrompt(item)
+        oracle.handToOracle(text: BriefTaskList.agentPrompt(item))
         openAgentChat()
     }
 

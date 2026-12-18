@@ -4038,7 +4038,6 @@ func sessionDotColor(live: Bool, activity: SessionActivity?) -> Color {
 
 struct DetailView: View {
     @Environment(AppModel.self) private var model
-    @Environment(OracleModel.self) private var oracle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The open chain and its showing member, while a chain view is open.
@@ -4110,7 +4109,6 @@ struct DetailView: View {
                 // remounting rebuilt every pooled pane, and their focus-on-appear
                 // raced the new session's.
                 SessionContainer(meta: meta, chromeShown: pending == nil && chainCard == nil
-                                 && !(model.isOracleSession(id) && !oracle.showTerminal)
                                  && !model.showingGitHub && !model.showingBeads && !model.showingBrief && !model.showingAgentMap
                                  && model.designs.shown == nil && !model.showingDiffReview)
                     .opacity(pending == nil ? 1 : 0)
@@ -4124,23 +4122,6 @@ struct DetailView: View {
             }
             if let pending {
                 PendingSessionCard(pending: pending)
-            }
-            // An assistant chat reads as messages over its session pane (juancode-i2hv.9);
-            // the pane stays mounted beneath as the raw terminal, for prompts and repaints.
-            if pending == nil, let id = shownId, model.isOracleSession(id) {
-                if oracle.showTerminal {
-                    Button { oracle.showTerminal = false } label: {
-                        Label("Chat", systemImage: "bubble.left.and.text.bubble.right")
-                    }
-                    .controlSize(.small)
-                    .help("Show this assistant chat as messages")
-                    .clickCursor()
-                    .padding(10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                } else {
-                    WorkspaceOracleView(openSession: model.revealSession, initialSessionId: id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
             }
             if let chainCard {
                 ChainMemberCard(member: chainCard)
@@ -4218,7 +4199,6 @@ func pressureTint(_ pressure: ContextPressure) -> Color {
 
 struct SessionContainer: View {
     @Environment(AppModel.self) private var model
-    @Environment(OracleModel.self) private var oracle
     let meta: SessionMeta
     /// False while another view (GitHub, Beads, a design, a pending create…) covers the
     /// session: its titlebar controls and subtitle step aside with it.
@@ -4641,7 +4621,7 @@ struct SessionContainer: View {
                                     remembersSize: pair == nil,
                                     focusToken: model.terminalFocusToken,
                                     resyncToken: model.terminalResyncToken,
-                                    autoFocusOnAppear: !model.suppressTerminalAutoFocus && !chatCoversPane,
+                                    autoFocusOnAppear: !model.suppressTerminalAutoFocus,
                                     hidden: !visible,
                                     topHitInset: terminalTopHitInset,
                                     passive: isPartner,
@@ -4685,7 +4665,7 @@ struct SessionContainer: View {
             SwiftTermLive(session: session,
                           focusToken: model.terminalFocusToken,
                           resyncToken: model.terminalResyncToken,
-                          autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus && !chatCoversPane,
+                          autoFocusOnAppear: agentShown && !model.suppressTerminalAutoFocus,
                           topHitInset: terminalTopHitInset,
                           onOpenPath: { path, line in model.openEditorSession(meta.id, file: path, line: line) },
                           onOpenRef: { model.openTerminalRef($0) },
@@ -4702,9 +4682,6 @@ struct SessionContainer: View {
     /// agents, so while there is one the editor's tab and split stand aside.
     private var pair: SessionPair? { model.sessionPair(for: meta.id) }
     private var agentShown: Bool { model.editorTabs.isShown(.agent, for: meta.id) }
-    /// An assistant chat draws its messages over this pane and keeps the keyboard in its
-    /// composer, so the pane mounting or revealing underneath must not take it.
-    private var chatCoversPane: Bool { model.isOracleSession(meta.id) && !oracle.showTerminal }
     private var editorShown: Bool { pair == nil && model.editorTabs.isShown(.editor, for: meta.id) }
     private var splitAxis: SessionSplitAxis? { pair == nil ? model.editorTabs.splitAxis(for: meta.id) : nil }
 

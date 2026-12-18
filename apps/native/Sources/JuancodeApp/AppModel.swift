@@ -446,7 +446,7 @@ final class AppModel {
             defer { endNavigationChange() }
             if showingAgentMap, !oldValue { LocalAnalytics.track("panel.agentMap") }
             if showingAgentMap { showingGitHub = false; showingBeads = false; showingBrief = false; showingDiffReview = false }
-            else { agentMapAssistantOpen = false; agentMapHoveredSession = nil }
+            else { agentMapHoveredSession = nil }
         }
     }
     /// The full-width diff-review panel (DiffReviewPanel.swift, juancode-a5j): the
@@ -1522,9 +1522,6 @@ final class AppModel {
             agentMapPanelKeys?.handle(.focusTerminal)
             return
         }
-        // The chat's raw terminal sits hidden under its messages: focusing it would
-        // take the keyboard from the composer (⌘N on a chat, oracle-yb1).
-        if let selection, focusAssistantChat?(selection) == true { return }
         if let selection {
             switch editorTabs.activeTab(for: selection) {
             case .editor: editorFocusToken &+= 1; return
@@ -6971,10 +6968,6 @@ final class AppModel {
     /// Only explicit opens revive a PTY. Browsing the map must not launch agents.
     /// `savedOutput: false` (dense-list cards) keeps a closed, unreopenable session on its terminal panel.
     func openMapSession(_ id: String, savedOutput: Bool = true) -> Bool {
-        if isOracleSession(id) {
-            openAssistantChat?(id)
-            return false
-        }
         savedOutputId = nil
         guard !isLive(id), !isActivating(id) else { return true }
         let stored = core.session(id)
@@ -7053,8 +7046,6 @@ final class AppModel {
     /// the map consumes it, opening first if it was closed.
     var agentMapCommand: AgentMapCommand?
 
-    /// The open map shows its Assistant tab: the sidebar's active Assistant row highlights.
-    var agentMapAssistantOpen = false
     var agentMapActivePanel: MapPanelTab?
 
     func agentMap(_ command: AgentMapCommand) {
@@ -7337,9 +7328,6 @@ final class AppModel {
     @ObservationIgnored private var chainDrivesSelection = false
     /// Opens an assistant chat in the main pane; set by `OracleModel` (juancode-i2hv.9).
     @ObservationIgnored var openAssistantChat: ((String) -> Void)?
-    /// Focuses an assistant chat's composer when it covers the session's pane; false
-    /// when the session isn't a chat on screen. Set by `OracleModel`.
-    @ObservationIgnored var focusAssistantChat: ((String) -> Bool)?
     /// Opens the in-place approval sheet for a trust-gate approval id (set by AssistantPolling).
     @ObservationIgnored var openApprovalSheet: ((String) -> Void)?
 

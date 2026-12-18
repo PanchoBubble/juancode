@@ -139,12 +139,12 @@ import JuancodeWire
             )
         }
 
-        func makeKey(_ tab: MapPanelTab, map: AgentMap, briefOpen: Bool = false) -> AgentMapView.RightPanelKey {
+        func makeKey(_ tab: MapPanelTab, map: AgentMap) -> AgentMapView.RightPanelKey {
             AgentMapView.RightPanelKey.make(
                 tab: tab, map: map, nav: MapNavigation(map), selected: "w1",
-                prScope: nil, selectedPr: nil, assistantScope: nil,
+                prScope: nil, selectedPr: nil,
                 designsAll: nil, designPin: nil, ticketScope: nil, pickedTicket: nil,
-                briefOpen: briefOpen, projectFilter: nil
+                projectFilter: nil
             )
         }
 
@@ -154,11 +154,9 @@ import JuancodeWire
         for tab in [MapPanelTab.prs, .assistant, .designs, .tickets] {
             #expect(makeKey(tab, map: calm) == makeKey(tab, map: streaming))
         }
-        #expect(makeKey(.assistant, map: calm, briefOpen: true) == makeKey(.assistant, map: streaming, briefOpen: true))
 
         // Scoped structural changes still invalidate the relevant tab.
         #expect(makeKey(.prs, map: calm) != makeKey(.prs, map: makeMap(unrelatedState: .idle, prKey: "pr-2")))
-        #expect(makeKey(.assistant, map: calm) != makeKey(.assistant, map: makeMap(unrelatedState: .idle, watcherTitle: "Renamed")))
         #expect(makeKey(.designs, map: calm) != makeKey(.designs, map: makeMap(unrelatedState: .idle, watcherTitle: "Renamed")))
         #expect(makeKey(.tickets, map: calm) != makeKey(.tickets, map: makeMap(unrelatedState: .idle, predecessors: ["old-1"])))
     }

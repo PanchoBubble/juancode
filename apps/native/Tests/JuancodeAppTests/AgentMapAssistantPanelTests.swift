@@ -33,7 +33,7 @@ import JuancodeWire
         return (map, groups)
     }
 
-    @Test func explicitOracleOpensSelectExistingChatWithoutSpawning() {
+    @Test func oracleSessionsOpenTheirTerminalOnTheMapWithoutSpawning() {
         func meta(_ id: String, cwd: String, status: SessionStatus = .running) -> SessionMeta {
             SessionMeta(id: id, provider: .codex, cwd: cwd, title: id, status: status, exitCode: nil,
                         createdAt: 1, updatedAt: 1, cliSessionId: nil, skipPermissions: false,
@@ -45,12 +45,11 @@ import JuancodeWire
         let model = AppModel(core: core)
         var opened: [String] = []
         model.openAssistantChat = { opened.append($0) }
-        #expect(!model.openMapSession("chat", savedOutput: false))
-        #expect(!model.openMapSession("closed"))
-        #expect(opened == ["chat", "closed"])
-        #expect(core.created.withLock { $0.isEmpty })
+        // juancode-znj8.1: an Oracle session opens its terminal on the map like any session.
+        #expect(model.openMapSession("chat", savedOutput: false))
         #expect(model.openMapSession("worker"))
-        #expect(opened == ["chat", "closed"])
+        #expect(opened.isEmpty)
+        #expect(core.created.withLock { $0.isEmpty })
     }
 
     @Test func rollsUpAChatsChainsAcrossReposWithoutTheControlDir() {
@@ -77,17 +76,6 @@ import JuancodeWire
         let all = AssistantWorkRollup.byChat(map: map, groups: groups)
         #expect(Set(all.keys) == ["chat", "chat2"])
         #expect(AssistantWorkRollup.build(chat: "idle-chat", map: map, groups: groups).isEmpty)
-    }
-
-    @Test func scopeAskersAreThoseWithAnOpenQuestion() {
-        let (map, _) = fixture()
-        let handoff = ChainHandoff(id: "h1", chainSlug: "relay", source: .session("b"), target: .human,
-                                   beadsIssue: nil, summary: "❓ Ship it?", createdAt: 1, updatedAt: 1, state: .pending)
-        let prose: [String: AppModel.ProseQuestion] = ["s": .init(questions: ["Continue?"], reply: "Continue?", at: 2)]
-        // "x" is outside the scope; "a" is in it but asks nothing.
-        let askers = AgentMapAssistantPanel.askers(in: ["a", "b", "s"], map: map, handoffs: [handoff], prose: prose)
-        #expect(askers.map(\.id) == ["b", "s"])
-        #expect(AgentMapAssistantPanel.askers(in: ["a"], map: map, handoffs: [handoff], prose: prose).isEmpty)
     }
 
     @Test func briefStatusCountsUntriagedBriefItems() throws {

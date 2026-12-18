@@ -21,10 +21,8 @@ enum SessionKeyGate {
         }
     }
 
-    /// The assistant chat's composer holds focus whenever a chat is open, so ⌘W there
-    /// closes the chat instead of being swallowed as text editing (oracle-9xd).
-    static func closesSession(_ keyboard: Keyboard, inAssistantComposer: Bool = false) -> Bool {
-        keyboard.mainWindowIsKey && !keyboard.sheetAttached && (!keyboard.editingText || inAssistantComposer)
+    static func closesSession(_ keyboard: Keyboard) -> Bool {
+        keyboard.mainWindowIsKey && !keyboard.sheetAttached && !keyboard.editingText
     }
 
     /// ⌘⌫ also needs the sessions panel focused: in a terminal it is the pty's "delete line".

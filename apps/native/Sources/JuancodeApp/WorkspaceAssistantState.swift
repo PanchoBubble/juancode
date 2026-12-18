@@ -1,24 +1,9 @@
 import Foundation
-import Observation
 import JuancodeCore
 import JuancodeWire
 
-/// Presentation state only. Conversations and session history remain daemon-owned.
-@MainActor @Observable
-final class WorkspaceAssistantState {
-    struct Draft: Equatable {
-        var text = ""
-        var files: [URL] = []
-    }
-    var drafts: [String: Draft] = [:]
-
-    static func work(chat: String?, sessions: [SessionMeta], chats: Set<String>, project: String?) -> [SessionMeta] {
-        guard let chat else { return [] }
-        let ids = Set(AssistantLineage(sessions: sessions, chats: chats).descendants(of: chat))
-        return sessions.filter { ids.contains($0.id) && (project == nil || $0.cwd == project) }
-            .sorted(by: sessionCreationPrecedes)
-    }
-
+/// What the Assistant brief shows for a day: its messages, notifications and decisions.
+@MainActor enum WorkspaceAssistantState {
     static func messages(_ messages: [AssistantMessage], conversation: String?, day: Date) -> [AssistantMessage] {
         messages.filter {
             $0.conversationId == conversation
