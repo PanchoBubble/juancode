@@ -25,7 +25,7 @@ public enum DenseMapList {
 
         public var finished: [MapSession] { sessions.filter { DenseMapList.isFinished($0) } }
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
-        /// The footer's children after the lead, in stable map order.
+        /// The footer's children after the lead, running first then most recently active.
         public var children: [MapSession] { Array(sessions.dropFirst()) }
         /// The lead's ring: working while any session works, else the lead's own state.
         public var leadState: MapState? {
@@ -104,7 +104,17 @@ public enum DenseMapList {
             && card.sessions.allSatisfy { isFinished($0) && $0.status.processGone }
     }
 
-    public static func cards(_ map: AgentMap) -> [Card] {
+    fileprivate static func orderedSessions(_ sessions: [MapSession], lead: MapSession?,
+                                            recency: (MapSession) -> Int) -> [MapSession] {
+        let children = sessions.filter { $0.id != lead?.id }.sorted {
+            if isWorking($0) != isWorking($1) { return isWorking($0) }
+            let lhs = recency($0), rhs = recency($1)
+            return lhs != rhs ? lhs > rhs : $0.id < $1.id
+        }
+        return lead.map { [$0] + children } ?? children
+    }
+
+    public static func cards(_ map: AgentMap, recency: (MapSession) -> Int = { _ in 0 }) -> [Card] {
         func flatten(_ session: MapSession) -> [MapSession] {
             [session] + session.children.flatMap(flatten) + session.subchains.flatMap(flatten)
         }
@@ -118,7 +128,7 @@ public enum DenseMapList {
         return map.chains.map { chain in
             let lead = chain.roots.flatMap(ownSessions).first { $0.role == "orchestrator" } ?? chain.roots.first
             return Card(id: "swarm:\(chain.slug)", title: chain.name, chain: chain.slug,
-                        sessions: flatten(chain), terminalSessionId: lead?.id)
+                        sessions: orderedSessions(flatten(chain), lead: lead, recency: recency), terminalSessionId: lead?.id)
         } + map.unchained.map { Card(id: "session:\($0.id)", title: $0.title, sessions: flatten($0), terminalSessionId: $0.id) }
     }
 
@@ -163,11 +173,11 @@ public enum DenseMapList {
         projectOf: (SessionMeta) -> String = { projectCwd(for: $0.cwd) },
         recency: (SessionMeta) -> Int = \.updatedAt
     ) -> Layout {
-        var live = cards(map)
         let ctx = OlderContext(
             map: map, sessions: sessions, chains: chains, activities: activities,
             controlDir: controlDir, projectOf: projectOf, recency: recency
         )
+        var live = cards(map, recency: ctx.activityRecency)
         var allOlder = liveOnly ? [] : ctx.olderCards(excluding: live, project: project, origin: origin)
         let limit = max(1, olderLimit)
 
@@ -229,9 +239,9 @@ public enum DenseMapList {
         return Layout(watched: watchedCards, live: live, older: Array(allOlder.prefix(limit)), totalOlder: allOlder.count)
     }
 
-    /// How many 14pt children fit beside the lead's 22pt circle and the progress chip.
+    /// How many 14pt children fit beside the lead's 26pt circle and the progress chip.
     public static func childSlots(width: Double, progressWidth: Double) -> Int {
-        max(0, Int((width - 22 - 6 - progressWidth) / 17))
+        max(0, Int((width - 26 - 6 - progressWidth) / 17))
     }
 }
 
@@ -357,6 +367,11 @@ private struct OlderContext {
         )
     }
 
+    func activityRecency(_ session: MapSession) -> Int {
+        let ids = Set([session.id] + session.predecessors + lineage(session.id))
+        return ids.compactMap { allMeta[$0]?.updatedAt }.max() ?? 0
+    }
+
     func sessionRecency(_ session: MapSession) -> Int {
         let ids = Set([session.id] + session.predecessors + lineage(session.id))
         return ids.compactMap { recencyById[$0] }.max() ?? 0
@@ -404,10 +419,10 @@ private struct OlderContext {
             .sorted { (sessionRecency($0), $0.id) > (sessionRecency($1), $1.id) }
         let allPebbles = ownPebbles + nestedPebbles
         let lead = ownPebbles.first { $0.role == "orchestrator" }
-            ?? ownPebbles.first
             ?? allPebbles.first { $0.role == "orchestrator" }
+            ?? ownPebbles.first
             ?? allPebbles.first
-        let ordered = lead.map { l in [l] + allPebbles.filter { $0.id != l.id } } ?? allPebbles
+        let ordered = DenseMapList.orderedSessions(allPebbles, lead: lead, recency: activityRecency)
 
         let workLead = ordered.first { !isOracle($0.id) } ?? lead
         var projectCounts: [String: Int] = [:]

@@ -339,11 +339,11 @@ struct AgentMapDenseList: View {
     private func footer(_ card: DenseMapList.Card, width: Double) -> some View {
         let progress = "\(card.finished.count)/\(card.sessions.count) done"
         let progressWidth = ((progress + " ›") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width
-        // Keep child icons in stable map order so live working/idle flips never reshuffle the footer.
+        // Card order keeps the orchestrator first and prioritizes active children.
         let shown = card.children.prefix(DenseMapList.childSlots(width: width, progressWidth: progressWidth))
         return HStack(spacing: 3) {
             if let lead = card.sessions.first {
-                AgentMapListSessionIcon(session: lead, size: 22, ringState: card.leadState, open: { openSession(lead.id) })
+                AgentMapListSessionIcon(session: lead, size: 26, ringState: card.leadState, open: { openSession(lead.id) })
             }
             ForEach(Array(shown)) { session in
                 AgentMapListSessionIcon(session: session, size: 14, open: { openSession(session.id) })
