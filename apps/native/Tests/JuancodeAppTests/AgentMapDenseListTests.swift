@@ -55,6 +55,29 @@ import JuancodeWire
         #expect(AgentMapDenseList.status(solo)?.reason?.contains("exit 2") == true)
     }
 
+    /// juancode-znj8.5: origin labels come from one pass over the groups; the first group naming the lead wins.
+    @Test func originsLabelEachCardByItsLeadsGroup() {
+        func s(_ id: String) -> MapSession {
+            MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: .done, processGone: true),
+                       predecessors: [], children: [], subchains: [])
+        }
+        let groups = [
+            MapProjects.Group(project: "/w/juancode", sessions: ["lead", "f1"], origin: MapAssistantOrigin(id: "chat", title: "Chat"),
+                              isChain: true, chainSlug: "epic"),
+            MapProjects.Group(project: "/w/juancode", sessions: ["solo", "lead"]),
+            MapProjects.Group(project: "/w/relay-kit", sessions: ["r1"]),
+        ]
+        let projects = ["lead": "/w/juancode", "f1": "/w/relay-kit", "solo": "/w/juancode", "r1": "/w/relay-kit"]
+        let cards = [DenseMapList.Card(id: "epic", title: "epic", chain: "epic", sessions: [s("lead"), s("f1")]),
+                     DenseMapList.Card(id: "solo", title: "solo", sessions: [s("solo")]),
+                     DenseMapList.Card(id: "r1", title: "r1", sessions: [s("r1")]),
+                     DenseMapList.Card(id: "stray", title: "stray", sessions: [s("stray")]),
+                     DenseMapList.Card(id: "empty", title: "empty", sessions: [])]
+        #expect(AgentMapDenseList.origins(cards, groups: groups, projects: projects) == [
+            "epic": "Oracle · 2 projects", "solo": "juancode", "r1": "relay-kit", "stray": "", "empty": "",
+        ])
+    }
+
     @Test func tooltipUsesRetainedMetadataWithLivePrecedence() async throws {
         _ = NSApplication.shared
         var saved = SessionMeta(id: "saved", provider: .codex, cwd: "/tmp", title: "Saved task",
@@ -79,17 +102,17 @@ import JuancodeWire
                                  predecessors: [], children: [], subchains: [])
         let base = "\(Providers.spec(for: session.provider).label)"
         let suffix = " · \(AgentMapStyle.name(session.status.state))\nSaved task"
-        #expect(AgentMapListSessionIcon.tooltip(session, metadata: model.resultSessions) == base + " · saved-model" + suffix)
+        #expect(AgentMapListSessionIcon.tooltip(session, meta: model.resultSessionsById["saved"]) == base + " · saved-model" + suffix)
         #expect(model.sessions.isEmpty)
         var live = saved
         live.usage?.model = "live-model"
         model.sessions = [live]
-        #expect(AgentMapListSessionIcon.tooltip(session, metadata: model.resultSessions) == base + " · live-model" + suffix)
+        #expect(AgentMapListSessionIcon.tooltip(session, meta: model.resultSessionsById["saved"]) == base + " · live-model" + suffix)
         saved.usage = nil
-        #expect(AgentMapListSessionIcon.tooltip(session, metadata: [saved]) == base + " · pinned-model" + suffix)
+        #expect(AgentMapListSessionIcon.tooltip(session, meta: saved) == base + " · pinned-model" + suffix)
         saved.pinnedModel = nil
-        #expect(AgentMapListSessionIcon.tooltip(session, metadata: [saved]) == base + suffix)
-        #expect(AgentMapListSessionIcon.tooltip(session, metadata: []) == base + suffix)
+        #expect(AgentMapListSessionIcon.tooltip(session, meta: saved) == base + suffix)
+        #expect(AgentMapListSessionIcon.tooltip(session, meta: nil) == base + suffix)
     }
 
     @Test func newestQuestionStaysScopedToTheCardAndFollowsTheSessionLineage() throws {

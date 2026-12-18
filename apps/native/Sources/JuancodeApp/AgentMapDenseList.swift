@@ -56,6 +56,9 @@ struct AgentMapDenseList: View {
             )
         }
         let active = sections[false] ?? []
+        // Once per body, not per card (juancode-znj8.5).
+        let projects = self.projects
+        let origins = Self.origins(allCards, groups: groups, projects: projects)
         let completed = sections[true] ?? []
         GeometryReader { geometry in
             let columns = max(1, Int(max(0, geometry.size.width - 16) / 204))
@@ -70,8 +73,8 @@ struct AgentMapDenseList: View {
                                 .foregroundStyle(WorkspaceTheme.accent)
                             Text("Watching").font(.system(size: 13, weight: .semibold))
                         }.padding(.bottom, 2)
-                        rows(layout.watched.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById, isWatched: true)
-                        rows(layout.watched.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById, isWatched: true)
+                        rows(layout.watched.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById, origins: origins, isWatched: true)
+                        rows(layout.watched.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById, origins: origins, isWatched: true)
                     }
                     HStack {
                         Text("Agents at work").font(.system(size: 13, weight: .semibold))
@@ -79,14 +82,14 @@ struct AgentMapDenseList: View {
                         AgentMapHistoryButton(title: "History")
                     }.padding(.top, layout.watched.isEmpty ? 0 : 8).padding(.bottom, 4)
                     // Solo cards are slim: give them their own rows so they never pair with a tall swarm card.
-                    rows(active.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById)
-                    rows(active.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById)
+                    rows(active.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById, origins: origins)
+                    rows(active.filter(Self.isSolo), columns: columns, width: width, updatedById: updatedById, origins: origins)
                     if !completed.isEmpty {
                         sectionHeader("Completed")
-                        rows(completed, columns: columns, width: width, updatedById: updatedById, forceCompact: true)
+                        rows(completed, columns: columns, width: width, updatedById: updatedById, origins: origins, forceCompact: true)
                     }
                     if !layout.older.isEmpty {
-                        older(layout.older, columns: columns, width: width, updatedById: updatedById)
+                        older(layout.older, columns: columns, width: width, updatedById: updatedById, origins: origins)
                     }
                     if layout.watched.isEmpty && layout.live.isEmpty && layout.older.isEmpty {
                         Text("No sessions in this view").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 24)
@@ -197,7 +200,8 @@ struct AgentMapDenseList: View {
         return max(sessionUpdated, card.updatedAt)
     }
 
-    @ViewBuilder private func older(_ cards: [DenseMapList.Card], columns: Int, width: Double, updatedById: [String: Int]) -> some View {
+    @ViewBuilder private func older(_ cards: [DenseMapList.Card], columns: Int, width: Double, updatedById: [String: Int],
+                                    origins: [String: String]) -> some View {
         let days = Self.olderDays(cards) { updated($0, updatedById: updatedById) }
         // A selected older card always shows: open the days up to its own.
         let selectedDay = days.firstIndex { $0.cards.contains { $0.contains(sessionId: selected) } } ?? 0
@@ -212,9 +216,9 @@ struct AgentMapDenseList: View {
         ForEach(days.prefix(open), id: \.day) { group in
             dayHeader(Self.dayLabel(group.day))
             // Chains as the active grid's cards (juancode-znj8.2), then the day's single sessions as bare rows.
-            rows(group.cards.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById, full: true)
+            rows(group.cards.filter { !Self.isSolo($0) }, columns: columns, width: width, updatedById: updatedById, origins: origins, full: true)
             ForEach(group.cards.filter(Self.isSolo)) { card in
-                olderSessionRow(card, updatedById: updatedById).id(card.id)
+                olderSessionRow(card, updatedById: updatedById, origin: origins[card.id] ?? "").id(card.id)
             }
         }
         if days.count > open {
@@ -244,14 +248,14 @@ struct AgentMapDenseList: View {
     }
 
     /// A single closed session: a bare 28pt row, no fill or border, its project on the right.
-    private func olderSessionRow(_ card: DenseMapList.Card, updatedById: [String: Int]) -> some View {
+    private func olderSessionRow(_ card: DenseMapList.Card, updatedById: [String: Int], origin: String) -> some View {
         let status = Self.status(card)
         let isSelected = card.contains(sessionId: selected)
         return Button { openCard(card) } label: {
             HStack(spacing: 7) {
                 statusIcon(status).font(.system(size: 12)).foregroundStyle(statusColor(status)).frame(width: 14)
                 Text(card.title).font(.system(size: 12)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                Text(status == .done(endedEarly: true) ? "ended early" : origin(card)).lineLimit(1)
+                Text(status == .done(endedEarly: true) ? "ended early" : origin).lineLimit(1)
                     .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
                 age(card, updatedById: updatedById)
             }
@@ -309,9 +313,8 @@ struct AgentMapDenseList: View {
 
     private var projects: [String: String] {
         var projects = groups.reduce(into: [String: String]()) { $0.merge($1.sessionProjects) { a, _ in a } }
-        let allSessions = model.resultSessions
         for session in browser?.sessions ?? [] where projects[session.id] == nil {
-            if let meta = allSessions.first(where: { $0.id == session.id }),
+            if let meta = model.resultSessionsById[session.id],
                !MapProjects.isControlPath(meta.cwd, controlDir: OraclePaths.controlDir) {
                 projects[session.id] = model.repoRoot(forSession: meta)
             }
@@ -373,13 +376,13 @@ struct AgentMapDenseList: View {
 
     /// Cards in a row share the tallest card's height; a short last row stretches across the width.
     private func rows(_ cards: [DenseMapList.Card], columns: Int, width: Double,
-                      updatedById: [String: Int], forceCompact: Bool = false, isWatched: Bool = false,
-                      full: Bool = false) -> some View {
+                      updatedById: [String: Int], origins: [String: String], forceCompact: Bool = false,
+                      isWatched: Bool = false, full: Bool = false) -> some View {
         ForEach(Array(stride(from: 0, to: cards.count, by: columns)), id: \.self) { start in
             HStack(alignment: .top, spacing: 8) {
                 ForEach(cards[start..<min(start + columns, cards.count)]) { card in
                     // Rows are rebuilt on reorder; this lets a card slide to its new row instead of popping.
-                    cardView(card, width: width, updatedById: updatedById, forceCompact: forceCompact, isWatched: isWatched, full: full)
+                    cardView(card, width: width, updatedById: updatedById, origin: origins[card.id] ?? "", forceCompact: forceCompact, isWatched: isWatched, full: full)
                         .matchedGeometryEffect(id: card.id, in: cardLayout)
                         .id(card.id)
                 }
@@ -409,7 +412,7 @@ struct AgentMapDenseList: View {
     }
 
     private func cardView(_ card: DenseMapList.Card, width: Double,
-                          updatedById: [String: Int], forceCompact: Bool = false, isWatched: Bool = false,
+                          updatedById: [String: Int], origin: String, forceCompact: Bool = false, isWatched: Bool = false,
                           full: Bool = false) -> some View {
         let pending = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
         let status = Self.status(card)
@@ -476,7 +479,7 @@ struct AgentMapDenseList: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 3) {
                                     let running = card.sessions.filter(DenseMapList.isWorking).count
-                                    (Text(origin(card)) + Text(running > 0 ? (origin(card).isEmpty ? "\(running)" : " · \(running)") : "").foregroundColor(AgentMapStyle.color(.working)))
+                                    (Text(origin) + Text(running > 0 ? (origin.isEmpty ? "\(running)" : " · \(running)") : "").foregroundColor(AgentMapStyle.color(.working)))
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                     age(card, updatedById: updatedById)
@@ -589,11 +592,17 @@ struct AgentMapDenseList: View {
         }
     }
 
-    private func origin(_ card: DenseMapList.Card) -> String {
-        let count = Set(card.sessions.compactMap { projects[$0.id] }).count
-        let group = groups.first { group in card.sessions.first.map { group.sessions.contains($0.id) } ?? false }
-        let source = group?.origin != nil ? "Oracle" : group?.project.map(MapProjects.name)
-        return [source, count > 1 ? "\(count) projects" : nil].compactMap { $0 }.joined(separator: " · ")
+    /// Each card's origin label ("Oracle" or its project, plus "N projects" when it spans several), by card id.
+    static func origins(_ cards: [DenseMapList.Card], groups: [MapProjects.Group], projects: [String: String]) -> [String: String] {
+        // The first group naming a session wins, as a scan of `groups` would.
+        var groupOf: [String: MapProjects.Group] = [:]
+        for group in groups { for id in group.sessions where groupOf[id] == nil { groupOf[id] = group } }
+        return Dictionary(cards.map { card in
+            let count = Set(card.sessions.compactMap { projects[$0.id] }).count
+            let group = card.sessions.first.flatMap { groupOf[$0.id] }
+            let source = group?.origin != nil ? "Oracle" : group?.project.map(MapProjects.name)
+            return (card.id, [source, count > 1 ? "\(count) projects" : nil].compactMap { $0 }.joined(separator: " · "))
+        }) { a, _ in a }
     }
 
     private func age(_ card: DenseMapList.Card, updatedById: [String: Int]) -> some View {
@@ -628,15 +637,14 @@ struct AgentMapListSessionIcon: View {
     @State private var hovering = false
     @Environment(AppModel.self) private var model
 
-    static func tooltip(_ session: MapSession, metadata: [SessionMeta]) -> String {
-        let meta = metadata.first { $0.id == session.id }
+    static func tooltip(_ session: MapSession, meta: SessionMeta?) -> String {
         let provider = Providers.spec(for: session.provider).label
         let modelName = meta?.usage?.model ?? meta?.pinnedModel
         return "\(provider)\(modelName.map { " · " + $0 } ?? "") · \(AgentMapStyle.name(session.status.state))\n\(session.title)"
     }
 
     var body: some View {
-        let tooltip = Self.tooltip(session, metadata: model.resultSessions)
+        let tooltip = Self.tooltip(session, meta: model.resultSessionsById[session.id])
         let mark = ProviderIcon(provider: session.provider, size: size * 0.57, tint: AgentMapStyle.providerInk, help: tooltip)
                 .frame(width: size, height: size)
                 .background(AgentMapStyle.core, in: Circle())

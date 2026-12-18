@@ -6353,12 +6353,15 @@ final class AppModel {
     /// `isOracleSession` read it per body, and rebuilding it per read froze the main
     /// thread with thousands of sessions.
     private(set) var resultSessions: [SessionMeta] = []
+    /// `resultSessions` by id, for per-row lookups (Agents at work icons) without a scan.
+    private(set) var resultSessionsById: [String: SessionMeta] = [:]
     /// Ids in `resultSessions` rooted in Oracle's control dir, for an O(1) `isOracleSession`.
     private(set) var oracleSessionIds: Set<String> = []
     /// The non-Oracle project folders among `sessions`, for project pickers.
     private(set) var sessionProjects: [String] = []
     private func refreshResultSessions() {
         resultSessions = computeResultSessions()
+        resultSessionsById = Dictionary(resultSessions.map { ($0.id, $0) }) { a, _ in a }
         let control = OraclePaths.controlDir
         let oracle = Set(resultSessions.lazy.filter { MapProjects.isControlPath($0.cwd, controlDir: control) }.map(\.id))
         if oracle != oracleSessionIds { oracleSessionIds = oracle }
