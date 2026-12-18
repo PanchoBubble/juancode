@@ -761,8 +761,8 @@ final class AppModel {
         self.github.reads = core.github
         self.github.readsUnavailable = core.unavailableReason(.github)
         LocalAnalytics.current = core.analytics
-        // Settings of the removed map List view and map filters (juancode-jx9m.2).
-        for key in ["agentMap.denseList", "agentMap.watchedCards", "agentMap.followSidebar", "agentMap.originTethers.v2"] {
+        // Settings of the removed List/Map toggle and map filters (juancode-jx9m.2, .16).
+        for key in ["agentMap.denseList", "agentMap.followSidebar", "agentMap.originTethers.v2"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         self.degradedReason = degradedReason

@@ -148,6 +148,59 @@ import JuancodeCore
         #expect(core.created.withLock { $0 }.isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func denseCardHintOpensOrchestratorInsteadOfNewerWorkerOutput(finished: Bool) async throws {
+        _ = NSApplication.shared
+        let leadResult = try completion("orchestrator", cliID: UUID().uuidString)
+        let workerResult = try completion("worker", createdAt: 10)
+        var lead = try #require(leadResult.result?.session)
+        var worker = try #require(workerResult.result?.session)
+        lead.status = finished ? .exited : .running
+        worker.status = lead.status
+        let chain = Chain(slug: "swarm", members: [ChainMember(kind: .session, ref: worker.id),
+                                                  ChainMember(kind: .session, ref: lead.id, role: "orchestrator")])
+        let core = FakeOracleCore([worker, lead], chains: [chain])
+        let app = AppModel(core: core)
+        app.sessions = [worker, lead]
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([leadResult, workerResult])
+        for _ in 0..<100 where app.savedResults.count != 2 { await Nap.ms(10) }
+        let map = AgentMap.build(sessions: [worker, lead], activities: finished ? [:] : [lead.id: .busy, worker.id: .busy],
+                                 chains: ChainBook([chain]), handoffs: [], trackedPrs: [], questionAskers: [],
+                                 pinned: [lead.id, worker.id])
+        var opened: [String] = []
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 432, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: [], selected: nil, openSession: { id in
+            if app.openMapSession(id) { opened.append(id) }
+        }).environment(app))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+        // The card header is the first registered control below the History button.
+        let targets = HintRegistry.shared.targets(in: window)
+        let header = try #require(targets.dropFirst().first)
+        app.openSavedOutput(id: workerResult.id)
+        header.activate()
+        header.activate()
+        #expect(opened == [lead.id, lead.id])
+        #expect(app.savedOutputId == nil)
+        for _ in 0..<100 where app.isActivating(lead.id) { await Nap.ms(10) }
+        #expect(core.resumedIds.withLock { $0 } == (finished ? [lead.id] : []))
+        #expect(core.reopenedIds.withLock { $0 }.isEmpty)
+        #expect(core.created.withLock { $0 }.isEmpty)
+        if !finished {
+            // The Inbox preview opens the swarm's orchestrator, like the card title, not the saved transcript.
+            let output = try #require(targets.dropFirst(2).first)
+            output.activate()
+            #expect(opened == [lead.id, lead.id, lead.id])
+            #expect(app.savedOutputId == nil)
+        }
+    }
+
     @Test func closedSnapshotsStayInActiveAndHistoryWithoutChangingTerminalOrRespawning() async throws {
         _ = NSApplication.shared
         let core = FakeOracleCore([])

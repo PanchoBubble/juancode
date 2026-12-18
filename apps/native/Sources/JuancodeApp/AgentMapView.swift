@@ -350,10 +350,22 @@ struct AgentMapView: View {
                             DenseAgentMap(map: shown, projects: attribution,
                                           selected: Binding(get: { selected }, set: { selected = $0 }),
                                           openTerminal: openTerminal, browseTerminal: showTerminalPanel,
-                                          trailingInset: mapTrailingInset, covered: mapCovered, branch: $epicBranch,
+                                          trailingInset: mapTrailingInset, covered: true, branch: $epicBranch,
                                           clearSelection: mapBackgroundTap)
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
+                                // The list is the only view (juancode-jx9m.16); the canvas stays mounted, hidden and paused,
+                                // as it ran under List before, for the focus and branch state it still owns.
+                                .opacity(0)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                            AgentMapDenseList(map: shown, groups: groups, selected: selected,
+                                              openSession: { if model.openMapSession($0, savedOutput: false) { showTerminalPanel($0) } },
+                                              backgroundTap: mapBackgroundTap)
+                                .padding(.trailing, mapTrailingInset)
+                                .frame(width: stableMapWidth, height: panelHeight)
+                                .clipped()
+                                .disabled(mapCovered)
                             // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                             if let design {
                                 DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
