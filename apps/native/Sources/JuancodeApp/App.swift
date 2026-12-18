@@ -390,6 +390,9 @@ struct JuancodeApp: App {
                 .environment(shortcuts)
                 .opensLinksExternally()
                 .overlay(alignment: .topTrailing) { PerfOverlay().environment(model) }
+                .overlay(alignment: .bottomTrailing) {
+                    NeedsYouToastStack(toasts: model.agentNotifier.toasts) { model.agentNotifier.onSelect?($0) }
+                }
                 // The 900x560 minimum is held by constraints in RootView's WindowBackground.
         }
         .commands {

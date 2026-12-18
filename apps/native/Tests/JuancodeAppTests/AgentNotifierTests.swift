@@ -129,4 +129,22 @@ import UserNotifications
         notifier.reconcileRouter([], heading: heading) // answered: one write
         #expect(defaults.writes == afterPost + 1)
     }
+
+    /// juancode-jx9m.6: a question while the app is frontmost is our toast, never also a banner.
+    @Test func frontmostQuestionToastsInsteadOfBanner() async {
+        var frontmost = true
+        var requests: [UNNotificationRequest] = []
+        let notifier = AgentNotifier(authorize: { true }, submit: { requests.append($0) }, remove: { _ in },
+                                     isFrontmost: { frontmost })
+        await notifier.post(sessionId: "a", title: "Agent", subtitle: "repo", body: "Which branch?", critical: true).value
+        #expect(requests.isEmpty)
+        #expect(notifier.toasts.items.map(\.id) == ["a"])
+        notifier.clear(sessionId: "a") // answered elsewhere: the toast goes too
+        #expect(notifier.toasts.items.isEmpty)
+
+        frontmost = false // in the background: today's banner
+        await notifier.post(sessionId: "b", title: "Agent", subtitle: "", body: "Q", critical: true).value
+        #expect(requests.map(\.identifier) == ["juancode.agent.b"])
+        #expect(notifier.toasts.items.isEmpty)
+    }
 }

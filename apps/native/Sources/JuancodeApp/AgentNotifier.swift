@@ -17,6 +17,9 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let authorize: @MainActor () async throws -> Bool
     private let submit: @MainActor (UNNotificationRequest) -> Void
     private let remove: @MainActor (String) -> Void
+    private let isFrontmost: @MainActor () -> Bool
+    /// Needs-you alerts raised while the app is frontmost show here instead of as a banner (juancode-jx9m.6).
+    let toasts = NeedsYouToasts()
     private var authorizationTask: Task<Bool, Error>?
     private var pending: [String: UUID] = [:]
     nonisolated private static let logger = Logger(subsystem: "dev.juancode.app", category: "notifications")
@@ -57,6 +60,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
          submit: @escaping @MainActor (UNNotificationRequest) -> Void,
          remove: @escaping @MainActor (String) -> Void,
          defaults: UserDefaults = .standard,
+         isFrontmost: @escaping @MainActor () -> Bool = { NSApp?.isActive ?? false },
          assistantAllowed: @escaping @MainActor () async -> Bool = {
              guard Bundle.main.bundleIdentifier != nil else { return false }
              let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
@@ -67,6 +71,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
              try await UNUserNotificationCenter.current().add(request)
          }) {
         self.defaults = defaults
+        self.isFrontmost = isFrontmost
         self.assistantAllowed = assistantAllowed
         self.assistantSubmit = assistantSubmit
         self.authorize = authorize
@@ -171,6 +176,13 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
     @discardableResult
     func post(sessionId: String, title: String, subtitle: String, body: String,
               critical: Bool, category: String? = nil) -> Task<Void, Never> {
+        // A question while the owner is in the app: our own toast, no system banner for it.
+        if critical, isFrontmost() {
+            pending.removeValue(forKey: sessionId)
+            remove(identifier(sessionId))
+            toasts.show(.init(id: sessionId, title: title.isEmpty ? "Agent" : title, subtitle: subtitle, body: body))
+            return Task {}
+        }
         let token = UUID()
         pending[sessionId] = token
         return Task {
@@ -201,6 +213,7 @@ final class AgentNotifier: NSObject, UNUserNotificationCenterDelegate {
         // answering/visiting a session cannot produce a stale banner afterward.
         pending.removeValue(forKey: sessionId)
         remove(identifier(sessionId))
+        toasts.dismiss(sessionId)
     }
 
     private func identifier(_ sessionId: String) -> String { "juancode.agent.\(sessionId)" }
