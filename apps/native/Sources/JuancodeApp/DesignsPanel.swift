@@ -248,8 +248,8 @@ final class DesignsStore {
         }
         if found {
             Task { await refetchPages(e.path, mtime) }
-        } else {
-            scheduleRefresh()
+        } else if DesignDoc.isListable(e.path, projects: projects) {
+            scheduleRefresh() // a new doc under a listed project
         }
     }
 

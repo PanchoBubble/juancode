@@ -17,6 +17,14 @@ public struct DesignDoc: Decodable, Sendable, Equatable, Identifiable {
     public var id: String { path }
 }
 
+extension DesignDoc {
+    /// Whether `path` is a doc a listing of `projects` could show: under `<project>/designs/`.
+    /// A worktree's copies are not, so their edit events need no relist (juancode-jx9m.9).
+    public static func isListable(_ path: String, projects: [String]) -> Bool {
+        projects.contains { path.hasPrefix($0.hasSuffix("/") ? $0 + "designs/" : $0 + "/designs/") }
+    }
+}
+
 /// A top-level layer of a page, in design points, or a child of a top-level Section
 /// (`group`), which the panel shows as one screen's states.
 public struct DesignFrame: Decodable, Sendable, Equatable, Identifiable, Hashable {

@@ -13,6 +13,15 @@ import Testing
         #expect(pages[0].frames == [DesignFrame(id: "1:2", name: "Card", width: 200, height: 120)])
     }
 
+    /// juancode-jx9m.9: a worktree's design edit must not relist; a new doc under a listed project must.
+    @Test func onlyDocsUnderAListedProjectsDesignsDirAreListable() {
+        let projects = ["/w/juancode", "/w/other/"]
+        #expect(DesignDoc.isListable("/w/juancode/designs/a/new.fig", projects: projects))
+        #expect(DesignDoc.isListable("/w/other/designs/x.fig", projects: projects))
+        #expect(!DesignDoc.isListable("/w/juancode-worktrees/slot-3/designs/x.fig", projects: projects))
+        #expect(!DesignDoc.isListable("/w/juancode/other/x.fig", projects: projects))
+    }
+
     /// juancode-3jpq: states named the way agents name them are one screen, not one row each.
     @Test func groupsStatesNamedWithAnySeparatorIntoOneScreen() {
         func f(_ id: String, _ name: String) -> DesignFrame { DesignFrame(id: id, name: name, width: 10, height: 10) }
