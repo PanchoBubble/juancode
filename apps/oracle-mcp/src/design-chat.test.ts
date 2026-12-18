@@ -114,7 +114,12 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     await callDesignTool(fig, "get_node", { id: textId }, { sessionId: "s-1" }); // throttled
     const fresh = events.slice(from);
     expect(fresh).toHaveLength(1);
-    expect(fresh[0]).toMatchObject({ kind: "activity", path: fig, sessionId: "s-1", tool: "get_node" });
+    expect(fresh[0]).toMatchObject({
+      kind: "activity",
+      path: fig,
+      sessionId: "s-1",
+      tool: "get_node",
+    });
     expect(fresh[0]!.mtimeMs).toBeUndefined();
   });
 
@@ -162,6 +167,10 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     expect(two.prompt).toBe(one.prompt);
     for (const p of one.entry.pins) expect(one.prompt).toContain(`comment ${p.commentId}`);
     expect(one.prompt).toContain("design_chat_reply");
+    expect(one.prompt).toContain("do not call design_tools without a name");
+    expect(one.prompt).toContain("replace_id");
+    expect(one.prompt).toContain("no need to read them again"); // short fixture: JSX inlined
+    expect(one.prompt).toContain("<Text");
     expect(one.prompt).toContain("Keep the row height.");
 
     // Not delivered: the message and its pins stay; Retry creates no comments.
@@ -266,6 +275,25 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     const before = await getChat(fig);
     closeAllDesignDocs(); // a fresh sidecar: nothing in memory but the files
     expect(await getChat(fig)).toEqual(before);
+  });
+
+  it("a turn's prompt inlines the pinned JSX only while it is short", async () => {
+    const pin = { frameId: card, region: { x: 10, y: 10, width: 0, height: 0 }, text: "Tweak" };
+    const send = async (key: string) =>
+      (
+        await sendTurn(
+          fig,
+          (await saveDraft(fig, { text: "", to: "s-1", pins: [{ key, ...pin }] })).id,
+          "s-1",
+        )
+      ).prompt;
+    await callDesignTool(fig, "set_text", { id: textId, text: "x".repeat(5000) });
+    const long = await send("long");
+    expect(long).not.toContain("xxxxx");
+    expect(long).toContain("Start with design_call get_jsx");
+    expect(long).toContain("do not call design_tools without a name");
+    await callDesignTool(fig, "set_text", { id: textId, text: "Short" });
+    expect(await send("short")).toContain("no need to read them again");
   });
 
   it("Send moves a draft pin onto its frame rebuilt under a new id, found by name", async () => {

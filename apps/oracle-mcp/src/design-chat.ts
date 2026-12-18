@@ -14,6 +14,7 @@ import { onDesignEvent, publishDesignEvent, type DesignEvent } from "./design-ev
 import {
   addFrameComments,
   answerComments,
+  callDesignTool,
   frameName,
   layersInFrame,
   listDocComments,
@@ -358,6 +359,27 @@ export async function markDelivery(
 
 const fmt = (v: number) => String(Math.round(v));
 
+/** Inlined get_jsx stays under this many characters in total; past it the agent reads it itself. */
+const INLINE_JSX_CAP = 4096;
+
+/** get_jsx of each pinned layer (the pinned frame when a pin has none), or null when it is
+ *  not all short enough to be worth inlining, so a small fix needs no read at all. */
+async function pinnedJsx(abs: string, pins: ChatPin[]): Promise<string | null> {
+  const ids = [...new Set(pins.flatMap((p) => (p.nodeIds.length ? p.nodeIds : [p.frameId])))];
+  const parts: string[] = [];
+  let size = 0;
+  for (const id of ids) {
+    const r = (await callDesignTool(abs, "get_jsx", { id }).catch(() => null)) as {
+      jsx?: string;
+    } | null;
+    if (!r?.jsx) return null;
+    size += r.jsx.length;
+    if (size > INLINE_JSX_CAP) return null;
+    parts.push(`${id}:\n${r.jsx}`);
+  }
+  return parts.length ? parts.join("\n") : null;
+}
+
 /** What the agent gets for a turn (docs/live-design-editing.md, data flow step 4). */
 export async function turnPrompt(abs: string, e: OwnerEntry): Promise<string> {
   const lines = [
@@ -376,8 +398,15 @@ export async function turnPrompt(abs: string, e: OwnerEntry): Promise<string> {
     lines.push(`[P${i + 1}] ${what}, frame "${name}" (${p.frameId}), ${place}${layers}: ${p.text}`);
   }
   if (e.text.trim()) lines.push(...(e.pins.length ? [""] : []), e.text.trim());
+  const jsx = await pinnedJsx(abs, e.pins);
   lines.push(
     "",
+    jsx
+      ? `Current get_jsx of the pinned layers (no need to read them again):\n${jsx}`
+      : e.pins.length
+        ? "Start with design_call get_jsx on the pinned frame or layer ids above."
+        : "Start with design_call get_page_tree to find the frame, then get_jsx on it.",
+    "Edit with render (replace_id), batch_update or set_text; do not call design_tools without a name (the full list is ~25 KB).",
     `Make each change with design_call (path ${abs}, fromSessionId set to your session id, and pins: ["<comment id>"] naming the pin(s) the call addresses), so the owner sees each edit live and linked to its pin.`,
     `Then call design_chat_reply once: {path: "${abs}", turn: ${e.turn}, fromSessionId, text: what you changed, pins: [{id: "<comment id>", status: "addressed" or "question", note}]}. Use "question" with the question as note when the owner must decide; do not resolve those comments yourself.`,
   );
