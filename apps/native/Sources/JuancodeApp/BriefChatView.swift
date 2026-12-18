@@ -237,7 +237,7 @@ struct BriefChatView: View {
         HStack {
             Picker("Project", selection: $project) {
                 Text("All projects").tag(String?.none)
-                ForEach(Array(Set(model.sessions.filter { !model.isOracleSession($0.id) }.map(\.cwd))).sorted(), id: \.self) { path in
+                ForEach(model.sessionProjects, id: \.self) { path in
                     Text(MapProjects.name(path)).tag(Optional(path))
                 }
             }.pickerStyle(.menu)

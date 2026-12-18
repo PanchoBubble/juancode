@@ -3,12 +3,13 @@ import Foundation
 import SwiftUI
 import Testing
 import JuancodeCore
+import JuancodeServices
 @testable import JuancodeApp
 
 @MainActor @Suite(.serialized) struct SavedResultsTests {
     private func completion(_ id: String, read: Bool = false, resultID: String? = nil, cliID: String? = nil,
-                            worktreePath: String? = nil, createdAt: Int = 1) throws -> AttentionItem {
-        let meta = SessionMeta(id: id, provider: .codex, cwd: "/project", title: id,
+                            worktreePath: String? = nil, createdAt: Int = 1, cwd: String = "/project") throws -> AttentionItem {
+        let meta = SessionMeta(id: id, provider: .codex, cwd: cwd, title: id,
                                status: .running, exitCode: 0, createdAt: 1, updatedAt: 2,
                                cliSessionId: cliID, skipPermissions: false, worktreePath: worktreePath, usage: nil)
         let body: [String: Any] = [
@@ -47,6 +48,33 @@ import JuancodeCore
         for _ in 0..<100 where !app.savedResults.isEmpty { await Nap.ms(10) }
         #expect(app.savedResultSessionIds.isEmpty)
         #expect(app.resultSessions == app.sessions)
+    }
+
+    @Test func oracleLookupCoversLivePersistedAndSavedResultSessions() async throws {
+        _ = NSApplication.shared
+        let control = OraclePaths.controlDir
+        func row(_ id: String, _ cwd: String) -> SessionMeta {
+            SessionMeta(id: id, provider: .claude, cwd: cwd, title: id, status: .running, exitCode: nil,
+                        createdAt: 1, updatedAt: 1, cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        }
+        let core = FakeOracleCore([row("live-oracle", control), row("kept-oracle", control), row("work", "/project")],
+                                  liveIds: ["live-oracle"])
+        let app = AppModel(core: core)
+        for _ in 0..<100 where app.sessions.count != 3 { await Nap.ms(10) }
+        #expect(app.isOracleSession("live-oracle"))
+        #expect(app.isOracleSession("kept-oracle"))
+        #expect(!app.isOracleSession("work"))
+        #expect(!app.isOracleSession("saved-oracle"))
+        #expect(app.sessionProjects == ["/project"])
+        let publish = try #require(core.attentionListener.withLock { $0 })
+        publish([try completion("saved-oracle", cwd: control)])
+        for _ in 0..<100 where app.savedResults.isEmpty { await Nap.ms(10) }
+        #expect(app.isOracleSession("saved-oracle"))
+        #expect(app.resultSessions.contains { $0.id == "saved-oracle" })
+        #expect(app.sessionProjects == ["/project"])
+        publish([])
+        for _ in 0..<100 where !app.savedResults.isEmpty { await Nap.ms(10) }
+        #expect(!app.isOracleSession("saved-oracle"))
     }
 
     private final class FocusWindow: NSWindow {

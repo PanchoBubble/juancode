@@ -144,6 +144,7 @@ final class AppModel {
             if standing != acknowledgedFailures { acknowledgedFailures = standing }
             followHandoff()
             refreshDesignProjects()
+            refreshResultSessions()
         }
     }
     /// The Designs tab's project folders (`computeDesignProjects`), kept here and refreshed when
@@ -959,9 +960,8 @@ final class AppModel {
 
     /// Is this one of Oracle's own sessions (rooted in its control dir)?
     func isOracleSession(_ id: String) -> Bool {
-        (liveSession(id)?.meta ?? resultSessions.first { $0.id == id }).map {
-            MapProjects.isControlPath($0.cwd, controlDir: OraclePaths.controlDir)
-        } ?? false
+        if let live = liveSession(id) { return MapProjects.isControlPath(live.meta.cwd, controlDir: OraclePaths.controlDir) }
+        return oracleSessionIds.contains(id)
     }
 
     /// Reflect the unread count on the Dock tile — a number badge, hidden at zero.
@@ -6340,6 +6340,7 @@ final class AppModel {
         didSet {
             savedResultSessionIds = Set(savedResults.map(\.sessionId))
             unreadResultSessionIds = Set(savedResults.lazy.filter(\.isUnreadResult).map(\.sessionId))
+            refreshResultSessions()
         }
     }
     private(set) var savedResultSessionIds: Set<String> = []
@@ -6348,7 +6349,23 @@ final class AppModel {
     var unreadResultCount: Int { unreadResults.count }
     func result(id: String) -> AttentionItem? { savedResults.first { $0.id == id } }
     /// Rendering a saved result never restores a daemon row. Only an explicit open can.
-    var resultSessions: [SessionMeta] {
+    /// Stored, refreshed only when `sessions` or `savedResults` change: views and
+    /// `isOracleSession` read it per body, and rebuilding it per read froze the main
+    /// thread with thousands of sessions.
+    private(set) var resultSessions: [SessionMeta] = []
+    /// Ids in `resultSessions` rooted in Oracle's control dir, for an O(1) `isOracleSession`.
+    private(set) var oracleSessionIds: Set<String> = []
+    /// The non-Oracle project folders among `sessions`, for project pickers.
+    private(set) var sessionProjects: [String] = []
+    private func refreshResultSessions() {
+        resultSessions = computeResultSessions()
+        let control = OraclePaths.controlDir
+        let oracle = Set(resultSessions.lazy.filter { MapProjects.isControlPath($0.cwd, controlDir: control) }.map(\.id))
+        if oracle != oracleSessionIds { oracleSessionIds = oracle }
+        let projects = Set(sessions.lazy.filter { !MapProjects.isControlPath($0.cwd, controlDir: control) }.map(\.cwd)).sorted()
+        if projects != sessionProjects { sessionProjects = projects }
+    }
+    private func computeResultSessions() -> [SessionMeta] {
         guard !savedResults.isEmpty else { return sessions }
         let snapshots = savedResults.compactMap { item -> SessionMeta? in
             guard var meta = item.result?.session else { return nil }
