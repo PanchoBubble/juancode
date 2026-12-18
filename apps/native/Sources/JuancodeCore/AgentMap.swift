@@ -434,7 +434,8 @@ public struct AgentMap: Equatable, Sendable {
         // Active chains keep their structure and fold finished members onto shelves.
         mapped = mapped.filter { c in
             let all = AgentMap(chains: [c], unchained: [], links: []).sessions
-            if all.contains(where: live) { return true }
+            // Resource sleep must not retire an active chain.
+            if all.contains(where: { live($0) || meta[$0.id]?.dormant == true }) { return true }
             hidden += all
             return false
         }

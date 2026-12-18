@@ -10,6 +10,59 @@ import JuancodeWire
                     worktreePath: nil, usage: nil, parentSessionId: parent)
     }
 
+    @Test func sleepingActiveChainStaysDiscoverable() throws {
+        for active in [false, true] {
+            for dormant in [false, true] {
+                for archived in [false, true] {
+                    var row = session("design-panel")
+                    row.status = .exited
+                    row.exitCode = 143
+                    row.dormant = dormant
+                    row.archived = archived
+                    let book = ChainBook([Chain(slug: "design", state: active ? .active : .inactive,
+                                                members: [ChainMember(kind: .session, ref: row.id)])])
+                    let map = AgentMap.build(sessions: [row], activities: [:], chains: book,
+                                             handoffs: [], trackedPrs: [], questionAskers: [])
+                    let cards = DenseMapList.cards(map)
+                    let older = DenseMapList.olderCards(map: map, sessions: [row], chains: book)
+                    let retained = active && dormant && !archived
+                    #expect(cards.count == (retained ? 1 : 0))
+                    #expect(older.count == (!retained && !archived ? 1 : 0))
+                    if retained {
+                        let card = try #require(cards.first)
+                        #expect(card.terminalSessionId == row.id)
+                        #expect(card.sessions.map(\.id) == [row.id])
+                        #expect(card.sessions.first?.status.processGone == true)
+                        #expect(DenseMapList.isCompleted(card))
+                    }
+                }
+            }
+        }
+        var predecessor = session("original")
+        predecessor.status = .exited
+        var successor = session("successor")
+        successor.status = .exited
+        successor.dormant = true
+        successor.successorOf = predecessor.id
+        let book = ChainBook([Chain(slug: "continued", members: [ChainMember(kind: .session, ref: predecessor.id)])])
+        let rows = [predecessor, successor]
+        let continued = AgentMap.build(sessions: rows, activities: [:], chains: book,
+                                       handoffs: [], trackedPrs: [], questionAskers: [])
+        let card = try #require(DenseMapList.cards(continued).first)
+        #expect(card.terminalSessionId == successor.id)
+        #expect(card.sessions.count == 1)
+        #expect(card.sessions.first?.predecessors == [predecessor.id])
+        #expect(DenseMapList.olderCards(map: continued, sessions: rows, chains: book).isEmpty)
+
+        var solo = session("solo")
+        solo.status = .exited
+        solo.dormant = true
+        let map = AgentMap.build(sessions: [solo], activities: [:], chains: ChainBook(),
+                                 handoffs: [], trackedPrs: [], questionAskers: [])
+        #expect(DenseMapList.cards(map).isEmpty)
+        #expect(DenseMapList.olderCards(map: map, sessions: [solo], chains: ChainBook()).count == 1)
+    }
+
     @Test func oracleOnlyOriginsStayDiscoverableWithoutDuplicateCards() {
         let control = "/tmp/oracle-control"
         for chained in [false, true] {
