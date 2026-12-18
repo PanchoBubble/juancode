@@ -303,6 +303,12 @@ null when nothing declared anything. It changes nothing about the watchdog — b
 spellings come with an owner pid `Claim::owner_of` already drops — and exists so a
 client can say "these sessions survive a quit" only when somebody meant them to.
 
+A daemon launched that way (no `JUANCODE_OWNER_PID`, grace `0`) also calls `setsid` at
+boot. `juancoded.sh persist` starts it as a background job, which leaves it in the
+launcher's process group: under `juancode.sh watch` a ctrl-c on the watcher, or the
+watcher's `kill 0` teardown, used to end the daemon and every session in it. One started
+in a terminal's foreground already leads its group, so ctrl-c there still stops it.
+
 That shutdown path calls `SessionsApi::flush_all` before the tree unwinds. Scrollback
 is persisted on a 2-second throttle while a session runs and no plugin unmount writes
 it (teardown is effects going away; there is no unmount hook), so without it every exit

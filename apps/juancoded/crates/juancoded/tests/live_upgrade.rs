@@ -38,22 +38,31 @@ done
 struct Rig {
     dir: PathBuf,
     port: u16,
+    /// The daemon, or the launcher shell it runs under.
     daemon: Child,
+    /// The daemon's own pid, which is `daemon`'s unless a launcher started it.
+    pid: u32,
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        let pid = self.daemon.id() as i32;
-        // SAFETY: a pid this test spawned and still holds a `Child` for.
+        let pid = self.pid as i32;
+        // SAFETY: the daemon this test started, by its own run file's pid.
         unsafe {
             libc::kill(pid, libc::SIGTERM);
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            if matches!(self.daemon.try_wait(), Ok(Some(_))) {
+            // SAFETY: signal 0 delivers nothing; it only asks whether the pid exists.
+            let gone = unsafe { libc::kill(pid, 0) } != 0;
+            if matches!(self.daemon.try_wait(), Ok(Some(_))) && gone {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        // SAFETY: as above; a pid that is already gone answers ESRCH.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
         }
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
@@ -121,8 +130,17 @@ fn free_port() -> u16 {
 }
 
 fn boot() -> Rig {
+    boot_with(false)
+}
+
+/// `under_launcher` starts the daemon the way `juancoded.sh persist` does: a
+/// background job of a non-interactive shell, so it begins in that shell's process
+/// group rather than as a group of its own.
+fn boot_with(under_launcher: bool) -> Rig {
     // Short on purpose: `sun_path` is 104 bytes on macOS.
-    let dir = std::env::temp_dir().join(format!("jcd-upg-{}", std::process::id()));
+    // Tagged per mode: the tests in this file run in parallel in one process.
+    let tag = if under_launcher { "grp" } else { "upg" };
+    let dir = std::env::temp_dir().join(format!("jcd-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("data")).unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();
@@ -137,7 +155,16 @@ fn boot() -> Rig {
 
     let log = std::fs::File::create(dir.join("daemon.log")).unwrap();
     let port = free_port();
-    let mut cmd = Command::new(&v1);
+    let mut cmd = if under_launcher {
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", r#""$0" & wait"#]).arg(&v1);
+        // A group of the launcher's own, standing in for the terminal's foreground job,
+        // so signalling it cannot reach the test runner.
+        std::os::unix::process::CommandExt::process_group(&mut sh, 0);
+        sh
+    } else {
+        Command::new(&v1)
+    };
     cmd.stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -146,10 +173,28 @@ fn boot() -> Rig {
     let env_of = Rig::env_for(&dir, port);
     env_of(&mut cmd);
     let daemon = cmd.spawn().expect("spawn daemon");
-    let mut rig = Rig { dir, port, daemon };
+    let pid = daemon.id();
+    let mut rig = Rig {
+        dir,
+        port,
+        daemon,
+        pid,
+    };
 
     let deadline = Instant::now() + PATIENCE;
-    while rig.run_file().get("pid").map(String::as_str) != Some(&rig.daemon.id().to_string()) {
+    loop {
+        let written = rig
+            .run_file()
+            .get("pid")
+            .and_then(|p| p.parse::<u32>().ok());
+        match written {
+            Some(p) if !under_launcher && p == rig.daemon.id() => break,
+            Some(p) if under_launcher && children_of(rig.daemon.id()).contains(&p) => {
+                rig.pid = p;
+                break;
+            }
+            _ => {}
+        }
         assert!(
             Instant::now() < deadline,
             "the daemon never wrote its run file"
@@ -361,4 +406,62 @@ async fn an_upgrade_keeps_the_session_its_child_and_its_scrollback() {
     );
     assert_eq!(children_of(daemon_pid), vec![cli_pid]);
     type_and_wait(&mut ws, &session, "after-refusal").await;
+}
+
+/// juancode-wz3m: `juancode.sh watch` started a persistent daemon inside the watcher's
+/// process group, so a ctrl-c on the watcher (SIGINT to the group) or its `kill 0`
+/// teardown (SIGTERM to the group) ended the daemon and every session it carried.
+/// A daemon launched to outlive the app leaves that group at boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signal_to_the_launchers_process_group_does_not_end_a_persistent_daemon() {
+    let rig = boot_with(true);
+    let launcher = rig.daemon.id();
+    assert_ne!(
+        rig.pid, launcher,
+        "the daemon runs under the launcher shell"
+    );
+
+    let mut ws = connect(rig.port).await;
+    let cwd = rig.dir.to_string_lossy().into_owned();
+    send(
+        &mut ws,
+        json!({ "type": "create", "provider": "claude", "cwd": cwd, "cols": 100, "rows": 30 }),
+    )
+    .await;
+    let mut seen = String::new();
+    let created = until(&mut ws, &mut seen, |v, _| v["type"] == "created").await;
+    let session = created["session"]["id"].as_str().unwrap().to_string();
+    until(&mut ws, &mut seen, |_, s| s.contains("FAKE-CLI-READY")).await;
+    type_and_wait(&mut ws, &session, "before-signal").await;
+    drop(ws);
+    let cli = children_of(rig.pid);
+    assert_eq!(cli.len(), 1, "one CLI under the daemon, got {cli:?}");
+
+    // What a ctrl-c on the launching terminal and the watcher's teardown send.
+    for sig in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: the launcher's own group, which `process_group(0)` made for it.
+        unsafe {
+            libc::killpg(launcher as libc::pid_t, sig);
+        }
+    }
+    // The shutdown it would have started takes well under this.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // SAFETY: signal 0 delivers nothing; it only asks whether the pid exists.
+    assert_eq!(
+        unsafe { libc::kill(rig.pid as libc::pid_t, 0) },
+        0,
+        "the daemon died with its launcher's group"
+    );
+    assert_eq!(children_of(rig.pid), cli, "the CLI is the same live child");
+    let mut ws = connect(rig.port).await;
+    send(
+        &mut ws,
+        json!({ "type": "attach", "sessionId": session, "cols": 100, "rows": 30 }),
+    )
+    .await;
+    let mut history = String::new();
+    let attached = until(&mut ws, &mut history, |v, _| v["type"] == "attached").await;
+    assert_eq!(attached["session"]["status"], "running", "{attached}");
+    type_and_wait(&mut ws, &session, "after-signal").await;
 }

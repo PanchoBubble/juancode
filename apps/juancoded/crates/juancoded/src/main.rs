@@ -65,6 +65,9 @@ async fn main() -> Result<()> {
         return upgrade(&argv[1..]).await;
     }
 
+    #[cfg(unix)]
+    detach_if_persistent();
+
     let dump_only = std::env::args().any(|a| a == "--dump-config");
     let (loader, report, sessions) = juancoded_state::boot()?;
     for line in report.diagnostics() {
@@ -504,6 +507,27 @@ fn daemon_serving(db: &std::path::Path) -> Option<i32> {
 /// to flush. Default SIGTERM disposition is immediate death with no unwinding, which
 /// would have made that grace period a wait over an already-dead process — the exact
 /// torn-write-mid-flush the grace period exists to avoid.
+/// Leave the launcher's process group when this daemon was started to outlive it.
+///
+/// `juancoded.sh persist` starts the daemon as a background job of a non-interactive
+/// shell, which leaves it in that shell's process group: `juancode.sh watch` put it in
+/// the watcher's, so a ctrl-c on the watcher (or its `kill 0` teardown) reached the
+/// daemon as well and ended every pty (juancode-wz3m). No owner and a zero grace is
+/// the launch line's own "outlives the app" declaration (persistent and launchd), so
+/// only that daemon gets a session of its own. One started in a terminal's foreground
+/// already leads its group, `setsid` refuses with EPERM, and ctrl-c still stops it.
+#[cfg(unix)]
+fn detach_if_persistent() {
+    let unowned = std::env::var_os("JUANCODE_OWNER_PID").is_none();
+    let no_grace = std::env::var("JUANCODE_OWNER_GRACE_SECONDS").as_deref() == Ok("0");
+    if unowned && no_grace {
+        // SAFETY: setsid takes no arguments and only changes this process's session.
+        unsafe {
+            libc::setsid();
+        }
+    }
+}
+
 async fn shutdown_signal() -> &'static str {
     let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
         Ok(s) => s,
