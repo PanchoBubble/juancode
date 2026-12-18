@@ -28,7 +28,14 @@ final class OracleHandoffGateTests: XCTestCase {
     }
 
     func testStillPaintingOutputHoldsItBack() {
-        XCTAssertFalse(ready(sinceOutput: 300))
-        XCTAssertTrue(ready(sinceOutput: OracleHandoffGate.quietMs))
+        XCTAssertFalse(ready(age: 10_000, sinceOutput: 300))
+        XCTAssertTrue(ready(age: 10_000, sinceOutput: OracleHandoffGate.quietMs))
+    }
+
+    /// juancode-2cx1: a CLI that never stops repainting still gets its brief once it is old enough.
+    func testAContinuouslyRepaintingSessionIsTypedIntoAfterTheCap() {
+        XCTAssertFalse(ready(age: OracleHandoffGate.maxQuietWaitMs - 1, sinceOutput: 10))
+        XCTAssertTrue(ready(age: OracleHandoffGate.maxQuietWaitMs, sinceOutput: 10))
+        XCTAssertFalse(ready(activity: .busy, age: OracleHandoffGate.maxQuietWaitMs, sinceOutput: 10))
     }
 }
