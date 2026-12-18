@@ -300,6 +300,9 @@ public enum CoreProxyServer {
     private static func pumpUpstream(_ task: URLSessionWebSocketTask,
                                      to cont: AsyncStream<Downlink>.Continuation,
                                      globalPause: GlobalPauseBook?) async {
+        // The daemon sends `serverInfo` first and only once per connection, so only
+        // the first text frame is ever a candidate for the rewrite.
+        var awaitingServerInfo = true
         while !Task.isCancelled {
             do {
                 switch try await task.receive() {
@@ -308,7 +311,9 @@ public enum CoreProxyServer {
                     // capability added: this endpoint answers `pauseAll`/`resumeAll`
                     // itself, and the list has to describe what the endpoint speaks or
                     // feature detection is wrong about the surface it is talking to.
-                    if let book = servedPause(globalPause),
+                    let candidate = awaitingServerInfo
+                    awaitingServerInfo = false
+                    if candidate, let book = servedPause(globalPause),
                        let rewritten = withGlobalPauseAdvertised(text) {
                         cont.yield(.text(rewritten))
                         cont.yield(.text(pauseStateFrame(book.paused)))
@@ -334,9 +339,11 @@ public enum CoreProxyServer {
     /// else. Rebuilt from the parsed object rather than string-spliced so a daemon
     /// that grows a field does not lose it here.
     static func withGlobalPauseAdvertised(_ text: String) -> String? {
-        // Every daemon frame passes here, attention snapshots of tens of MB included:
-        // a byte scan rules out all but `serverInfo` before anything is parsed.
-        guard text.utf8.contains("\"serverInfo\"".utf8),
+        // `serverInfo` is about 1 KB; snapshot frames run to megabytes. The size check is
+        // O(1) on a native string, and the generic `contains` below is not a memmem, so
+        // it must only ever see small frames.
+        guard text.utf8.count <= serverInfoMaxBytes,
+              text.utf8.contains("\"serverInfo\"".utf8),
               let data = text.data(using: .utf8),
               var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               obj["type"] as? String == "serverInfo" else { return nil }
@@ -349,6 +356,7 @@ public enum CoreProxyServer {
     }
 
     static let globalPauseCapability = "globalPause"
+    static let serverInfoMaxBytes = 64 * 1024
 
     /// Client → daemon, minus the two frames this process answers itself.
     private static func pumpDownstream(_ inbound: WebSocketInboundStream,

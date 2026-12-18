@@ -62,6 +62,15 @@ final class CoreProxyGlobalPauseTests: XCTestCase {
         XCTAssertNil(CoreProxyServer.withGlobalPauseAdvertised("not json at all"))
     }
 
+    /// Multi-MB snapshots pass every relay; they must be refused on size, before any
+    /// scan or parse, even one that names `serverInfo`.
+    func testAMultiMegabyteFrameIsRefusedWithoutBeingRead() {
+        let pad = String(repeating: "x", count: 3 * 1024 * 1024)
+        let big = #"{"type":"serverInfo","capabilities":[],"pad":""# + pad + #""}"#
+        XCTAssertNil(CoreProxyServer.withGlobalPauseAdvertised(big),
+                     "well-formed serverInfo, so only the size cap can refuse it")
+    }
+
     /// The day the daemon grows its own global pause, the relay must stop adding a
     /// second copy of the string rather than advertise it twice.
     func testACapabilityTheDaemonAlreadyAdvertisesIsLeftAlone() {
