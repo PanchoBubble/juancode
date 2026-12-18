@@ -118,7 +118,7 @@ struct ChainOverviewView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(chain.name).font(.title2.weight(.semibold)).textSelection(.enabled)
+                    ChainTitleEditor(chain: chain)
                     HStack(spacing: 8) {
                         Label(chain.isActive ? "Active" : "Closed", systemImage: chain.isActive ? "circle.fill" : "checkmark.circle")
                             .foregroundStyle(chain.isActive ? Color.green : Color.secondary)

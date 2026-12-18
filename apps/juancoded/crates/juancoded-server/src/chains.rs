@@ -2157,6 +2157,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rename_outlives_a_restart_and_keeps_the_slug() {
+        let (h, _) = engine();
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        let first = Chains::new(Arc::clone(&h.sessions), store.clone());
+        first.create_named("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "Old name").unwrap();
+        first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "  Auth rewrite  ").unwrap();
+        assert_eq!(first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "   "), Err("chain-name-invalid"));
+        assert_eq!(
+            first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", &"x".repeat(201)),
+            Err("chain-name-invalid")
+        );
+        assert_eq!(first.rename("nope", "x"), Err("chain-not-found"));
+        let second = Chains::new(Arc::clone(&h.sessions), store);
+        let chain = second.list().into_iter().find(|c| c.slug == "0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11").unwrap();
+        assert_eq!(chain.name, "Auth rewrite");
+    }
+
+    #[tokio::test]
     async fn a_ticket_reported_done_closes_the_chain_when_it_was_the_last_one_open() {
         let (_h, chains) = engine();
         chains.create("a").unwrap();

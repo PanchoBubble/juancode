@@ -7212,6 +7212,40 @@ final class AppModel {
         await chainWrite { try await $0.deleteChain(slug) }
     }
 
+    /// Rename a chain by hand; blank or unchanged is a no-op. The daemon stores it.
+    @discardableResult
+    func renameChain(_ slug: String, to name: String) async -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != chains[slug]?.name else { return false }
+        return await chainWrite { try await $0.renameChain(slug, name: trimmed) }
+    }
+
+    /// Chains whose Sonnet rename is running, and each one's last failure, shown beside the
+    /// title rather than in the modal error alert (juancode-jx9m.3).
+    var chainsNaming: Set<String> = []
+    var chainNamingErrors: [String: String] = [:]
+
+    /// Ask Sonnet for a fresh name from the chain's brief, notes and members, then rename.
+    /// A failure leaves the old name and records the reason in `chainNamingErrors`.
+    func autoNameChain(_ slug: String) async {
+        guard let chain = chains[slug], !chainsNaming.contains(slug) else { return }
+        chainsNaming.insert(slug)
+        chainNamingErrors[slug] = nil
+        defer { chainsNaming.remove(slug) }
+        let notes = ChainNotes.read(chainId: chain.id)
+        let prompt = ChainAutoName.prompt(
+            name: chain.name, brief: chain.brief,
+            summary: notes.last(where: \.isSummary)?.text,
+            notes: notes.filter { !$0.isSummary }.suffix(8).map(\.text),
+            members: chainDetailRows(chain).map(\.title))
+        do {
+            let name = try await ChainAutoName.suggest(prompt: prompt)
+            if name != chains[slug]?.name { try await core.renameChain(slug, name: name) }
+        } catch {
+            chainNamingErrors[slug] = "Could not rename: \(error.localizedDescription)"
+        }
+    }
+
     /// Pin (to the end of the sidebar's Pinned section) or unpin a chain.
     @discardableResult
     func setChainPinned(_ slug: String, _ pinned: Bool) async -> Bool {

@@ -170,6 +170,7 @@ public struct ChainError: LocalizedError, Equatable {
         case "chain-slug-invalid":
             return "A chain name is lowercase letters and digits, separated by single dashes."
         case "chain-slug-too-long": return "That chain name is too long."
+        case "chain-name-invalid": return "A chain name must be 1 to 200 characters."
         case "chain-unavailable": return "This core does not support chains."
         case "chain-timeout": return "The core did not confirm the change, so it has not happened."
         case "chain-connection-lost":

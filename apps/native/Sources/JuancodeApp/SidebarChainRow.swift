@@ -25,6 +25,7 @@ struct SidebarChainRow: View {
     /// A nested chain's card: the parent card's segment around this row (juancode-l4im.53).
     var outer: ChainCardPart? = nil
     @State private var hovering = false
+    @State private var renameDraft: String?
 
     private var open: Bool {
         if case .folded = node.fold { return false }
@@ -89,6 +90,7 @@ struct SidebarChainRow: View {
                         .lineLimit(1).truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
+                ChainNamingStatus(slug: chain.slug)
                 if !open { FoldStrip(strip: node.strip) }
                 if asks > 0 { NeedsYouCount(count: asks) }
                 if let progress, progress.total > 0 {
@@ -176,7 +178,12 @@ struct SidebarChainRow: View {
             Button(chain.pinnedAt == nil ? "Pin" : "Unpin") {
                 Task { await model.setChainPinned(chain.slug, chain.pinnedAt == nil) }
             }
+            Divider()
+            Button("Rename…") { renameDraft = chain.name }
+            Button("Suggest a Name with Sonnet") { Task { await model.autoNameChain(chain.slug) } }
+                .disabled(model.chainsNaming.contains(chain.slug))
         }
+        .modifier(ChainRenameAlert(chain: chain, draft: $renameDraft))
         SidebarQueuedTickets(chain: chain.slug)
             .padding(.horizontal, SidebarStyle.margin)
         }
