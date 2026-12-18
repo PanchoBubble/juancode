@@ -43,22 +43,38 @@ import SwiftUI
 }
 
 /// Bottom-right stack over the window; Open lands on the item, Dismiss drops the toast only.
+/// A toast whose session has an open `chain_ask` also carries its options as buttons.
 struct NeedsYouToastStack: View {
     let toasts: NeedsYouToasts
     let open: (String) -> Void
+    /// The open `chain_ask` a toast's session is waiting on, if any.
+    let question: (String) -> ChainHandoff?
+    let answer: (ChainHandoff, String) async throws -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
             ForEach(toasts.items) { toast in
-                card(toast)
+                NeedsYouToastCard(toasts: toasts, toast: toast, question: question(toast.id), open: open, answer: answer)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .padding(16)
         .animation(.snappy, value: toasts.items)
     }
+}
 
-    private func card(_ toast: NeedsYouToasts.Toast) -> some View {
+private struct NeedsYouToastCard: View {
+    let toasts: NeedsYouToasts
+    let toast: NeedsYouToasts.Toast
+    let question: ChainHandoff?
+    let open: (String) -> Void
+    let answer: (ChainHandoff, String) async throws -> Void
+
+    @State private var sending = false
+    @State private var error: String?
+
+    var body: some View {
+        let item = question.map(QuestionItem.init)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "bell.badge.fill").foregroundStyle(.orange)
@@ -69,6 +85,25 @@ struct NeedsYouToastStack: View {
                 Spacer(minLength: 0)
             }
             Text(toast.body).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            if let question, let item, !item.options.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(item.options.indices, id: \.self) { i in
+                        Button { send(question, item.options[i]) } label: {
+                            HStack(spacing: 5) {
+                                Text(item.options[i]).lineLimit(2).multilineTextAlignment(.leading)
+                                if i == item.recommended { Text("RECOMMENDED").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.orange) }
+                                Spacer(minLength: 0)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .accessibilityLabel("Answer: \(item.options[i])")
+                    }
+                }
+                .disabled(sending)
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Dismiss") { toasts.dismiss(toast.id) }
@@ -90,5 +125,20 @@ struct NeedsYouToastStack: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Needs you: \(toast.title)")
+    }
+
+    /// Same path as the map card: the daemon closes the question once, however many surfaces answer.
+    private func send(_ question: ChainHandoff, _ option: String) {
+        sending = true
+        error = nil
+        Task {
+            do {
+                try await answer(question, option)
+                toasts.dismiss(toast.id)
+            } catch {
+                self.error = error.localizedDescription
+                sending = false
+            }
+        }
     }
 }

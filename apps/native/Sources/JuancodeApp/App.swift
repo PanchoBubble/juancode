@@ -391,7 +391,11 @@ struct JuancodeApp: App {
                 .opensLinksExternally()
                 .overlay(alignment: .topTrailing) { PerfOverlay().environment(model) }
                 .overlay(alignment: .bottomTrailing) {
-                    NeedsYouToastStack(toasts: model.agentNotifier.toasts) { model.agentNotifier.onSelect?($0) }
+                    NeedsYouToastStack(
+                        toasts: model.agentNotifier.toasts,
+                        open: { model.agentNotifier.onSelect?($0) },
+                        question: { id in model.assistantQuestions.first { $0.source.sessionId == id } },
+                        answer: { try await model.answerQuestion($0, $1) })
                 }
                 // The 900x560 minimum is held by constraints in RootView's WindowBackground.
         }
