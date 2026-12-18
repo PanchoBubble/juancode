@@ -5725,7 +5725,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(role_of(&wire, &child).as_deref(), Some("implementer"));
-        assert_eq!(role_of(&wire, &oracle), None);
+        // A dispatching root session is promoted to the chain's orchestrator (a75063e6).
+        assert_eq!(role_of(&wire, &oracle).as_deref(), Some("orchestrator"));
         let created_at = sent
             .iter()
             .position(|f| matches!(f, ServerMessage::Created { .. }))
