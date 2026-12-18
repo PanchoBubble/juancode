@@ -646,7 +646,10 @@ describe("durable session notifications", () => {
     });
 
     it("retries a failed human handoff and still records it only once", async () => {
-      const { store, toHuman } = escalating({ parent: { running: false } });
+      const { store, toHuman } = escalating({
+        parent: { running: false },
+        child: { running: false },
+      });
       toHuman.mockRejectedValueOnce(new Error("handoff-timeout"));
       await store.subscribe({
         subscriber: "parent",
@@ -926,6 +929,63 @@ describe("durable session notifications", () => {
       await store.retry(new Map([["parent", { running: true }]]));
       expect(sessions).not.toHaveBeenCalled();
       expect(deliver).toHaveBeenCalledTimes(54);
+    });
+
+    // juancode-3rvh.15: every activity event used to list every session and retry
+    // every pending row, holding the serial queue that list/subscribe wait in.
+    it("flushes only on events that concern a pending row, backing off a failing subscriber", async () => {
+      const { store, deliver, sessions } = escalating({ parent: { running: true } });
+      deliver.mockRejectedValue(new Error("no ack"));
+      await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "child" });
+      await store.publish(event("exited"));
+      expect(deliver).toHaveBeenCalledTimes(1);
+      sessions.mockClear();
+      for (let i = 0; i < 20; i++)
+        await store.publish({ sessionId: "unrelated", state: "idle", notify: true });
+      expect(sessions).not.toHaveBeenCalled();
+      expect(deliver).toHaveBeenCalledTimes(1);
+      // The subscriber's own event flushes, but not before its backoff ends.
+      await store.publish({ sessionId: "parent", state: "busy", notify: true });
+      expect(deliver).toHaveBeenCalledTimes(1);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+      try {
+        await store.publish({ sessionId: "parent", state: "idle", notify: true });
+        expect(deliver).toHaveBeenCalledTimes(2);
+      } finally {
+        clock.mockRestore();
+      }
+      // An explicit retry ignores the backoff.
+      deliver.mockResolvedValue(undefined);
+      await store.retry();
+      expect(deliver).toHaveBeenCalledTimes(3);
+      expect(await store.inbox("parent")).toMatchObject([{ delivered: true }]);
+    });
+
+    it("gives up on a result whose subscriber and reported session are both gone", async () => {
+      const { store, deliver, toHuman } = escalating({
+        parent: { running: false },
+        live: { running: false },
+      });
+      toHuman.mockImplementation(async (item: unknown) => {
+        if ((item as { sessionId: string }).sessionId === "child")
+          throw new Error("handoff-session-not-found");
+      });
+      await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "child" });
+      await store.subscribe({ subscriber: "parent", targetType: "session", targetId: "live" });
+      await store.publish(event("exited"));
+      await store.publish({ sessionId: "live", state: "exited", notify: true });
+      await store.retry();
+      expect(deliver).not.toHaveBeenCalled();
+      // Tried once, never again, and it no longer blocks the subscriber's next result.
+      expect(toHuman.mock.calls.map((c) => (c[0] as { sessionId: string }).sessionId)).toEqual([
+        "child",
+        "live",
+      ]);
+      expect(await store.inbox("parent")).toMatchObject([
+        { sessionId: "live", delivered: true, escalatedTo: "human" },
+        { sessionId: "child", delivered: true, abandoned: true },
+      ]);
     });
 
     it("escalates nothing while the core cannot list sessions", async () => {

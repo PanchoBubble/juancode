@@ -78,6 +78,9 @@ export interface SessionNotification {
   /** The daemon typed this into the subscriber's box and never submitted it
    *  (stuck kind=undelivered): the next delivery skips the subscriber. */
   unsubmitted?: boolean;
+  /** Given up: nobody runs to receive it and the session it reports on is gone, so
+   *  the human handoff cannot be recorded either. Kept for the inbox, never retried. */
+  abandoned?: boolean;
 }
 export interface SessionLiveness {
   running: boolean;
@@ -106,6 +109,10 @@ export class SessionNotifications {
   private work: Promise<unknown> = Promise.resolve();
   private warnedCycles = new Set<string>();
   private guarded = "";
+  /** Per subscriber with a failed delivery: failures so far and when an event-driven
+   *  flush may try its pending rows again (they go in order, so one waits for all). A
+   *  new result for it resets it. In memory: a restart retries everything once. */
+  private backoff = new Map<string, { failures: number; until: number }>();
   constructor(
     path: string,
     private deps: NotificationDeps,
@@ -265,7 +272,7 @@ export class SessionNotifications {
       .prepare(`SELECT body FROM notifications WHERE delivered = 1 AND (${where})`)
       .all(...params)
       .map((r) => JSON.parse(String(r.body)) as SessionNotification)
-      .filter((item) => !item.escalatedTo && !item.typed);
+      .filter((item) => !settled(item));
   }
   /** Take stale results back out of their subscribers' queues (juancode-hosg) and
    *  drop the rows withdrawn, so nothing retries them. Best effort: one the queue
@@ -384,6 +391,7 @@ export class SessionNotifications {
       if (event.sessionId && (event.state === "exited" || event.state === "failed"))
         await this.recheckAccepted(event.sessionId);
       const superseded: SessionNotification[] = [];
+      let queuedAny = false;
       for (const row of this.rows()) {
         if (
           row.targetType === "session"
@@ -482,13 +490,26 @@ export class SessionNotifications {
             .run(notification.id, row.id, row.subscriber, JSON.stringify(notification));
           this.advance(row, event, finished);
           this.db.exec("COMMIT");
+          queuedAny = true;
+          this.backoff.delete(row.subscriber);
         } catch (e) {
           this.db.exec("ROLLBACK");
           throw e;
         }
       }
       await this.withdraw(superseded);
-      if (flush) await this.flushPending();
+      // Only an event that queued a result or concerns a subscriber with one pending
+      // flushes, and then only rows past their backoff (juancode-3rvh.15): any other
+      // event left nothing new to deliver.
+      if (
+        flush &&
+        (queuedAny ||
+          (event.sessionId &&
+            this.db
+              .prepare("SELECT 1 FROM notifications WHERE delivered = 0 AND subscriber = ? LIMIT 1")
+              .get(event.sessionId)))
+      )
+        await this.flushPending(undefined, false);
     });
   }
   /** The daemon queue accepting a result is not the subscriber reading it: one that
@@ -501,7 +522,7 @@ export class SessionNotifications {
       .prepare("SELECT body FROM notifications WHERE subscriber = ? AND delivered = 1")
       .all(subscriber)
       .map((r) => JSON.parse(String(r.body)) as SessionNotification)
-      .filter((item) => !item.escalatedTo && !item.typed);
+      .filter((item) => !settled(item));
     if (!items.length) return;
     let text: string;
     try {
@@ -535,7 +556,7 @@ export class SessionNotifications {
         .get(id, subscriber);
       if (!row) return;
       const item = JSON.parse(String(row.body)) as SessionNotification;
-      if (item.escalatedTo) return;
+      if (settled(item)) return;
       item.delivered = false;
       item.unsubmitted = true;
       item.deliveryError = `Typed into ${subscriber}'s input box and never submitted`;
@@ -545,20 +566,37 @@ export class SessionNotifications {
       await this.flushPending();
     });
   }
-  /** snapshot: a session list the caller already fetched, used instead of a new one. */
-  private async flushPending(snapshot?: Map<string, SessionLiveness> | null): Promise<void> {
-    const rows = this.db
-      .prepare("SELECT * FROM notifications WHERE delivered = 0 ORDER BY rowid")
-      .all();
+  /** snapshot: a session list the caller already fetched, used instead of a new one.
+   *  force: false skips the pending rows of a subscriber still backing off. */
+  private async flushPending(
+    snapshot?: Map<string, SessionLiveness> | null,
+    force = true,
+  ): Promise<void> {
+    const now = Date.now();
+    const blocked = new Set<string>();
+    const items: SessionNotification[] = [];
+    for (const row of this.db
+      .prepare("SELECT body FROM notifications WHERE delivered = 0 ORDER BY rowid")
+      .all()) {
+      const item = JSON.parse(String(row.body)) as SessionNotification;
+      if (force || (this.backoff.get(item.subscriber)?.until ?? 0) <= now) items.push(item);
+    }
     const sessions =
-      rows.length && this.deps.sessions && this.deps.toHuman
+      items.length && this.deps.sessions && this.deps.toHuman
         ? snapshot !== undefined
           ? snapshot
           : await this.deps.sessions().catch(() => null)
         : null;
-    const blocked = new Set<string>();
-    for (const row of rows) {
-      const item = JSON.parse(String(row.body)) as SessionNotification;
+    const failed = (item: SessionNotification, e: unknown) => {
+      item.deliveryError = String(e);
+      blocked.add(item.subscriber);
+      const failures = (this.backoff.get(item.subscriber)?.failures ?? 0) + 1;
+      this.backoff.set(item.subscriber, {
+        failures,
+        until: Date.now() + Math.min(RETRY_BASE_MS * 2 ** (failures - 1), RETRY_MAX_MS),
+      });
+    };
+    for (const item of items) {
       if (blocked.has(item.subscriber)) continue;
       // The daemon queues for an exited or sleeping session and then drops the queue,
       // so the result goes up the dispatch chain to the nearest running ancestor,
@@ -587,7 +625,13 @@ export class SessionNotifications {
             delete item.deliveryError;
           } catch (e) {
             item.deliveryError = String(e);
-            blocked.add(item.subscriber);
+            // The handoff needs the reported session; once the core no longer knows it,
+            // no retry can succeed, and this row would block the subscriber's others.
+            if (sessions.size && !sessions.has(item.sessionId)) {
+              item.delivered = true;
+              item.abandoned = true;
+              console.warn(`session notifications: giving up on ${item.id}: ${item.deliveryError}`);
+            } else failed(item, e);
           }
           this.db
             .prepare("UPDATE notifications SET body = ?, delivered = ? WHERE id = ?")
@@ -604,9 +648,9 @@ export class SessionNotifications {
         );
         item.delivered = true;
         delete item.deliveryError;
+        this.backoff.delete(item.subscriber);
       } catch (e) {
-        item.deliveryError = String(e);
-        blocked.add(item.subscriber);
+        failed(item, e);
       }
       this.db
         .prepare("UPDATE notifications SET body = ?, delivered = ? WHERE id = ?")
@@ -646,6 +690,7 @@ export class SessionNotifications {
       await this.flushPending();
     });
   }
+  /** Every pending row now, backoff or not: reconnect, the wakeup cron, an explicit ask. */
   retry(sessions?: Map<string, SessionLiveness> | null): Promise<void> {
     return this.serial(() => this.flushPending(sessions));
   }
@@ -670,6 +715,14 @@ function humanText(item: SessionNotification): string {
   return `Result of session ${item.sessionId} (${item.state}) for ${
     item.escalatedFrom ?? item.subscriber
   }, which is no longer running (exited or asleep), so no agent received it:\n${item.output}`;
+}
+
+const RETRY_BASE_MS = 15_000;
+const RETRY_MAX_MS = 5 * 60_000;
+
+/** Done with: the human has it, the subscriber's transcript shows it, or given up. */
+function settled(item: SessionNotification): boolean {
+  return Boolean(item.escalatedTo || item.typed || item.abandoned);
 }
 
 function resultFinishes(output: string): boolean {
