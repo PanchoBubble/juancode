@@ -505,7 +505,7 @@ private struct FeedbackPanelView: View {
                 persist(next)
                 retryKey = nil
                 if let sessionId {
-                    model.revealSession(sessionId)
+                    model.revealDispatchedSessionOnMap(sessionId)
                     close()
                 } else {
                     model.errorMessage = (reply?["message"] as? String) ?? "Feedback orchestrator queued."

@@ -7119,6 +7119,16 @@ final class AppModel {
         return true
     }
 
+    /// A fresh dispatch (the Feedback panel's Fix): open the map if it is closed and send it
+    /// to the new session. Unlike `focusAgentMap` this needs no pebble yet, and it never
+    /// falls back to the terminal view (juancode-jx9m.1).
+    func revealDispatchedSessionOnMap(_ id: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        if isOracleSession(id) { openAssistantChat?(id); return }
+        if !showingAgentMap { openAgentMap() }
+        agentMapFocusRequest = id
+    }
+
     func chainGraphLinks(_ chain: Chain) -> [ChainGraphLink] {
         // Nested dispatches: each session's recorded dispatcher (`parentSessionId`).
         let dispatched = chain.members.compactMap { member -> ChainGraphLink? in
