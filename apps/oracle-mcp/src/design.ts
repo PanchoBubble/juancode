@@ -366,6 +366,8 @@ export async function designToolSchema(name: string): Promise<unknown> {
 
 /** Who made a call, carried on its change event (juancode-r9e3.1, .6). */
 export type CallMeta = { sessionId?: string; pins?: string[] };
+/** When each doc last published an activity event: at most one a second. */
+const lastActivity = new Map<string, number>();
 
 /** Runs one core tool against the doc's shared graph; a mutating tool saves the file and
  *  publishes one change event naming the frames and layers it touched. */
@@ -405,6 +407,22 @@ export async function callDesignTool(
           at: Date.now(),
         });
       }
+    } else if (meta.sessionId && Date.now() - (lastActivity.get(abs) ?? 0) >= 1000) {
+      // Read-only calls feed the chat's "last tool" line only (juancode-jx9m.10): no save,
+      // no mtime, so the panel refetches nothing.
+      lastActivity.set(abs, Date.now());
+      const id = typeof args.id === "string" ? args.id : undefined;
+      const on = id && d.graph.getNode(id)?.name;
+      publishDesignEvent({
+        kind: "activity",
+        path: abs,
+        frames: [],
+        nodes: [],
+        sessionId: meta.sessionId,
+        tool: name,
+        summary: on ? `${name} on ${on}` : name,
+        at: Date.now(),
+      });
     }
     return result;
   });

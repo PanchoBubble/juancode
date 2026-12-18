@@ -16,8 +16,9 @@ export type DesignEventNode = {
 };
 
 export type DesignEvent = {
-  /** edit: layers changed; comment: threads changed; chat: the doc's chat log changed. */
-  kind: "edit" | "comment" | "chat";
+  /** edit: layers changed; comment: threads changed; chat: the doc's chat log changed;
+   *  activity: a session ran a read-only tool (nothing changed, no mtime). */
+  kind: "edit" | "comment" | "chat" | "activity";
   path: string;
   mtimeMs?: number;
   /** Top-level frames (Section children count) the call touched; empty = the whole doc. */
@@ -38,7 +39,8 @@ const listeners = new Set<Listener>();
 const last = new Map<string, DesignEvent>();
 
 export function publishDesignEvent(e: DesignEvent): void {
-  last.set(e.path, e);
+  // Activity must not displace the edit a reconnecting client catches up from.
+  if (e.kind !== "activity") last.set(e.path, e);
   for (const l of listeners) {
     try {
       l(e);

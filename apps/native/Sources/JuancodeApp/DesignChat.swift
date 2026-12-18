@@ -397,8 +397,9 @@ struct DesignChatPanel: View {
                             Button("Open session") { model.selectSidebarSession(s.id) }.buttonStyle(.link).clickCursor()
                         }
                         .font(.system(size: 10.5))
-                    }
-                    if store.editing[path]?.sessionId == s.id {
+                    } else if let turn = pendingTurn(s) {
+                        workingRow(turn, s).id("working")
+                    } else if store.editing[path]?.sessionId == s.id {
                         HStack(spacing: 6) {
                             Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)
                             Text("\(s.title) is editing…").foregroundStyle(WorkspaceTheme.inProgress)
@@ -426,12 +427,55 @@ struct DesignChatPanel: View {
     /// Step 7 of the data flow: a delivered turn, the session idle, and no reply through the
     /// tool. shortcut: a note, no transcript scraping.
     private func silentNote(_ s: SessionMeta) -> String? {
-        guard let last = entries.last(where: { $0.kind == "owner" && $0.state != "draft" }),
-              last.state == "delivered", last.to == s.id,
-              !entries.contains(where: { $0.kind == "agent" && $0.turn == last.turn }),
-              model.activity(s.id) != .busy, store.editing[path] == nil,
+        guard let last = pendingTurn(s),
+              model.activity(s.id) != .busy, model.activity(s.id) != .waitingInput, store.editing[path] == nil,
               Date().timeIntervalSince1970 * 1000 - last.at > 10_000 else { return nil }
         return "\(s.title) answered in its session."
+    }
+
+    /// The delivered turn to `s` it has not answered yet: from Send to the reply the chat shows
+    /// Sending…, this turn's working/needs-you row, or the silent note; never nothing.
+    private func pendingTurn(_ s: SessionMeta) -> DesignChatEntry? {
+        guard let last = entries.last(where: { $0.kind == "owner" && $0.state != "draft" }),
+              last.state == "delivered", last.to == s.id,
+              !entries.contains(where: { $0.kind == "agent" && $0.turn == last.turn }) else { return nil }
+        return last
+    }
+
+    /// "<session> is working · 0:42" plus the last design tool it ran on this doc, or
+    /// "Needs you" while the session waits on the owner (juancode-jx9m.10).
+    @ViewBuilder private func workingRow(_ turn: DesignChatEntry, _ s: SessionMeta) -> some View {
+        if model.activity(s.id) == .waitingInput {
+            HStack(spacing: 6) {
+                Circle().fill(WorkspaceTheme.attention).frame(width: 6, height: 6)
+                Text("\(s.title) needs you").fontWeight(.semibold).foregroundStyle(WorkspaceTheme.attention)
+                Button("Open session") { model.selectSidebarSession(s.id) }.buttonStyle(.link).clickCursor()
+            }
+            .font(.system(size: 11))
+        } else {
+            let tool = store.lastActivity[path].flatMap { $0.sessionId == s.id && $0.at >= turn.at ? $0 : nil }
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let now = ctx.date.timeIntervalSince1970 * 1000
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)
+                        Text("\(s.title) is working · \(Self.clock(now - turn.at))")
+                            .foregroundStyle(WorkspaceTheme.inProgress).monospacedDigit()
+                    }
+                    .font(.system(size: 11))
+                    if let tool {
+                        Text("\(tool.summary ?? tool.tool ?? "design tool"), \(Int(max(0, now - tool.at) / 1000)) s ago")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 12)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func clock(_ ms: Double) -> String {
+        let s = Int(max(0, ms) / 1000)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                         : String(format: "%d:%02d", s / 60, s % 60)
     }
 
     private func time(_ ms: Double) -> some View {
@@ -486,6 +530,7 @@ struct DesignChatPanel: View {
             case "failed": retryBox(e, reason: e.reason)
             case "sending" where Date().timeIntervalSince1970 * 1000 - e.at > 20_000: retryBox(e, reason: "No delivery report")
             case "sending": Text("Sending…").font(.system(size: 10.5)).foregroundStyle(.secondary)
+            case "delivered": Label("Delivered", systemImage: "checkmark").font(.system(size: 10.5)).foregroundStyle(.secondary)
             default: EmptyView()
             }
         }

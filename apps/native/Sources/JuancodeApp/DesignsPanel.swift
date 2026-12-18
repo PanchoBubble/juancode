@@ -64,6 +64,9 @@ final class DesignsStore {
     /// Each doc's last edit by a session, while it is fresh (~5 s): the "is editing" badge and
     /// the layer outline (juancode-r9e3.2).
     private(set) var editing: [String: DesignEvent] = [:]
+    /// Each doc's last design tool run by a session, read-only or not: the chat's working row
+    /// (juancode-jx9m.10). Activity events land only here.
+    private(set) var lastActivity: [String: DesignEvent] = [:]
     /// Whether the sidecar's event stream is connected; the poll stops listing while it is.
     private(set) var streaming = false
     /// Render stamps: a frame's PNG is refetched when its own stamp or its doc's moves, so an
@@ -222,6 +225,8 @@ final class DesignsStore {
             if chats[e.path] != nil { Task { await loadChat(e.path) } }
             return
         }
+        if e.sessionId != nil, e.tool != nil { lastActivity[e.path] = e }
+        if e.kind == "activity" { return } // nothing changed: no refetch, no relist
         guard let mtime = e.mtimeMs else { return }
         knownMtime[e.path] = mtime
         if e.frames.isEmpty { docStamps[e.path] = mtime }

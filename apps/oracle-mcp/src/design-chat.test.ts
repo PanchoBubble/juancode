@@ -106,6 +106,18 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     }
   });
 
+  it("a read-only call by a session publishes one throttled activity event; without one, none", async () => {
+    const from = events.length;
+    await callDesignTool(fig, "get_node", { id: textId });
+    expect(events.slice(from)).toHaveLength(0);
+    await callDesignTool(fig, "get_node", { id: textId }, { sessionId: "s-1" });
+    await callDesignTool(fig, "get_node", { id: textId }, { sessionId: "s-1" }); // throttled
+    const fresh = events.slice(from);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).toMatchObject({ kind: "activity", path: fig, sessionId: "s-1", tool: "get_node" });
+    expect(fresh[0]!.mtimeMs).toBeUndefined();
+  });
+
   it("a draft never reaches the .fig; Send makes every pin a comment in one save, exactly once", async () => {
     const figBefore = await readFile(fig);
     const draft = await saveDraft(fig, {
