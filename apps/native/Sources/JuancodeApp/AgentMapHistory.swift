@@ -145,8 +145,10 @@ struct AgentMapHistoryView: View {
             Button { expanded = expanded == entry.id ? nil : entry.id } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                        Image(systemName: failed ? "exclamationmark.triangle" : "checkmark")
-                            .foregroundStyle(AgentMapStyle.color(failed ? .failed : .done))
+                        // Only settled entries reach History, so a failure here needs nothing: grey, ended early (juancode-jx9m.15).
+                        Image(systemName: failed ? "minus.circle" : "checkmark")
+                            .foregroundStyle(AgentMapStyle.color(failed ? .exited : .done))
+                            .help(failed ? "Ended early" : "Done")
                         Text(entry.title).fontWeight(.semibold).lineLimit(1)
                         Spacer()
                         Text(Date(timeIntervalSince1970: Double(entry.updatedAt) / 1000), style: .relative)

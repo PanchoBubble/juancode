@@ -466,6 +466,8 @@ struct DenseAgentMap: View {
     @State private var deleting: SessionMeta?
     @State private var killing: SessionMeta?
     @State private var ticketDetail: WorkspaceTicketKey?
+    /// The branch card's Done group, folded by default.
+    @State private var doneOpen = false
     /// Width of sliding trailing side panels covering the right edge of the stable map container.
     /// Used for fit, pan clamping, hit-testing and recentering without reflowing layout columns.
     var trailingInset: CGFloat = 0
@@ -730,6 +732,90 @@ struct DenseAgentMap: View {
         ticketDetail = key
     }
 
+    private typealias StatusRow = (EpicMapGeometry.Node, ChainStatus?)
+
+    /// A branch's children by `ChainStatus`, each group in dispatch order. A task branch
+    /// with no session of its own takes its sessions' most urgent status.
+    private func chainRows(_ children: [EpicMapGeometry.Node]) -> (attention: [StatusRow], working: [StatusRow], done: [StatusRow]) {
+        func statuses(_ nodes: [EpicMapGeometry.Node]) -> [String: ChainStatus] {
+            let own = nodes.compactMap { n in n.sessionID.flatMap { sessions[$0] }.map { (n.id, $0) } }
+            var out = Dictionary(zip(own.map(\.0), ChainStatus.of(siblings: own.map(\.1))), uniquingKeysWith: { a, _ in a })
+            for n in nodes where n.sessionID == nil {
+                if let s = ChainStatus.rollup(Array(statuses(n.children).values)) { out[n.id] = s }
+            }
+            return out
+        }
+        let map = statuses(children)
+        var rows: (attention: [StatusRow], working: [StatusRow], done: [StatusRow]) = ([], [], [])
+        for child in children {
+            let status = map[child.id]
+            switch status {
+            case .needsYou?, .blocked?: rows.attention.append((child, status))
+            case .done?: rows.done.append((child, status))
+            case .working?, nil: rows.working.append((child, status))
+            }
+        }
+        rows.done.sort { ($0.1?.rank ?? 0) < ($1.1?.rank ?? 0) }
+        return rows
+    }
+
+    private func statusColor(_ status: ChainStatus?) -> Color {
+        switch status {
+        case .needsYou?, .blocked?: AgentMapStyle.color(.needsYou)
+        case .done(endedEarly: true)?: AgentMapStyle.color(.exited)
+        case .done?: AgentMapStyle.color(.done)
+        case .working?, nil: AgentMapStyle.color(.working)
+        }
+    }
+
+    private func childRow(_ child: EpicMapGeometry.Node, _ status: ChainStatus?) -> some View {
+        Button { branch.open(child.id, in: roots) } label: {
+            HStack(spacing: 8) {
+                if status == .working {
+                    WorkingSpinner(color: statusColor(status))
+                } else if let status {
+                    Image(systemName: status == .done(endedEarly: false) ? "checkmark.circle" : "circle.fill")
+                        .foregroundStyle(statusColor(status))
+                }
+                Text(title(child)).lineLimit(2)
+                    .foregroundStyle(status == .done(endedEarly: true) ? WorkspaceTheme.secondary : WorkspaceTheme.text)
+                Spacer(minLength: 4)
+                Text(child.children.isEmpty ? (status?.label ?? taskStatus(child)) : "\(child.children.count) tasks ›")
+                    .foregroundStyle(WorkspaceTheme.secondary)
+            }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 5))
+        }.buttonStyle(.plain)
+        .contextMenu { sessionMenu(child.sessionID) }
+    }
+
+    /// One attention row: what it is, why, and one action (open the session to answer or
+    /// unstick it); a failure also offers Acknowledge, which folds it into Done.
+    private func attentionRow(_ child: EpicMapGeometry.Node, _ status: ChainStatus?) -> some View {
+        let id = child.sessionID
+        let failed = id.flatMap { sessions[$0] }?.status.state == .failed
+        return HStack(spacing: 8) {
+            Image(systemName: status == .needsYou ? "questionmark.bubble" : "exclamationmark.octagon")
+                .foregroundStyle(statusColor(status))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title(child)).fontWeight(.semibold).lineLimit(1)
+                Text(status?.reason ?? (child.children.isEmpty ? "Waiting for your answer" : "\(child.children.count) tasks ›"))
+                    .foregroundStyle(WorkspaceTheme.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            if let id {
+                Button(status == .needsYou ? "Answer" : "Open") { openTerminal(id) }
+                    .buttonStyle(.borderedProminent).tint(statusColor(status)).controlSize(.small)
+                if failed {
+                    WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") { model.acknowledgeFailure(id) }
+                }
+            } else {
+                Button("Show") { branch.open(child.id, in: roots) }.controlSize(.small)
+            }
+        }
+        .padding(.vertical, 4)
+        .contextMenu { sessionMenu(id) }
+    }
+
     private func branchCard(_ node: EpicMapGeometry.Node, size: CGSize) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -746,38 +832,51 @@ struct DenseAgentMap: View {
                 WorkspaceIconButton(label: "Close branch", systemImage: "xmark") { branch = EpicMapBranch() }
             }
             Text(title(node)).font(.system(size: 14, weight: .semibold))
-            Text("\(node.children.count) child tasks").foregroundStyle(WorkspaceTheme.secondary)
+            // Design 'Chain statuses B' (juancode-jx9m.15): attention band, Working, Done folded.
+            let rows = chainRows(node.children)
+            let shown = rows.attention.count + rows.working.count + (doneOpen ? rows.done.count : 0)
+            let headers = [rows.attention, rows.working, rows.done].filter { !$0.isEmpty }.count
+            HStack(spacing: 8) {
+                Text("\(node.children.count) child tasks").foregroundStyle(WorkspaceTheme.secondary)
+                if !rows.attention.isEmpty {
+                    Text("\(rows.attention.count) need you or blocked").foregroundStyle(AgentMapStyle.color(.needsYou))
+                }
+                if !rows.working.isEmpty { Text("\(rows.working.count) working").foregroundStyle(AgentMapStyle.color(.working)) }
+                if !rows.done.isEmpty { Text("\(rows.done.count) done").foregroundStyle(AgentMapStyle.color(.done)) }
+            }
             ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(node.children, id: \.id) { child in
-                        Button { branch.open(child.id, in: roots) } label: {
-                            HStack(spacing: 8) {
-                                if let session = child.sessionID.flatMap({ sessions[$0] }) {
-                                    if session.status.state.isRunning {
-                                        WorkingSpinner(color: AgentMapStyle.color(session.status.state))
-                                    } else {
-                                        Image(systemName: session.status.state == .done ? "checkmark.circle" : "circle.fill")
-                                            .foregroundStyle(AgentMapStyle.color(session.status.state))
-                                    }
-                                    Text(title(child)).lineLimit(2)
-                                    Spacer(minLength: 4)
-                                    Text(child.children.isEmpty ? taskStatus(child) : "\(child.children.count) tasks ›")
-                                        .foregroundStyle(WorkspaceTheme.secondary)
-                                } else {
-                                    Text(title(child)); Spacer()
-                                    Text(child.children.isEmpty ? taskStatus(child) : "\(child.children.count) tasks ›")
-                                        .foregroundStyle(WorkspaceTheme.secondary)
-                                }
-                            }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 5))
-                        }.buttonStyle(.plain)
-                        .contextMenu { sessionMenu(child.sessionID) }
+                VStack(alignment: .leading, spacing: 2) {
+                    if !rows.attention.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("NEEDS YOU OR BLOCKED · \(rows.attention.count)")
+                                .font(.system(size: 10, weight: .bold)).foregroundStyle(AgentMapStyle.color(.needsYou))
+                            ForEach(rows.attention, id: \.0.id) { child, status in attentionRow(child, status) }
+                        }
+                        .padding(6)
+                        .background(AgentMapStyle.color(.needsYou).opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(AgentMapStyle.color(.needsYou).opacity(0.35)))
+                    }
+                    if !rows.working.isEmpty {
+                        Text("Working · \(rows.working.count)").fontWeight(.semibold).padding(.top, 4)
+                        ForEach(rows.working, id: \.0.id) { child, status in childRow(child, status) }
+                    }
+                    if !rows.done.isEmpty {
+                        let early = rows.done.filter { $0.1 == .done(endedEarly: true) }.count
+                        Button { doneOpen.toggle() } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: doneOpen ? "chevron.down" : "chevron.right")
+                                Text("Done · \(rows.done.count)").fontWeight(.semibold)
+                                Spacer()
+                                if early > 0 { Text("incl. \(early) ended early").foregroundStyle(WorkspaceTheme.secondary) }
+                            }.padding(.vertical, 4).contentShape(Rectangle())
+                        }.buttonStyle(.plain).padding(.top, 4)
+                        if doneOpen { ForEach(rows.done, id: \.0.id) { child, status in childRow(child, status) } }
                     }
                     if node.children.isEmpty {
                         Text(taskStatus(node)).foregroundStyle(WorkspaceTheme.secondary)
                     }
                 }
-            }.frame(height: node.children.isEmpty ? 24 : min(CGFloat(node.children.count) * 42, max(40, min(260, size.height - 190))))
+            }.frame(height: node.children.isEmpty ? 24 : min(CGFloat(shown) * 42 + CGFloat(headers) * 26, max(40, min(300, size.height - 190))))
             Divider()
             HStack {
                 if let key = ticket(node) {
