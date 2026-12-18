@@ -1744,9 +1744,11 @@ final class AppModel {
     /// Bumped by `revealInSidebar` so the sidebar re-expands and scrolls to the selection
     /// even when it did not change (an `onChange` of `selection` would not fire).
     var sidebarRevealToken = 0
-    var projectsSidebarVisible = true {
+    /// Remembered across launches; hidden, the window keeps the collapsed icon rail.
+    var projectsSidebarVisible = UserDefaults.standard.object(forKey: "sidebar.projectsVisible") as? Bool ?? true {
         didSet {
             guard oldValue != projectsSidebarVisible else { return }
+            UserDefaults.standard.set(projectsSidebarVisible, forKey: "sidebar.projectsVisible")
             if projectsSidebarVisible { LocalAnalytics.track("panel.projectsSidebar") }
             LayoutTransitionGate.shared.begin(for: .milliseconds(500))
         }

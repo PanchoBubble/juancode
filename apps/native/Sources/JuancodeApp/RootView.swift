@@ -158,6 +158,8 @@ private struct WindowContent: View {
         // sidebar; the native toolbar toggle writes back through the same binding.
         // The split view sits in an HStack with the docked questions on the right edge.
         return HStack(spacing: 0) {
+        // Collapsed, the sidebar leaves its icon rail rather than vanishing (juancode-jx9m.13).
+        if !model.projectsSidebarVisible { CollapsedSidebarRail() }
         NavigationSplitView(columnVisibility: Binding(
             get: { model.projectsSidebarVisible ? .all : .detailOnly },
             set: { model.projectsSidebarVisible = $0 != .detailOnly }
@@ -2400,19 +2402,7 @@ struct SidebarView: View {
         .perfTrackBody()
     }
 
-    /// The project a cwd groups under: git's worktree→repo map, else the
-    /// `<repo>-worktrees/<name>` heuristic, tried on the cwd and then each parent, so
-    /// a session in a worktree's subfolder (`slot-02/apps/native`) joins its repo.
-    private func sidebarProjectKey(_ cwd: String) -> String {
-        var path = cwd
-        while path.count > 1 {
-            if let root = model.worktreeRepoRoots[path] { return root }
-            let folded = projectCwd(for: path)
-            if folded != path { return folded }
-            path = (path as NSString).deletingLastPathComponent
-        }
-        return model.worktreeRepoRoots[cwd] ?? cwd
-    }
+    private func sidebarProjectKey(_ cwd: String) -> String { model.sidebarProjectKey(cwd) }
 
     private func pendingCreates(in group: FolderGroup) -> [AppModel.PendingCreate] {
         model.pendingCreates.filter {
