@@ -140,13 +140,21 @@ final class AppModel {
     var sessions: [SessionMeta] = [] {
         // A failure acknowledgement lasts only while that failure does (juancode-l4im.8).
         didSet {
-            let standing = MapExit.standingAcknowledgements(acknowledgedFailures, sessions: sessions)
-            if standing != acknowledgedFailures { acknowledgedFailures = standing }
+            // An in-place patch (`applyMetaPatch`) touched one row: judge only its acknowledgement
+            // and skip the project fold, which cannot change (same id, same cwd/worktreePath).
+            // Otherwise every ~1.8 Hz sessionMeta frame re-folded all sessions (juancode-znj8.8).
+            if !acknowledgedFailures.isEmpty {
+                let standing = MapExit.standingAcknowledgements(
+                    acknowledgedFailures, sessions: inPlacePatch.map { [$0] } ?? sessions)
+                if standing != acknowledgedFailures { acknowledgedFailures = standing }
+            }
             followHandoff()
-            refreshDesignProjects()
+            if inPlacePatch == nil { refreshDesignProjects() }
             refreshResultSessions()
         }
     }
+    /// Set by `applyMetaPatch` around a write that keeps the row's id, cwd and worktreePath.
+    @ObservationIgnored private var inPlacePatch: SessionMeta?
     /// The Designs tab's project folders (`computeDesignProjects`), kept here and refreshed when
     /// `sessions` or `worktreeRepoRoots` change, so views read it instead of re-folding every
     /// session per body (juancode-m3mt.30). Assigned only when it differs.
@@ -1103,7 +1111,9 @@ final class AppModel {
         case .patch(let idx):
             let moved = sessions[idx].cwd != meta.cwd
                 || sessions[idx].worktreePath != meta.worktreePath
+            inPlacePatch = moved ? nil : meta
             sessions[idx] = meta
+            inPlacePatch = nil
             metaCache[meta.id] = meta
             refreshGate.notePatch(meta)
             // Title/usage patches don't touch the folder, so the at-risk index only
@@ -3280,7 +3290,7 @@ final class AppModel {
         guard !viewerPrsLoading else { return }
         guard viewerPrRefreshDue(lastFetched: viewerPrsFetchedAt, now: Date(),
                                  focused: NSApp.isActive, force: force) else {
-            if viewerPrsFetchedAt != nil { resolveRepoIdentities() }
+            // No identity rescan on a no-op tick: new folders resolve via resolveRepoIdentitiesIfActive.
             return
         }
         guard let reads = core.github else {
