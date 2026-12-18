@@ -10,6 +10,8 @@ import JuancodeDesktop
 struct FeedbackCornerButton: View {
     @State private var items: [FeedbackItem] = []
     @State private var loadError: String?
+    @State private var draft = ""
+    @State private var attachments: [URL] = []
     @State private var showing = false
     @State private var hovering = false
     private let store = FeedbackStore()
@@ -60,11 +62,13 @@ struct FeedbackCornerButton: View {
         .popover(isPresented: $showing, arrowEdge: .top) {
             FeedbackPanelView(
                 items: $items,
+                draft: $draft,
+                attachments: $attachments,
                 loadError: $loadError,
                 store: store,
                 close: { showing = false }
             )
-            .fixesPopoverFirstClick(survivesAppSwitch: true)
+            .fixesPopoverFirstClick(survivesAppSwitch: true, requiresExplicitDismissal: true)
         }
         .padding(.trailing, 14)
         .padding(.bottom, 14)
@@ -84,14 +88,14 @@ struct FeedbackCornerButton: View {
 private struct FeedbackPanelView: View {
     @Environment(AppModel.self) private var model
     @Binding var items: [FeedbackItem]
+    @Binding var draft: String
+    @Binding var attachments: [URL]
     @Binding var loadError: String?
     let store: FeedbackStore
     let close: () -> Void
 
     @AppStorage("feedback.provider") private var providerRaw = ProviderId.claude.rawValue
     @AppStorage("feedback.projectPath") private var projectOverride = ""
-    @State private var draft = ""
-    @State private var attachments: [URL] = []
     @State private var dropTargeted = false
     @State private var showDispatched = false
     @State private var dispatching = false
@@ -178,6 +182,13 @@ private struct FeedbackPanelView: View {
                     .foregroundStyle(.orange)
             }
             Spacer()
+            Button(action: close) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close feedback")
+            .help("Close feedback (keeps draft)")
+            .clickCursor()
         }
     }
 

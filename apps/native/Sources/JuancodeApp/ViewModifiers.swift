@@ -33,8 +33,10 @@ extension View {
     /// window activation (juancode-7kc). See `PopoverFirstClickFix`.
     /// `survivesAppSwitch`: keep the popover open (and key again) across switching to
     /// another app and back; a transient popover closes on deactivation (juancode-60om).
-    func fixesPopoverFirstClick(survivesAppSwitch: Bool = false) -> some View {
-        background(PopoverFirstClickFix(survivesAppSwitch: survivesAppSwitch))
+    /// Composition popovers can require explicit dismissal to survive modal interruptions.
+    func fixesPopoverFirstClick(survivesAppSwitch: Bool = false, requiresExplicitDismissal: Bool = false) -> some View {
+        background(PopoverFirstClickFix(survivesAppSwitch: survivesAppSwitch,
+                                        requiresExplicitDismissal: requiresExplicitDismissal))
     }
 
     /// Browser-tab-style middle click (the wheel button) on a row or tab chip. See
@@ -210,25 +212,28 @@ private struct MiddleClickCatcher: NSViewRepresentable {
 /// click on a control registers and the controls paint active.
 struct PopoverFirstClickFix: NSViewRepresentable {
     var survivesAppSwitch = false
+    var requiresExplicitDismissal = false
 
     func makeNSView(context: Context) -> NSView {
         let view = KeyOnAttachView()
         view.survivesAppSwitch = survivesAppSwitch
+        view.requiresExplicitDismissal = requiresExplicitDismissal
         return view
     }
     func updateNSView(_ nsView: NSView, context: Context) {
         (nsView as? KeyOnAttachView)?.claimKey()
     }
 
-    private final class KeyOnAttachView: NSView {
+    final class KeyOnAttachView: NSView {
         var survivesAppSwitch = false
+        var requiresExplicitDismissal = false
         private var observers: [NSObjectProtocol] = []
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
-            if survivesAppSwitch, window != nil { observeAppSwitch() }
+            if survivesAppSwitch || requiresExplicitDismissal, window != nil { observeAppSwitch() }
             claimKey()
         }
 
@@ -243,7 +248,8 @@ struct PopoverFirstClickFix: NSViewRepresentable {
                                                 queue: .main) { [weak self] note in
                 guard let popover = note.object as? NSPopover, let window = self?.window,
                       popover.contentViewController?.view.window === window else { return }
-                popover.behavior = .semitransient
+                // Composition must survive clicks in other windows, including modal panels.
+                popover.behavior = self?.requiresExplicitDismissal == true ? .applicationDefined : .semitransient
             })
             // Back in the app: the main window became key; hand keys back to the popover.
             observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
