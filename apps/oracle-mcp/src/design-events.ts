@@ -24,6 +24,9 @@ export type DesignEvent = {
   /** Top-level frames (Section children count) the call touched; empty = the whole doc. */
   frames: string[];
   nodes: DesignEventNode[];
+  /** False when the frame list (ids, names, sizes) is unchanged, so a viewer skips relisting;
+   *  absent means relist. */
+  relist?: boolean;
   /** The juancode session that made the call, when it said (design_call fromSessionId). */
   sessionId?: string;
   tool?: string;

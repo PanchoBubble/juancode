@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { onDesignEvent, type DesignEvent } from "./design-events.ts";
 import {
   addFrameComment,
   callDesignTool,
@@ -179,6 +180,29 @@ describe("design docs (headless @open-pencil/core)", { timeout: 60_000 }, () => 
     const frames = (await listFrames(fig))[0]!.frames;
     expect(frames.some((f) => f.group)).toBe(false);
     expect(frames.some((f) => f.name === "Card")).toBe(true);
+  });
+
+  it("an edit to one frame keeps the other frame's render and skips the relist", async () => {
+    const copy = join(project, "designs", "two-frames.fig");
+    await copyFile(FIXTURE, copy);
+    const events: DesignEvent[] = [];
+    const stop = onDesignEvent((e) => e.path === copy && events.push(e));
+    try {
+      await callDesignTool(copy, "render", {
+        jsx: '<Frame name="Other" w={100} h={60} x={400} bg="#00FF00" />',
+      });
+      const [card, other] = (await listFrames(copy))[0]!.frames;
+      const otherBefore = await renderFrame(copy, other!.id, 1);
+      const cardBefore = await renderFrame(copy, card!.id, 1);
+      expect(events.at(-1)!.relist).toBe(true); // a new frame changes the list
+
+      await callDesignTool(copy, "set_fill", { id: card!.id, color: "#0000FF" });
+      expect(events.at(-1)).toMatchObject({ frames: [card!.id], relist: false });
+      expect(await renderFrame(copy, other!.id, 1)).toBe(otherBefore); // still the cached bytes
+      expect(await renderFrame(copy, card!.id, 1)).not.toEqual(cardBefore);
+    } finally {
+      stop();
+    }
   });
 
   it("a doc pushed out of the bounded open-doc cache reopens with its saved edits", async () => {

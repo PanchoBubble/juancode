@@ -247,7 +247,10 @@ final class DesignsStore {
             }
         }
         if found {
-            Task { await refetchPages(e.path, mtime) }
+            // An in-frame edit leaves the frame list as it was: skip the relist round trip.
+            let known = Set((pages[e.path] ?? []).flatMap { $0.frames.map(\.id) })
+            let listUnchanged = e.relist == false && !e.frames.isEmpty && e.frames.allSatisfy(known.contains)
+            if listUnchanged { fetchedAt[e.path] = mtime } else { Task { await refetchPages(e.path, mtime) } }
         } else if DesignDoc.isListable(e.path, projects: projects) {
             scheduleRefresh() // a new doc under a listed project
         }
@@ -1315,7 +1318,7 @@ struct DesignFrameImage: View {
             // A burst of agent edits moves the URL per call: wait out the burst, so only the
             // newest render is fetched (a newer URL cancels this task).
             if image != nil {
-                await Nap.ms(150)
+                await Nap.ms(50)
                 if Task.isCancelled { return }
             }
             guard let (data, response) = try? await session.data(from: url),

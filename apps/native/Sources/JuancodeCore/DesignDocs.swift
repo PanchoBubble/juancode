@@ -197,6 +197,8 @@ public struct DesignEvent: Decodable, Sendable, Equatable {
     /// Touched top-level frames; empty means the whole doc.
     public var frames: [String]
     public var nodes: [Node]
+    /// False when the frame list is unchanged (an in-frame edit); nil from an older sidecar.
+    public var relist: Bool?
     public var sessionId: String?
     public var tool: String?
     public var summary: String?

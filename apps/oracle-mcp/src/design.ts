@@ -133,6 +133,10 @@ type Doc = {
   graph: SceneGraph;
   figma: Api.FigmaAPI;
   renders: Map<string, Uint8Array>;
+  /** `node@scale` -> when the viewer last asked for that render (juancode-jx9m.12). */
+  asked: Map<string, number>;
+  /** Bumped per mutating call, so a pre-render queued behind a newer edit skips itself. */
+  rev: number;
 };
 
 const docs = new Map<string, Promise<Doc>>();
@@ -195,7 +199,16 @@ async function load(path: string): Promise<Doc> {
   const figma = new c.FigmaAPI(graph);
   figma.exportImage = (ids, o) =>
     c.headlessRenderNodes(graph, o.pageId ?? figma.currentPageId, ids, o);
-  return { path, mtimeMs: st.mtimeMs, size: st.size, graph, figma, renders: new Map() };
+  return {
+    path,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    graph,
+    figma,
+    renders: new Map(),
+    asked: new Map(),
+    rev: 0,
+  };
 }
 
 /** The open doc for a file, reloaded when the file changed on disk since (the user saved it
@@ -329,18 +342,24 @@ export async function renderFrame(path: string, nodeId: string, scale = 1): Prom
   const abs = checkPath(path);
   return serial(abs, async () => {
     const d = await doc(abs);
-    const key = `${nodeId}@${scale}`;
-    const hit = d.renders.get(key);
-    if (hit) return hit;
-    const node = d.graph.getNode(nodeId);
-    const page = node && pageOf(d.graph, nodeId);
-    if (!node || !page) throw new DesignNotFound(`no node ${nodeId} in ${abs}`);
-    const c = await core();
-    const png = await c.headlessRenderNodes(d.graph, page, [nodeId], { scale, format: "PNG" });
-    if (!png) throw new Error(`renderer returned no image for ${nodeId}`);
-    d.renders.set(key, png);
-    return png;
+    d.asked.set(`${nodeId}@${scale}`, Date.now());
+    return renderIn(d, nodeId, scale);
   });
+}
+
+/** The cached render or a fresh one; the caller holds the doc's `serial` slot. */
+async function renderIn(d: Doc, nodeId: string, scale: number): Promise<Uint8Array> {
+  const key = `${nodeId}@${scale}`;
+  const hit = d.renders.get(key);
+  if (hit) return hit;
+  const node = d.graph.getNode(nodeId);
+  const page = node && pageOf(d.graph, nodeId);
+  if (!node || !page) throw new DesignNotFound(`no node ${nodeId} in ${d.path}`);
+  const c = await core();
+  const png = await c.headlessRenderNodes(d.graph, page, [nodeId], { scale, format: "PNG" });
+  if (!png) throw new Error(`renderer returned no image for ${nodeId}`);
+  d.renders.set(key, png);
+  return png;
 }
 
 function pageOf(graph: SceneGraph, nodeId: string): string | null {
@@ -381,6 +400,7 @@ export async function callDesignTool(
   return serial(abs, async () => {
     const d = await doc(abs);
     const touched = watchNodes(d.graph);
+    const listSig = frameListSig(d.graph);
     let ran: Awaited<ReturnType<typeof exec>>;
     try {
       ran = await exec(d, name, args);
@@ -390,13 +410,15 @@ export async function callDesignTool(
     const { result, mutates } = ran;
     const failed = (result as { error?: unknown } | null)?.error;
     if (mutates) {
-      d.renders.clear();
+      const change = changeOf(d, touched);
+      invalidateRenders(d, touched, change.frames);
       await save(d);
+      const relist = frameListSig(d.graph) !== listSig;
       // A failed call that changed nothing is not news.
       if (!failed || touched.ids.size || touched.deleted.size) {
-        const change = changeOf(d, touched);
         publishDesignEvent({
           ...change,
+          relist,
           summary: change.summary ? `${name} on ${change.summary}` : name,
           kind: /comment/.test(name) ? "comment" : "edit",
           path: abs,
@@ -407,6 +429,7 @@ export async function callDesignTool(
           at: Date.now(),
         });
       }
+      prerender(abs, d, change.frames);
     } else if (meta.sessionId && Date.now() - (lastActivity.get(abs) ?? 0) >= 1000) {
       // Read-only calls feed the chat's "last tool" line only (juancode-jx9m.10): no save,
       // no mtime, so the panel refetches nothing.
@@ -426,6 +449,65 @@ export async function callDesignTool(
     }
     return result;
   });
+}
+
+/** What the frame list shows (ids, names, sizes): equal before and after means no relist. */
+function frameListSig(g: SceneGraph): string {
+  return JSON.stringify(
+    g.getPages().map((p) =>
+      p.childIds.map((id) => {
+        const n = g.getNode(id);
+        return [id, n?.name, n?.width, n?.height, n?.childIds.map((c) => g.getNode(c)?.name)];
+      }),
+    ),
+  );
+}
+
+/** Drops only the renders an edit could have changed (juancode-jx9m.12). Anything we cannot
+ *  place in a frame, a deletion, or a component edit (its instances live in other frames)
+ *  clears them all, as does an empty frame list. */
+function invalidateRenders(d: Doc, t: Touched, frames: string[]): void {
+  const g = d.graph;
+  const inComponent = (id: string): boolean => {
+    for (let n = g.getNode(id); n; n = n.parentId ? g.getNode(n.parentId) : undefined)
+      if (n.type === "COMPONENT" || n.type === "COMPONENT_SET") return true;
+    return false;
+  };
+  const all =
+    !frames.length ||
+    t.deleted.size > 0 ||
+    [...t.ids].some((id) => !frameOf(g, id) || inComponent(id));
+  if (all) return d.renders.clear();
+  for (const key of d.renders.keys()) {
+    const id = key.slice(0, key.lastIndexOf("@"));
+    const f = g.getNode(id)?.type === "SECTION" ? null : frameOf(g, id);
+    if (!f || frames.includes(f)) d.renders.delete(key);
+  }
+}
+
+/** A render the viewer asked for within this long is worth refreshing before it asks again. */
+const PRERENDER_WINDOW_MS = 5 * 60_000;
+
+/** After an edit, re-render the touched frames at the scales the viewer last used, in a
+ *  slot queued right behind the edit, so its fetch is a cache hit. The tool call does not
+ *  wait; a newer edit queued before this runs makes it skip (its own pre-render follows). */
+function prerender(abs: string, d: Doc, frames: string[]): void {
+  const rev = ++d.rev;
+  const now = Date.now();
+  const wanted: [string, number][] = [];
+  for (const [key, at] of d.asked) {
+    if (now - at > PRERENDER_WINDOW_MS) d.asked.delete(key);
+    else {
+      const i = key.lastIndexOf("@");
+      if (frames.includes(key.slice(0, i)))
+        wanted.push([key.slice(0, i), Number(key.slice(i + 1))]);
+    }
+  }
+  if (!wanted.length) return;
+  void serial(abs, async () => {
+    if (d.rev !== rev) return;
+    for (const [id, scale] of wanted) await renderIn(d, id, scale);
+  }).catch(() => undefined); // best effort: the viewer's own fetch renders it
 }
 
 type Touched = { ids: Set<string>; deleted: Map<string, string | null>; stop: () => void };
