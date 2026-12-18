@@ -3,8 +3,8 @@ import JuancodeCore
 import JuancodeClient
 import JuancodeWire
 
-// The workspace renders DenseAgentMap through EpicMapGeometry; AgentMapView hosts the map,
-// side panels, tucked-session handles, and toolbar/sidebar command routing.
+// AgentMapView hosts the Agents at work list, side panels, tucked-session handles, and
+// toolbar/sidebar command routing.
 
 /// A sidebar click the open map follows (juancode-l4im.12): a session row selects its pebble, a
 /// chain card (by slug) focuses the chain.
@@ -184,7 +184,6 @@ struct AgentMapView: View {
         get { model.agentMapLastSession }
         nonmutating set { model.agentMapLastSession = newValue }
     }
-    @State private var epicBranch = EpicMapBranch()
     private var hovered: String? {
         get { model.agentMapHoveredSession }
         nonmutating set { model.hoverOnAgentMap(newValue) }
@@ -264,8 +263,6 @@ struct AgentMapView: View {
         let groups = store.groups
         let filtered = MapProjects.showing(map, groups: groups, project: project)
         let shown = liveOnly ? AgentMapGeometry.active(filtered, keeping: model.unreadResultSessionIds.union(selected.map { [$0] } ?? [])) : filtered
-        // Cell identity must survive project filtering; a cross-project chain still shows both repos.
-        let attribution = MapProjects.attribution(groups)
         let nav = store.nav
         let selectedSession = selected.flatMap { model.sessionOnAgentMap($0) }
         let focusLens = focusScope.map { $0.resolve(in: shown, groups: groups) }
@@ -347,18 +344,6 @@ struct AgentMapView: View {
                 ZStack(alignment: .topTrailing) {
                     if total > 0 {
                         ZStack(alignment: .topLeading) {
-                            DenseAgentMap(map: shown, projects: attribution,
-                                          selected: Binding(get: { selected }, set: { selected = $0 }),
-                                          openTerminal: openTerminal, browseTerminal: showTerminalPanel,
-                                          trailingInset: mapTrailingInset, covered: true, branch: $epicBranch,
-                                          clearSelection: mapBackgroundTap)
-                                .frame(width: stableMapWidth, height: panelHeight)
-                                .clipped()
-                                // The list is the only view (juancode-jx9m.16); the canvas stays mounted, hidden and paused,
-                                // as it ran under List before, for the focus and branch state it still owns.
-                                .opacity(0)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
                             AgentMapDenseList(map: shown, groups: groups, selected: selected,
                                               openSession: { if model.openMapSession($0, savedOutput: false) { showTerminalPanel($0) } },
                                               backgroundTap: mapBackgroundTap)
@@ -366,6 +351,9 @@ struct AgentMapView: View {
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
                                 .disabled(mapCovered)
+                                .focusable().focused($focused).focusEffectDisabled()
+                                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .tab, .return]) { handleKey($0, f) }
+                                .onAppear { focused = true }
                             // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                             if let design {
                                 DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
@@ -516,8 +504,6 @@ struct AgentMapView: View {
                 .onExitCommand {
                     if compactInboxOpen {
                         compactInboxOpen = false
-                    } else if epicBranch.back() {
-                        // Back through the approved nested branch before leaving the map.
                     } else if focusScope != nil {
                         focusScope = nil
                     } else if pickedTicket != nil {
@@ -993,7 +979,7 @@ struct AgentMapView: View {
             .id(s.id)
     }
 
-    /// Select a requested session on the map (DenseAgentMap centres on `selected` automatically).
+    /// Select a requested session (the list scrolls to and rings `selected`).
     private func travel(_ id: String, _ f: Frame) {
         if model.openClosedResult(sessionId: id) { return }
         model.savedOutputId = nil
@@ -1063,7 +1049,7 @@ struct AgentMapView: View {
         hovered = nil
     }
 
-    /// A sidebar click: routes selection or focus scope to DenseAgentMap.
+    /// A sidebar click: routes selection or focus scope to the list.
     private func follow(_ pick: AgentMapSidebarPick, _ f: Frame) {
         switch pick {
         case let .session(id):
@@ -1110,6 +1096,27 @@ struct AgentMapView: View {
             selected = id
             focused = true
         }
+    }
+
+    /// The list's arrow keys walk the dispatch tree, Tab the next request, Return opens.
+    private func handleKey(_ press: KeyPress, _ f: Frame) -> KeyPress.Result {
+        let map = f.shown, nav = MapNavigation(map)
+        let next: String?
+        switch press.key {
+        case .leftArrow: next = selected.flatMap { nav.sibling(of: $0, step: -1) }
+        case .upArrow: next = selected.flatMap { nav.dispatcher(of: $0) }
+        case .rightArrow: next = selected.flatMap { nav.sibling(of: $0, step: 1) } ?? map.sessions.first?.id
+        case .downArrow: next = selected.flatMap { nav.children[$0]?.first } ?? map.sessions.first?.id
+        case .tab: next = MapAttention.tab(from: selected, in: MapAttention.tabOrder(map), back: press.modifiers.contains(.shift))
+        case .return:
+            guard let id = selected ?? map.sessions.first?.id else { return .ignored }
+            openTerminal(id)
+            return .handled
+        default: return .ignored
+        }
+        guard let next else { return .ignored }
+        showTerminalPanel(next)
+        return .handled
     }
 
     /// A top-bar action, from its button, the View menu or a routed shortcut.

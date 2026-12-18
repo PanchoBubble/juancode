@@ -3,7 +3,7 @@ import JuancodeCore
 import JuancodeServices
 import JuancodeWire
 
-/// Dense list H. The canvas and its camera remain a separate presentation.
+/// Dense list H: the only Agents at work view (juancode-jx9m.16).
 struct AgentMapDenseList: View {
     let map: AgentMap
     let groups: [MapProjects.Group]
@@ -56,6 +56,7 @@ struct AgentMapDenseList: View {
         GeometryReader { geometry in
             let columns = max(1, Int(max(0, geometry.size.width - 16) / 204))
             let width = max(0, (geometry.size.width - 24 - Double(columns - 1) * 8) / Double(columns))
+            ScrollViewReader { scroller in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if !layout.watched.isEmpty {
@@ -96,6 +97,15 @@ struct AgentMapDenseList: View {
                             .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
                     }
             }
+            // A reveal (Feedback's new session, Needs you, a sidebar pick) lands on its card,
+            // also when the card only appears after the request.
+            .onChange(of: allCards.first { $0.contains(sessionId: selected) }?.id, initial: true) { _, id in
+                if let id { withAnimation(.snappy) { scroller.scrollTo(id) } }
+            }
+            .onChange(of: Self.focusedCard(model.agentMapFocusScope, cards: allCards, groups: groups)) { _, id in
+                if let id { withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) } }
+            }
+            }
         }
         .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
         .background(AgentMapStyle.canvas)
@@ -110,6 +120,17 @@ struct AgentMapDenseList: View {
             case let .handoff(handoff): WorkspaceReplyModal(question: handoff, openSession: openSession)
             case .prose: ProseReplySheet(question: question, openSession: openSession)
             }
+        }
+    }
+
+    /// The first card a sidebar chain or project focus names.
+    static func focusedCard(_ scope: MapFocusScope?, cards: [DenseMapList.Card], groups: [MapProjects.Group]) -> String? {
+        switch scope {
+        case let .chains(slugs)?: return cards.first { $0.chain.map(slugs.contains) == true }?.id
+        case let .project(root)?:
+            let ids = groups.filter { $0.project == root }.reduce(into: Set<String>()) { $0.formUnion($1.sessions) }
+            return cards.first { $0.sessions.contains { ids.contains($0.id) } }?.id
+        default: return nil
         }
     }
 
@@ -160,7 +181,9 @@ struct AgentMapDenseList: View {
         ForEach(days.prefix(open), id: \.day) { group in
             dayHeader(Self.dayLabel(group.day))
             ForEach(group.cards) { card in
-                if Self.isSolo(card) { olderSessionRow(card, updatedById: updatedById) } else { olderChainCard(card, updatedById: updatedById) }
+                Group {
+                    if Self.isSolo(card) { olderSessionRow(card, updatedById: updatedById) } else { olderChainCard(card, updatedById: updatedById) }
+                }.id(card.id)
             }
         }
         if days.count > open {
@@ -353,6 +376,7 @@ struct AgentMapDenseList: View {
                     // Rows are rebuilt on reorder; this lets a card slide to its new row instead of popping.
                     cardView(card, width: width, updatedById: updatedById, forceCompact: forceCompact, isWatched: isWatched)
                         .matchedGeometryEffect(id: card.id, in: cardLayout)
+                        .id(card.id)
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
@@ -471,12 +495,20 @@ struct AgentMapDenseList: View {
                             .mapHintTarget("terminal-prompt:\(terminal.id)") { openSession(terminal.id) }
                     } else if let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
                               let reason = ChainStatus.of(blocked).reason {
-                        Button { openSession(blocked.id) } label: {
-                            Text("Blocked · \(reason)").lineLimit(2).multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
-                            .help(blocked.title)
-                            .mapHintTarget("blocked:\(blocked.id)") { openSession(blocked.id) }
+                        HStack(alignment: .top, spacing: 4) {
+                            Button { openSession(blocked.id) } label: {
+                                Text("Blocked · \(reason)").lineLimit(2).multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou))
+                                .help(blocked.title)
+                                .mapHintTarget("blocked:\(blocked.id)") { openSession(blocked.id) }
+                            // A failure with nothing to do folds into Done (juancode-jx9m.15).
+                            if blocked.status.state == .failed {
+                                WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") {
+                                    model.acknowledgeFailure(blocked.id)
+                                }
+                            }
+                        }
                     } else if let item = latestReply(card), let result = item.result {
                         // The inbox line opens the swarm's orchestrator, like the card title, not the saved transcript.
                         Button { openCard(card) } label: {

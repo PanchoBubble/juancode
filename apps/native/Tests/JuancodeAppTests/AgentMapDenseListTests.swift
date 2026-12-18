@@ -27,6 +27,15 @@ import JuancodeWire
         #expect(AgentMapDenseList.dayLabel(17 * day, now: clock, calendar: utc) != AgentMapDenseList.dayLabel(10 * day, now: clock, calendar: utc))
     }
 
+    /// juancode-vbsb: a sidebar chain focus scrolls the list to that chain's card.
+    @Test func chainFocusNamesItsCard() {
+        let cards = [DenseMapList.Card(id: "solo", title: "solo", sessions: []),
+                     DenseMapList.Card(id: "chain:b", title: "b", chain: "b", sessions: [])]
+        #expect(AgentMapDenseList.focusedCard(.chains(["b"]), cards: cards, groups: []) == "chain:b")
+        #expect(AgentMapDenseList.focusedCard(.chains(["x"]), cards: cards, groups: []) == nil)
+        #expect(AgentMapDenseList.focusedCard(nil, cards: cards, groups: []) == nil)
+    }
+
     @Test func cardsFoldSupersededCrashesAndKeepBlockedOnes() {
         func s(_ id: String, _ state: MapState, exit: Int? = nil) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: true),
