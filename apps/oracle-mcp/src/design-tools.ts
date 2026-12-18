@@ -18,6 +18,7 @@ import {
 import {
   ChatError,
   getChat,
+  lastEditSession,
   markDelivery,
   replyTurn,
   saveDraft,
@@ -134,14 +135,11 @@ export function registerDesignTools(server: McpServer, _notify?: OwnerNotify): v
         // become the one its comments go to.
         const edits = (await designTools()).find((t) => t.name === name)?.mutates;
         if (edits && sessionId) {
-          const evidence = docSession(path)
-            ? undefined
-            : (await getChat(path)).find((e) => e.kind === "edit" && e.sessionId);
           linkDocSession(
             resolve(path),
             sessionId,
             false,
-            evidence && "sessionId" in evidence ? evidence.sessionId : undefined,
+            docSession(path) ? undefined : await lastEditSession(path),
           );
         }
       } catch (e) {
@@ -334,13 +332,9 @@ export function registerDesignRoutes(app: Express): void {
       res.json(
         await Promise.all(
           docs.map(async (d) => {
-            const evidence = (await getChat(d.path)).find((e) => e.kind === "edit" && e.sessionId);
             return {
               ...d,
-              sessionId: docSession(
-                d.path,
-                evidence && "sessionId" in evidence ? evidence.sessionId : undefined,
-              ),
+              sessionId: docSession(d.path, await lastEditSession(d.path)),
               recipientId: docRecipient(d.path),
               sessionIds: docSessions(d.path),
             };

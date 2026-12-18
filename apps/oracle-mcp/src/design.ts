@@ -770,6 +770,9 @@ export async function ownerThreadNews(
   };
 }
 
+/** How many docs are parsed and held open (tests). */
+export const openDocCount = () => docs.size;
+
 /** Drops every open doc (tests). */
 export function closeAllDesignDocs(): void {
   for (const path of [...docs.keys()]) forgetDoc(path);

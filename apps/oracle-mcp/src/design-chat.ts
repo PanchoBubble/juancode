@@ -7,7 +7,7 @@
 // appended again with the same id and the last copy wins. Not in git: it holds session ids.
 
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { onDesignEvent, publishDesignEvent, type DesignEvent } from "./design-events.ts";
@@ -127,6 +127,43 @@ const chatEvent = (abs: string) =>
 /** The log with each owner pin's derived state. */
 export type OwnerView = Omit<OwnerEntry, "pins"> & { pins: (ChatPin & { state: PinState })[] };
 export type ChatView = OwnerView | AgentEntry | EditEntry;
+
+/** The first agent edit's session in the doc's log. Reads the log only, never opens the .fig
+ *  (getChat's pin states cost a full parse), and parses just the first edit line: logs reach
+ *  tens of MB and the Designs list calls this per doc on the event loop. */
+export async function lastEditSession(path: string): Promise<string | undefined> {
+  const file = logFile(resolve(path));
+  let raw = "";
+  let size: number;
+  try {
+    size = (await stat(file)).size;
+    const hit = editSessionCache.get(file);
+    if (hit?.size === size) return hit.session; // append-only: same size, same answer
+    raw = await readFile(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const session = firstEditSession(raw);
+  editSessionCache.set(file, { size, session });
+  return session;
+}
+
+const editSessionCache = new Map<string, { size: number; session: string | undefined }>();
+
+function firstEditSession(raw: string): string | undefined {
+  const mark = '"kind":"edit"';
+  for (let at = raw.indexOf(mark); at >= 0; at = raw.indexOf(mark, at + 1)) {
+    const start = raw.lastIndexOf("\n", at) + 1;
+    const end = raw.indexOf("\n", at);
+    try {
+      const e = JSON.parse(raw.slice(start, end < 0 ? undefined : end)) as ChatEntry;
+      if (e.kind === "edit" && e.sessionId) return e.sessionId;
+    } catch {
+      // a torn line, or the mark inside another field: keep looking
+    }
+  }
+  return undefined;
+}
 
 export async function getChat(path: string): Promise<ChatView[]> {
   const abs = resolve(path);
@@ -282,7 +319,10 @@ async function reanchor(abs: string, pins: ChatPin[]): Promise<ChatPin[]> {
     }
     byName ??= (await listFrames(abs))
       .flatMap((pg) => pg.frames)
-      .reduce((m, f) => m.set(f.name, [...(m.get(f.name) ?? []), f.id]), new Map<string, string[]>());
+      .reduce(
+        (m, f) => m.set(f.name, [...(m.get(f.name) ?? []), f.id]),
+        new Map<string, string[]>(),
+      );
     const ids = p.frameName ? (byName.get(p.frameName) ?? []) : [];
     if (ids.length !== 1)
       throw new ChatError(

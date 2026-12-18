@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   getChat,
+  lastEditSession,
   markDelivery,
   recordEdit,
   replyTurn,
@@ -23,6 +24,7 @@ import {
   listDocComments,
   listFrameComments,
   listFrames,
+  openDocCount,
 } from "./design.ts";
 
 // fixtures/design-card.fig: one page, one 200x120 "Card" frame holding a "Hello" text.
@@ -257,7 +259,9 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
   it("Send moves a draft pin onto its frame rebuilt under a new id, found by name", async () => {
     const draft = await saveDraft(fig, {
       text: "",
-      pins: [{ key: "r", frameId: card, region: { x: 5, y: 5, width: 0, height: 0 }, text: "Here" }],
+      pins: [
+        { key: "r", frameId: card, region: { x: 5, y: 5, width: 0, height: 0 }, text: "Here" },
+      ],
     });
     // An agent rebuilds the frame: same name, new id, the old one gone.
     const { clones } = (await callDesignTool(fig, "clone_nodes", { ids: [card] })) as {
@@ -273,9 +277,19 @@ describe("design change events and the design chat", { timeout: 60_000 }, () => 
     // A frame gone for good fails with a message the owner can act on.
     const orphan = await saveDraft(fig, {
       text: "",
-      pins: [{ key: "o", frameId: rebuilt, region: { x: 0, y: 0, width: 0, height: 0 }, text: "?" }],
+      pins: [
+        { key: "o", frameId: rebuilt, region: { x: 0, y: 0, width: 0, height: 0 }, text: "?" },
+      ],
     });
     await callDesignTool(fig, "delete_nodes", { ids: [rebuilt] });
     await expect(sendTurn(fig, orphan.id, "s-1")).rejects.toThrow(/drop it again/);
+  });
+
+  it("reads the edit session for the Designs list without opening the .fig", async () => {
+    // fig has sent turns by now, so getChat would parse it for the pin states.
+    closeAllDesignDocs();
+    expect(await lastEditSession(fig)).toBe("s-1");
+    expect(openDocCount()).toBe(0);
+    expect(await lastEditSession(join(dir, "designs", "never-edited.fig"))).toBeUndefined();
   });
 });
