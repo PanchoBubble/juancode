@@ -22,6 +22,8 @@ export interface DispatchResultRecord {
   at: number;
 }
 
+const ALREADY_PROCESSED = /Dispatch \S+ was already processed/;
+
 const resultsFile = () => join(oracleDir(), "dispatch-results.jsonl");
 
 // Dispatch ids this process queued to the mailbox (the app was down). Lets the
@@ -56,6 +58,11 @@ export function parseDispatchResultLine(line: string): DispatchResultRecord | nu
   if (typeof r.project !== "string" || typeof r.ok !== "boolean" || typeof r.at !== "number") {
     return null;
   }
+  // A second delivery of a dispatch the core already started (a no-ack WS create
+  // also queued to the mailbox) is not an outcome: the first delivery's session is.
+  // Read as a failure it alerted the dispatcher and freed the ticket guard for a
+  // second agent on the same ticket (juancode-s8ht).
+  if (!r.ok && typeof r.error === "string" && ALREADY_PROCESSED.test(r.error)) return null;
   return {
     dispatchId: typeof r.dispatchId === "string" ? r.dispatchId : null,
     project: r.project,

@@ -377,6 +377,48 @@ async fn a_full_repo_parks_the_oldest_slot_and_it_comes_back() {
     );
 }
 
+/// Two creates racing into a full repo must not both reclaim the one stopped slot:
+/// each read its owners before either took it, so both parked the same old session
+/// and two live agents shared one checkout (juancode-s8ht).
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_creates_in_a_full_repo_never_share_a_slot() {
+    let harness = Harness::new("reclaim-race");
+    let root = repo(&harness.dir);
+    std::fs::write(
+        harness.dir.join("worktree-pool.json"),
+        r#"{"maxIdlePerRepo":1}"#,
+    )
+    .unwrap();
+    let isolated = || {
+        let mut req = request(&root);
+        req.isolate_worktree = true;
+        req
+    };
+    let old = harness
+        .sessions
+        .create(isolated())
+        .expect("an isolated create");
+    let mut events = harness.sessions.subscribe();
+    harness.sessions.kill(&old.id).expect("kill");
+    harness::wait_for_exit(&mut events, &old.id).await;
+
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let racers: Vec<_> = (0..2)
+        .map(|_| {
+            let (sessions, gate, req) = (harness.sessions.clone(), gate.clone(), isolated());
+            tokio::task::spawn_blocking(move || {
+                gate.wait();
+                sessions.create(req).expect("a create")
+            })
+        })
+        .collect();
+    let mut paths = Vec::new();
+    for racer in racers {
+        paths.push(racer.await.unwrap().worktree_path.expect("a slot"));
+    }
+    assert_ne!(paths[0], paths[1], "two live sessions in one worktree");
+}
+
 /// A context-rollover successor runs in its predecessor's tree. Taking over moves the
 /// tree and the dispatcher to it, so deleting the predecessor (as an orchestrator does
 /// once its worker has slept) leaves the successor's uncommitted work where it is.

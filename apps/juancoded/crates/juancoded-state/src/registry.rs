@@ -522,9 +522,16 @@ impl SessionRegistry {
         } else {
             self.slot_owners()?
         };
-        let owner_of = |path: &str| owners.get(path).cloned();
+        // Reclaiming reads owners afresh on its first lookup, which runs under the pool
+        // lock: the snapshot above predates a concurrent create's take, and reclaiming
+        // from it handed one slot to two live sessions (juancode-s8ht).
+        let fresh: std::sync::OnceLock<HashMap<String, worktree::pool::SlotOwner>> =
+            std::sync::OnceLock::new();
+        let fresh_owners =
+            || fresh.get_or_init(|| self.slot_owners().unwrap_or_else(|_| owners.clone()));
+        let owner_of = |path: &str| fresh_owners().get(path).cloned();
         let evict = |owner: &worktree::pool::SlotOwner| {
-            let slot = owners
+            let slot = fresh_owners()
                 .iter()
                 .find(|(_, o)| o.session_id == owner.session_id)
                 .map(|(path, _)| path.as_str());
@@ -601,8 +608,11 @@ impl SessionRegistry {
             .into_iter()
             .filter_map(|m| {
                 let path = m.worktree_path.clone()?;
+                // A create's row is written before its pty spawns; it is already running.
                 let running = self.get(&m.id).is_some_and(|live| {
                     live.pty.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                        || live.meta.lock().unwrap_or_else(|e| e.into_inner()).status
+                            == SessionStatus::Running
                 });
                 Some((
                     path,

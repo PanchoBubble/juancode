@@ -490,6 +490,9 @@ fn take_oldest(
         stamp(&slot);
         return Err(WorktreeError(format!("Failed to create worktree: {why}")));
     }
+    // Under the lock: the slot is ownerless until its new row is written, and the next
+    // reclaim must not take it in that gap.
+    mark_handed_out(&slot);
     Ok(Some(slot))
 }
 

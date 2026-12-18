@@ -441,6 +441,15 @@ final class OracleModel {
                                      initialInput: d.prompt, select: false, model: d.model,
                                      dispatchId: d.dispatchId ?? UUID().uuidString,
                                      fromSessionId: d.fromSessionId, role: d.role, ticket: d.ticket, checkout: d.checkout)
+            // The core refused a dispatch it already started: a no-ack WS create the
+            // sidecar also queued here. Its session is the outcome, not a failure.
+            if s == nil, let error = app.errorMessage, error.contains("was already processed") {
+                app.errorMessage = nil
+                if let id = d.dispatchId, let started = app.sessions.first(where: { $0.dispatchId == id }) {
+                    recordDispatchOutcome(d, sessionId: started.id, error: nil)
+                }
+                continue
+            }
             recordDispatchOutcome(d, sessionId: s?.id,
                                   error: s == nil ? (app.errorMessage ?? "failed to start the session") : nil)
         }

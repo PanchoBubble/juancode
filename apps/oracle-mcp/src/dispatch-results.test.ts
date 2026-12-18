@@ -41,6 +41,17 @@ describe("parseDispatchResultLine", () => {
     });
   });
 
+  it("drops a repeat delivery's 'already processed' error: the first delivery's session is the outcome", () => {
+    const line = JSON.stringify({
+      dispatchId: "d-1",
+      project: "/p",
+      ok: false,
+      error: "Failed to start claude: CoreRemoteError(Dispatch d-1 was already processed)",
+      at: 1,
+    });
+    expect(parseDispatchResultLine(line)).toBeNull();
+  });
+
   it("rejects malformed / foreign lines", () => {
     expect(parseDispatchResultLine("not json")).toBeNull();
     expect(parseDispatchResultLine("null")).toBeNull();
