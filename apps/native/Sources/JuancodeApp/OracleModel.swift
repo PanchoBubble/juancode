@@ -42,6 +42,8 @@ final class OracleModel {
     /// What the Daily brief handed the Oracle (a drafted prompt, dropped file paths), typed
     /// into its terminal unsent once one runs.
     private var handoff = ""
+    /// Output watch on the session the hand-off waits for; only held while text is pending.
+    @ObservationIgnored fileprivate var handoffWatch: (id: String, cancel: LiveSession.Cancel, stamp: HandoffOutputStamp)?
 
     /// Each Assistant chat's in-place compaction, by session id, as the sidecar
     /// publishes it at `GET /api/compaction` (juancode-ioxf). Absent: none under way, so
@@ -497,9 +499,34 @@ extension OracleModel {
         deliverHandoff()
     }
 
+    /// Types the pending hand-off once the Oracle's CLI is ready for it (`OracleHandoffGate`);
+    /// until then it waits, and a tick tries again.
     fileprivate func deliverHandoff() {
-        guard !handoff.isEmpty, let session else { return }
+        guard !handoff.isEmpty, let session else { stopHandoffWatch(); return }
+        if handoffWatch?.id != session.id {
+            stopHandoffWatch()
+            let stamp = HandoffOutputStamp()
+            handoffWatch = (session.id, session.subscribeOutput(replay: false) { _ in stamp.touch() }, stamp)
+        }
+        guard OracleHandoffGate.isReady(
+            isRunning: session.isRunning, activity: session.activity,
+            createdAtMs: session.meta.createdAt, lastOutputMs: handoffWatch?.stamp.lastMs, nowMs: nowMs())
+        else { return }
         session.insert(handoff)
         handoff = ""
+        stopHandoffWatch()
     }
+
+    private func stopHandoffWatch() {
+        handoffWatch?.cancel()
+        handoffWatch = nil
+    }
+}
+
+/// Last time the pty printed anything, written from the output queue and read on main.
+private final class HandoffOutputStamp: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ms: Int?
+    func touch() { lock.withLock { ms = nowMs() } }
+    var lastMs: Int? { lock.withLock { ms } }
 }
