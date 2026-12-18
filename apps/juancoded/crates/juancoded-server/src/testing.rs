@@ -69,6 +69,7 @@ pub struct FakeChild {
     pub dormant: AtomicBool,
     /// When a person last typed into an unsubmitted draft; 0 for none.
     pub draft_ms: AtomicI64,
+    pub submit_ms: AtomicI64,
     /// A person starts typing the moment the core's paste arrives.
     pub human_types_after_paste: AtomicBool,
     /// Every advisory published about this child, in order.
@@ -108,6 +109,7 @@ impl FakeChild {
             waiting: AtomicBool::new(false),
             dormant: AtomicBool::new(false),
             draft_ms: AtomicI64::new(0),
+            submit_ms: AtomicI64::new(0),
             human_types_after_paste: AtomicBool::new(false),
             stuck: Mutex::new(Vec::new()),
             events,
@@ -169,6 +171,11 @@ impl SessionsApi for FakeChild {
 
     fn human_draft(&self, _id: &str) -> Option<i64> {
         let ms = self.draft_ms.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
+    fn human_submit(&self, _id: &str) -> Option<i64> {
+        let ms = self.submit_ms.load(Ordering::Relaxed);
         (ms != 0).then_some(ms)
     }
 

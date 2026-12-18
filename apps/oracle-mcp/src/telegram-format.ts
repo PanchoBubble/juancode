@@ -14,6 +14,7 @@ export interface SessionSummary {
   cwd: string;
   pinnedModel?: string;
   dispatchId?: string;
+  parentSessionId?: string;
   originalProject?: string;
   title: string;
   status: string; // "running" | "exited"
@@ -49,6 +50,9 @@ export function parseSessionList(raw: unknown): SessionSummary[] {
       provider: typeof r.provider === "string" ? r.provider : "?",
       cwd: typeof r.cwd === "string" ? r.cwd : "",
       ...(typeof r.dispatchId === "string" ? { dispatchId: r.dispatchId } : {}),
+      ...(typeof r.parentSessionId === "string" && r.parentSessionId
+        ? { parentSessionId: r.parentSessionId }
+        : {}),
       ...(typeof r.pinnedModel === "string" ? { pinnedModel: r.pinnedModel } : {}),
       title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : r.id.slice(0, 8),
       status: typeof r.status === "string" ? r.status : "unknown",

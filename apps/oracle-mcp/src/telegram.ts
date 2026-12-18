@@ -1402,6 +1402,8 @@ export async function notifySessionEvent(
     if (book?.some((c) => c.members.some((m) => m.kind === "session" && m.ref === ev.sessionId))) {
       try {
         if (decisionOwner(ev.sessionId, book).owner) return;
+        const sessions = await deps.sessions().catch(() => undefined);
+        if (sessions && decisionOwner(ev.sessionId, book, sessions).owner) return;
       } catch {
         return; // Broken ownership must not silently escalate a worker.
       }

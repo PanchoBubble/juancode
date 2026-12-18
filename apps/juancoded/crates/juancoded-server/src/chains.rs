@@ -689,6 +689,7 @@ impl Chains {
                 None,
                 role,
                 ticket,
+                true,
             );
         }
         let Some(session) = self.sessions.meta(session_id) else {
@@ -813,7 +814,7 @@ impl Chains {
         title: Option<String>,
         url: Option<String>,
     ) -> Option<String> {
-        self.inherit_as(from_session, kind, ref_id, title, url, None, None)
+        self.inherit_as(from_session, kind, ref_id, title, url, None, None, false)
     }
 
     /// Put a rollover successor in its predecessor's chain with the predecessor's
@@ -832,10 +833,14 @@ impl Chains {
             None,
             role.as_deref(),
             ticket.as_deref(),
+            false,
         );
     }
 
     /// [`Self::inherit`], giving the joining item a role label and optional ticket.
+    /// When `promote_source_orchestrator` is true (a real dispatch, not a context
+    /// rollover or PR tag), a dispatching root session with no role yet becomes the
+    /// chain's `orchestrator` so child decisions/prose route to it rather than the human.
     #[allow(clippy::too_many_arguments)]
     fn inherit_as(
         &self,
@@ -846,6 +851,7 @@ impl Chains {
         url: Option<String>,
         role: Option<&str>,
         ticket: Option<&str>,
+        promote_source_orchestrator: bool,
     ) -> Option<String> {
         if ref_id.trim().is_empty() || from_session == ref_id {
             return None;
@@ -874,6 +880,55 @@ impl Chains {
                 .find(|c| holds(c, ChainMemberKind::Session, from_session))
                 .map(|c| c.slug.clone());
             let slug = match (found, &source) {
+                (Some(slug), Some(src))
+                    if promote_source_orchestrator
+                        && kind == ChainMemberKind::Session
+                        && src.parent_session_id.is_none() =>
+                {
+                    // If the dispatching root session is already in a chain without an
+                    // orchestrator (e.g. a user-started /o session tagged into a chain),
+                    // promote it to `orchestrator` on its first child dispatch.
+                    let has_orchestrator = {
+                        let mut cur = book.iter().find(|c| c.slug == slug);
+                        let mut seen = std::collections::HashSet::new();
+                        let mut any = false;
+                        while let Some(c) = cur {
+                            if !seen.insert(c.slug.as_str()) {
+                                break;
+                            }
+                            if c.members.iter().any(|m| {
+                                m.kind == ChainMemberKind::Session
+                                    && m.role.as_deref() == Some("orchestrator")
+                            }) {
+                                any = true;
+                                break;
+                            }
+                            cur = c
+                                .parent
+                                .as_deref()
+                                .and_then(|p| book.iter().find(|x| x.slug == p));
+                        }
+                        any
+                    };
+                    if !has_orchestrator {
+                        if let Some(existing) = book
+                            .iter()
+                            .find(|c| c.slug == slug)
+                            .and_then(|c| {
+                                c.members.iter().find(|m| {
+                                    m.kind == ChainMemberKind::Session
+                                        && m.ref_id == from_session
+                                        && m.role.is_none()
+                                })
+                            })
+                        {
+                            let mut promoted = existing.clone();
+                            promoted.role = Some("orchestrator".into());
+                            store.set_member(&slug, &promoted).map_err(store_failed)?;
+                        }
+                    }
+                    slug
+                }
                 (Some(slug), _) => slug,
                 (None, Some(source)) if kind == ChainMemberKind::Session => {
                     let slug = start_chain_for(store, source)?;
@@ -884,7 +939,8 @@ impl Chains {
                         url: None,
                         added_at: now_ms(),
                         done: false,
-                        role: None,
+                        role: promote_source_orchestrator
+                            .then(|| "orchestrator".to_string()),
                         ticket: None,
                     };
                     store.set_member(&slug, &parent).map_err(store_failed)?;
@@ -1926,6 +1982,54 @@ mod tests {
             .and_then(|m| m.ticket);
         assert_eq!(beads_ticket, None);
         for id in [orch, impl_one, successor, manual] {
+            let _ = h.sessions.kill(&id);
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatching_promotes_an_unroled_root_session_to_orchestrator_but_rollover_does_not() {
+        let (h, chains) = engine();
+        // Case 1: unchained /o session dispatches a child → starts chain with parent as orchestrator.
+        let unchained = session(&h);
+        let child1 = session(&h);
+        chains.chain_dispatch(&child1, Some(&unchained), Some("implementer"), None, None);
+        let role_of = |id: &str| {
+            chains
+                .list()
+                .into_iter()
+                .flat_map(|c| c.members)
+                .find(|m| m.kind == ChainMemberKind::Session && m.ref_id == id)
+                .and_then(|m| m.role)
+        };
+        assert_eq!(role_of(&unchained).as_deref(), Some("orchestrator"));
+        assert_eq!(role_of(&child1).as_deref(), Some("implementer"));
+
+        // Case 2: unroled root session already tagged into an empty chain dispatches a child → promoted.
+        chains.create("manual-chain").unwrap();
+        let prechained = session(&h);
+        let child2 = session(&h);
+        chains
+            .set_member(
+                ChainMemberKind::Session,
+                &prechained,
+                Some("manual-chain"),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(role_of(&prechained), None);
+        chains.chain_dispatch(&child2, Some(&prechained), Some("planner"), None, None);
+        assert_eq!(role_of(&prechained).as_deref(), Some("orchestrator"));
+        assert_eq!(role_of(&child2).as_deref(), Some("planner"));
+
+        // Case 3: context rollover of a solo session must not promote it to orchestrator.
+        let solo = session(&h);
+        let successor = session(&h);
+        chains.succeed(&successor, &solo);
+        assert_eq!(role_of(&solo), None);
+        assert_eq!(role_of(&successor), None);
+
+        for id in [unchained, child1, prechained, child2, solo, successor] {
             let _ = h.sessions.kill(&id);
         }
     }

@@ -57,12 +57,22 @@ pub const HUMAN_DRAFT: &str = "a person has an unsubmitted draft in the input bo
 /// mid-word does not hold the queue forever.
 pub const DRAFT_HOLD_MS: i64 = 5 * 60_000;
 
-/// Whether a person is drafting in `id`'s composer: typed and not yet submitted or
-/// cleared, within [`DRAFT_HOLD_MS`] of their last keystroke.
+/// How long a fresh human Enter submission holds back a queued message while the CLI
+/// parses the prompt and flips Idle → Busy. Cleared immediately once the session enters
+/// Busy, so turns that start quickly pay zero extra latency.
+pub const SUBMIT_HOLD_MS: i64 = 2_000;
+
+/// Whether a person is drafting in `id`'s composer — either holding an unsubmitted
+/// draft within [`DRAFT_HOLD_MS`] of their last keystroke, or within [`SUBMIT_HOLD_MS`]
+/// of pressing Enter before the CLI has entered Busy.
 pub fn human_drafting(sessions: &Arc<dyn SessionsApi>, id: &str) -> bool {
+    let now = now_ms();
     sessions
         .human_draft(id)
-        .is_some_and(|at| now_ms().saturating_sub(at) < DRAFT_HOLD_MS)
+        .is_some_and(|at| now.saturating_sub(at) < DRAFT_HOLD_MS)
+        || sessions
+            .human_submit(id)
+            .is_some_and(|at| now.saturating_sub(at) < SUBMIT_HOLD_MS)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,20 +253,26 @@ pub async fn deliver_text(
     }
     // Checked once and only here: our own paste can flip the detector to busy, and
     // treating that as submitted is what used to skip the Enter.
-    if sessions.activity(id) == Some(SessionActivity::Busy) {
-        match precondition {
-            // Busy is not evidence that this prompt was delivered; we wrote nothing.
-            Precondition::Booting => {
-                return SeedOutcome::stopped(
-                    wrote,
-                    "the session was already busy before the initial prompt was typed",
-                )
-            }
-            // A session that has been up and is now busy is mid-turn. Refusing hands
-            // the text back to whoever queued it, which is the only answer that does
-            // not either interleave it or lose it.
-            Precondition::LiveIdle => return SeedOutcome::stopped(wrote, MID_TURN),
+    match (precondition, sessions.activity(id)) {
+        // Busy is not evidence that this prompt was delivered; we wrote nothing.
+        (Precondition::Booting, Some(SessionActivity::Busy)) => {
+            return SeedOutcome::stopped(
+                wrote,
+                "the session was already busy before the initial prompt was typed",
+            );
         }
+        // A session that has been up and is now busy is mid-turn. Refusing hands
+        // the text back to whoever queued it, which is the only answer that does
+        // not either interleave it or lose it.
+        (Precondition::LiveIdle, Some(SessionActivity::Busy)) => {
+            return SeedOutcome::stopped(wrote, MID_TURN);
+        }
+        // A picker or approval prompt opened while settling: text would land in its
+        // answer field rather than the composer.
+        (Precondition::LiveIdle, Some(SessionActivity::WaitingInput)) => {
+            return SeedOutcome::stopped(wrote, "the session is waiting on a terminal prompt");
+        }
+        _ => {}
     }
 
     // Never paste into the middle of what a person is typing. Only a live session can
@@ -543,11 +559,17 @@ async fn wait_for_stable_screen(
     let mut elapsed = 0;
     let mut prev = screen(sessions, id);
     while elapsed < budget {
+        if matches!(precondition, Precondition::LiveIdle) && human_drafting(sessions, id) {
+            return false;
+        }
         sleep_ms(timing.ready_poll_ms).await;
         elapsed += timing.ready_poll_ms;
         // A session that died on the way up is not a slow one: waiting out the whole
         // window would delay the report of a failure that is already decided.
         if !sessions.is_running(id) {
+            return false;
+        }
+        if matches!(precondition, Precondition::LiveIdle) && human_drafting(sessions, id) {
             return false;
         }
         let cur = screen(sessions, id);

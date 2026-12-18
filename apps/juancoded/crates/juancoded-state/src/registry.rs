@@ -354,14 +354,31 @@ struct Revival {
 /// unsubmitted prompt that no other signal can see. What the pty *says*
 /// (`output_bytes`, read as a rate) and what the detector *remembers* (`last_busy_ms`)
 /// are the liveness pair. See `crate::reaper`.
+/// Human composer draft tracking, updated only from `human_input` (and reset on
+/// respawn / busy transition). Kept in a small mutex because only human keystrokes,
+/// turn starts, and the 250ms queue pump touch it — never the hot pty output byte path.
+#[derive(Default)]
+struct DraftState {
+    /// ms-since-epoch of the last human typing/editing keystroke while the composer
+    /// holds an unsubmitted draft; 0 when it holds none.
+    draft_ms: i64,
+    /// True while a bracketed paste (`\x1b[200~` .. `\x1b[201~`) spans frames.
+    in_paste: bool,
+    /// True when the last non-control byte was `\`, so a following `\r` (Shift+Enter
+    /// line continuation, sent either as `\\\r` or across two frames) keeps the draft.
+    trailing_backslash: bool,
+    /// ms-since-epoch when a human submitted a draft with Enter (`\r`), holding the
+    /// queue briefly while the CLI transitions Idle → Busy; cleared on Busy.
+    submit_ms: i64,
+}
+
 #[derive(Default)]
 struct LiveSignals {
     /// ms-since-epoch of the last byte written INTO the pty.
     last_input_ms: AtomicI64,
-    /// ms-since-epoch of the last human keystroke while their composer holds an
-    /// unsubmitted draft; 0 when it holds none. Only `human_input` writes it, so the
-    /// core's own pastes never read as somebody typing.
-    draft_ms: AtomicI64,
+    /// Human composer draft / post-submit state. Only `human_input` writes drafts, so
+    /// the core's own pastes never read as somebody typing.
+    draft: Mutex<DraftState>,
     /// ms-since-epoch of the last byte the pty produced.
     last_output_ms: AtomicI64,
     /// Total bytes this session has produced, monotonic across a respawn.
@@ -1591,16 +1608,34 @@ impl SessionRegistry {
     pub fn human_input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
         self.input(id, data)?;
         if let Some(live) = self.get(id) {
-            let had = live.signals.draft_ms.load(Ordering::Relaxed) != 0;
-            let draft = if leaves_draft(data, had) { now_ms() } else { 0 };
-            live.signals.draft_ms.store(draft, Ordering::Relaxed);
+            let mut state = live.signals.draft.lock().unwrap_or_else(|e| e.into_inner());
+            advance_draft(&mut state, data, now_ms());
         }
         Ok(())
     }
 
     /// When the human last typed into a draft they have not submitted, if they hold one.
     pub fn human_draft(&self, id: &str) -> Option<i64> {
-        let ms = self.get(id)?.signals.draft_ms.load(Ordering::Relaxed);
+        let ms = self
+            .get(id)?
+            .signals
+            .draft
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .draft_ms;
+        (ms != 0).then_some(ms)
+    }
+
+    /// When the human most recently submitted a draft with Enter, while waiting for
+    /// the CLI to enter Busy; cleared as soon as the session goes Busy.
+    pub fn human_submit(&self, id: &str) -> Option<i64> {
+        let ms = self
+            .get(id)?
+            .signals
+            .draft
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .submit_ms;
         (ms != 0).then_some(ms)
     }
 
@@ -2435,7 +2470,7 @@ impl SessionRegistry {
             det.reset();
         }
         // A new CLI starts with an empty composer.
-        live.signals.draft_ms.store(0, Ordering::Relaxed);
+        *live.signals.draft.lock().unwrap_or_else(|e| e.into_inner()) = DraftState::default();
         self.spawn_into(
             id,
             live,
@@ -2729,6 +2764,13 @@ impl SessionRegistry {
         // turn, not a second notion of busy.
         if transition.state != SessionActivity::Idle {
             live.signals.last_busy_ms.store(now_ms(), Ordering::Relaxed);
+        }
+        if transition.state == SessionActivity::Busy {
+            live.signals
+                .draft
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .submit_ms = 0;
         }
         let (cwd, dispatch_id) = {
             let meta = live.meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -3055,39 +3097,89 @@ impl SessionRegistry {
     }
 }
 
-/// Whether a composer holds an unsubmitted human draft after `data`, given whether it
-/// held one before. Enter, Ctrl-C and Ctrl-U end a draft; text starts one, cursor keys
-/// and other control keys leave it as it was, and a newline inside a bracketed paste is
-/// text, not a submission.
+/// Advance human composer draft state across `data`.
+///
+/// - Printable text, pastes, and Shift+Enter / soft newlines (`\\\r`, `\` followed by
+///   `\r` across frames, `\n` / Ctrl-J, `\x1b\r` / Option-Enter, CSI-u Shift+Enter)
+///   keep the draft open so queued notifications never cut off a multiline message.
+/// - Plain Enter (`\r` outside a paste and not preceded by `\`) submits the draft and
+///   stamps `submit_ms` so the queue pump waits briefly for the CLI to go Busy instead
+///   of racing the user's submit.
+/// - Ctrl-C and Ctrl-U clear the draft immediately without setting `submit_ms`.
+/// - Terminal replies (OSC/DCS/APC/PM, focus/mouse CSI) neither start nor extend a draft.
 ///
 /// shortcut: reads keystrokes, not the screen, so a draft backspaced to empty still
 /// counts until Enter/Ctrl-C/Ctrl-U or the queue's quiet hold expires; provider-aware
 /// composer parsing is juancode-0sn.
-fn leaves_draft(data: &[u8], mut draft: bool) -> bool {
+fn advance_draft(state: &mut DraftState, data: &[u8], now: i64) {
     const PASTE_START: &[u8] = b"\x1b[200~";
     const PASTE_END: &[u8] = b"\x1b[201~";
-    let mut in_paste = false;
+    let mut draft = state.draft_ms != 0;
+    let mut in_paste = state.in_paste;
+    let mut trailing_backslash = state.trailing_backslash;
+    let mut typed = false;
+    let mut submitted = false;
     let mut i = 0;
     while i < data.len() {
         let rest = &data[i..];
         if rest.starts_with(PASTE_START) {
             in_paste = true;
+            trailing_backslash = false;
             i += PASTE_START.len();
             continue;
         }
         if rest.starts_with(PASTE_END) {
             in_paste = false;
+            trailing_backslash = false;
             i += PASTE_END.len();
             continue;
         }
         match data[i] {
-            _ if in_paste => draft = true,
-            b'\r' | b'\n' | 0x03 | 0x15 => draft = false,
-            // A cursor or function key (arrows in a picker, history) types no text.
+            _ if in_paste => {
+                draft = true;
+                typed = true;
+                trailing_backslash = false;
+                submitted = false;
+            }
+            b'\\' => {
+                draft = true;
+                typed = true;
+                trailing_backslash = true;
+                submitted = false;
+            }
+            b'\r' => {
+                if trailing_backslash {
+                    // Shift+Enter (`\\\r`) or backslash line continuation: soft newline,
+                    // not a submit.
+                    draft = true;
+                    typed = true;
+                } else {
+                    if draft {
+                        submitted = true;
+                    }
+                    draft = false;
+                }
+                trailing_backslash = false;
+            }
+            // LF (Ctrl-J / soft newline in raw-mode agent TUIs) preserves an open draft
+            // and leaves an already-submitted `\r\n` closed.
+            b'\n' => {
+                if draft {
+                    typed = true;
+                }
+                trailing_backslash = false;
+            }
+            0x03 | 0x15 => {
+                draft = false;
+                submitted = false;
+                in_paste = false;
+                trailing_backslash = false;
+            }
+            // Escape sequences: Option+Enter (`\x1b\r`), CSI/SS3 keys, and terminal
+            // queries/replies (colors, focus, mouse). None of these submit a draft.
             0x1b => {
+                trailing_backslash = false;
                 i += 1;
-                // OSC/DCS/APC/PM: a terminal's reply to a query (colors, DECRQSS), not
-                // typing. Skip to its BEL or ST.
                 if matches!(data.get(i), Some(b']' | b'P' | b'_' | b'^')) {
                     while i < data.len() && data[i] != 0x07 && !data[i..].starts_with(b"\x1b\\") {
                         i += 1;
@@ -3100,25 +3192,62 @@ fn leaves_draft(data: &[u8], mut draft: bool) -> bool {
                     while data.get(i).is_some_and(|b| !(0x40..=0x7e).contains(b)) {
                         i += 1;
                     }
+                } else if matches!(data.get(i), Some(b'\r' | b'\n')) {
+                    if draft {
+                        typed = true;
+                    }
                 }
             }
-            b'\t' | 0x20..=0x7e | 0x80.. => draft = true,
-            // Backspace and other control keys neither start nor end a draft.
-            _ => {}
+            b'\t' | 0x20..=0x7e | 0x80.. => {
+                draft = true;
+                typed = true;
+                trailing_backslash = false;
+                submitted = false;
+            }
+            // Backspace and other control keys neither start nor end a draft, but
+            // editing an active draft refreshes its timestamp and clears `\` state.
+            _ => {
+                trailing_backslash = false;
+                if draft {
+                    typed = true;
+                }
+            }
         }
         i += 1;
     }
-    draft
+    if draft {
+        if typed || state.draft_ms == 0 {
+            state.draft_ms = now;
+        }
+        state.submit_ms = 0;
+    } else {
+        state.draft_ms = 0;
+        if submitted {
+            state.submit_ms = now;
+        }
+    }
+    state.in_paste = in_paste;
+    state.trailing_backslash = trailing_backslash;
 }
 
 #[cfg(test)]
 mod draft_tests {
-    use super::leaves_draft;
+    use super::{advance_draft, DraftState};
+
+    fn leaves_draft(data: &[u8], had: bool) -> bool {
+        let mut state = DraftState {
+            draft_ms: if had { 100 } else { 0 },
+            ..DraftState::default()
+        };
+        advance_draft(&mut state, data, 200);
+        state.draft_ms != 0
+    }
 
     #[test]
     fn typing_starts_a_draft_and_submitting_or_clearing_ends_it() {
         assert!(leaves_draft(b"fix the ty", false));
         assert!(!leaves_draft(b"po\r", true));
+        assert!(!leaves_draft(b"po\r\n", true), "CRLF submits like CR");
         assert!(!leaves_draft(b"\x03", true), "Ctrl-C clears it");
         assert!(!leaves_draft(b"\x15", true), "Ctrl-U clears it");
         assert!(leaves_draft(b"\r\nnext", false), "typed after the Enter");
@@ -3139,6 +3268,65 @@ mod draft_tests {
             ),
             "a terminal's color reply types nothing"
         );
+    }
+
+    #[test]
+    fn shift_enter_and_soft_newlines_never_clear_an_active_draft() {
+        // Native app's installShiftEnterNewline sends `\\\r`.
+        let mut state = DraftState::default();
+        advance_draft(&mut state, b"first line", 100);
+        assert_eq!(state.draft_ms, 100);
+        assert_eq!(state.submit_ms, 0);
+
+        advance_draft(&mut state, b"\\\r", 200);
+        assert_eq!(state.draft_ms, 200, "Shift+Enter keeps draft open");
+        assert_eq!(state.submit_ms, 0, "Shift+Enter is not a submit");
+
+        // Split across two frames: `\` then `\r`.
+        advance_draft(&mut state, b"second line\\", 300);
+        advance_draft(&mut state, b"\r", 400);
+        assert_eq!(state.draft_ms, 400, "split backslash-Enter keeps draft open");
+        assert_eq!(state.submit_ms, 0);
+
+        // Ctrl-J (LF), Option+Enter (ESC+CR), and CSI-u Shift+Enter keep draft open.
+        advance_draft(&mut state, b"\n", 500);
+        assert_eq!(state.draft_ms, 500, "LF soft newline keeps draft open");
+        advance_draft(&mut state, b"\x1b\r", 600);
+        assert_eq!(state.draft_ms, 600, "Option+Enter keeps draft open");
+        advance_draft(&mut state, b"\x1b[13;2u", 700);
+        assert_eq!(state.draft_ms, 600, "CSI-u keeps draft open without faking typing");
+
+        // Backspacing a trailing backslash means the next Enter really submits.
+        advance_draft(&mut state, b"\\", 800);
+        advance_draft(&mut state, b"\x7f", 900);
+        advance_draft(&mut state, b"\r", 1000);
+        assert_eq!(state.draft_ms, 0, "real Enter clears draft");
+        assert_eq!(state.submit_ms, 1000, "real Enter stamps submit hold");
+    }
+
+    #[test]
+    fn bracketed_paste_split_across_frames_keeps_draft_open_across_newlines() {
+        let mut state = DraftState::default();
+        advance_draft(&mut state, b"\x1b[200~line one\r", 100);
+        assert_eq!(state.draft_ms, 100);
+        assert!(state.in_paste);
+        advance_draft(&mut state, b"line two\r\x1b[201~", 200);
+        assert_eq!(state.draft_ms, 200);
+        assert!(!state.in_paste);
+        assert_eq!(state.submit_ms, 0);
+
+        // Submitting after paste closes the draft and stamps submit_ms.
+        advance_draft(&mut state, b"\r", 300);
+        assert_eq!(state.draft_ms, 0);
+        assert_eq!(state.submit_ms, 300);
+    }
+
+    #[test]
+    fn focus_replies_do_not_extend_an_abandoned_draft() {
+        let mut state = DraftState::default();
+        advance_draft(&mut state, b"hi", 100);
+        advance_draft(&mut state, b"\x1b[O", 500);
+        assert_eq!(state.draft_ms, 100);
     }
 }
 

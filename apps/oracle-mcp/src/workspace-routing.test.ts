@@ -441,6 +441,33 @@ describe("orchestrated decisions", () => {
     );
     expect(f.deps.notify).not.toHaveBeenCalled();
   });
+  it("routes child decisions to an unroled parent dispatcher in the same chain without human notification", async () => {
+    const legacyChain: Chain = {
+      slug: "legacy",
+      name: "legacy",
+      state: "active",
+      createdAt: 1,
+      closedAt: null,
+      members: [
+        { kind: "session", ref: "owner", addedAt: 1 },
+        { kind: "session", ref: "child", role: "implementer", ticket: "test-ab.1", addedAt: 2 },
+      ],
+    };
+    const f = decisions({
+      chains: () => [legacyChain],
+      sessions: async () => [
+        session("owner"),
+        { ...session("child"), parentSessionId: "owner" },
+      ],
+    });
+    const d = await f.service.ask(ask);
+    expect(d.target).toBe("owner");
+    expect(f.deps.deliver).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      expect.stringContaining(ask.text),
+    );
+    expect(f.deps.notify).not.toHaveBeenCalled();
+  });
   it("routes directly to the human when no orchestrator exists", async () => {
     const f = decisions({ chains: () => [chain(false)] });
     const d = await f.service.ask(ask);

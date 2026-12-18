@@ -1817,7 +1817,7 @@ final class AppModel {
                 if let kind = agentNotificationEffect(
                     prev: prev, next: st, notify: notify,
                     isSelected: self.isWatchingSession(s.id), appActive: NSApp.isActive,
-                    hasOrchestrator: ProseQuestionRouting.requiresOrchestrator(s.id, chains: self.chains)),
+                    hasOrchestrator: ProseQuestionRouting.requiresOrchestrator(s.id, chains: self.chains, sessions: self.sessions)),
                    !(kind == .waitingForInput && self.needsYouDismissals.isWaitingIgnored(s.id)) {
                     self.postAgentNotification(sessionId: s.id, kind: kind)
                 }
@@ -2248,7 +2248,7 @@ final class AppModel {
     /// one session you're already watching (app frontmost + selected).
     private func notifyTurnEnd(sessionId: String, state: SessionActivity) {
         guard notifyOnTurnEnd else { return }
-        if state == .idle, ProseQuestionRouting.requiresOrchestrator(sessionId, chains: chains) { return }
+        if state == .idle, ProseQuestionRouting.requiresOrchestrator(sessionId, chains: chains, sessions: sessions) { return }
         if NSApp.isActive, selection == sessionId { return }
         // Only a session blocked on you goes in the bell/unread list; a finished turn keeps
         // just its green done-unseen check (`unseenCompletions`).
@@ -2395,12 +2395,13 @@ final class AppModel {
             } else {
                 seed = nil
             }
+            let effectiveRole = role ?? (orchestrator ? "orchestrator" : nil)
             let s = try await Task.detached(priority: .userInitiated) { [weak self] in
                 try core.create(
                     provider: provider, cwd: cwdToUse, cols: grid.cols, rows: grid.rows,
                     opts: SpawnOptions(skipPermissions: skipPermissions, model: model, workspaceCheckout: checkout), worktree: wt,
                     dispatchId: dispatchId, initialInput: seed,
-                    fromSessionId: fromSessionId, role: role, ticket: ticket,
+                    fromSessionId: fromSessionId, role: effectiveRole, ticket: ticket,
                     // A prompt that never reached the agent is said out loud: the
                     // failure mode being guarded against is a session that looks
                     // started and is silently idle.
@@ -6526,7 +6527,7 @@ final class AppModel {
     var proseQuestions: [String: ProseQuestion] {
         detectedProseQuestions.filter { id, q in
             !needsYouDismissals.isProseIgnored(sessionId: id, questions: q.questions, reply: q.reply) &&
-            !ProseQuestionRouting.requiresOrchestrator(id, chains: chains) &&
+            !ProseQuestionRouting.requiresOrchestrator(id, chains: chains, sessions: sessions) &&
             !ProseQuestionRouting.covered(id, questions: q.questions, since: proseTurnStarts[id],
                                           handoffs: chainHandoffs.handoffs)
         }
@@ -6591,7 +6592,7 @@ final class AppModel {
                   activities[id] == .idle, proseTurnStarts[id] == since else { return }
             guard !ProseQuestionRouting.covered(id, questions: questions, since: since,
                                                 handoffs: chainHandoffs.handoffs) else { return }
-            if ProseQuestionRouting.requiresOrchestrator(id, chains: chains) {
+            if ProseQuestionRouting.requiresOrchestrator(id, chains: chains, sessions: sessions) {
                 do {
                     try await WorkspaceDecisionClient().routeProse(
                         sessionId: id,
@@ -7162,7 +7163,7 @@ final class AppModel {
         if chains != book {
             chains = book
             notifyNeedsYouAsks()
-            for id in detectedProseQuestions.keys where ProseQuestionRouting.requiresOrchestrator(id, chains: chains) {
+            for id in detectedProseQuestions.keys where ProseQuestionRouting.requiresOrchestrator(id, chains: chains, sessions: sessions) {
                 detectedProseQuestions[id] = nil
                 readProseQuestion(id, restored: true)
             }

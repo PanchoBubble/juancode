@@ -54,7 +54,11 @@ export interface DecisionDeps {
 
 /** Find the nearest orchestrator, checking parent cycles and ambiguous ownership.
  * A child never falls through to the human merely because its owner is offline. */
-export function decisionOwner(source: string, book: Chain[]): { chain: Chain; owner?: string } {
+export function decisionOwner(
+  source: string,
+  book: Chain[],
+  sessions?: readonly SessionSummary[],
+): { chain: Chain; owner?: string } {
   const chain = book.find((c) => c.members.some((m) => m.kind === "session" && m.ref === source));
   if (!chain) throw new Error("This session is not in a chain");
   const visited = new Set<string>();
@@ -69,6 +73,22 @@ export function decisionOwner(source: string, book: Chain[]): { chain: Chain; ow
     const parent: Chain | undefined = book.find((c) => c.slug === at!.parent);
     if (!parent) throw new Error("Orchestrator parent chain is unavailable");
     at = parent;
+  }
+  // Fallback for legacy / unroled orchestrator chains: if the source was dispatched by
+  // another session in its chain (or an ancestor chain), that dispatcher owns its decisions.
+  if (sessions) {
+    const parentId = sessions.find((s) => s.id === source)?.parentSessionId;
+    if (parentId && parentId !== source) {
+      let cur: Chain | undefined = chain;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.slug)) {
+        seen.add(cur.slug);
+        if (cur.members.some((m) => m.kind === "session" && m.ref === parentId)) {
+          return { chain, owner: parentId };
+        }
+        cur = cur.parent ? book.find((c) => c.slug === cur!.parent) : undefined;
+      }
+    }
   }
   return { chain };
 }
@@ -101,7 +121,8 @@ export class WorkspaceDecisions {
     const book = this.deps.chains();
     const history = this.deps.handoffs();
     if (!book || !history) throw new Error("Question routing snapshot unavailable");
-    const { owner } = decisionOwner(input.sessionId, book);
+    const sessions = await this.deps.sessions();
+    const { owner } = decisionOwner(input.sessionId, book, sessions);
     if (!owner) throw new Error("Prose routing requires an orchestrator");
     const covered = history.some(
       (h) =>
@@ -135,7 +156,7 @@ export class WorkspaceDecisions {
     const sessions = await this.deps.sessions();
     const source = sessions.find((s) => s.id === input.sessionId);
     if (!source) throw new Error("Decision source session is unknown");
-    const { chain, owner } = decisionOwner(source.id, book);
+    const { chain, owner } = decisionOwner(source.id, book, sessions);
     const project = resolve(source.cwd);
     let text = input.text;
     if (input.escalationOf) {
@@ -220,14 +241,14 @@ export class WorkspaceDecisions {
     }
     const book = this.deps.chains();
     if (!book) throw new Error("Chain snapshot unavailable");
-    const current = decisionOwner(decision.source, book);
+    const sessions = await this.deps.sessions();
+    const current = decisionOwner(decision.source, book, sessions);
     if (
       current.chain.slug !== decision.chainSlug ||
       (current.owner ?? "human") !== decision.target
     ) {
       throw new Error("Decision ownership changed; reply was not delivered");
     }
-    const sessions = await this.deps.sessions();
     for (const id of [decision.source, ...(input.actor === "human" ? [] : [input.actor])]) {
       if (!sessions.some((s) => s.id === id && resolve(s.cwd) === decision.project))
         throw new Error("Reply party is unavailable or belongs to another project");

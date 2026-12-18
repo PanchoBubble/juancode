@@ -514,6 +514,24 @@ mod tests {
             deliverable(&sessions, &queue, "s"),
             "submitted: the text goes"
         );
+
+        // Immediately after a human Enter submit (before the CLI flips Busy), the
+        // short submit hold prevents a queued notification from racing the turn start.
+        child
+            .submit_ms
+            .store(juancoded_core::model::now_ms(), Ordering::Relaxed);
+        assert!(
+            !deliverable(&sessions, &queue, "s"),
+            "fresh human submit holds delivery briefly until Busy or settle"
+        );
+        child.submit_ms.store(
+            juancoded_core::model::now_ms() - crate::seed::SUBMIT_HOLD_MS,
+            Ordering::Relaxed,
+        );
+        assert!(
+            deliverable(&sessions, &queue, "s"),
+            "expired submit hold releases delivery"
+        );
     }
 
     /// juancode-0sn: someone types between our paste and our Enter. Pressing Enter

@@ -159,6 +159,11 @@ pub trait SessionsApi: Send + Sync {
     fn human_draft(&self, _id: &str) -> Option<i64> {
         None
     }
+    /// ms-since-epoch when the human most recently submitted a draft with Enter, while
+    /// waiting for the CLI to transition Idle → Busy; `None` once busy or cleared.
+    fn human_submit(&self, _id: &str) -> Option<i64> {
+        None
+    }
     /// A session's pending steering messages, in delivery order. The whole list, so
     /// a consumer replaces what it holds instead of patching it.
     fn queue(&self, id: &str) -> Vec<QueuedMessage>;
@@ -465,6 +470,10 @@ impl SessionsApi for SessionRegistry {
 
     fn human_draft(&self, id: &str) -> Option<i64> {
         SessionRegistry::human_draft(self, id)
+    }
+
+    fn human_submit(&self, id: &str) -> Option<i64> {
+        SessionRegistry::human_submit(self, id)
     }
 
     fn queue(&self, id: &str) -> Vec<QueuedMessage> {

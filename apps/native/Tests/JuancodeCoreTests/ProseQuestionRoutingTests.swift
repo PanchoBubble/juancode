@@ -13,6 +13,23 @@ import Testing
         #expect(!ProseQuestionRouting.requiresOrchestrator("worker", chains: ChainBook([Chain(slug: "work", members: [worker])])))
     }
 
+    private func meta(_ id: String, parent: String? = nil) -> SessionMeta {
+        SessionMeta(id: id, provider: .claude, cwd: "/tmp", title: id, status: .running,
+                    exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
+                    skipPermissions: true, worktreePath: nil, usage: nil, parentSessionId: parent)
+    }
+
+    @Test func unroledDispatcherInChainStillOwnsChildDecisionsAndNotifications() {
+        let lead = ChainMember(kind: .session, ref: "lead")
+        let book = ChainBook([Chain(slug: "work", members: [lead, worker])])
+        let sessions = [meta("lead"), meta("worker", parent: "lead")]
+        #expect(ProseQuestionRouting.requiresOrchestrator("worker", chains: book, sessions: sessions))
+        #expect(!ProseQuestionRouting.requiresOrchestrator("lead", chains: book, sessions: sessions))
+        // A worker with no parent and no orchestrator in its chain stays direct.
+        #expect(!ProseQuestionRouting.requiresOrchestrator("worker", chains: ChainBook([Chain(slug: "work", members: [worker])]),
+                                                           sessions: [meta("worker")]))
+    }
+
     @Test func nestedAndBrokenAncestryNeverFallThroughToHuman() {
         let child = Chain(slug: "child", members: [worker], parent: "parent")
         let parent = Chain(slug: "parent", members: [owner])
