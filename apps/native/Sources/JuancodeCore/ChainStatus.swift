@@ -31,6 +31,23 @@ public enum ChainStatus: Equatable, Sendable {
         siblings.indices.map { of(siblings[$0], superseded: $0 < siblings.count - 1) }
     }
 
+    /// Every pebble's status, siblings judged together (a chain's roots, a dispatcher's children).
+    public static func all(in map: AgentMap) -> [String: ChainStatus] {
+        var out: [String: ChainStatus] = [:]
+        func level(_ list: [MapSession]) {
+            for (s, status) in zip(list, of(siblings: list)) {
+                out[s.id] = status
+                level(s.children)
+                s.subchains.forEach(chain)
+            }
+        }
+        func chain(_ c: MapChain) { level(c.roots); c.subchains.forEach(chain) }
+        map.chains.forEach(chain)
+        // Unchained sessions are unrelated work: none supersedes another.
+        for s in map.unchained { level([s]) }
+        return out
+    }
+
     /// The most urgent of several (a task branch's sessions); nil when there are none.
     public static func rollup(_ all: [ChainStatus]) -> ChainStatus? {
         all.min { $0.rank < $1.rank }

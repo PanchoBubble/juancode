@@ -18,6 +18,8 @@ struct DenseAgentMap: View {
         var subtitle: String
         var progressFraction: Double
         var working: Int
+        /// Needs you or Blocked sessions; the detail line turns orange when any.
+        var attention: Int
         var detail: String
         var chainSlug: String?
     }
@@ -44,6 +46,8 @@ struct DenseAgentMap: View {
         @ObservationIgnored var queuedCounts: [String: Int] = [:]
         @ObservationIgnored var runningSessionIDs: Set<String> = []
         @ObservationIgnored var failedSessionIDs: Set<String> = []
+        /// Each pebble's chain status, superseded crashes already folded into ended early.
+        @ObservationIgnored var chainStatuses: [String: ChainStatus] = [:]
         @ObservationIgnored var runningPhases: [String: Double] = [:]
         @ObservationIgnored var viewport = EpicMapGeometry.Viewport(size: .zero)
         @ObservationIgnored private(set) var isSynced = false
@@ -143,7 +147,14 @@ struct DenseAgentMap: View {
                 var running = Set<String>()
                 var failed = Set<String>()
                 var phases: [String: Double] = [:]
-                for session in mapSessions {
+                let statuses = ChainStatus.all(in: map)
+                var chainStatuses: [String: ChainStatus] = [:]
+                for var session in mapSessions {
+                    // A crash the chain moved past needs nothing: a grey shell, not a red pebble (juancode-jx9m.15).
+                    if session.status.state == .failed, statuses[session.id] == .done(endedEarly: true) {
+                        session.status = MapStatus(state: .exited, processGone: true)
+                    }
+                    chainStatuses[session.id] = ChainStatus.of(session)
                     if sessions[session.id] == nil { sessions[session.id] = session }
                     if session.status.state.isRunning {
                         running.insert(session.id)
@@ -155,6 +166,7 @@ struct DenseAgentMap: View {
                 self.sessions = sessions
                 self.runningSessionIDs = running
                 self.failedSessionIDs = failed
+                self.chainStatuses = chainStatuses
                 self.runningPhases = phases
             }
 
@@ -166,22 +178,27 @@ struct DenseAgentMap: View {
             var meta: [String: ClusterMeta] = [:]
             meta.reserveCapacity(epicSummaries.count)
             for summary in epicSummaries {
-                var done = 0, working = 0, rowCount = 0
+                var done = 0, working = 0, attention = 0, rowCount = 0
                 for id in summary.sessionIDs {
-                    guard let row = sessions[id] else { continue }
+                    guard let status = chainStatuses[id] else { continue }
                     rowCount += 1
-                    if row.status.state == .done { done += 1 }
-                    if row.status.state.isRunning { working += 1 }
+                    switch status {
+                    case .done: done += 1
+                    case .working: working += 1
+                    case .needsYou, .blocked: attention += 1
+                    }
                 }
                 let progress = summary.taskCount == 0 ? (done, rowCount) : (summary.completedTasks, summary.taskCount)
-                let detail = summary.taskCount == 0 ? "\(working) running · \(rowCount) sessions"
-                    : "\(summary.taskCount) tasks · \(working) running"
+                let lead = attention > 0 ? "\(attention) need you or blocked · " : ""
+                let detail = lead + (summary.taskCount == 0 ? "\(working) running · \(rowCount) sessions"
+                    : "\(summary.taskCount) tasks · \(working) running")
                 let clusterTitle = titles[summary.rootID] ?? summary.rootSessionID.flatMap { sessions[$0]?.title } ?? "Task branch"
                 meta[summary.id] = ClusterMeta(
                     title: clusterTitle,
                     subtitle: "\(summary.projectName) · \(progress.0)/\(progress.1) done",
                     progressFraction: Double(progress.0) / Double(max(1, progress.1)),
                     working: working,
+                    attention: attention,
                     detail: detail,
                     chainSlug: summary.chainSlug
                 )
@@ -1029,9 +1046,11 @@ struct DenseAgentMap: View {
             drawLabel(&ctx, bounds: bounds, cam: cam, "+\(overflowCount)", in: overflow, size: 12)
         }
         let queued = meta.chainSlug.map { queuedCounts[$0, default: 0] } ?? 0
+        let lead = meta.attention > 0 ? "\(meta.attention) need you or blocked · " : ""
         drawLabel(&ctx, bounds: bounds, cam: cam,
-                  queued > 0 ? "\(meta.working) running · \(queued) queued" : meta.detail,
-                  in: metadata, size: 10, color: WorkspaceTheme.secondary)
+                  queued > 0 ? lead + "\(meta.working) running · \(queued) queued" : meta.detail,
+                  in: metadata, size: 10,
+                  color: meta.attention > 0 ? AgentMapStyle.color(.needsYou) : WorkspaceTheme.secondary)
     }
 
     private static func drawAgent(_ ctx: inout GraphicsContext, bounds: CGRect, cam: EpicMapGeometry.Camera,
