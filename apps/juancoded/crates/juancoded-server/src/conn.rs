@@ -1906,15 +1906,21 @@ fn handle_client_message(
         }
 
         ClientMessage::ListSessions => {
-            outbound.push(ServerMessage::Sessions {
-                sessions: sessions.sessions(),
-            });
-            for meta in sessions.sessions() {
-                outbound.push(ServerMessage::ProgramStatus {
-                    records: sessions.program_status(&meta.id),
-                    session_id: meta.id,
-                });
-            }
+            let list = sessions.sessions();
+            // Only sessions with records: absence means empty, and a client starts
+            // every connection with no records, so thousands of `[]` frames said nothing.
+            let statuses: Vec<_> = list
+                .iter()
+                .filter_map(|meta| {
+                    let records = sessions.program_status(&meta.id);
+                    (!records.is_empty()).then(|| ServerMessage::ProgramStatus {
+                        session_id: meta.id.clone(),
+                        records,
+                    })
+                })
+                .collect();
+            outbound.push(ServerMessage::Sessions { sessions: list });
+            outbound.extend(statuses);
         }
 
         ClientMessage::SessionReview {
@@ -4692,6 +4698,32 @@ mod tests {
         assert_eq!(pairs[0].0, "req-a");
         assert_eq!(pairs[1].0, "req-b");
         assert_ne!(pairs[0].1, pairs[1].1, "two opens, two ptys");
+    }
+
+    /// The handshake answer is one `sessions` frame plus a `programStatus` only for a
+    /// session that has records: an empty one is what the client already assumes.
+    #[tokio::test]
+    async fn list_sessions_sends_no_empty_program_status_frames() {
+        let mut rig = Wire::new();
+        let mut fanout = fanout();
+        let id = rig.session();
+        let reply = rig.step(ClientMessage::ListSessions, &mut fanout);
+        let listed: Vec<_> = reply
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::Sessions { sessions } => Some(sessions.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(listed.len(), 1, "one sessions frame: {reply:?}");
+        assert!(listed[0] >= 1);
+        assert!(
+            !reply
+                .iter()
+                .any(|m| matches!(m, ServerMessage::ProgramStatus { .. })),
+            "no records, no frame: {reply:?}"
+        );
+        let _ = rig.sessions().kill(&id);
     }
 
     #[tokio::test]

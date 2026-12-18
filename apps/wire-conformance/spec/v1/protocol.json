@@ -592,7 +592,7 @@
       "required": ["sessionId", "records"],
       "optional": [],
       "capability": "programStatus",
-      "notes": "Full replacement OSC 7501 record snapshot (id, state; optional kind, app, title, msg, progress). Empty records clears. Emitted on change, listSessions and attach; ephemeral terminals emit to their owning connection. Metadata only: never approval or queue readiness. Unknown peers ignore the frame."
+      "notes": "Full replacement OSC 7501 record snapshot (id, state; optional kind, app, title, msg, progress). Empty records clears. Emitted on change, listSessions (only for sessions whose records are non-empty: a client starts each connection with none, so absence means empty) and attach; ephemeral terminals emit to their owning connection. Metadata only: never approval or queue readiness. Unknown peers ignore the frame."
     },
     "serverInfo": {
       "required": ["protocolVersion", "capabilities"],
