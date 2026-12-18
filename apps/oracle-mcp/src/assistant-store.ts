@@ -287,6 +287,28 @@ export class AssistantStore {
     this.db.close();
   }
 
+  /** Differs after any row this connection wrote or any commit by another connection. */
+  revision(): string {
+    const version = this.db.prepare("PRAGMA data_version").get()!.data_version;
+    return `${String(version)}:${String(this.db.prepare("SELECT total_changes() AS n").get()!.n)}`;
+  }
+
+  private ingesting = false;
+  // Hot read paths run once per row (snapshot, scheduler inspect): prepare each SQL once.
+  private statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  private prepared(sql: string) {
+    let statement = this.statements.get(sql);
+    if (!statement) this.statements.set(sql, (statement = this.db.prepare(sql)));
+    return statement;
+  }
+  private forgotten(id: string): boolean {
+    return !!this.prepared("SELECT 1 FROM forgotten_keys WHERE id=?").get(id);
+  }
+
+  get inTransaction(): boolean {
+    return this.depth > 0;
+  }
+
   /** Called after each outermost commit (the MEMORY.md export listens here). */
   onCommit?: () => void;
 
@@ -314,12 +336,11 @@ export class AssistantStore {
   }
 
   private read<T>(sql: string, schema: z.ZodType<T>, ...args: string[]): T | undefined {
-    const row = this.db.prepare(sql).get(...args);
+    const row = this.prepared(sql).get(...args);
     return row ? schema.parse(JSON.parse(String(row.body))) : undefined;
   }
   private list<T>(sql: string, schema: z.ZodType<T>, ...args: string[]): T[] {
-    return this.db
-      .prepare(sql)
+    return this.prepared(sql)
       .all(...args)
       .map((r) => schema.parse(JSON.parse(String(r.body))));
   }
@@ -412,12 +433,20 @@ export class AssistantStore {
           .run(key);
       }
       if (!this.isSuppressed(source)) this.enqueue("extraction", key);
-      this.refreshPendingQuestions();
+      if (!this.ingesting) this.refreshPendingQuestions();
       return this.getSource(source)!;
     });
   }
   sources(): SourceRecord[] {
     return this.list("SELECT body FROM sources ORDER BY rowid", sourceRecordSchema);
+  }
+  /** Only the rows whose sourceKey is in keys: parses just those, not the whole corpus. */
+  sourcesByKey(keys: Iterable<string>): SourceRecord[] {
+    return this.list(
+      "SELECT body FROM sources WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
+      sourceRecordSchema,
+      JSON.stringify([...keys]),
+    );
   }
   getSource(ref: SourceRef): SourceRecord | undefined {
     return this.read("SELECT body FROM sources WHERE id=?", sourceRecordSchema, sourceKey(ref));
@@ -433,7 +462,7 @@ export class AssistantStore {
           JSON.stringify([value.sourceKind, value.accountId, value.scope]),
           JSON.stringify(value),
         );
-      this.refreshPendingQuestions();
+      if (!this.ingesting) this.refreshPendingQuestions();
     });
   }
 
@@ -444,8 +473,15 @@ export class AssistantStore {
   ingest(input: { sources: SourceRecord[]; coverage: Coverage; cursor: string }): void {
     if (typeof input.cursor !== "string") throw new Error("Invalid cursor");
     this.transaction(() => {
-      for (const source of input.sources) this.putSource(source);
-      this.putCoverage(input.coverage);
+      // One question refresh per page: it rescans every source (O(N^2) when run per row).
+      this.ingesting = true;
+      try {
+        for (const source of input.sources) this.putSource(source);
+        this.putCoverage(input.coverage);
+      } finally {
+        this.ingesting = false;
+      }
+      this.refreshPendingQuestions();
       const c = coverageSchema.parse(input.coverage);
       this.db
         .prepare(
@@ -644,18 +680,12 @@ export class AssistantStore {
   }
   isSuppressed(ref: SourceRef): boolean {
     return (
-      !!this.db
-        .prepare("SELECT id FROM forgotten_keys WHERE id=?")
-        .get(this.sourceSuppressionKey(ref)) ||
-      !!this.db
-        .prepare("SELECT id FROM forgotten_keys WHERE id=?")
-        .get(this.accountFence(ref.sourceKind, ref.accountId))
+      this.forgotten(this.sourceSuppressionKey(ref)) ||
+      this.forgotten(this.accountFence(ref.sourceKind, ref.accountId))
     );
   }
   memorySuppressed(memory: Memory): boolean {
-    return !!this.db
-      .prepare("SELECT id FROM forgotten_keys WHERE id=?")
-      .get(this.memoryKey(memory));
+    return this.forgotten(this.memoryKey(memory));
   }
   /** Explicit owner restoration; old evidence text and completed jobs stay erased. */
   restoreMemory(
@@ -1034,6 +1064,13 @@ export class AssistantStore {
   }
   /** Revoke private question text, retaining only its operational ID and digest. */
   refreshPendingQuestions(): void {
+    const ids = this.db
+      .prepare("SELECT id FROM assistant_questions")
+      .all()
+      .map((row) => String(row.id))
+      .filter((id) => this.pendingQuestions(id).some((q) => q.text !== null));
+    // Nothing left to revoke: skip parsing the whole source corpus.
+    if (!ids.length) return;
     const records = this.sources();
     const access = this.coverage();
     const available = (ref: SourceRef): boolean => {
@@ -1068,8 +1105,7 @@ export class AssistantStore {
         )
       );
     };
-    for (const row of this.db.prepare("SELECT id FROM assistant_questions").all()) {
-      const id = String(row.id);
+    for (const id of ids) {
       const questions = this.pendingQuestions(id);
       let changed = false;
       for (const q of questions) {
@@ -1401,11 +1437,9 @@ export class AssistantStore {
     });
   }
   schedulerJobStatus(occurrenceId: string) {
-    const row = this.db
-      .prepare(
-        "SELECT available_at,lease_until,done FROM jobs WHERE kind='occurrence' AND target_id=?",
-      )
-      .get(occurrenceId);
+    const row = this.prepared(
+      "SELECT available_at,lease_until,done FROM jobs WHERE kind='occurrence' AND target_id=?",
+    ).get(occurrenceId);
     return row
       ? {
           retryAt: String(row.available_at),

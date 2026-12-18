@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { type Express, type Request } from "express";
 import { ZodError } from "zod";
 import {
@@ -87,8 +87,16 @@ export function registerAssistantRoutes(
       connecting = false;
     }
   });
-  router.get("/snapshot", (_req, res) => {
-    res.json(withApprovals(service.snapshot()));
+  // The app polls this every 15 s: an unchanged snapshot answers 304 without serializing it.
+  router.get("/snapshot", (req, res) => {
+    const snapshot = withApprovals(service.snapshot());
+    const approvals = "approvals" in snapshot ? JSON.stringify(snapshot.approvals) : "";
+    const etag = `"${createHash("sha256")
+      .update(`${service.snapshotTag ?? randomUUID()}\n${approvals}`)
+      .digest("base64url")}"`;
+    res.setHeader("ETag", etag);
+    if (req.headers["if-none-match"] === etag) res.status(304).end();
+    else res.json(snapshot);
   });
   router.post("/mutate", async (req, res) => {
     const controller = new AbortController();

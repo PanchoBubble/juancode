@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AssistantStore } from "./assistant-store.ts";
 import { AssistantService } from "./assistant-service.ts";
+import { QUIET_HOURS_KEY } from "./assistant-notifications.ts";
 import { assistantOwnerRequest, registerAssistantRoutes } from "./assistant-routes.ts";
 
 const servers: Server[] = [];
@@ -178,6 +179,60 @@ describe("scoped assistant HTTP boundary", () => {
     const snapshot = await fetch(`${url}/snapshot`, { headers });
     expect(((await snapshot.json()) as { sources: unknown[] }).sources).toEqual([]);
     expect((await fetch(`${url}/snapshot`)).status).toBe(403);
+  });
+
+  it("answers an unchanged snapshot with 304 and serves fresh content after any write", async () => {
+    const { url, store } = await server();
+    const first = await fetch(`${url}/snapshot`, { headers });
+    const etag = first.headers.get("etag")!;
+    expect(etag).toBeTruthy();
+    const again = await fetch(`${url}/snapshot`, {
+      headers: { ...headers, "If-None-Match": etag },
+    });
+    expect(again.status).toBe(304);
+    expect(await again.text()).toBe("");
+    store.putServiceState(QUIET_HOURS_KEY, { start: "22:00", end: "07:00", timezone: "UTC" });
+    const changed = await fetch(`${url}/snapshot`, {
+      headers: { ...headers, "If-None-Match": etag },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("etag")).not.toBe(etag);
+    expect(((await changed.json()) as { quietHours: unknown }).quietHours).toEqual({
+      start: "22:00",
+      end: "07:00",
+      timezone: "UTC",
+    });
+  });
+
+  it("does not answer 304 after another connection commits to the same database", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "assistant-etag-test-"));
+    try {
+      const store = new AssistantStore(join(dir, "assistant.sqlite"));
+      stores.push(store);
+      const service = new AssistantService(store);
+      services.push(service);
+      const app = express();
+      registerAssistantRoutes(app, service, "synthetic-owner-token");
+      const listener = app.listen(0, "127.0.0.1");
+      servers.push(listener);
+      await new Promise<void>((resolve) => listener.once("listening", resolve));
+      const url = `http://127.0.0.1:${(listener.address() as { port: number }).port}/api/assistant`;
+      const etag = (await fetch(`${url}/snapshot`, { headers })).headers.get("etag")!;
+      const other = new AssistantStore(join(dir, "assistant.sqlite"));
+      other.putServiceState(QUIET_HOURS_KEY, { start: "21:00", end: "06:00", timezone: "UTC" });
+      other.close();
+      const next = await fetch(`${url}/snapshot`, {
+        headers: { ...headers, "If-None-Match": etag },
+      });
+      expect(next.status).toBe(200);
+      expect(((await next.json()) as { quietHours: unknown }).quietHours).toEqual({
+        start: "21:00",
+        end: "06:00",
+        timezone: "UTC",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rejects foreign owner targets and dispatch/send fields without creating conversation or executing", async () => {

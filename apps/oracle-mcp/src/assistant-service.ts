@@ -415,6 +415,27 @@ export class AssistantService {
         : []),
     ];
   }
+  /**
+   * What snapshot() content depends on: the store's revision, the wall-clock minute (schedule and
+   * quiet-hours math is minute-grained) and the adapters' scopes.
+   */
+  private snapshotKey() {
+    const scopes = [...this.adapters].map(([key, adapter]) => `${key}=${adapter.scope}`).join();
+    const minute = Math.floor(Date.parse(this.now()) / 60_000);
+    return `${this.store.revision()}|${minute}|${scopes}`;
+  }
+  private cachedSnapshot?: {
+    key: string;
+    tag: string;
+    value: ReturnType<AssistantService["buildSnapshot"]>;
+  };
+  /**
+   * A digest of the last snapshot() result's content, so a rebuild that changed nothing keeps its
+   * ETag. Undefined when that result was not cached (built inside a transaction).
+   */
+  get snapshotTag() {
+    return this.cachedSnapshot?.tag;
+  }
   snapshot() {
     for (const item of this.store.items(this.assistantId))
       if (
@@ -423,6 +444,19 @@ export class AssistantService {
         Date.parse(this.now()) - Date.parse(item.acceptedAt) > ACCEPT_TIMEOUT_MS
       )
         this.store.putItem({ ...item, state: "proposed", acceptedAt: undefined });
+    // Building reads every table (50–150 ms on a real store); the app polls it every 15 s.
+    if (this.cachedSnapshot?.key === this.snapshotKey()) return this.cachedSnapshot.value;
+    const value = this.buildSnapshot();
+    // Keyed after the build: notifications.pending() records new receipts as it reads. Never kept
+    // from inside a transaction: a rollback would leave the key unchanged and the content wrong.
+    this.cachedSnapshot = this.store.inTransaction
+      ? undefined
+      : { key: this.snapshotKey(), tag: digest(value), value };
+    return value;
+  }
+  private buildSnapshot() {
+    const items = this.store.items(this.assistantId);
+    const memories = this.store.memories(this.assistantId);
     const rows = this.store.coverage();
     if (!rows.some((row) => row.sourceKind === "calendar"))
       rows.push(this.unconfiguredCoverage("calendar"));
@@ -438,10 +472,9 @@ export class AssistantService {
     const brief = this.store.briefs(this.assistantId).at(-1);
     // A Set, not refs.some per source: sourceKey parses, and sources × refs blocked the loop for seconds.
     const cited = new Set(
-      this.store
-        .items(this.assistantId)
+      items
         .flatMap((i) => i.sourceRefs)
-        .concat(this.store.memories(this.assistantId).flatMap((m) => m.sourceRefs))
+        .concat(memories.flatMap((m) => m.sourceRefs))
         .map(sourceKey),
     );
     const notifications = this.notifications.pending();
@@ -454,11 +487,11 @@ export class AssistantService {
       disclosure: ASSISTANT_DISCLOSURE,
       mode: "connected",
       fyi: this.triageFyi(),
-      items: this.store.items(this.assistantId).filter((item) => !isDesignNotification(item)),
-      memories: this.store.memories(this.assistantId),
+      items: items.filter((item) => !isDesignNotification(item)),
+      memories,
       // Only cited minimal evidence is exposed; list/status never returns the source corpus.
       sources: this.store
-        .sources()
+        .sourcesByKey(cited)
         .filter((s) => !!s.text && cited.has(sourceKey(s)) && !this.store.isSuppressed(s)),
       messages: this.store.messages(this.conversationId),
       schedules: this.scheduler.inspect(),

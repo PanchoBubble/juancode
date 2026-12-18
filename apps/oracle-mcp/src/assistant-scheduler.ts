@@ -31,16 +31,28 @@ const identity = (schedule: string, key: string) =>
     .digest("hex");
 const terminal = (o: Occurrence) =>
   ["completed", "cancelled", "missed", "failed"].includes(o.state ?? "pending");
+// Building an Intl.DateTimeFormat costs far more than formatting with one.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+const dailyDue = new Map<string, string | undefined>();
+function wallFormatter(zone: string) {
+  let formatter = formatters.get(zone);
+  if (!formatter)
+    formatters.set(
+      zone,
+      (formatter = new Intl.DateTimeFormat("en-CA", {
+        timeZone: zone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      })),
+    );
+  return formatter;
+}
 function local(at: number, zone: string) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(at);
+  const parts = wallFormatter(zone).formatToParts(at);
   const part = (name: string) => parts.find((p) => p.type === name)!.value;
   return {
     date: `${part("year")}-${part("month")}-${part("day")}`,
@@ -108,28 +120,28 @@ export function assistantDailyDue(
   expression = "0 8 * * *",
 ): string | undefined {
   const target = dailyTime(expression);
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
   const base = Date.parse(date + "T00:00:00Z");
   if (!Number.isFinite(base) || new Date(base).toISOString().slice(0, 10) !== date)
     throw new Error("Invalid local date");
+  // The scan below formats up to 3,600 minutes; snapshots ask for the same few days every poll.
+  const key = `${date} ${timezone} ${target}`;
+  if (dailyDue.has(key)) return dailyDue.get(key);
+  const formatter = wallFormatter(timezone);
+  let due: string | undefined;
   for (let at = base - 18 * 60 * MINUTE; at <= base + 42 * 60 * MINUTE; at += MINUTE) {
     const parts = formatter.formatToParts(at);
     const p = (name: string) => parts.find((v) => v.type === name)!.value;
     if (
       `${p("year")}-${p("month")}-${p("day")}` === date &&
       `${p("hour")}:${p("minute")}` >= target
-    )
-      return new Date(at).toISOString();
+    ) {
+      due = new Date(at).toISOString();
+      break;
+    }
   }
-  return undefined;
+  if (dailyDue.size >= 4096) dailyDue.clear();
+  dailyDue.set(key, due);
+  return due;
 }
 
 /** Local wall-clock window [start, end); a window that wraps midnight is supported. */
