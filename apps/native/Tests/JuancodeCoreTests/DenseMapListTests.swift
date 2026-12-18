@@ -258,7 +258,7 @@ import JuancodeWire
         #expect(idleSwarm.leadState == .needsYou)
 
         #expect(DenseMapList.childSlots(width: 100, progressWidth: 80) == 0)
-        #expect(DenseMapList.childSlots(width: 22 + 6 + 50 + 3 * 17, progressWidth: 50) == 3)
+        #expect(DenseMapList.childSlots(width: 26 + 6 + 50 + 3 * 17, progressWidth: 50) == 3)
     }
 
     private func closedSession(
