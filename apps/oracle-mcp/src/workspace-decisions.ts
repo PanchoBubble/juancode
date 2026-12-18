@@ -168,11 +168,10 @@ export class WorkspaceDecisions {
         throw new Error("Decision already answered or answer is uncertain");
       text = `Unresolved decision from ${original.source} (decision ${original.id}):\n${original.text}\n\nOrchestrator context:\n${text}`;
     }
-    if (owner) {
-      const target = sessions.find((s) => s.id === owner);
-      if (!target || resolve(target.cwd) !== project)
-        throw new Error("Orchestrator is unavailable or belongs to another project");
-    }
+    // A chain may span repos (an orchestrator dispatching into another checkout), so
+    // chain ownership, not the orchestrator's cwd, decides who receives the decision.
+    if (owner && !sessions.some((s) => s.id === owner))
+      throw new Error("Orchestrator is unavailable");
     const id = createHash("sha256")
       .update(
         JSON.stringify([
@@ -214,7 +213,7 @@ export class WorkspaceDecisions {
       if (owner)
         await this.deps.deliver(
           owner,
-          `[Workspace decision ${id}]\nFrom ${source.id}\n${text}\nResolve with workspace_decision_reply, or escalate with chain_ask(escalationOf: "${id}") and explain why human input is needed.`,
+          `[Workspace decision ${id}]\nFrom ${source.id} (project ${project})\n${text}\nResolve with workspace_decision_reply (project "${project}"), or escalate with chain_ask(escalationOf: "${id}") and explain why human input is needed.`,
         );
       else await this.deps.notify(source.id, text, id);
       return true;
@@ -249,10 +248,10 @@ export class WorkspaceDecisions {
     ) {
       throw new Error("Decision ownership changed; reply was not delivered");
     }
-    for (const id of [decision.source, ...(input.actor === "human" ? [] : [input.actor])]) {
-      if (!sessions.some((s) => s.id === id && resolve(s.cwd) === decision.project))
-        throw new Error("Reply party is unavailable or belongs to another project");
-    }
+    if (!sessions.some((s) => s.id === decision.source && resolve(s.cwd) === decision.project))
+      throw new Error("Asking session is unavailable or belongs to another project");
+    if (input.actor !== "human" && !sessions.some((s) => s.id === input.actor))
+      throw new Error("Replying orchestrator is unavailable");
     await this.journal.run(`answer:${input.id}`, input, async () => {
       checked(await this.deps.close(decision.id, input.answer));
       let resolved = decision.id;

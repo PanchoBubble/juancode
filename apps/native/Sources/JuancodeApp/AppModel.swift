@@ -12,6 +12,7 @@ import JuancodeClient
 /// system log rather than the per-session activity trail.
 private let storeMaintenanceLog = Logger(subsystem: "dev.juancode.app", category: "db-maintenance")
 private let reactivateLog = Logger(subsystem: "dev.juancode.app", category: "reactivate")
+private let proseRoutingLog = Logger(subsystem: "dev.juancode.app", category: "prose-routing")
 
 /// UserDefaults key for the turn-boundary notification toggle (Dock bounce + badge).
 private let notifyDefaultsKey = "juancode.notify.turnEnd"
@@ -6593,13 +6594,20 @@ final class AppModel {
             guard !ProseQuestionRouting.covered(id, questions: questions, since: since,
                                                 handoffs: chainHandoffs.handoffs) else { return }
             if ProseQuestionRouting.requiresOrchestrator(id, chains: chains, sessions: sessions) {
-                do {
-                    try await WorkspaceDecisionClient().routeProse(
-                        sessionId: id,
-                        text: "❓ " + questions.joined(separator: "\n") + "\n\nWorker reply:\n" + reply,
-                        since: since ?? 0, restored: restored)
-                } catch {
-                    errorMessage = "Could not confirm question routing to the orchestrator for \(core.session(id)?.title ?? id): \(error.localizedDescription)"
+                // The orchestrator's business, not the owner's: retry quietly, never a modal
+                // (juancode-jx9m.4). Retries are idempotent receipts on the sidecar.
+                for delay in [0, 2_000, 10_000, 30_000] {
+                    await Nap.ms(delay)
+                    guard activities[id] == .idle, proseTurnStarts[id] == since else { return }
+                    do {
+                        try await WorkspaceDecisionClient().routeProse(
+                            sessionId: id,
+                            text: "❓ " + questions.joined(separator: "\n") + "\n\nWorker reply:\n" + reply,
+                            since: since ?? 0, restored: restored)
+                        return
+                    } catch {
+                        proseRoutingLog.error("routing \(id, privacy: .public) to its orchestrator failed: \(error.localizedDescription, privacy: .public)")
+                    }
                 }
                 return
             }

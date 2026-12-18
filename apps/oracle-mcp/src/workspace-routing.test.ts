@@ -455,10 +455,7 @@ describe("orchestrated decisions", () => {
     };
     const f = decisions({
       chains: () => [legacyChain],
-      sessions: async () => [
-        session("owner"),
-        { ...session("child"), parentSessionId: "owner" },
-      ],
+      sessions: async () => [session("owner"), { ...session("child"), parentSessionId: "owner" }],
     });
     const d = await f.service.ask(ask);
     expect(d.target).toBe("owner");
@@ -536,11 +533,21 @@ describe("orchestrated decisions", () => {
     ).rejects.toThrow(/ownership changed/);
     expect(f.deps.close).not.toHaveBeenCalled();
   });
-  it("refuses cross-project orchestrators without pinging the human", async () => {
-    const f = decisions({ sessions: async () => [session("child"), session("owner", "/other")] });
-    await expect(f.service.ask(ask)).rejects.toThrow(/another project/);
+  it("routes prose from a worker in another repo to its chain orchestrator, which can answer it", async () => {
+    // juancode-jx9m.4: a luma-desktop orchestrator dispatched a worker into a luma-core
+    // worktree; its prose question was refused as cross-project and raised a modal.
+    const f = decisions({
+      sessions: async () => [session("child", "/worktrees/core"), session("owner", "/desktop")],
+    });
+    await f.service.routeProse({ ...ask, text: "❓ Which origin?", since: 50, restored: false });
+    const id = vi.mocked(f.deps.create).mock.calls[0]![0].id!;
+    expect(f.deps.deliver).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      expect.stringContaining('project "/worktrees/core"'),
+    );
     expect(f.deps.notify).not.toHaveBeenCalled();
-    expect(f.deps.create).not.toHaveBeenCalled();
+    await f.service.reply({ id, project: "/worktrees/core", actor: "owner", answer: "Keep" });
+    expect(f.deps.close).toHaveBeenCalledWith(id, "Keep");
   });
   it.each(["create", "deliver", "notify"] as const)(
     "does not replay uncertain question %s after restart",
