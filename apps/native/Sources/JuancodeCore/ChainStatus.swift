@@ -12,9 +12,12 @@ public enum ChainStatus: Equatable, Sendable {
 
     /// - superseded: the chain moved past this session (a later sibling took over), so a
     ///   crash here no longer blocks anything.
-    public static func of(_ s: MapSession, superseded: Bool = false) -> ChainStatus {
+    /// - settled: the whole chain is over (an Older card): nothing waits on it, so a stall or
+    ///   failure there is ended early, never Blocked (juancode-jx9m.17).
+    public static func of(_ s: MapSession, superseded: Bool = false, settled: Bool = false) -> ChainStatus {
         switch s.status.state {
         case .needsYou: return .needsYou
+        case .stalled where settled, .failed where settled: return .done(endedEarly: true)
         case .stalled: return .blocked(reason: "Stalled: stuck, or a handoff it owns was not picked up")
         case .working, .starting: return .working
         case .done, .idle: return .done(endedEarly: false)
@@ -22,9 +25,12 @@ public enum ChainStatus: Equatable, Sendable {
         case .exited: return .done(endedEarly: (s.exitCode ?? 0) != 0)
         case .failed:
             guard let code = s.exitCode else { return .blocked(reason: "Never started: the prompt was not delivered") }
-            return superseded ? .done(endedEarly: true) : .blocked(reason: "Crashed (exit \(code)) and nothing took over")
+            return superseded || isKilled(code) ? .done(endedEarly: true) : .blocked(reason: "Crashed (exit \(code)) and nothing took over")
         }
     }
+
+    /// 128 + SIGHUP/SIGKILL/SIGTERM: closed or killed on purpose, not a crash.
+    public static func isKilled(_ exitCode: Int) -> Bool { [129, 137, 143].contains(exitCode) }
 
     /// Statuses of sessions in dispatch order: a session with a later sibling is superseded.
     public static func of(siblings: [MapSession]) -> [ChainStatus] {

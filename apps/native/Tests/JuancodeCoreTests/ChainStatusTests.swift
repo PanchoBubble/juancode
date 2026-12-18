@@ -39,6 +39,19 @@ import Testing
         #expect(all.count == 5)
     }
 
+    /// juancode-jx9m.17: a kill is not a crash, and a settled (Older) chain blocks nothing.
+    @Test func killedAndSettledSessionsAreEndedEarlyNeverBlocked() {
+        for code in [129, 137, 143] {
+            #expect(ChainStatus.of(s("a", .failed, exit: code)) == .done(endedEarly: true))
+        }
+        #expect(ChainStatus.of(s("a", .failed, exit: 1)).needsAttention)
+        for settled in [s("a", .failed, exit: 1), s("a", .failed), s("a", .stalled, gone: false)] {
+            #expect(ChainStatus.of(settled, settled: true) == .done(endedEarly: true))
+        }
+        #expect(ChainStatus.of(s("a", .needsYou), settled: true) == .needsYou)
+        #expect(ChainStatus.of(s("a", .done), settled: true) == .done(endedEarly: false))
+    }
+
     @Test func acknowledgedCrashIsEndedEarlyNotFailed() {
         // AgentMap.build settles an acknowledged crash into exited, keeping its exit code.
         #expect(ChainStatus.of(s("a", .exited, exit: 2)) == .done(endedEarly: true))

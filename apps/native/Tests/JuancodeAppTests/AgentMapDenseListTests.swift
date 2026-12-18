@@ -55,6 +55,16 @@ import JuancodeWire
         #expect(AgentMapDenseList.status(solo)?.reason?.contains("exit 2") == true)
     }
 
+    /// juancode-jx9m.17: an Older card is a settled chain; its crash reads ended early, not Blocked.
+    @Test func olderCardsAreNeverBlocked() {
+        let crashed = MapSession(id: "a", seatKey: "a", title: "a", status: MapStatus(state: .failed, processGone: true),
+                                 predecessors: [], children: [], subchains: [], exitCode: 1)
+        let card = DenseMapList.Card(id: "session:a", title: "a", sessions: [crashed])
+        let layout = AgentMapDenseList.settled(DenseMapList.Layout(live: [], older: [card], totalOlder: 1), statuses: [:])
+        #expect(AgentMapDenseList.status(layout.older[0]) == .done(endedEarly: true))
+        #expect(layout.older[0].sessions[0].status.state == .exited)
+    }
+
     /// juancode-znj8.5: origin labels come from one pass over the groups; the first group naming the lead wins.
     @Test func originsLabelEachCardByItsLeadsGroup() {
         func s(_ id: String) -> MapSession {

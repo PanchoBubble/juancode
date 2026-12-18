@@ -48,8 +48,8 @@ public struct MapStatus: Equatable, Sendable {
         let running = !gone
         let delivery = meta.promptDelivery?.state
         if delivery == "refused" || delivery == "failed" { return MapStatus(state: .failed, processGone: gone) }
-        // A reaped (dormant) session was put to sleep on purpose; only a real crash is a failure.
-        if !running, !meta.dormant, let code = meta.exitCode, code != 0 {
+        // A reaped (dormant) or killed (SIGTERM/SIGKILL/SIGHUP) session ended on purpose; only a real crash is a failure.
+        if !running, !meta.dormant, let code = meta.exitCode, code != 0, !ChainStatus.isKilled(code) {
             return MapStatus(state: .failed, processGone: true)
         }
         if running, activity == .waitingInput, !waitingIgnored {

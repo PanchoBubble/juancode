@@ -59,8 +59,13 @@ import Testing
     }
 
     @Test func failedIsARefusedPromptOrAnAbnormalExitNotSleep() {
-        #expect(MapStatus.of(meta("a", .exited, exit: 137), activity: nil, openQuestion: false)
+        #expect(MapStatus.of(meta("a", .exited, exit: 1), activity: nil, openQuestion: false)
             == MapStatus(state: .failed, processGone: true))
+        // Killed on purpose (SIGKILL/SIGTERM/SIGHUP) is ended early, not a crash (juancode-jx9m.17).
+        for code in [137, 143, 129] {
+            #expect(MapStatus.of(meta("a", .exited, exit: code), activity: nil, openQuestion: false)
+                == MapStatus(state: .exited, processGone: true))
+        }
         #expect(MapStatus.of(meta("a", delivery: "refused"), activity: .idle, openQuestion: false).state == .failed)
         #expect(MapStatus.of(meta("a", delivery: "failed"), activity: .busy, openQuestion: false).state == .failed)
         // Put to sleep by the reaper: the process is gone, nothing failed.

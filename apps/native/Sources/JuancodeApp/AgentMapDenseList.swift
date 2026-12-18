@@ -349,11 +349,13 @@ struct AgentMapDenseList: View {
     }
 
     /// A crash the chain moved past needs nothing: a grey exited shell, as on the map (juancode-jx9m.15).
+    /// Older cards are settled chains, so nothing in them is Blocked (juancode-jx9m.17).
     static func settled(_ layout: DenseMapList.Layout, statuses: [String: ChainStatus]) -> DenseMapList.Layout {
-        func card(_ c: DenseMapList.Card) -> DenseMapList.Card {
+        func card(_ c: DenseMapList.Card, older: Bool = false) -> DenseMapList.Card {
             var c = c
             c.sessions = c.sessions.map { s in
-                guard s.status.state == .failed, statuses[s.id] == .done(endedEarly: true) else { return s }
+                let status = older ? ChainStatus.of(s, settled: true) : statuses[s.id] ?? ChainStatus.of(s)
+                guard [.failed, .stalled].contains(s.status.state), status == .done(endedEarly: true) else { return s }
                 var s = s
                 s.status = MapStatus(state: .exited, processGone: true)
                 return s
@@ -361,9 +363,9 @@ struct AgentMapDenseList: View {
             return c
         }
         var out = layout
-        out.watched = layout.watched.map(card)
-        out.live = layout.live.map(card)
-        out.older = layout.older.map(card)
+        out.watched = layout.watched.map { card($0) }
+        out.live = layout.live.map { card($0) }
+        out.older = layout.older.map { card($0, older: true) }
         return out
     }
 
@@ -533,7 +535,7 @@ struct AgentMapDenseList: View {
                             .foregroundStyle(AgentMapStyle.labelDim)
                     }
                     Spacer(minLength: 0)
-                    footer(card, width: width - 20)
+                    footer(card, width: width - 20, done: !needs && pending == nil && (status?.rank ?? 0) >= 3)
                 }
                 .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(cardBackground(needs), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected
@@ -568,25 +570,31 @@ struct AgentMapDenseList: View {
         return card.sessions.first { $0.id == selected || $0.predecessors.contains(selected) }
     }
 
-    private func footer(_ card: DenseMapList.Card, width: Double) -> some View {
+    /// - done: every session is done or ended early: a checkmark, muted text and settled avatars, never the attention colour.
+    private func footer(_ card: DenseMapList.Card, width: Double, done: Bool = false) -> some View {
         let progress = "\(card.finished.count)/\(card.sessions.count) done"
-        let progressWidth = ((progress + " ›") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width
+        let progressWidth = ((progress + " ›") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width + (done ? 14 : 0)
         // Card order keeps the orchestrator first and prioritizes active children.
         let shown = card.children.prefix(DenseMapList.childSlots(width: width, progressWidth: progressWidth))
         return HStack(spacing: 3) {
             if let lead = card.sessions.first {
                 AgentMapListSessionIcon(session: lead, size: 26, ringState: card.leadState, open: { openSession(lead.id) })
                     .contextMenu { sessionMenu(lead.id) }
+                    .saturation(done ? 0 : 1).opacity(done ? 0.6 : 1)
             }
             ForEach(Array(shown)) { session in
                 AgentMapListSessionIcon(session: session, size: 14, open: { openSession(session.id) })
                     .contextMenu { sessionMenu(session.id) }
             }
+            .saturation(done ? 0 : 1).opacity(done ? 0.6 : 1)
             Spacer(minLength: 3)
             Button { browser = card } label: {
-                Text(progress + " ›").font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
+                HStack(spacing: 3) {
+                    if done { Image(systemName: "checkmark") }
+                    Text(progress + " ›")
+                }.font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
             }
-            .buttonStyle(.plain).foregroundStyle(WorkspaceTheme.accent)
+            .buttonStyle(.plain).foregroundStyle(done ? AgentMapStyle.labelDim : WorkspaceTheme.accent)
             .accessibilityLabel("Browse \(card.title), \(progress)")
             .mapHintTarget("swarm-sessions:\(card.chain ?? card.sessions.first?.id ?? card.id)") { browser = card }
         }
