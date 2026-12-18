@@ -103,10 +103,8 @@ import JuancodeWire
         #expect(app.showingAgentMap && app.selection == before)
         #expect(!app.mapPinned.contains(id))
         let project = app.agentMapProject
-        let origin = app.agentMapOrigin
-        defer { app.agentMapProject = project; app.agentMapOrigin = origin }
+        defer { app.agentMapProject = project }
         app.agentMapProject = "/unrelated-project"
-        app.agentMapOrigin = .byHand
         #expect(app.sessionOnAgentMap(id)?.id == id)
         app.hoverOnAgentMap(id)
         #expect(app.agentMapHoveredSession == id)
@@ -137,13 +135,10 @@ import JuancodeWire
         app.showingAgentMap = true
         app.mapStore.rebuild()
         let project = app.agentMapProject
-        let origin = app.agentMapOrigin
-        defer { app.agentMapProject = project; app.agentMapOrigin = origin; app.agentMapFocusScope = nil }
+        defer { app.agentMapProject = project; app.agentMapFocusScope = nil }
         app.agentMapProject = "/unrelated-project"
-        app.agentMapOrigin = .byHand
         app.agentMapFocusScope = .chains(["other-chain"])
-        #expect(!MapProjects.showing(app.agentMap, groups: app.mapStore.groups, project: app.agentMapProject,
-                                     origin: app.agentMapOrigin).sessions.contains { $0.id == id })
+        #expect(!MapProjects.showing(app.agentMap, groups: app.mapStore.groups, project: app.agentMapProject).sessions.contains { $0.id == id })
         #expect(app.canOpenMapTerminal(id))
         for _ in 0..<2 {
             #expect(app.pickOnAgentMap(.session(id)))

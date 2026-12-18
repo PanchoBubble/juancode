@@ -1055,10 +1055,6 @@ private struct WorkspaceViewSwitcher: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Text("juancode")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(WorkspaceTheme.text)
-                .padding(.trailing, 6)
             WorkspaceIconButton(label: "Map", systemImage: "point.3.connected.trianglepath.dotted",
                                 isSelected: model.showingAgentMap) {
                 if !model.showingAgentMap { model.openAgentMap() }
@@ -1131,7 +1127,7 @@ private struct SidebarActionsMenu: View {
             Label("Project actions", systemImage: "ellipsis")
         }
         .menuStyle(.button)
-        .buttonStyle(TitlebarIconStyle())
+        .buttonStyle(TitlebarIconStyle(bordered: true))
         .menuIndicator(.hidden)
         .help("Project actions")
         .clickCursor()
@@ -1156,14 +1152,17 @@ private struct SidebarToggleButton: View {
 /// The titlebar's one icon-button look (sidebar-titlebar.fig "Titlebar · proposed"):
 /// a 28pt borderless square whose hover fills a 7pt-radius square and brightens the glyph.
 private struct TitlebarIconStyle: ButtonStyle {
+    /// A resting fill and border, so the control reads as a button before hover.
+    var bordered = false
     func makeBody(configuration: Configuration) -> some View {
-        TitlebarIcon(label: configuration.label, pressed: configuration.isPressed)
+        TitlebarIcon(label: configuration.label, pressed: configuration.isPressed, bordered: bordered)
     }
 }
 
 private struct TitlebarIcon<Content: View>: View {
     let label: Content
     let pressed: Bool
+    var bordered = false
     @State private var hovering = false
     @Environment(\.isEnabled) private var enabled
 
@@ -1175,7 +1174,13 @@ private struct TitlebarIcon<Content: View>: View {
             .foregroundStyle(lit ? SidebarStyle.titlebarGlyphHover : SidebarStyle.titlebarGlyph)
             .frame(width: 28, height: 28)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(lit ? SidebarStyle.titlebarHover : .clear))
+                .fill(lit ? SidebarStyle.titlebarHover : bordered ? SidebarStyle.titlebarHover.opacity(0.5) : .clear))
+            .overlay {
+                if bordered {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(SidebarStyle.titlebarGlyph.opacity(lit ? 0.45 : 0.25))
+                }
+            }
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.35)
             .onHover { hovering = $0 }
@@ -1459,7 +1464,7 @@ struct SidebarView: View {
         syncSessionInputs()
         // Facets read PR, tracking and at-risk state the key does not cover.
         guard !tallyFacets, facets.isEmpty, !showingHistory, !liveOnly,
-              model.agentMapProject == nil, model.agentMapOrigin == nil
+              model.agentMapProject == nil
         else { return buildGroups(tallyFacets: tallyFacets) }
         let key = groupsKey()
         if groupsCache.key != key {
@@ -1566,24 +1571,11 @@ struct SidebarView: View {
         let map = model.agentMap
         let states = liveOnly ? Dictionary(map.sessions.map { ($0.id, $0.status.state) },
                                            uniquingKeysWith: { a, _ in a }) : [:]
-        let originSessions = model.agentMapOrigin == nil ? [] : model.sidebarUniverse
-        let origins = AssistantLineage(sessions: originSessions, chats: Set(originSessions.filter {
-            MapProjects.isControlPath($0.cwd, controlDir: OraclePaths.controlDir)
-        }.map(\.id)))
-        let originGroups = model.agentMapOrigin == nil ? [] : model.mapStore.groups
         let visible = model.sidebarUniverse.filter { meta in
             guard includeExternal || !model.isExternal(meta.id) else { return false }
             guard model.agentMapProject == nil || cachedProjectKey(meta.cwd) == model.agentMapProject else { return false }
             if liveOnly && !SidebarHistory.isActive(states[meta.id])
                 && !model.unreadResultSessionIds.contains(meta.id) { return false }
-            if let origin = model.agentMapOrigin {
-                let chat = originGroups.first { $0.sessions.contains(meta.id) }?.origin?.id
-                    ?? origins.origin[meta.id]
-                switch origin {
-                case .assistant(let id): if chat != id { return false }
-                case .byHand: if chat != nil { return false }
-                }
-            }
             return (showArchived || !meta.archived || (showingHistory && model.savedResultSessionIds.contains(meta.id)))
                 && meta.cwd != OraclePaths.controlDir
                 && isInWorkspace(meta.cwd) && !model.isProjectHidden(cachedProjectKey(meta.cwd))
@@ -1626,7 +1618,7 @@ struct SidebarView: View {
         })
         // A first session in a folder the sidebar has no section for yet still needs
         // somewhere for its placeholder row to sit.
-        for p in model.pendingCreates where !showingHistory && model.agentMapOrigin == nil
+        for p in model.pendingCreates where !showingHistory
             && (model.agentMapProject == nil || cachedProjectKey(p.cwd) == model.agentMapProject) {
             let key = cachedProjectKey(p.cwd)
             if byCwd[key] == nil { byCwd[key] = [] }

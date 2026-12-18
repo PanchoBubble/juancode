@@ -761,6 +761,10 @@ final class AppModel {
         self.github.reads = core.github
         self.github.readsUnavailable = core.unavailableReason(.github)
         LocalAnalytics.current = core.analytics
+        // Settings of the removed map List view and map filters (juancode-jx9m.2).
+        for key in ["agentMap.denseList", "agentMap.watchedCards", "agentMap.followSidebar", "agentMap.originTethers.v2"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         self.degradedReason = degradedReason
         self.corruptDbPath = corruptDbPath
         self.coreSelection = coreSelection
@@ -6831,11 +6835,7 @@ final class AppModel {
         didSet { UserDefaults.standard.set(agentMapProject, forKey: "agentMap.project") }
     }
 
-    /// Optional origin facet filter on the map ("Started from": an Assistant chat or By hand).
-    var agentMapOrigin: MapProjects.OriginFilter?
-
-    /// The repo root of the session currently selected in the sidebar (excluding Assistant chats),
-    /// used when "Follow the project selected in the sidebar" is enabled.
+    /// The repo root of the session currently selected in the sidebar (excluding Assistant chats).
     var agentMapSidebarProject: String? {
         let id = agentMapSidebarSession ?? selection
         guard let id, let meta = liveSession(id)?.meta ?? core.session(id),
@@ -6867,16 +6867,15 @@ final class AppModel {
 
     /// The project a filtered-out pebble belongs to, nil when the active filters show it.
     func agentMapHiddenProject(_ sessionId: String) -> String? {
-        guard agentMapProject != nil || agentMapOrigin != nil else { return nil }
+        guard agentMapProject != nil else { return nil }
         let groups = mapStore.groups
-        guard MapProjects.hidden(groups, showing: agentMapProject, origin: agentMapOrigin).contains(sessionId) else { return nil }
+        guard MapProjects.hidden(groups, showing: agentMapProject).contains(sessionId) else { return nil }
         return groups.first { $0.sessions.contains(sessionId) }?.project ?? ""
     }
 
-    /// Reveal (juancode-l4im.27): back to All projects and all origins, then travel to the hidden pebble.
+    /// Reveal (juancode-l4im.27): back to All projects, then travel to the hidden pebble.
     func revealOnAgentMap(_ sessionId: String) {
         agentMapProject = nil
-        agentMapOrigin = nil
         agentMapFocusRequest = sessionId
     }
 

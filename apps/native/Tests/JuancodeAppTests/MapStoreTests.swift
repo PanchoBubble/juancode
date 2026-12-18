@@ -74,12 +74,12 @@ import JuancodeWire
             let groups = MapProjects.groups(map) { id in id == "a" ? "/repo-a" : "/repo-b" }
             return (map, groups, source.live)
         }
-        #expect(store.openSessionCount(project: nil, origin: nil) == 2)
-        #expect(store.openSessionCount(project: "/repo-a", origin: nil) == 1)
+        #expect(store.openSessionCount(project: nil) == 2)
+        #expect(store.openSessionCount(project: "/repo-a") == 1)
 
         let invalidated = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking {
-            _ = store.openSessionCount(project: "/repo-a", origin: nil)
+            _ = store.openSessionCount(project: "/repo-a")
         } onChange: {
             invalidated.withLock { $0 = true }
         }
@@ -91,7 +91,7 @@ import JuancodeWire
         source.live.remove("a")
         await nextTurn()
         #expect(invalidated.withLock { $0 })
-        #expect(store.openSessionCount(project: "/repo-a", origin: nil) == 0)
-        #expect(store.openSessionCount(project: nil, origin: nil) == 1)
+        #expect(store.openSessionCount(project: "/repo-a") == 0)
+        #expect(store.openSessionCount(project: nil) == 1)
     }
 }

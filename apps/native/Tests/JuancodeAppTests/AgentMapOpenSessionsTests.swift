@@ -33,12 +33,11 @@ import Testing
         app.sessions = rows
         app.activities = [idle.id: .idle, working.id: .busy, asking.id: .waitingInput]
         app.agentMapProject = nil
-        app.agentMapOrigin = nil
         app.mapStore.rebuild()
 
         let all = AgentMapOpenSessions(app)
         #expect(all.count == 4)
-        #expect(app.mapStore.openSessionCount(project: app.agentMapProject, origin: app.agentMapOrigin) == all.count)
+        #expect(app.mapStore.openSessionCount(project: app.agentMapProject) == all.count)
         #expect(Set(all.sessions.map(\.id)) == [idle.id, working.id, asking.id, elsewhere.id])
         #expect(all.sessions.first { $0.id == idle.id }?.status == app.sessionOnAgentMap(idle.id)?.status)
         #expect(all.sessions.first { $0.id == asking.id }?.status.state == .needsYou)
@@ -47,12 +46,8 @@ import Testing
         app.agentMapProject = idle.cwd
         let scoped = AgentMapOpenSessions(app)
         #expect(scoped.count == 3)
-        #expect(app.mapStore.openSessionCount(project: app.agentMapProject, origin: app.agentMapOrigin) == scoped.count)
+        #expect(app.mapStore.openSessionCount(project: app.agentMapProject) == scoped.count)
         #expect(Set(scoped.sessions.map(\.id)) == [idle.id, working.id, asking.id])
-        app.agentMapOrigin = .assistant("unrelated-assistant")
-        #expect(AgentMapOpenSessions(app).count == 0)
-        #expect(app.mapStore.openSessionCount(project: app.agentMapProject, origin: app.agentMapOrigin) == 0)
-        app.agentMapOrigin = nil
 
         // The same projection changes after activity, exit and archive events; no timer is needed.
         let changed = OSAllocatedUnfairLock(initialState: false)
@@ -70,7 +65,7 @@ import Testing
         app.sessions[try #require(app.sessions.firstIndex { $0.id == asking.id })].archived = true
         app.mapStore.rebuild()
         #expect(AgentMapOpenSessions(app).sessions.map(\.id) == [idle.id])
-        #expect(app.mapStore.openSessionCount(project: app.agentMapProject, origin: app.agentMapOrigin) == 1)
+        #expect(app.mapStore.openSessionCount(project: app.agentMapProject) == 1)
 
         app.showingAgentMap = true
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1000, height: 680),
@@ -118,7 +113,6 @@ import Testing
         app.sessions = rows
         app.activities = [scopedA.id: .idle, scopedB.id: .idle, elsewhere.id: .idle]
         app.agentMapProject = scopedA.cwd
-        app.agentMapOrigin = nil
         app.mapStore.rebuild()
 
         AgentMapOpenSessionsBadge.bodyEvaluations = 0
@@ -135,7 +129,7 @@ import Testing
 
         let baseline = AgentMapOpenSessionsBadge.bodyEvaluations
         #expect(baseline >= 1)
-        #expect(app.mapStore.openSessionCount(project: app.agentMapProject, origin: app.agentMapOrigin)
+        #expect(app.mapStore.openSessionCount(project: app.agentMapProject)
                 == AgentMapOpenSessions(app).count)
         #expect(AgentMapOpenSessions(app).count == 2)
 
@@ -167,7 +161,7 @@ import Testing
         await Nap.ms(50)
         host.layoutSubtreeIfNeeded()
         #expect(AgentMapOpenSessionsBadge.bodyEvaluations > baseline)
-        #expect(app.mapStore.openSessionCount(project: app.agentMapProject, origin: app.agentMapOrigin) == 3)
+        #expect(app.mapStore.openSessionCount(project: app.agentMapProject) == 3)
         #expect(AgentMapOpenSessions(app).count == 3)
     }
 }

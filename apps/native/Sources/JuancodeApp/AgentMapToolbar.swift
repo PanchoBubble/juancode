@@ -21,52 +21,30 @@ struct AgentMapToolbar: View {
 }
 
 /// Decoupled from `model.workspaceWidth` so width changes re-run `ViewThatFits`
-/// layout without rebuilding both toolbar rows and `MapProjects.showing`.
+/// layout without rebuilding the toolbar rows.
 private struct AgentMapToolbarContent: View {
     @Environment(AppModel.self) private var model
-    @AppStorage("agentMap.originTethers.v2") private var showOriginTethers = false
-    @AppStorage("agentMap.followSidebar") private var followSidebar = false
-    @AppStorage("agentMap.liveOnly") private var liveOnly = false
 
     var body: some View {
         HStack(spacing: 8) {
+            Text("Agents at work").font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(AgentMapStyle.label).lineLimit(1)
+            Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
                 row(compact: false)
                     .fixedSize(horizontal: true, vertical: false)
                 row(compact: true)
             }
-            Spacer(minLength: 0)
             AgentMapOpenSessionsBadge()
         }
     }
 
     private func row(compact: Bool) -> some View {
         HStack(spacing: compact ? 6 : 8) {
-            if !compact {
-                Text("Agents at work").font(.system(size: 14, weight: .semibold))
-            }
-            AgentMapProjectPicker(
-                groups: model.mapStore.groups,
-                project: Binding(get: { model.agentMapProject }, set: { model.agentMapProject = $0 }),
-                origin: Binding(get: { model.agentMapOrigin }, set: { model.agentMapOrigin = $0 }),
-                showOriginTethers: $showOriginTethers, followSidebar: $followSidebar,
-                sidebarProject: model.agentMapSidebarProject,
-                fallbackOriginTitle: { id in model.sessions.first { $0.id == id }?.title })
-            if !compact {
-                Text(summary).font(.system(size: 12)).foregroundStyle(AgentMapStyle.labelDim)
-            }
-            Spacer(minLength: 0)
-            action(compact ? "+" : "+ New", key: compact ? nil : "⌘N", command: .compose(addTask: false))
-                .fixedSize()
-                .accessibilityLabel("New session").help("New session (⌘N)")
             Button { model.showingJumpPalette = true } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                    if !compact { Text("Search…"); Text("⌘K").foregroundStyle(AgentMapStyle.labelDim) }
-                }
-                .modifier(MapToolbarChip(on: false, tint: .white))
+                Image(systemName: "magnifyingglass").modifier(MapToolbarChip(on: false, tint: .white))
             }
-            .buttonStyle(.plain).fixedSize().help("Search sessions, chains, PRs and History (⌘K)")
+            .buttonStyle(.plain).fixedSize().clickCursor().help("Search sessions, chains, PRs and History (⌘K)")
             .accessibilityLabel("Search sessions, chains, PRs and History")
             let asks = model.agentMap.tally[.needsYou] ?? 0
             action("Needs you \(asks)", command: .needsYou,
@@ -77,9 +55,11 @@ private struct AgentMapToolbarContent: View {
                     Button("Pull requests (⌘P)") { model.agentMap(.prs) }
                     Button("Designs (⌘D)") { model.agentMap(.designs) }
                     Button("Tickets (⌘⇧T)") { model.agentMap(.tickets) }
-                    Button("Oracle (⌘J)") { model.agentMap(.assistant) }
-                } label: { Image(systemName: "ellipsis") }
-                .menuIndicator(.hidden).fixedSize().help("Map panels")
+                } label: {
+                    Image(systemName: "ellipsis").modifier(MapToolbarChip(on: false, tint: .white))
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .fixedSize().clickCursor().help("Map panels").accessibilityLabel("Map panels")
             } else {
                 action("PRs \(model.viewerPrs.rows.count)", key: "⌘P", command: .prs,
                        on: model.agentMapActivePanel == .prs)
@@ -88,45 +68,18 @@ private struct AgentMapToolbarContent: View {
                        on: model.agentMapActivePanel == .designs || unseen > 0,
                        tint: unseen > 0 ? .accentColor : .white)
                 action("Tickets", key: "⌘⇧T", command: .tickets, on: model.agentMapActivePanel == .tickets)
-                action("Oracle", key: "⌘J", command: .assistant, on: model.agentMapAssistantOpen)
             }
         }
         .font(.system(size: 12)).foregroundStyle(AgentMapStyle.label)
     }
 
-    private var summary: String {
-        let filtered = MapProjects.showing(model.agentMap, groups: model.mapStore.groups,
-                                           project: model.agentMapProject, origin: model.agentMapOrigin)
-        let map = liveOnly ? AgentMapGeometry.active(filtered, keeping: model.agentMapSelection) : filtered
-        func chainCount(_ chains: [MapChain]) -> Int {
-            chains.count + chains.reduce(0) { $0 + chainCount($1.subchains) + $1.roots.reduce(0) { $0 + sub($1) } }
-        }
-        func sub(_ session: MapSession) -> Int {
-            chainCount(session.subchains) + session.children.reduce(0) { $0 + sub($1) }
-        }
-        func sessionCount(_ session: MapSession) -> Int {
-            1 + session.children.reduce(0) { $0 + sessionCount($1) }
-                + session.subchains.reduce(0) { $0 + chainSessionCount($1) }
-        }
-        func chainSessionCount(_ chain: MapChain) -> Int {
-            chain.roots.reduce(0) { $0 + sessionCount($1) }
-                + chain.subchains.reduce(0) { $0 + chainSessionCount($1) }
-        }
-        let chains = chainCount(map.chains)
-        let solos = map.unchained.reduce(0) { $0 + sessionCount($1) }
-        return "\(chains) \(liveOnly ? "active" : "open") chains · \(solos) solo"
-    }
-
+    /// The shortcut lives in the tooltip, not the label (juancode-jx9m.2).
     private func action(_ title: String, key: String? = nil, command: AgentMapCommand,
                         on: Bool = false, tint: Color = .white) -> some View {
         Button { model.agentMap(command) } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                if let key { Text(key).font(.system(size: 10.5)).foregroundStyle(AgentMapStyle.labelDim) }
-            }
-            .modifier(MapToolbarChip(on: on, tint: tint))
+            Text(title).modifier(MapToolbarChip(on: on, tint: tint))
         }
-        .buttonStyle(.plain).clickCursor().help([title, key].compactMap { $0 }.joined(separator: " "))
+        .buttonStyle(.plain).clickCursor().help([title, key.map { "(\($0))" }].compactMap { $0 }.joined(separator: " "))
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
@@ -138,7 +91,7 @@ private struct AgentMapToolbarContent: View {
     init(_ model: AppModel) {
         let live = model.mapStore.liveSessionIds
         let scoped = MapProjects.showing(model.agentMap, groups: model.mapStore.groups,
-                                        project: model.agentMapProject, origin: model.agentMapOrigin)
+                                        project: model.agentMapProject)
         sessions = scoped.sessions.filter { live.contains($0.id) }
     }
 
@@ -157,7 +110,7 @@ struct AgentMapOpenSessionsBadge: View {
         #if DEBUG
         let _ = { Self.bodyEvaluations += 1 }()
         #endif
-        let count = model.mapStore.openSessionCount(project: model.agentMapProject, origin: model.agentMapOrigin)
+        let count = model.mapStore.openSessionCount(project: model.agentMapProject)
         Button { showing.toggle() } label: {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.fill").foregroundStyle(AgentMapStyle.color(.working))
@@ -220,13 +173,7 @@ private struct AgentMapOpenSessionsPopover: View {
         .padding(12).frame(width: 360)
     }
 
-    private var scope: String {
-        let origin = model.agentMapOrigin.flatMap { filter in
-            MapProjects.origins(model.mapStore.groups).first { $0.filter == filter }?.title
-        }
-        return agentMapProjectChipTitle(project: model.agentMapProject, origin: model.agentMapOrigin,
-                                        originTitle: origin, repoCount: 0)
-    }
+    private var scope: String { model.agentMapProject.map(MapProjects.name) ?? "All projects" }
 
     private func detail(_ session: MapSession) -> String {
         let group = model.mapStore.groups.first { $0.sessions.contains(session.id) }

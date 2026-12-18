@@ -204,7 +204,6 @@ struct AgentMapView: View {
     /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
     /// Follow the repo of the session selected in the sidebar.
-    @AppStorage("agentMap.followSidebar") private var followSidebarProject = false
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     @State private var briefOpen = false
@@ -239,7 +238,6 @@ struct AgentMapView: View {
     /// Live pebbles' latest tools for tucked-session handles (AgentMapLiveActivity.swift).
     @State private var live = AgentMapLiveActions()
     @AppStorage("agentMap.liveOnly") private var liveOnly = false
-    @AppStorage("agentMap.denseList") private var denseList = true
 
     /// Height reserved for bottom map chrome (used by `AgentMapQuestionCard.offset`).
     nonisolated static let bottomChromeHeight: CGFloat = 146
@@ -262,9 +260,8 @@ struct AgentMapView: View {
         let store = model.mapStore
         let map = store.map
         let project = model.agentMapProject
-        let origin = model.agentMapOrigin
         let groups = store.groups
-        let filtered = MapProjects.showing(map, groups: groups, project: project, origin: origin)
+        let filtered = MapProjects.showing(map, groups: groups, project: project)
         let shown = liveOnly ? AgentMapGeometry.active(filtered, keeping: model.unreadResultSessionIds.union(selected.map { [$0] } ?? [])) : filtered
         // Cell identity must survive project filtering; a cross-project chain still shows both repos.
         let attribution = MapProjects.attribution(groups)
@@ -352,30 +349,10 @@ struct AgentMapView: View {
                             DenseAgentMap(map: shown, projects: attribution,
                                           selected: Binding(get: { selected }, set: { selected = $0 }),
                                           openTerminal: openTerminal, browseTerminal: showTerminalPanel,
-                                          trailingInset: mapTrailingInset, covered: mapCovered || denseList, branch: $epicBranch,
+                                          trailingInset: mapTrailingInset, covered: mapCovered, branch: $epicBranch,
                                           clearSelection: mapBackgroundTap)
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
-                                .opacity(denseList ? 0 : 1)
-                                .allowsHitTesting(!denseList)
-                                .accessibilityHidden(denseList)
-                            if denseList {
-                                AgentMapDenseList(map: shown, groups: groups, selected: selected,
-                                                  openSession: { if model.openMapSession($0, savedOutput: false) { showTerminalPanel($0) } },
-                                                  backgroundTap: mapBackgroundTap)
-                                    .padding(.trailing, mapTrailingInset)
-                                    .frame(width: stableMapWidth, height: panelHeight)
-                                    .clipped()
-                                    .disabled(mapCovered)
-                            }
-                            HStack(spacing: 4) {
-                                Button("List") { denseList = true }
-                                    .buttonStyle(WorkspaceButtonStyle(role: denseList ? .selected : .quiet))
-                                    .hintTarget { denseList = true }
-                                Button("Map") { denseList = false }
-                                    .buttonStyle(WorkspaceButtonStyle(role: denseList ? .quiet : .selected))
-                                    .hintTarget { denseList = false }
-                            }.padding(8).disabled(mapCovered)
                             // A design takes over the canvas (juancode-l4im.10); the map stays mounted beneath.
                             if let design {
                                 DesignFrameViewer(shown: design, pin: $designPin, inspectorShown: false)
@@ -605,7 +582,7 @@ struct AgentMapView: View {
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
         // Model reads that only panels and drafts need, in a part of their own: a new question,
         // a sidebar pick or a design project change never re-runs the map (juancode-m3mt.17).
-        .background { MapPartHost(key: followSidebarProject) { watchers }.equatable() }
+        .background { MapPartHost(key: true) { watchers }.equatable() }
         .environment(\.colorScheme, .dark)
     }
 
@@ -632,12 +609,6 @@ struct AgentMapView: View {
 
     private var watchers: some View {
         Color.clear
-            .onChange(of: model.agentMapSidebarProject) { _, next in
-                if followSidebarProject, let next { model.agentMapProject = next }
-            }
-            .onChange(of: followSidebarProject) { _, on in
-                if on, let next = model.agentMapSidebarProject { model.agentMapProject = next }
-            }
             .onChange(of: AgentMapQuestion.openIds(handoffs: model.assistantQuestions, proseQuestions: model.proseQuestions),
                       initial: true) { _, ids in
                 questionStore.reconcile(openIds: ids)

@@ -23,7 +23,6 @@ import Testing
         defer { app.agentMapProject = previousProject }
         app.sessions = rows
         app.agentMapProject = nil
-        app.agentMapOrigin = nil
         app.showingAgentMap = true
         app.mapStore.rebuild()
 

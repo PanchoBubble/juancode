@@ -27,10 +27,10 @@ import Observation
 
     /// Active open sessions in the given map scope. Reads `groups` and `liveSessionIds` only,
     /// so activity frames that leave live membership unchanged do not invalidate callers.
-    func openSessionCount(project: String?, origin: MapProjects.OriginFilter?) -> Int {
+    func openSessionCount(project: String?) -> Int {
         guard !liveSessionIds.isEmpty else { return 0 }
         var total = 0
-        for group in groups where group.matches(project: project, origin: origin) {
+        for group in groups where group.matches(project: project, origin: nil) {
             for id in group.sessions where liveSessionIds.contains(id) {
                 total += 1
             }
