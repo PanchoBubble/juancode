@@ -86,7 +86,8 @@ enum AgentMapStyle {
         case .starting: WorkspaceTheme.inProgress
         case .needsYou: Color(red: 0.9412, green: 0.5882, blue: 0.3686)  // #F0965E
         case .stalled: Color(red: 0.65, green: 0.55, blue: 0.91)
-        case .failed: Color(red: 0.90, green: 0.44, blue: 0.48)
+        // Only blocking failures stay .failed on the map (juancode-jx9m.15): the attention colour, not red.
+        case .failed: Color(red: 0.9412, green: 0.5882, blue: 0.3686)  // #F0965E
         case .done: Color(red: 0.48, green: 0.79, blue: 0.49)
         case .idle: Color(red: 0.55, green: 0.74, blue: 0.91)
         case .exited: Color(red: 0.60, green: 0.60, blue: 0.60)
@@ -99,7 +100,7 @@ enum AgentMapStyle {
         case .starting: "Starting"
         case .needsYou: "Needs you"
         case .stalled: "Stalled"
-        case .failed: "Failed"
+        case .failed: "Blocked"
         case .done: "Done"
         case .idle: "Idle"
         case .exited: "Exited"

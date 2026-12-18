@@ -25,16 +25,13 @@ enum AgentMapTuckStyle {
                               accent: Color(red: 232 / 255, green: 194 / 255, blue: 84 / 255))
     static let needsYou = Tint(fill: Color(red: 0.2000, green: 0.1412, blue: 0.1020),
                                accent: Color(red: 240 / 255, green: 150 / 255, blue: 94 / 255))
-    static let failed = Tint(fill: Color(red: 44 / 255, green: 24 / 255, blue: 26 / 255),
-                             accent: Color(red: 230 / 255, green: 112 / 255, blue: 121 / 255))
     static let done = Tint(fill: Color(red: 24 / 255, green: 35 / 255, blue: 27 / 255),
                            accent: Color(red: 123 / 255, green: 201 / 255, blue: 125 / 255))
     static let borderOpacity = 0.69
 
     static func tint(_ s: MapState) -> Tint {
         switch s {
-        case .needsYou: needsYou
-        case .failed: failed
+        case .needsYou, .failed: needsYou
         case .done, .exited: done
         default: working
         }
