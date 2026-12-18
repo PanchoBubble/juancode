@@ -199,6 +199,9 @@ enum AssistantAction: Equatable {
 
 @MainActor protocol AssistantService {
     func load() async throws -> AssistantSnapshot
+    /// A conditional load: nil when the snapshot still matches `tag` (HTTP 304), else the
+    /// snapshot and its new tag.
+    func load(ifNoneMatch tag: String?) async throws -> (snapshot: AssistantSnapshot, tag: String?)?
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot
     /// decision: approve | always | deny. Throws when the approval is no longer pending.
     func resolveApproval(id: String, decision: String) async throws
@@ -214,6 +217,9 @@ enum AssistantAction: Equatable {
 
 /// The fixture has no trust gate.
 extension AssistantService {
+    func load(ifNoneMatch tag: String?) async throws -> (snapshot: AssistantSnapshot, tag: String?)? {
+        (try await load(), nil)
+    }
     func resolveApproval(id: String, decision: String) async throws { throw AssistantFailure.invalidAction }
     func approvalArgs(id: String) async throws -> String { throw AssistantFailure.invalidAction }
     func activity() async throws -> [AssistantActivityEntry] { [] }
@@ -354,7 +360,20 @@ enum AssistantFailure: LocalizedError {
          }) {
         self.baseURL = baseURL; self.session = session; self.defaults = defaults; self.token = token
     }
-    func load() async throws -> AssistantSnapshot { try await request(path: "snapshot") }
+    func load() async throws -> AssistantSnapshot { try await load(ifNoneMatch: nil)!.snapshot }
+    func load(ifNoneMatch tag: String?) async throws -> (snapshot: AssistantSnapshot, tag: String?)? {
+        var request = try ownerRequest(path: "snapshot")
+        request.timeoutInterval = 180
+        if let tag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
+        let (data, response) = try await send(request)
+        if tag != nil, response.statusCode == 304 { return nil }
+        guard response.statusCode == 200 else { throw AssistantFailure.invalidAction }
+        return (try await Self.decodeSnapshot(data), response.value(forHTTPHeaderField: "ETag"))
+    }
+    /// Snapshots run to megabytes: decoding one on the main actor stalls the UI.
+    private nonisolated static func decodeSnapshot(_ data: Data) async throws -> AssistantSnapshot {
+        try await Task.detached(priority: .utility) { try JSONDecoder().decode(AssistantSnapshot.self, from: data) }.value
+    }
     func perform(_ action: AssistantAction) async throws -> AssistantSnapshot {
         var payload: [String: Any] = ["version": 1]
         switch action {
@@ -397,7 +416,7 @@ enum AssistantFailure: LocalizedError {
         let key = defaults.string(forKey: receipt) ?? UUID().uuidString
         defaults.set(key, forKey: receipt)
         payload["key"] = key
-        let result: AssistantSnapshot = try await request(path: "mutate", body: JSONSerialization.data(withJSONObject: payload))
+        let result = try await Self.decodeSnapshot(try await requestData(path: "mutate", body: JSONSerialization.data(withJSONObject: payload)))
         if result.requestState == "done" {
             defaults.removeObject(forKey: receipt)
             if case let .reconcile(conversationId, _) = action {
@@ -484,17 +503,24 @@ enum AssistantFailure: LocalizedError {
         for try await line in bytes.lines where line == "event: gate" || line == "event: today" { await onEvent() }
     }
     func request<T: Decodable>(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await requestData(path: path, body: body, query: query))
+    }
+    private func requestData(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> Data {
         var request = try ownerRequest(path: path, body: body, query: query)
         request.timeoutInterval = 180
-        let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
-        guard let response = response as? HTTPURLResponse,
-              response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
+        let (data, response) = try await send(request)
         if response.statusCode == 413,
            let body = try? JSONDecoder().decode([String: String].self, from: data), let reason = body["error"] {
             throw AssistantFailure.refused(reason)
         }
         guard response.statusCode == 200 else { throw AssistantFailure.invalidAction }
-        return try JSONDecoder().decode(T.self, from: data)
+        return data
+    }
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request, delegate: AssistantNoRedirect())
+        guard let response = response as? HTTPURLResponse,
+              response.url?.host == request.url?.host, response.url?.port == request.url?.port else { throw AssistantFailure.invalidAction }
+        return (data, response)
     }
     private func ownerRequest(path: String, body: Data? = nil, query: [URLQueryItem] = []) throws -> URLRequest {
         guard baseURL.scheme == "http", ["127.0.0.1", "localhost", "[::1]"].contains(baseURL.host),

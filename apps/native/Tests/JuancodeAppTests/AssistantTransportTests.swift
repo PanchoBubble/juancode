@@ -41,6 +41,21 @@ import Testing
         #expect(next["key"] as? String != bodies[1]["key"] as? String)
     }
 
+    @Test func pollSendsItsETagAndAnUnchangedSnapshotIsNotRedecoded() async throws {
+        let suite = "AssistantTransportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = AssistantRequestLog(data: try JSONEncoder().encode(FixtureAssistantClient.seed))
+        let transport = client(log, defaults: defaults)
+        let first = try #require(try await transport.load(ifNoneMatch: nil))
+        #expect(first.tag == AssistantRequestLog.etag)
+        #expect(first.snapshot.assistantId == FixtureAssistantClient.seed.assistantId)
+        #expect(try await transport.load(ifNoneMatch: first.tag) == nil)
+        let requests = log.requests()
+        #expect(requests.map { $0.value(forHTTPHeaderField: "If-None-Match") } == [nil, AssistantRequestLog.etag])
+        #expect(requests.allSatisfy { $0.url?.path == "/api/assistant/snapshot" && $0.httpMethod == "GET" })
+    }
+
     @Test func mapsLifecycleConsentAndFileSelectionWithoutExecution() async throws {
         let suite = "AssistantTransportTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -177,6 +192,7 @@ import Testing
 
 private final class AssistantRequestLog: @unchecked Sendable {
     private let lock = NSLock()
+    static let etag = "\"synthetic-etag\""
     private var values: [URLRequest] = []
     private var failure = false
     private var responseData: Data
@@ -211,9 +227,11 @@ private final class AssistantHTTPStub: URLProtocol, @unchecked Sendable {
             captured.httpBody = data
         }
         if log.append(captured) { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        let unchanged = request.value(forHTTPHeaderField: "If-None-Match") == AssistantRequestLog.etag
+        let response = HTTPURLResponse(url: request.url!, statusCode: unchanged ? 304 : 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json", "ETag": AssistantRequestLog.etag])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: log.data)
+        if !unchanged { client?.urlProtocol(self, didLoad: log.data) }
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

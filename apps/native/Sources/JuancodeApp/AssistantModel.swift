@@ -3,7 +3,10 @@ import Observation
 import JuancodeCore
 
 @MainActor @Observable final class AssistantModel {
-    private(set) var snapshot: AssistantSnapshot?
+    private(set) var snapshot: AssistantSnapshot? { didSet { snapshotTag = nil } }
+    /// The sidecar's ETag for `snapshot`, kept only while `snapshot` is exactly what that load
+    /// returned; any other write clears it, so the next poll fetches in full.
+    @ObservationIgnored private var snapshotTag: String?
     private(set) var busy = false
     var error: String? {
         didSet { if !settingPollError { pollOwnedError = false } }
@@ -144,8 +147,9 @@ import JuancodeCore
     /// so a slow poll cannot put a just-completed card back (juancode-7xnr).
     private func reloadUnlessMutated() async throws {
         let epoch = mutationEpoch
-        let fresh = try await service.load()
-        if epoch == mutationEpoch { snapshot = fresh }
+        // nil: unchanged since the snapshot we hold (304), so nothing to decode or redraw.
+        guard let fresh = try await service.load(ifNoneMatch: snapshotTag) else { return }
+        if epoch == mutationEpoch { snapshot = fresh.snapshot; snapshotTag = fresh.tag }
     }
 
     /// A card action shown at once: the card takes `state` now, and gets its old state back,
