@@ -498,7 +498,8 @@ export class LoopWakeupCron {
             formatHeartbeatWakeup(
               chain,
               idleMinutes,
-              heartbeatSubs.length,
+              // Every open subscription, session watches included: heartbeatSubs only gates waking.
+              orchSubs.length,
               activeChildren.map((c) => ({
                 id: c.id,
                 title: c.title,

@@ -453,6 +453,17 @@ describe("LoopWakeupCron", () => {
     expect(h.deliver).toHaveBeenCalledTimes(2);
   });
 
+  it("counts a session subscription as open in the heartbeat text", async () => {
+    const h = makeHarness({
+      subscriptions: [sub({ targetType: "session", targetId: "child-1", lastState: "busy" })],
+    });
+    await h.cron.tick();
+    h.state.now += 4 * MIN;
+    await h.cron.tick();
+    expect(h.deliver).toHaveBeenCalledTimes(1);
+    expect(h.deliver.mock.calls[0]![1]).toContain("1 open subscription and 1 active child");
+  });
+
   it("restarts the heartbeat idle clock on a turn that moves updatedAt between ticks (never sampled busy)", async () => {
     const h = makeHarness({
       subscriptions: [sub({ lastState: "busy" })],
