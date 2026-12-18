@@ -23,7 +23,11 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-cmark", from: "0.4.0"),
-        .package(url: "https://github.com/tree-sitter/swift-tree-sitter", .upToNextMinor(from: "0.25.0")),
+        // Pinned by revision: upstream deleted its 0.25.x tags (juancode-2gqu), and
+        // Package.resolved is gitignored, so a fresh worktree could not resolve. This is
+        // the "Bump core library to 0.25.5" commit on main.
+        .package(url: "https://github.com/tree-sitter/swift-tree-sitter",
+                 revision: "08ef81eb8620617b55b08868126707ad72bf754f"),
         // Upstream PR #342: the 0.25.0 manifest omits scanner.c when SPM evaluates
         // it outside the grammar directory, causing undefined scanner symbols.
         // Pin the manifest fix until it is released in a tagged version.
