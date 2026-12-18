@@ -250,12 +250,15 @@ import JuancodeWire
         await Nap.ms(150)
         host.layoutSubtreeIfNeeded()
 
-        // Targets in reading order: History button, older solo card (newest), older chain card body, chain chevron.
+        // Reading order: History, the day's chain grid card (body, lead icon, worker icon, "N/M done ›"),
+        // then the bare solo row (juancode-znj8.2).
         let targets = HintRegistry.shared.targets(in: window)
-        #expect(targets.count == 4)
+        #expect(targets.count == 6)
         targets[1].activate()
         targets[2].activate()
-        #expect(opened == ["old-solo", "old-orch"])
+        targets[3].activate()
+        targets[5].activate()
+        #expect(opened == ["old-orch", "old-orch", "old-worker", "old-solo"])
     }
 
     @Test func liveStateFlipsAndUpdatedAtTicksKeepDenseListOrderAndSectionsStable() async throws {
