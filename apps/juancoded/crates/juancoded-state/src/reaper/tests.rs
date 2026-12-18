@@ -1024,6 +1024,17 @@ mod sweep {
         );
     }
 
+    /// A client's protection holds on the cap path too: the app protects a revived
+    /// mid-turn session until its Continue offer is handled (juancode-ldby), and that
+    /// session is idle and the least recently active, exactly what the cap takes first.
+    #[test]
+    fn the_cap_skips_a_protected_session() {
+        let rig = rig(vec![probe("revived", T0 - 5_000), probe("new", T0)], 0, 1);
+        rig.reaper
+            .set_protected(1 as ClientId, HashSet::from(["revived".to_string()]));
+        assert_eq!(rig.reaper.sweep_once(), vec!["new".to_string()]);
+    }
+
     /// Property 2 again, on the cap path: the LRU order is computed before the loop
     /// starts, so the second eviction acts on a verdict the first eviction may have
     /// invalidated.

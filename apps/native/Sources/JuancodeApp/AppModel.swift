@@ -747,8 +747,11 @@ final class AppModel {
     @ObservationIgnored private let restorePlan: SessionRestorePlan
 
     /// Restored sessions whose "Continue" offer has been taken or dismissed, so the
-    /// chip never returns for the same restore.
-    private var handledContinueOffers: Set<String> = []
+    /// chip never returns for the same restore. Taking or dismissing one also lifts
+    /// its reaper protection (juancode-ldby).
+    private var handledContinueOffers: Set<String> = [] {
+        didSet { if handledContinueOffers != oldValue { applyReaperProtection() } }
+    }
 
     /// Whether `id` is a still-unrevived crash orphan (drives the sidebar sort).
     func isCrashOrphan(_ id: String) -> Bool { pendingCrashOrphans.contains(id) }
@@ -2006,13 +2009,17 @@ final class AppModel {
     @ObservationIgnored private var pushedProtectedIds: Set<String>?
 
     /// Tell the reaper which sessions must never be slept: the pane you have open,
-    /// the active Oracle and the sessions marked Keep Alive. Called from every path that can change either (the
+    /// the active Oracle, the sessions marked Keep Alive, and restored sessions whose
+    /// Continue offer is still pending: a revived mid-turn agent sits idle at its
+    /// prompt, and the live cap would otherwise sleep it before anyone continues the
+    /// work it died in. Called from every path that can change either (the
     /// `selection` setter, the Oracle's session switch) and again on the health
     /// tick, so a navigation path added later can't silently leave the set stale.
     func applyReaperProtection() {
         let partner = selection.flatMap { sessionPair(for: $0)?.partner(of: $0) }
         let ids = Set([selection, partner, activeOracleSessionId].compactMap { $0 })
             .union(keepAliveSessions)
+            .union(restorePlan.midTurn.subtracting(handledContinueOffers))
         guard ids != pushedProtectedIds else { return }
         pushedProtectedIds = ids
         Task { [core] in await core.setReaperProtectedIds(ids) }
