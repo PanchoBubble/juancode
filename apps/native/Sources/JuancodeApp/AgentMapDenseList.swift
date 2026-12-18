@@ -18,7 +18,8 @@ struct AgentMapDenseList: View {
     @AppStorage(Self.watchedStorageKey) private var watchedRaw = "[]"
     @State private var browser: DenseMapList.Card?
     @State private var replying: QuestionItem?
-    @State private var olderLimit = DenseMapList.defaultOlderLimit
+    /// How many day groups of Older are open; "Show <day>" opens one more (juancode-jx9m.14).
+    @State private var olderDays = 2
     @State private var hoveredCardId: String?
     @Namespace private var cardLayout
 
@@ -36,7 +37,8 @@ struct AgentMapDenseList: View {
             liveOnly: liveOnly,
             selected: selected,
             watched: watchedIds,
-            olderLimit: olderLimit,
+            // Every older card; the view pages them by day.
+            olderLimit: .max,
             controlDir: OraclePaths.controlDir,
             projectOf: model.repoRoot(forSession:),
             recency: model.restingRecency
@@ -79,17 +81,7 @@ struct AgentMapDenseList: View {
                         rows(completed, columns: columns, width: width, updatedById: updatedById, forceCompact: true)
                     }
                     if !layout.older.isEmpty {
-                        sectionHeader("Older")
-                        rows(layout.older, columns: columns, width: width, updatedById: updatedById, forceCompact: true)
-                    }
-                    if layout.remainingOlder > 0 {
-                        Button("Show more (\(layout.remainingOlder) remaining)") {
-                            olderLimit += DenseMapList.defaultOlderLimit
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(WorkspaceTheme.accent)
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.top, 4)
+                        older(layout.older, updatedById: updatedById)
                     }
                     if layout.watched.isEmpty && layout.live.isEmpty && layout.older.isEmpty {
                         Text("No sessions in this view").foregroundStyle(AgentMapStyle.labelDim).padding(.vertical, 24)
@@ -107,7 +99,7 @@ struct AgentMapDenseList: View {
         }
         .font(.system(size: 11)).foregroundStyle(AgentMapStyle.label)
         .background(AgentMapStyle.canvas)
-        .onChange(of: model.agentMapProject) { _, _ in olderLimit = DenseMapList.defaultOlderLimit }
+        .onChange(of: model.agentMapProject) { _, _ in olderDays = 2 }
         .sheet(item: $browser) { card in
             // Resolve again while open so status and membership follow the live map.
             AgentMapSwarmBrowser(card: allCards.first { $0.id == card.id } ?? settledCard(card),
@@ -119,6 +111,166 @@ struct AgentMapDenseList: View {
             case .prose: ProseReplySheet(question: question, openSession: openSession)
             }
         }
+    }
+
+    // MARK: Older, by day (design sidebar-collapsed-history-status.fig, 'Older list / A · by day, chains stacked')
+
+    /// Older cards under day headers, newest day first, the list's recency order kept inside each day.
+    static func olderDays(_ cards: [DenseMapList.Card], updated: (DenseMapList.Card) -> Int,
+                          calendar: Calendar = .current) -> [(day: Int, cards: [DenseMapList.Card])] {
+        var order: [Int] = []
+        var byDay: [Int: [DenseMapList.Card]] = [:]
+        for card in cards {
+            let day = Int(calendar.startOfDay(for: Date(timeIntervalSince1970: Double(updated(card)) / 1000)).timeIntervalSince1970 * 1000)
+            if byDay[day] == nil { order.append(day) }
+            byDay[day, default: []].append(card)
+        }
+        return order.sorted(by: >).map { ($0, byDay[$0] ?? []) }
+    }
+
+    /// Today, Yesterday, a weekday within the last week, else the date.
+    static func dayLabel(_ day: Int, now: Date = .now, calendar: Calendar = .current) -> String {
+        let date = Date(timeIntervalSince1970: Double(day) / 1000)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case 0: return "Today"
+        case 1: return "Yesterday"
+        case 2..<7: return date.formatted(.dateTime.weekday(.wide))
+        default: return date.formatted(date: .abbreviated, time: .omitted)
+        }
+    }
+
+    private func updated(_ card: DenseMapList.Card, updatedById: [String: Int]) -> Int {
+        let sessionUpdated = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { updatedById[$0] }.max() ?? 0
+        return max(sessionUpdated, card.updatedAt)
+    }
+
+    @ViewBuilder private func older(_ cards: [DenseMapList.Card], updatedById: [String: Int]) -> some View {
+        let days = Self.olderDays(cards) { updated($0, updatedById: updatedById) }
+        // A selected older card always shows: open the days up to its own.
+        let selectedDay = days.firstIndex { $0.cards.contains { $0.contains(sessionId: selected) } } ?? 0
+        let open = max(olderDays, selectedDay + 1)
+        let chains = cards.filter { !Self.isSolo($0) }
+        HStack {
+            Text("Older").font(.system(size: 12, weight: .semibold)).foregroundStyle(AgentMapStyle.labelDim)
+            Spacer()
+            Text("\(chains.count) chain\(chains.count == 1 ? "" : "s") · \(cards.reduce(0) { $0 + $1.sessions.count }) sessions")
+                .font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+        }.padding(.top, 8)
+        ForEach(days.prefix(open), id: \.day) { group in
+            dayHeader(Self.dayLabel(group.day))
+            ForEach(group.cards) { card in
+                if Self.isSolo(card) { olderSessionRow(card, updatedById: updatedById) } else { olderChainCard(card, updatedById: updatedById) }
+            }
+        }
+        if days.count > open {
+            let rest = days.dropFirst(open)
+            dayHeader("Earlier · \(rest.reduce(0) { $0 + $1.cards.count })")
+            let next = rest.first!
+            Button("Show \(Self.dayLabel(next.day)) (\(next.cards.count)) ›") { olderDays = open + 1 }
+                .buttonStyle(.plain)
+                .foregroundStyle(WorkspaceTheme.accent)
+                .font(.system(size: 12, weight: .semibold))
+                .hintTarget { olderDays = open + 1 }
+        }
+    }
+
+    private func dayHeader(_ title: String) -> some View {
+        Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(1)
+            .foregroundStyle(AgentMapStyle.labelDim).padding(.top, 6)
+    }
+
+    private func statusColor(_ status: ChainStatus?) -> Color {
+        switch status {
+        case .needsYou?, .blocked?: AgentMapStyle.color(.needsYou)
+        case .done(endedEarly: true)?: AgentMapStyle.color(.exited)
+        case .working?: AgentMapStyle.color(.working)
+        case .done?, nil: AgentMapStyle.color(.done)
+        }
+    }
+
+    /// A single closed session: a bare 28pt row, no fill or border, its project on the right.
+    private func olderSessionRow(_ card: DenseMapList.Card, updatedById: [String: Int]) -> some View {
+        let status = Self.status(card)
+        let isSelected = card.contains(sessionId: selected)
+        return Button { openCard(card) } label: {
+            HStack(spacing: 7) {
+                statusIcon(status).font(.system(size: 12)).foregroundStyle(statusColor(status)).frame(width: 14)
+                Text(card.title).font(.system(size: 12)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(status == .done(endedEarly: true) ? "ended early" : origin(card)).lineLimit(1)
+                    .font(.system(size: 10)).foregroundStyle(AgentMapStyle.labelDim)
+                age(card, updatedById: updatedById)
+            }
+            .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(isSelected ? AgentMapStyle.leadRing : .clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
+        .contextMenu { watchMenu(card) }
+    }
+
+    private static let chainFill = Color(red: 0x16 / 255, green: 0x23 / 255, blue: 0x2A / 255)
+    private static let chainEdge = Color(red: 0x2C / 255, green: 0x5A / 255, blue: 0x6E / 255)
+    private static let sheetFill = Color(red: 0x14 / 255, green: 0x1A / 255, blue: 0x1E / 255)
+    private static let sheetEdge = Color(red: 0x1E / 255, green: 0x3A / 255, blue: 0x48 / 255)
+    private static let chainInk = Color(red: 0x64 / 255, green: 0xD2 / 255, blue: 0xFF / 255)
+
+    /// A closed chain: a tinted card with two sheets behind it, one dot per member in its final state,
+    /// and "Chain · N sessions" spelled out.
+    private func olderChainCard(_ card: DenseMapList.Card, updatedById: [String: Int]) -> some View {
+        let statuses = card.sessions.map { ChainStatus.of($0) }
+        let attention = statuses.filter(\.needsAttention).count
+        let early = statuses.filter { $0 == .done(endedEarly: true) }.count
+        let summary = attention > 0 ? "\(attention) need you or blocked" : early > 0 ? "\(early) ended early" : "all done"
+        let detail = ["Chain · \(card.sessions.count) session\(card.sessions.count == 1 ? "" : "s")", summary, origin(card)]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        let isSelected = card.contains(sessionId: selected)
+        let shape = RoundedRectangle(cornerRadius: 7)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button { openCard(card) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link").font(.system(size: 11, weight: .semibold)).foregroundStyle(Self.chainInk)
+                        Text(card.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        age(card, updatedById: updatedById)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).mapHintTarget(card.id) { openCard(card) }
+                Button { browser = card } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AgentMapStyle.labelDim).frame(width: 16, height: 16).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Browse \(card.sessions.count) sessions in \(card.title)")
+                .accessibilityLabel("Browse \(card.title), \(card.sessions.count) sessions")
+                .mapHintTarget("swarm-sessions:\(card.chain ?? card.sessions.first?.id ?? card.id)") { browser = card }
+            }
+            HStack(spacing: 5) {
+                HStack(spacing: 2) {
+                    ForEach(Array(zip(card.sessions, statuses).prefix(16)), id: \.0.id) { session, status in
+                        Circle().fill(statusColor(status)).frame(width: 7, height: 7)
+                            .help("\(session.title) · \(status.label)")
+                    }
+                }
+                Text(detail).font(.system(size: 10)).lineLimit(1)
+                    .foregroundStyle(attention > 0 ? AgentMapStyle.color(.needsYou) : AgentMapStyle.labelDim)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Self.chainFill, in: shape)
+        .overlay(shape.stroke(isSelected ? AgentMapStyle.leadRing : Self.chainEdge, lineWidth: isSelected ? 1.5 : 1))
+        .background {
+            ZStack {
+                shape.fill(Self.sheetFill).overlay(shape.stroke(Self.sheetEdge)).offset(x: 6, y: 6)
+                shape.fill(Self.sheetFill).overlay(shape.stroke(Self.sheetEdge)).offset(x: 3, y: 3)
+            }
+        }
+        .padding(.trailing, 6).padding(.bottom, 6)
+        .contextMenu { watchMenu(card) }
+    }
+
+    @ViewBuilder private func watchMenu(_ card: DenseMapList.Card) -> some View {
+        Button { toggleWatch(card) } label: { Label("Watch", systemImage: "eye") }
     }
 
     private func sectionHeader(_ title: String) -> some View {

@@ -8,6 +8,25 @@ import JuancodeWire
 @MainActor @Suite(.serialized) struct AgentMapDenseListTests {
     /// juancode-jx9m.16: list cards read the chain status model; a crash the chain moved past is a
     /// grey ended-early shell (the card can close), one nothing took over stays Blocked.
+    /// juancode-jx9m.14: Older groups by day, newest day first, keeping the list's order inside a day.
+    @Test func olderGroupsByDayNewestFirstKeepingOrderWithinADay() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let day = 86_400_000
+        let now = 20 * day + 3_600_000
+        func card(_ id: String, _ at: Int) -> DenseMapList.Card {
+            DenseMapList.Card(id: id, title: id, sessions: [], updatedAt: at)
+        }
+        // A selected card promoted out of recency order lands in its own day, not on top.
+        let cards = [card("old", 10 * day), card("today-late", now), card("today-early", 20 * day + 60_000),
+                     card("yesterday", 19 * day + 5)]
+        let days = AgentMapDenseList.olderDays(cards, updated: \.updatedAt, calendar: utc)
+        #expect(days.map { $0.cards.map(\.id) } == [["today-late", "today-early"], ["yesterday"], ["old"]])
+        let clock = Date(timeIntervalSince1970: Double(now) / 1000)
+        #expect(days.map { AgentMapDenseList.dayLabel($0.day, now: clock, calendar: utc) }.prefix(2) == ["Today", "Yesterday"])
+        #expect(AgentMapDenseList.dayLabel(17 * day, now: clock, calendar: utc) != AgentMapDenseList.dayLabel(10 * day, now: clock, calendar: utc))
+    }
+
     @Test func cardsFoldSupersededCrashesAndKeepBlockedOnes() {
         func s(_ id: String, _ state: MapState, exit: Int? = nil) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: true),
