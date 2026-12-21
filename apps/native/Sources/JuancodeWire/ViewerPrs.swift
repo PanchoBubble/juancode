@@ -280,3 +280,34 @@ public func groupViewerPrsByRepo(_ rows: [ViewerPr]) -> [(repo: String, rows: [V
     }
     return order.map { (repo: $0, rows: byRepo[$0] ?? []) }
 }
+
+// ── the PR panel's groups ──────────────────────────────────────────────────
+
+/// The PRs tab's groups, in the order the design lists them. The iOS PRs screen uses these.
+public struct PrPanelGroups: Sendable, Equatable {
+    public var decisionNeeded: [ViewerPr] = []
+    public var reviewRequested: [ViewerPr] = []
+    public var mineWaiting: [ViewerPr] = []
+    /// Folded by default. The queue only holds open PRs, so the caller supplies these.
+    public var mergedToday: [ViewerPr] = []
+}
+
+/// `slice` is the chip (All / Mine / Review / Needs you); `decisions` are the
+/// `ViewerPr.id`s whose tracking agent waits on you. A PR lands in one group, the
+/// decision group first, and within a group the ones wanting you most lead.
+public func prPanelGroups(_ result: ViewerPrResult, slice: ViewerPrSlice,
+                          decisions: Set<String> = [], mergedToday: [ViewerPr] = []) -> PrPanelGroups {
+    var groups = PrPanelGroups()
+    for row in viewerPrRows(result, slice: slice, decisions: decisions) {
+        if decisions.contains(row.id) { groups.decisionNeeded.append(row) }
+        else if row.reason == .reviewRequested { groups.reviewRequested.append(row) }
+        else { groups.mineWaiting.append(row) }
+    }
+    switch slice {
+    case .all: groups.mergedToday = mergedToday
+    case .mine: groups.mergedToday = mergedToday.filter { $0.reason == .mine }
+    case .review: groups.mergedToday = mergedToday.filter { $0.reason == .reviewRequested }
+    case .needsYou: break
+    }
+    return groups
+}
