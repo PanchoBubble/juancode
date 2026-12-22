@@ -4,10 +4,16 @@
 // appends your own notes to. Agents post and read through the HTTP API or the
 // chain_note / chain_notes MCP tools.
 //
+// Nothing is ever deleted from the file: removing a note in the app appends
+// {"at":…,"author":"you","op":"remove","note":"<noteKey>"} and undo appends the same line
+// with "restore". Readers apply them in file order. Builds that predate this skip both
+// lines (they have no text). JuancodeCore/ChainNotes.swift reads and writes the same format.
+//
 // shortcut: notes live in a sidecar-owned file, not in the daemon's chain book, so
 // only clients on this machine see them; move them into the daemon (beside
 // handoffs) if a remote client needs them.
 
+import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -106,7 +112,12 @@ export async function appendChainNote(
   return full;
 }
 
-/** Oldest first. A torn or foreign line is skipped, never fatal. */
+/** A note's id, derived from its content because lines carry none.
+ *  Must match `ChainNote.id` in JuancodeCore/ChainNotes.swift. */
+export const noteKey = (n: ChainNote): string =>
+  createHash("sha256").update([n.at, n.author, n.kind, n.text].join("\n")).digest("hex");
+
+/** Oldest first, without removed notes. A torn or foreign line is skipped, never fatal. */
 export async function readChainNotes(chainId: string, dir = chainNotesDir()): Promise<ChainNote[]> {
   let raw: string;
   try {
@@ -116,16 +127,19 @@ export async function readChainNotes(chainId: string, dir = chainNotesDir()): Pr
     throw err;
   }
   const out: ChainNote[] = [];
+  const removed = new Set<string>();
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
     try {
-      const n = JSON.parse(line) as ChainNote;
+      const n = JSON.parse(line) as ChainNote & { op?: string; note?: string };
       if (typeof n.text === "string" && typeof n.at === "number") out.push(n);
+      else if (n.op === "remove" && n.note) removed.add(n.note);
+      else if (n.op === "restore" && n.note) removed.delete(n.note);
     } catch {
       // skip
     }
   }
-  return out;
+  return removed.size === 0 ? out : out.filter((n) => !removed.has(noteKey(n)));
 }
 
 /** The latest summary and the last `limit` other notes: what both bodies of GET show.
@@ -147,8 +161,7 @@ export function chainNotesText(
 ): string {
   const name = chain.name ?? chain.slug;
   const { summary, tail } = pickNotes(notes, limit, kind);
-  if (!summary && tail.length === 0)
-    return `No ${kind ? `${kind} ` : ""}notes on "${name}" yet.`;
+  if (!summary && tail.length === 0) return `No ${kind ? `${kind} ` : ""}notes on "${name}" yet.`;
   const who = (n: ChainNote) =>
     n.author === "you" ? "you" : (n.authorName ?? n.author.slice(0, 8));
   const stamp = (n: ChainNote) => new Date(n.at).toISOString().slice(0, 16).replace("T", " ");

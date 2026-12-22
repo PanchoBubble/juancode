@@ -1,9 +1,11 @@
+import CryptoKit
 import Foundation
 
 /// A chain's notes: the running log you and its agents write so a request made while
 /// the swarm works is not lost, plus a headline summary. The file is the sidecar's
 /// (`apps/oracle-mcp/src/chain-notes.ts`): one JSON object per line in
 /// `~/.juancode/chain-notes/<chain id>.jsonl`. The app reads it and appends your notes.
+/// Removing a note appends a line too (see `ChainNotes.setRemoved`); nothing is deleted.
 public struct ChainNote: Codable, Sendable, Equatable, Identifiable {
     public var at: Int
     /// "you", or the juancode session id that wrote it.
@@ -14,7 +16,11 @@ public struct ChainNote: Codable, Sendable, Equatable, Identifiable {
     public var text: String
     public var attachments: [ChainNoteAttachment]?
 
-    public var id: String { "\(at)|\(author)|\(text.hashValue)" }
+    /// Derived from the content because lines carry no id. Must match `noteKey` in chain-notes.ts.
+    public var id: String {
+        SHA256.hash(data: Data("\(at)\n\(author)\n\(kind)\n\(text)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
     public var isSummary: Bool { kind == "summary" }
     public var byYou: Bool { author == "you" }
 
@@ -51,14 +57,38 @@ public enum ChainNotes {
         return ok ? dir.appendingPathComponent("\(chainId).jsonl") : nil
     }
 
-    /// Oldest first; a torn line is skipped.
+    /// A removal or its undo: `{"at":…,"author":"you","op":"remove"|"restore","note":"<ChainNote.id>"}`.
+    private struct Edit: Codable {
+        var at: Int
+        var author = "you"
+        var op: String
+        var note: String
+    }
+
+    /// Oldest first, without removed notes; a torn line is skipped.
     public static func read(chainId: String, in dir: URL = directory()) -> [ChainNote] {
         guard let url = file(chainId: chainId, in: dir),
               let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
-        return data.split(separator: UInt8(ascii: "\n")).compactMap {
-            try? decoder.decode(ChainNote.self, from: Data($0))
+        var notes: [ChainNote] = []
+        var removed: Set<String> = []
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            if let note = try? decoder.decode(ChainNote.self, from: Data(line)) {
+                notes.append(note)
+            } else if let edit = try? decoder.decode(Edit.self, from: Data(line)) {
+                if edit.op == "remove" { removed.insert(edit.note) }
+                if edit.op == "restore" { removed.remove(edit.note) }
+            }
         }
+        return removed.isEmpty ? notes : notes.filter { !removed.contains($0.id) }
+    }
+
+    /// Hide a note from every reader, or bring it back. Both only append a line, so undo works
+    /// whatever was written in between.
+    public static func setRemoved(_ removed: Bool, note: ChainNote, chainId: String,
+                                  in dir: URL = directory()) throws {
+        try appendLine(Edit(at: Int(Date().timeIntervalSince1970 * 1000), op: removed ? "remove" : "restore",
+                            note: note.id), chainId: chainId, in: dir)
     }
 
     /// Append one note as a single O_APPEND write, so it cannot interleave with the
@@ -68,14 +98,19 @@ public enum ChainNotes {
                               attachments: [ChainNoteAttachment] = [],
                               in dir: URL = directory()) throws -> ChainNote {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= maxChars,
-              let url = file(chainId: chainId, in: dir) else {
+        guard !trimmed.isEmpty, trimmed.count <= maxChars else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         let note = ChainNote(at: Int(Date().timeIntervalSince1970 * 1000), author: "you",
                              kind: summary ? "summary" : "note", text: trimmed,
                              attachments: attachments.isEmpty ? nil : attachments)
-        var line = try JSONEncoder().encode(note)
+        try appendLine(note, chainId: chainId, in: dir)
+        return note
+    }
+
+    private static func appendLine(_ value: some Encodable, chainId: String, in dir: URL) throws {
+        guard let url = file(chainId: chainId, in: dir) else { throw CocoaError(.fileWriteInvalidFileName) }
+        var line = try JSONEncoder().encode(value)
         line.append(UInt8(ascii: "\n"))
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
@@ -83,6 +118,5 @@ public enum ChainNotes {
         defer { close(fd) }
         let written = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
         guard written == line.count else { throw CocoaError(.fileWriteUnknown) }
-        return note
     }
 }

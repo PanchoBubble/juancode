@@ -41,4 +41,50 @@ import JuancodeCore
         await #expect(throws: AppModel.ReplyBlocked.self) { try await app.answerProseQuestion("s", "yes") }
         #expect(core.queued.withLock { $0 }.isEmpty)
     }
+
+    /// A chat about a note goes straight into an idle session (a queued one waits for the next
+    /// idle, oracle-bf5) and queues behind a busy turn.
+    @Test func aChatAboutANoteIsTypedWhenIdleAndQueuedWhenBusy() async throws {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([meta("s")], liveIds: ["s"])
+        let app = AppModel(core: core)
+        app.activities["s"] = .idle
+        try await app.sendAboutNote("s", text: "still true?")
+        let live = try #require(core.live.withLock { $0["s"] })
+        #expect(live.submitted.withLock { $0 } == ["still true?"])
+        #expect(core.queued.withLock { $0 }.isEmpty)
+
+        app.activities["s"] = .busy
+        try await app.sendAboutNote("s", text: "and now?")
+        #expect(live.submitted.withLock { $0 }.count == 1)
+        #expect(core.queued.withLock { $0 } == ["s"])
+    }
+
+    @Test func aChatAboutANoteNeverVanishesIntoASessionThatCannotTakeIt() async {
+        _ = NSApplication.shared
+        let core = FakeOracleCore([meta("asks"), meta("ended")], liveIds: ["asks"])
+        let app = AppModel(core: core)
+        app.activities["asks"] = .waitingInput
+        for id in ["asks", "ended"] {
+            await #expect(throws: AppModel.ReplyBlocked.self) { try await app.sendAboutNote(id, text: "hi") }
+        }
+        #expect(core.queued.withLock { $0 }.isEmpty)
+    }
+
+    /// The writer is deleted: the question opens a new session in the same chain, with the note.
+    @Test func aChatWithADeletedWriterStartsASessionInTheChain() async throws {
+        _ = NSApplication.shared
+        let chain = Chain(slug: "c", name: "Restore", members: [.init(kind: .session, ref: "s")])
+        let core = FakeOracleCore([meta("s")], chains: [chain], capabilities: ["chains"])
+        let app = AppModel(core: core)
+        for _ in 0..<100 where app.chains["c"] == nil { await Nap.ms(10) }
+        let note = ChainNote(at: 1, author: "gone", authorName: "Worker", kind: "handoff", text: "shipped it",
+                             attachments: [.init(kind: "ticket", ref: "x-1")])
+        #expect(app.noteTarget(note, chain: chain) == .newSession)
+        let text = NoteStyle.message("Which commit?", about: note, writer: app.noteWriter(note), chain: chain)
+        let id = try await app.askAboutNoteInNewSession(chain, text: text)
+        let seed = try #require(core.initialInputs.withLock { $0.last ?? nil })
+        for part in ["> shipped it", "ticket x-1", "Which commit?", "by Worker"] { #expect(seed.contains(part)) }
+        #expect(core.sessionChains.withLock { $0[id] } == "c")
+    }
 }

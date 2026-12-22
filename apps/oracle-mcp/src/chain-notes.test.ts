@@ -7,6 +7,7 @@ import {
   chainNotesFor,
   chainNotesJson,
   chainNotesPath,
+  noteKey,
   postChainNote,
   readChainNotes,
 } from "./chain-notes.ts";
@@ -107,14 +108,51 @@ describe("chain notes", () => {
     expect(all.notes.map((n) => n.text)).toEqual(["old one", "read the spec", "over to you"]);
     const ctx = await chainNotesJson(deps, { chain: chain.id }, undefined, dir, "context");
     expect(ctx.notes).toEqual([
-      expect.objectContaining({ text: "read the spec", attachments: [{ kind: "file", ref: "docs/spec.md" }] }),
+      expect.objectContaining({
+        text: "read the spec",
+        attachments: [{ kind: "file", ref: "docs/spec.md" }],
+      }),
     ]);
     const text = await chainNotesFor(deps, { chain: chain.id }, undefined, dir, "context");
     expect(text).toContain("attached: file docs/spec.md");
     expect(text).not.toContain("old one");
   });
 
-    it("skips a torn line instead of failing the read", async () => {
+  it("hides a removed note from agents until it is restored, and never drops the line", async () => {
+    const deps = fakeChainDeps({ book: [chain], sessions });
+    const { appendFile } = await import("node:fs/promises");
+    const file = chainNotesPath(chain.id!, dir);
+    for (const text of ["first headline", "second headline"])
+      await postChainNote(deps, { chain: chain.id, text, kind: "summary" }, dir);
+    const headline = (await readChainNotes(chain.id!, dir))[1]!;
+    const edit = (op: string) =>
+      appendFile(
+        file,
+        JSON.stringify({ at: 9, author: "you", op, note: noteKey(headline) }) + "\n",
+      );
+    await edit("remove");
+    const text = await chainNotesFor(deps, { chain: chain.id }, undefined, dir);
+    expect(text).toContain("first headline");
+    expect(text).not.toContain("second headline");
+    await edit("restore");
+    expect((await readChainNotes(chain.id!, dir)).map((n) => n.text)).toEqual([
+      "first headline",
+      "second headline",
+    ]);
+  });
+
+  it("derives the same note id as the app", () => {
+    // The same fixture and hash are in ChainNotesTests.swift.
+    const note = {
+      at: 1765800000000,
+      author: "sess-1",
+      kind: "note" as const,
+      text: "línea 1\n“two” 🧵",
+    };
+    expect(noteKey(note)).toBe("bd2c9c7789824386c71caafe279956cff05845455a29b265008085ac0cfe410a");
+  });
+
+  it("skips a torn line instead of failing the read", async () => {
     const deps = fakeChainDeps({ book: [chain], sessions });
     await postChainNote(deps, { chain: chain.id, text: "one" }, dir);
     const { appendFile } = await import("node:fs/promises");

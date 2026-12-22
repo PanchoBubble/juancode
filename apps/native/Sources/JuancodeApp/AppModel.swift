@@ -7250,6 +7250,10 @@ final class AppModel {
         return await chainWrite { try await $0.renameChain(slug, name: trimmed) }
     }
 
+    /// The notes modal, when open, and its last removal while that can still be undone.
+    var notesModal: NotesModalTarget?
+    var noteRemoval: NoteRemoval?
+
     /// Chains whose Sonnet rename is running, and each one's last failure, shown beside the
     /// title rather than in the modal error alert (juancode-jx9m.3).
     var chainsNaming: Set<String> = []

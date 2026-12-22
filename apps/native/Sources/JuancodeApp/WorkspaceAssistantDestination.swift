@@ -8,6 +8,7 @@ struct WorkspaceAssistantChrome<Content: View>: View {
     var showsInbox = true
     @ViewBuilder var content: () -> Content
     @State private var inbox = false
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         GeometryReader { geometry in
@@ -31,6 +32,8 @@ struct WorkspaceAssistantChrome<Content: View>: View {
                 WorkspaceOutputRail { id in inbox = false; openSession(id) }
             }.frame(width: 340, height: 650)
         }
+        // The notes modal is the window's sheet, so this one has to leave first.
+        .onChange(of: model.notesModal) { _, modal in if modal != nil { inbox = false } }
         .foregroundStyle(WorkspaceTheme.text).background(WorkspaceTheme.field).tint(WorkspaceTheme.accent)
     }
 }

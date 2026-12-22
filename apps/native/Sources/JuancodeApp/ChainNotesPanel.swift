@@ -15,21 +15,6 @@ struct ChainNotesPanel: View {
     @State private var asSummary = false
     @State private var error: String?
 
-    /// Known ticket ids in agent text gain their title and become links that open the
-    /// ticket in Beads; unknown ids stay as written.
-    private func linked(_ raw: String) -> AttributedString {
-        let titles = model.knownTicketTitles
-        let text = TerminalRefLink.titled(raw, titles: titles)
-        var out = AttributedString(text)
-        for span in TerminalRefLink.ticketSpans(in: text, ticketIds: Array(titles.keys)) {
-            guard let lo = AttributedString.Index(span.range.lowerBound, within: out),
-                  let hi = AttributedString.Index(span.range.upperBound, within: out),
-                  let url = URL(string: "juancode-ticket://\(span.id)") else { continue }
-            out[lo..<hi].link = url
-        }
-        return out
-    }
-
     var body: some View {
         let summary = notes.last(where: \.isSummary)
         let log = notes.filter { !$0.isSummary }
@@ -38,15 +23,18 @@ struct ChainNotesPanel: View {
                 Text("NOTES").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                 Text("\(log.count)").font(.caption2).foregroundStyle(.tertiary)
                 Spacer()
+                Button("View all") { model.notesModal = NotesModalTarget(chainSlug: chain.slug) }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(Color.accentColor).clickCursor()
+                    .help("Read, remove or chat about these notes")
             }
             .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 6)
             if showsSummary, let summary {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Summary", systemImage: "text.badge.star")
                         .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
-                    Text(linked(summary.text)).font(.callout).textSelection(.enabled)
+                    Text(model.linkedNoteText(summary.text)).font(.callout).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("\(author(summary)) · \(relativeTime(summary.at))")
+                    Text("\(model.noteWriter(summary)) · \(relativeTime(summary.at))")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(10)
@@ -67,13 +55,13 @@ struct ChainNotesPanel: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: note.byYou ? "person.fill" : "terminal")
                                         .font(.system(size: 9))
-                                    Text(author(note)).lineLimit(1)
+                                    Text(model.noteWriter(note)).lineLimit(1)
                                     Spacer()
                                     Text(relativeTime(note.at))
                                 }
                                 .font(.caption2)
                                 .foregroundStyle(note.byYou ? Color.accentColor : .secondary)
-                                Text(linked(note.text)).font(.callout).textSelection(.enabled)
+                                Text(model.linkedNoteText(note.text)).font(.callout).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .id(note.id)
@@ -115,12 +103,6 @@ struct ChainNotesPanel: View {
                 await Nap.duration(.seconds(2))
             }
         }
-    }
-
-    private func author(_ note: ChainNote) -> String {
-        if note.byYou { return "You" }
-        if let name = model.sessions.first(where: { $0.id == note.author })?.title, !name.isEmpty { return name }
-        return note.authorName ?? String(note.author.prefix(8))
     }
 
     private func add() {

@@ -20,7 +20,7 @@ extension AppModel {
 
     /// The repo a chain works in: its first member session's, else the new-session default.
     func chainProject(_ slug: String) -> String {
-        let members = chains.active.first { $0.slug == slug }?.members.filter { $0.kind == .session }
+        let members = chains[slug]?.members.filter { $0.kind == .session }
             .compactMap { m in self.sessions.first { $0.id == m.ref } } ?? []
         return composerProject(preferring: members.map(repoRoot(forSession:)))
     }

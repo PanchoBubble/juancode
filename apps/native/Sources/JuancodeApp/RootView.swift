@@ -197,6 +197,10 @@ private struct WindowContent: View {
         // window (not the narrow Changes side panel a sheet was confined near).
         .overlay { EditorHost() }
         .overlay { WorkspaceEntryHost() }
+        .overlay {
+            if model.notesModal != nil { Color.black.opacity(0.65).ignoresSafeArea().allowsHitTesting(false) }
+        }
+        .sheet(item: $model.notesModal) { NotesModal(target: $0) }
         .overlay(alignment: .top) { DevRelaunchBanner() }
         // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
         // in the sidebar group: RootView is the one view that is always mounted.
@@ -5005,6 +5009,7 @@ private struct SessionPairHeader: View {
                                     .popover(isPresented: $notes) {
                                         ChainNotesPanel(chain: chain).frame(width: 380, height: 400)
                                     }
+                                    .onChange(of: model.notesModal) { _, modal in if modal != nil { notes = false } }
                             }
                             ForEach(Array(model.editorTabs.terminalIds(for: id).enumerated()), id: \.element) { index, shell in
                                 tab(.terminal(shell), "Shell \(index + 1)")

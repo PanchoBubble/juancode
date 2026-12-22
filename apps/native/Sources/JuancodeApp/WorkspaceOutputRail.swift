@@ -127,6 +127,7 @@ struct WorkspaceOutputRail: View {
                     }.padding(8).background(WorkspaceTheme.raised, in: RoundedRectangle(cornerRadius: 6))
                 }
                 if needs.count == 0 { Text("No pending decisions").foregroundStyle(WorkspaceTheme.secondary) }
+                WorkspaceNotesSection(project: project)
                 Divider()
                 Toggle("All projects", isOn: $allProjects).toggleStyle(.checkbox)
                     .disabled(model.agentMapProject == nil)

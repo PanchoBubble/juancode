@@ -225,7 +225,11 @@ final class FakeLiveSession: LiveSession, @unchecked Sendable {
 
     func write(_ bytes: [UInt8]) {}
     func write(_ text: String) {}
-    func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
+    let submitted = OSAllocatedUnfairLock<[String]>(initialState: [])
+    func submit(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {
+        submitted.withLock { $0.append(text) }
+        onResult?(.delivered)
+    }
     func insert(_ text: String, onResult: (@Sendable (PasteOutcome) -> Void)?) {}
     func autoSubmit(_ text: String, onResult: (@Sendable (AutoSubmitOutcome) -> Void)?) {}
     func kickQueue() {}
