@@ -26,7 +26,7 @@ import {
   selectDispatchModel,
   type DispatchProvider,
   type ModelSelection,
-  type TaskComplexity,
+  type TaskType,
 } from "./dispatch-model.ts";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -61,7 +61,8 @@ export interface DispatchRequest {
   prompt: string;
   provider?: DispatchProvider;
   model?: string;
-  complexity?: TaskComplexity;
+  /** What kind of work this is; picks the model (dispatch-model.ts). */
+  taskType?: TaskType;
   /** Isolate the agent in a fresh git worktree off `project`. */
   worktree?: boolean;
   checkout?: WorkspaceCheckout;
@@ -461,7 +462,7 @@ async function runDispatch(
     const earlier =
       findDuplicate(statuses, fingerprint, at) ??
       (opts.idempotencyKey ? findDuplicate(statuses, legacyRequestFingerprint(opts), at) : null) ??
-      (!opts.model && !opts.complexity && !opts.checkout
+      (!opts.model && !opts.taskType && !opts.checkout
         ? findDuplicate(
             statuses.filter((s) => !s.request?.modelSelection),
             legacyRequestFingerprint(opts),

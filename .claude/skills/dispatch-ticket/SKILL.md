@@ -1,6 +1,6 @@
 ---
 name: dispatch-ticket
-description: Dispatch a bd (beads) ticket to a fresh, autonomous agent session that works it end-to-end on this repo through juancode's Oracle. Use when the user asks to dispatch a ticket or start a separate session for it, rather than work it in the current context. Follows the shared dispatch-agents provider policy.
+description: Dispatch a bd (beads) ticket to a fresh, autonomous agent session that works it end-to-end on this repo through juancode's Oracle. Use when the user asks to dispatch a ticket or start a separate session for it, rather than work it in the current context. Follows the shared dispatch-agents task-type routing.
 ---
 
 # dispatch-ticket
@@ -8,15 +8,15 @@ description: Dispatch a bd (beads) ticket to a fresh, autonomous agent session t
 Hand a bd ticket to a **separate, autonomous agent session** that implements it
 end-to-end, then commits and pushes. This keeps the _current_ session's context free.
 
-The mechanics (preflight, worktree flag, provider choice, model table, response states,
+The mechanics (preflight, worktree flag, task types, response states,
 notifications, concurrency cap) live in the **dispatch-agents** skill (source:
 `.claude/user-skills/dispatch-agents/`; install steps are in it). Read it; this skill only
-adds the bd-ticket specifics. Set `DISPATCH_PROVIDER` as it says; do not hardcode Claude.
+adds the bd-ticket specifics.
 
 **Prime directive of this repo:** never inject a shadow HOME/CODEX_HOME or override
 mcpServers — the dispatched CLI inherits the environment untouched, exactly like a
-normal terminal. Pick `model` from the dispatch-agents **Model by role** table (the only
-place those defaults live); never pass CLI flags.
+normal terminal. Pass the `taskType` that fits the ticket (dispatch-agents table) and omit
+`provider`/`model` unless the user chose one; never pass CLI flags.
 
 ## Arguments
 
@@ -65,11 +65,10 @@ or run `bd ready` and offer the top items. Never guess an id.
 
    ```bash
    jq -n --arg project "$(git rev-parse --show-toplevel)" --arg ticket "<id>" \
-         --arg provider "$DISPATCH_PROVIDER" \
-         --arg model "<model from the role table>" \
+         --arg taskType "<task type that fits the ticket>" \
          --arg from "${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}" \
          --rawfile prompt "$SCRATCH/dispatch-<id>.txt" \
-     '{project:$project, prompt:$prompt, provider:$provider, model:$model, worktree:true, ticket:$ticket, fromSessionId:$from}' \
+     '{project:$project, prompt:$prompt, taskType:$taskType, worktree:true, ticket:$ticket, fromSessionId:$from}' \
      | curl -s -m 30 -X POST http://127.0.0.1:4281/api/dispatch \
          -H 'content-type: application/json' --data-binary @-
    ```

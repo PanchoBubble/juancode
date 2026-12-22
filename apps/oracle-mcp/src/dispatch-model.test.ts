@@ -1,102 +1,133 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { selectDispatchModel } from "./dispatch-model.ts";
+import {
+  choiceAvailable,
+  inferTaskType,
+  selectDispatchModel,
+  type ModelChoice,
+  type ModelRequest,
+  type TaskType,
+} from "./dispatch-model.ts";
 
-const select = (prompt: string) => selectDispatchModel({ prompt }, {});
+const select = (
+  request: Partial<ModelRequest>,
+  env: NodeJS.ProcessEnv = {},
+  available: (c: ModelChoice) => boolean = () => true,
+) => selectDispatchModel({ prompt: "Work on ticket juancode-123", ...request }, env, available);
+
+/** The owner's confirmed table (oracle-9vi). */
+const TABLE: [TaskType, string, string][] = [
+  ["planning", "claude/claude-opus-5-6", "codex/gpt-6.3-astra"],
+  ["risky-code", "claude/claude-opus-5-6", "codex/gpt-6.3-astra"],
+  ["long-run", "claude/claude-opus-5-6", "codex/gpt-6.3-astra"],
+  ["review", "claude/claude-opus-5-6", "codex/gpt-6.3-astra"],
+  ["research", "claude/claude-opus-5-6", "cursor/gemini-4-carbon-high"],
+  ["data", "claude/claude-opus-5-6", "cursor/gemini-4-neon-high"],
+  ["feature", "claude/claude-sonnet-5-6", "claude/claude-opus-5-6"],
+  ["small-fix", "claude/claude-sonnet-5-6", "codex/gpt-6.2-sol"],
+  ["frontend", "codex/gpt-6.3-astra", "claude/claude-opus-5-6"],
+  ["writing", "codex/gpt-6.3-astra", "cursor/gemini-4-carbon-high"],
+  ["lookup", "codex/gpt-6-luna", "claude/claude-haiku-5-5"],
+];
+const id = (c: ModelChoice) => `${c.provider}/${c.model}`;
+
 describe("dispatch model routing", () => {
-  it("uses a cheaper provider for clearly bounded chores", () => {
-    expect(select("Fix the spelling in README.md")).toMatchObject({
-      provider: "codex",
-      model: "gpt-6-luna",
-      complexity: "simple",
-    });
+  it.each(TABLE)("routes %s to %s, else %s", (taskType, primary, fallback) => {
+    const first = select({ taskType });
+    expect(id(first)).toBe(primary);
+    expect(first).toMatchObject({ taskType, reason: `Caller-set ${taskType} task` });
+
+    const second = select({ taskType }, {}, (c) => id(c) !== primary);
+    expect(id(second)).toBe(fallback);
+    expect(second.reason).toContain(`fallback, ${primary} is unavailable`);
   });
-  it.each([
-    "Implement a new settings panel",
-    "Work on ticket juancode-123",
-    "Fix a typo and investigate broken authentication",
-    "Rename the distributed lock manager",
-  ])("avoids under-routing ambiguous or risky work: %s", (prompt) => {
-    expect(select(prompt).complexity).not.toBe("simple");
+
+  it("keeps the primary when neither choice is available, so the spawn reports the error", () => {
+    const routed = select({ taskType: "frontend" }, {}, () => false);
+    expect(id(routed)).toBe("codex/gpt-6.3-astra");
+    expect(routed.reason).toContain("neither");
   });
-  it("uses the stronger tier for risky changes", () => {
-    expect(select("Fix the race condition in session shutdown")).toMatchObject({
-      model: "opus",
-      complexity: "complex",
-    });
-  });
-  it("honors a caller's assessment and provider pin", () => {
-    expect(
-      selectDispatchModel(
-        { prompt: "ticket abc-123", complexity: "simple", provider: "claude" },
-        {},
-      ),
-    ).toMatchObject({ provider: "claude", model: "sonnet" });
-    expect(
-      selectDispatchModel({ prompt: "Implement a settings panel", provider: "claude" }, {}),
-    ).toMatchObject({ model: "opus", complexity: "standard" });
-    expect(selectDispatchModel({ prompt: "architecture", provider: "codex" }, {})).toMatchObject({
-      model: "gpt-6-astra",
-    });
-  });
-  it("preserves model overrides and offers the CLI default", () => {
-    expect(selectDispatchModel({ prompt: "Fix typo", model: " custom-model " }, {})).toMatchObject({
+
+  it("lets an explicit model win, on Claude unless a provider is named", () => {
+    expect(select({ model: " custom-model ", taskType: "lookup" }, {}, () => false)).toMatchObject({
       provider: "claude",
       model: "custom-model",
     });
-    expect(
-      selectDispatchModel({ prompt: "architecture", provider: "codex", model: "default" }, {}),
-    ).toMatchObject({ provider: "codex", model: null });
+    expect(select({ provider: "cursor", model: "chosen" })).toMatchObject({
+      provider: "cursor",
+      model: "chosen",
+    });
+    expect(select({ provider: "codex", model: "default" }).model).toBeNull();
+    expect(id(select({ model: "auto", taskType: "lookup" }))).toBe("codex/gpt-6-luna");
   });
-  it("does not invent an OpenCode provider/model", () => {
-    expect(selectDispatchModel({ prompt: "Fix typo", provider: "opencode" }, {}).model).toBeNull();
-    expect(
-      selectDispatchModel(
-        { prompt: "Fix typo", provider: "opencode" },
-        { JUANCODE_DISPATCH_OPENCODE_SIMPLE_MODEL: "local/small" },
-      ).model,
-    ).toBe("local/small");
+
+  it.each([
+    ["claude", "lookup", "claude-haiku-5-5"],
+    ["claude", "feature", "claude-sonnet-5-6"],
+    ["claude", "writing", "claude-opus-5-6"],
+    ["codex", "small-fix", "gpt-6.2-sol"],
+    ["codex", "feature", "gpt-6.3-astra"],
+    ["cursor", "data", "gemini-4-neon-high"],
+    ["cursor", "feature", null],
+    ["opencode", "feature", null],
+    ["kimi", "planning", null],
+    ["antigravity", "lookup", null],
+  ] as const)("a pinned %s gets its best model for %s", (provider, taskType, model) => {
+    // Never swapped for another provider, even when it looks unavailable.
+    expect(select({ provider, taskType }, {}, () => false)).toMatchObject({ provider, model });
   });
-  it("does not invent a kimi provider/model either", () => {
-    // Same shape as opencode: kimi's model aliases are opaque and move too fast to
-    // pin per complexity, so a dispatch to kimi runs the CLI's own default unless a
-    // knob says otherwise.
-    const routed = selectDispatchModel({ prompt: "Fix typo", provider: "kimi" }, {});
-    expect(routed.model).toBeNull();
-    expect(routed.reason).toContain("CLI default");
-    expect(
-      selectDispatchModel(
-        { prompt: "Fix typo", provider: "kimi", complexity: "complex" },
-        { JUANCODE_DISPATCH_KIMI_COMPLEX_MODEL: "kimi-latest" },
-      ).model,
-    ).toBe("kimi-latest");
+
+  it("takes the type from the caller, then the role, then the prompt", () => {
+    expect(select({ role: "planner" }).taskType).toBe("planning");
+    expect(select({ role: "orchestrator" }).taskType).toBe("long-run");
+    expect(select({ role: "tester" }).taskType).toBe("small-fix");
+    expect(select({ role: "implementer" }).taskType).toBe("feature");
+    expect(select({ role: "planner", taskType: "lookup" }).taskType).toBe("lookup");
   });
-  it("runs antigravity on the CLI's own default model", () => {
-    const routed = selectDispatchModel({ prompt: "Fix typo", provider: "antigravity" }, {});
-    expect(routed).toMatchObject({ provider: "antigravity", model: null });
-    expect(routed.reason).toContain("CLI default");
+
+  it.each([
+    ["Fix the spelling in README.md", "small-fix"],
+    ["Implement a new settings panel", "feature"],
+    ["Work on ticket juancode-123", "feature"],
+    ["Fix a typo and investigate broken authentication", "risky-code"],
+    ["Rename the distributed lock manager", "risky-code"],
+    ["Review the diff on this branch", "review"],
+    ["Do web research on PTY libraries", "research"],
+    ["Analyze the usage from last week", "data"],
+    ["Build the CSS for the login page", "frontend"],
+    ["Write the changelog for 2.0", "writing"],
+    ["Where is the port configured?", "lookup"],
+  ])("infers %s as %s", (prompt, taskType) => {
+    expect(inferTaskType(prompt)).toBe(taskType);
   });
-  it("allows account-specific tier mappings and CLI default", () => {
-    expect(
-      selectDispatchModel(
-        { prompt: "Fix typo" },
-        { JUANCODE_DISPATCH_CODEX_SIMPLE_MODEL: "available-model" },
-      ).model,
-    ).toBe("available-model");
-    expect(
-      selectDispatchModel(
-        { prompt: "Fix typo" },
-        { JUANCODE_DISPATCH_CODEX_SIMPLE_MODEL: "default" },
-      ).model,
-    ).toBeNull();
+
+  it("allows one cell to be configured, including back to the CLI default", () => {
+    const key = "JUANCODE_DISPATCH_CLAUDE_SMALL_FIX_MODEL";
+    expect(select({ taskType: "small-fix" }, { [key]: "mine" }).model).toBe("mine");
+    expect(select({ taskType: "small-fix" }, { [key]: "default" }).model).toBeNull();
+    expect(select({ taskType: "feature" }, { [key]: "mine" }).model).toBe("claude-sonnet-5-6");
   });
 });
 
-it("dispatches Cursor with its own default or an explicit model", () => {
-  expect(selectDispatchModel({ prompt: "Fix typo", provider: "cursor" }, {})).toMatchObject({
-    provider: "cursor",
-    model: null,
+describe("choiceAvailable", () => {
+  it("needs the CLI, and for codex the model in its cached list", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dispatch-model-"));
+    try {
+      const astra: ModelChoice = { provider: "codex", model: "gpt-6.3-astra" };
+      // kimi: not in the machine-wide dirs that are searched besides PATH.
+      expect(choiceAvailable({ provider: "kimi", model: null }, { PATH: dir }, dir)).toBe(false);
+      writeFileSync(join(dir, "kimi"), "", { mode: 0o755 });
+      expect(choiceAvailable({ provider: "kimi", model: null }, { PATH: dir }, dir)).toBe(true);
+
+      const env = { JUANCODE_CODEX_BIN: "/x/codex", CODEX_HOME: dir };
+      expect(choiceAvailable(astra, env, dir)).toBe(true); // no list to consult
+      writeFileSync(join(dir, "models_cache.json"), '{"models":[{"slug":"gpt-6-luna"}]}');
+      expect(choiceAvailable(astra, env, dir)).toBe(false);
+      expect(choiceAvailable({ provider: "codex", model: "gpt-6-luna" }, env, dir)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
-  expect(
-    selectDispatchModel({ prompt: "Fix typo", provider: "cursor", model: "chosen-model" }, {}),
-  ).toMatchObject({ provider: "cursor", model: "chosen-model" });
 });

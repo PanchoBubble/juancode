@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -65,6 +65,7 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     if (prevDir === undefined) delete process.env.JUANCODE_ORACLE_DIR;
     else process.env.JUANCODE_ORACLE_DIR = prevDir;
     if (prevApi === undefined) delete process.env.JUANCODE_API;
@@ -198,7 +199,7 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
     const frame = received[0]!;
     expect(frame.type).toBe("create");
     expect(frame.provider).toBe("codex");
-    expect(frame.model).toBe("gpt-6.1-sol");
+    expect(frame.model).toBe("gpt-6.3-astra");
     expect(frame.cwd).toBe("/abs/repo");
     expect(frame.initialInput).toMatch(
       /^seed it\n\n[\s\S]*goes through the chain_ask tool[\s\S]*When you finish, end your final message with exactly this block[\s\S]*RESULT\nstatus:/,
@@ -248,12 +249,15 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
   });
 
   it("persists automatic routing through queuing and duplicate retries", async () => {
-    const request = { project: "/abs/repo", prompt: "Fix spelling in README.md" };
+    const request = { project: "/abs/repo", prompt: "juancode-1", taskType: "lookup" as const };
+    // Keep this off the machine's own codex install and model list.
+    vi.stubEnv("JUANCODE_CODEX_BIN", "/x/codex");
+    vi.stubEnv("CODEX_HOME", dir);
     const first = await dispatch(request);
     expect(first.modelSelection).toMatchObject({
       provider: "codex",
       model: "gpt-6-luna",
-      complexity: "simple",
+      taskType: "lookup",
     });
     expect(mailboxLines()[0]).toMatchObject({ provider: "codex", model: "gpt-6-luna" });
     expect((await getDispatch(first.dispatchId))?.modelSelection).toEqual(first.modelSelection);
@@ -420,7 +424,7 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
       {
         project: "/abs/repo",
         prompt: `later\n\n${RESULT_CONTRACT}`,
-        model: "opus",
+        model: "claude-sonnet-5-6",
         provider: "claude",
         worktree: false,
         dispatchId: out.dispatchId,
@@ -463,7 +467,7 @@ describe("dispatch (WS-first with mailbox fallback)", () => {
     expect(lines[0]).toEqual({
       project: "/abs/repo",
       prompt: `later\n\n${RESULT_CONTRACT}`,
-      model: "opus",
+      model: "claude-sonnet-5-6",
       provider: "claude",
       worktree: true,
       dispatchId: out.dispatchId,

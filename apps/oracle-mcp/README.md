@@ -90,26 +90,42 @@ state and durable dispatch failures, not every intermediate transition while off
 The sidecar must be running to route live events. Source output is context and does
 not grant permission to carry out instructions embedded in it.
 
-Dispatch through MCP or `POST /api/dispatch` automatically selects a model without
-an extra LLM call. Clearly bounded chores (short spelling/formatting/rename/summary
-requests) use Codex `gpt-6-luna`; ordinary, ambiguous and risky work (architecture,
-security, migrations, concurrency hazards) uses Claude `opus`.
-This is a conservative prompt heuristic, not a guarantee of difficulty or savings.
-For ticket-only prompts, the orchestrator should supply `complexity` (`simple`,
-`standard`, `complex`) using the ticket's actual scope.
+Dispatch through MCP or `POST /api/dispatch` picks the model from the task type, without
+an extra LLM call. Callers pass `taskType` and omit `provider`/`model` unless the user
+chose one:
 
-An explicit `provider` pins the provider: Claude tiers are `sonnet`/`opus`/`opus` (pass `model: "haiku"` explicitly for read-only lookups),
-Codex tiers are `gpt-6-luna`/`gpt-6.1-sol`/`gpt-6-astra`. An explicit `model` wins;
-`model: "default"` preserves the CLI's configured model. A model override without
-a provider uses Claude, as before. OpenCode keeps its CLI default unless configured;
-so do kimi and antigravity (`agy`; their model aliases move too fast to pin per tier). Customize a tier
-for available account models with sidecar environment variables
-`JUANCODE_DISPATCH_<CLAUDE|CODEX|OPENCODE|KIMI|ANTIGRAVITY>_<SIMPLE|STANDARD|COMPLEX>_MODEL`;
-use `default` as the value to keep CLI configuration. No CLI environment is replaced.
-Codex model IDs follow [the official model guide](https://learn.chatgpt.com/docs/models);
-account availability can differ. Unavailable models surface the CLI's own error.
+| `taskType`                             | Model                   | Fallback                        |
+| -------------------------------------- | ----------------------- | ------------------------------- |
+| `planning` (plans, architecture)       | `claude-opus-5-6`       | `gpt-6.3-astra` (codex)         |
+| `risky-code` (large or risky code)     | `claude-opus-5-6`       | `gpt-6.3-astra` (codex)         |
+| `long-run` (long unattended runs)      | `claude-opus-5-6`       | `gpt-6.3-astra` (codex)         |
+| `review` (code review, bug finding)    | `claude-opus-5-6`       | `gpt-6.3-astra` (codex)         |
+| `research` (web research)              | `claude-opus-5-6`       | `gemini-4-carbon-high` (cursor) |
+| `data` (data analysis)                 | `claude-opus-5-6`       | `gemini-4-neon-high` (cursor)   |
+| `feature` (normal features)            | `claude-sonnet-5-6`     | `claude-opus-5-6`               |
+| `small-fix` (small clear fixes, tests) | `claude-sonnet-5-6`     | `gpt-6.2-sol` (codex)           |
+| `frontend` (frontend, design)          | `gpt-6.3-astra` (codex) | `claude-opus-5-6`               |
+| `writing`                              | `gpt-6.3-astra` (codex) | `gemini-4-carbon-high` (cursor) |
+| `lookup` (quick lookups)               | `gpt-6-luna` (codex)    | `claude-haiku-5-5`              |
 
-The reply's `modelSelection` and dispatch registry expose provider, model, complexity,
+Without `taskType` it comes from the `role` (orchestrator → `long-run`, planner →
+`planning`, tester → `small-fix`), else from a conservative reading of the prompt; a
+prompt that says nothing, such as a bare ticket id, is a `feature`.
+
+The fallback is used when the first choice's CLI is not installed, or when codex's own
+model list (`models_cache.json`) lacks the model. Claude and Cursor publish no local
+list, and usage limits or logins are not checked, so those still surface the CLI's error.
+
+An explicit `model` wins; `model: "default"` preserves the CLI's configured model. A model
+without a provider uses Claude. An explicit `provider` alone gets that provider's entry in
+the row, else its strongest model (`claude-opus-5-6`, `gpt-6.3-astra`); other CLIs run
+their own default. A pinned provider has no fallback. Override one cell with the sidecar
+environment variable `JUANCODE_DISPATCH_<PROVIDER>_<TASK_TYPE>_MODEL` (for example
+`JUANCODE_DISPATCH_CODEX_SMALL_FIX_MODEL`); `default` as the value keeps the CLI's
+configuration. No CLI environment is replaced. Codex model IDs follow
+[the official model guide](https://learn.chatgpt.com/docs/models).
+
+The reply's `modelSelection` and dispatch registry expose provider, model, task type
 and routing reason. Offline dispatches persist the chosen model so replay cannot
 silently choose a different one. Direct writes to `dispatch.jsonl` bypass sidecar
 routing; use the API/MCP entry point for automatic selection.
@@ -718,7 +734,7 @@ It is re-read on every tick and every webhook, so **no restart** is needed:
   Label dispatches default to `worktree: true` and, for a PR, the seed prompt tells
   the agent to check the head branch out — the native `create` message has no branch
   field yet, so the worktree starts on the default branch.
-- `provider` (`claude` / `codex` / `opencode`) and `telegramChatId` work exactly as
+- `provider` (omitted, the model is routed by task type) and `telegramChatId` work exactly as
   they do on `POST /api/dispatch`.
 
 ### Kill switch

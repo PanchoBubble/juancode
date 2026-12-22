@@ -23,7 +23,7 @@ build slices. When the urge is to just build it, the map is done: hand off (an e
 
 HITL tickets resolve only with the user answering; never answer for them. Grill one sharp
 question at a time with a recommendation each. Research goes to juancode sessions
-(`dispatch-agents`, Haiku/Sonnet) that post findings as a comment and close the ticket.
+(`dispatch-agents`, `taskType:"research"`, or `"lookup"` for a quick fact) that post findings as a comment and close the ticket.
 
 **Fog**: ticket a question once it can be stated precisely (even if blocked); otherwise leave
 it in Not yet specified. Work past the destination is out of scope: close the ticket and add
@@ -32,9 +32,9 @@ one line to Out of scope.
 ## Chart (`wf <idea>`)
 
 1. Grill to name the destination. 2. Grill breadth-first for open decisions; if there is no
-fog, say so and skip the map. 3. Create the map. 4. Create specifiable tickets, then wire deps
-in a second pass with real ids. 5. Dispatch research tickets in parallel. 6. Stop and report
-destination, frontier, blocked, fog. Resolve nothing by hand.
+   fog, say so and skip the map. 3. Create the map. 4. Create specifiable tickets, then wire deps
+   in a second pass with real ids. 5. Dispatch research tickets in parallel. 6. Stop and report
+   destination, frontier, blocked, fog. Resolve nothing by hand.
 
 ## Work (`wf <map-id> [ticket-id]`)
 

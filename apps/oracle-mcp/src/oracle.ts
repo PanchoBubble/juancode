@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import { touchChatSession, upsertChatSession } from "./chat-store.ts";
 import { keyBytesFor, unknownKey, unknownKeyMessage } from "./keys.ts";
+import { TASK_TYPES } from "./dispatch-model.ts";
 import { assessResume } from "./oracle-rotation.ts";
 
 /** `~/.juancode/oracle` (the Oracle control dir), overridable to match the Swift
@@ -731,9 +732,9 @@ export const ORACLE_SYSTEM =
   "`curl -sS -X POST http://127.0.0.1:4281/api/dispatch -H 'content-type: application/json' " +
   '-d \'{"project":"<abs path>","prompt":"<instruction>"}\'` (optional fields: ' +
   '"provider":"codex"|"opencode"|"kimi"|"antigravity"|"cursor", "worktree":true, and "telegramChatId":<id> when told ' +
-  "the request came from a Telegram chat). Omit provider/model for automatic cost-aware routing; " +
-  'set "complexity":"simple"|"standard"|"complex" based on the actual task, especially when dispatching only a ticket id. ' +
-  'Simple means bounded chores; complex means architecture or risky changes. An explicit model pins it; "model":"default" keeps the CLI default. ' +
+  "the request came from a Telegram chat). Omit provider/model unless the user chose one: the sidecar picks the model from " +
+  `"taskType", which you always pass: ${TASK_TYPES.join("|")}. ` +
+  'An explicit model (pass its provider too) pins it; "model":"default" keeps the CLI default. ' +
   "The reply carries the real outcome — dispatchId " +
   "plus sessionId, queued, or the actual error — so report it instead of assuming success. " +
   'NEVER RE-POST A DISPATCH: `"queued":true` (or `"willStart":true`) means ACCEPTED and ' +

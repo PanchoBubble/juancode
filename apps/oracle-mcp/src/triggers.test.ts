@@ -219,7 +219,8 @@ describe("label rules", () => {
   it("builds a worktree dispatch whose prompt names the branch", () => {
     const match = matchLabelRule(withLabels(), ev)!;
     const { request, origin: o } = labelDispatchRequest(match, ev);
-    expect(request).toMatchObject({ project: ALLOWED, provider: "claude", worktree: true });
+    expect(request).toMatchObject({ project: ALLOWED, worktree: true });
+    expect(request.provider).toBeUndefined(); // routed by task type
     expect(request.prompt).toContain("fix/flake");
     expect(request.prompt).toContain("#12");
     expect(o).toEqual({

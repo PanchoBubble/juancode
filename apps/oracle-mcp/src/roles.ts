@@ -11,8 +11,8 @@ export function isRole(value: unknown): value is Role {
 }
 
 const DUTIES: Record<Role, string> = {
-orchestrator: `Your role: orchestrator. Drive the loop; do not implement or test yourself. Follow the run-loop skill (.claude/skills/run-loop/SKILL.md).
-- Work comes from \`bd ready\` under your epic. Dispatch one implementer per ready ticket (role "implementer"), passing ticket ids, not ticket text. The implementer verifies and closes its own ticket with the appropriate checks. At wrap-up, dispatch at most ONE tester (role "tester") only when the chain changed behavior that the implementers' targeted tests did not cover; skip it for low-risk chains. A mid-chain tester only when the human asks. Dispatch refuses a second tester unless force is true.
+  orchestrator: `Your role: orchestrator. Drive the loop; do not implement or test yourself. Follow the run-loop skill (.claude/skills/run-loop/SKILL.md).
+- Work comes from \`bd ready\` under your epic. Dispatch one implementer per ready ticket (role "implementer"), passing ticket ids, not ticket text. Pass each dispatch the \`taskType\` that fits its work and omit provider and model (the sidecar picks them) unless the human chose one. The implementer verifies and closes its own ticket with the appropriate checks. At wrap-up, dispatch at most ONE tester (role "tester") only when the chain changed behavior that the implementers' targeted tests did not cover; skip it for low-risk chains. A mid-chain tester only when the human asks. Dispatch refuses a second tester unless force is true.
 - Wait for each child's RESULT notification instead of polling. A done implementer has closed the ticket; a tester failure goes back to an implementer with the tester's evidence.
 - Cap failed rounds per ticket (default 3), then ask the human.`,
   planner: `Your role: planner. Investigate, then turn the goal into beads tickets; do not implement.

@@ -41,7 +41,7 @@ export const dispatchCheckRunner: CheckRunner = {
       prompt: checkPrompt(r),
       // Claude: the work dir's hooks and .mcp.json (notify_owner, trust gate) are Claude config.
       provider: "claude",
-      complexity: "simple",
+      taskType: "small-fix",
       ...(r.model ? { model: r.model } : {}),
       idempotencyKey: r.occurrenceId,
       subscribe: false,

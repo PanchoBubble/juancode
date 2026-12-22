@@ -103,9 +103,7 @@ describe("requestFingerprint", () => {
     expect(requestFingerprint({ ...base, provider: "codex" })).not.toBe(requestFingerprint(base));
     expect(requestFingerprint({ ...base, worktree: false })).not.toBe(requestFingerprint(base));
     expect(requestFingerprint({ ...base, model: "opus" })).not.toBe(requestFingerprint(base));
-    expect(requestFingerprint({ ...base, complexity: "simple" })).not.toBe(
-      requestFingerprint(base),
-    );
+    expect(requestFingerprint({ ...base, taskType: "lookup" })).not.toBe(requestFingerprint(base));
     expect(requestFingerprint({ ...base, provider: undefined })).not.toBe(requestFingerprint(base));
   });
 

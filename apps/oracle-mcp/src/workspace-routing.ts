@@ -22,6 +22,7 @@ export interface WorkspaceRequest {
   orchestrated?: boolean;
   provider?: DispatchRequest["provider"];
   model?: string;
+  taskType?: DispatchRequest["taskType"];
   worktree?: boolean;
   checkout?: WorkspaceCheckout;
 }
@@ -213,6 +214,7 @@ export class WorkspaceRouter {
           ticket,
           provider: input.provider,
           model: input.model,
+          taskType: input.taskType,
           worktree: checkout ? checkout.mode === "new" : input.worktree,
           checkout,
           fromSessionId: sourceId,

@@ -580,17 +580,20 @@ absolute path (then it'll appear once a session exists there).
 To spin up an agent, use `oracle_dispatch` when available, or the sidecar HTTP API:
 
 ```sh
-curl -sS -X POST http://127.0.0.1:4281/api/dispatch -H 'Content-Type: application/json' -d '{"project":"/abs/path/from/state.json","prompt":"Work on ticket oracle-12: …","complexity":"standard"}'
+curl -sS -X POST http://127.0.0.1:4281/api/dispatch -H 'Content-Type: application/json' -d '{"project":"/abs/path/from/state.json","prompt":"Work on ticket oracle-12: …","taskType":"feature"}'
 ```
 
-Omit `provider` and `model` for automatic cost-aware routing, including switching
-between Claude and Codex. Assess the actual task and supply `complexity`: `simple`
-for bounded chores, `standard` for ordinary coding, `complex` for architecture,
-security or risky changes. Include the ticket's scope in the prompt. A bare ticket
-id gives the router no evidence of difficulty.
+Omit `provider` and `model` unless the user chose one: the sidecar picks them from
+`taskType`, with a fallback when that CLI or model is unavailable. Always pass the
+`taskType` that fits the actual work: `planning` (plans, architecture), `risky-code`
+(large or risky changes), `long-run` (long unattended runs), `review` (code review,
+bug finding), `research` (web research), `data` (data analysis), `feature` (normal
+features), `small-fix` (small clear fixes, tests), `frontend` (UI, design), `writing`,
+or `lookup` (quick questions). A bare ticket id gives the router nothing to guess from.
 
-An explicit `provider` pins the CLI (`claude`, `codex`, `opencode`). An explicit
-`model` pins its model; `model: "default"` keeps that CLI's configured model.
+An explicit `provider` pins the CLI and gets its best model for the type. An explicit
+`model` (pass its `provider` too) pins the model; `model: "default"` keeps that CLI's
+configured model.
 `worktree: true` isolates the agent in a fresh git worktree. The response's
 `modelSelection` explains the selection; report it alongside the dispatch outcome.
 

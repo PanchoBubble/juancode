@@ -54,7 +54,13 @@ import {
   UnservedRead,
 } from "./session-reads.ts";
 import { dispatch, DispatchConflictError } from "./dispatch.ts";
-import { DISPATCH_PROVIDERS, isDispatchProvider } from "./dispatch-model.ts";
+import {
+  DISPATCH_PROVIDERS,
+  isDispatchProvider,
+  isTaskType,
+  TASK_TYPE_HELP,
+  TASK_TYPES,
+} from "./dispatch-model.ts";
 import { resolveDispatchOrigin } from "./dispatch-origin.ts";
 import {
   getDispatchStatus,
@@ -214,28 +220,25 @@ function buildServer(): McpServer {
     {
       title: "Dispatch an agent into a project",
       description:
-        "Spawn (or seed) a real agent session in a project on the Mac. Delivered over the native app's WS with an ack: success returns the real session id, a bad path/provider returns the real error. If the app doesn't ack the dispatch is durably QUEUED and starts by itself — that is an accepted dispatch, not a failed one, so never re-post it. Posting the same request twice inside 10 minutes collapses onto the first dispatch, and a bd ticket that already has a live session is refused.",
+        "Spawn (or seed) a real agent session in a project on the Mac. Delivered over the native app's WS with an ack: success returns the real session id, a bad path/provider returns the real error. If the app doesn't ack the dispatch is durably QUEUED and starts by itself — that is an accepted dispatch, not a failed one, so never re-post it. Posting the same request twice inside 10 minutes collapses onto the first dispatch, and a bd ticket that already has a live session is refused. Pass taskType and omit provider and model: the sidecar picks the model for that kind of work, with a fallback when it is unavailable.",
       inputSchema: {
         project: z.string().min(1).describe("Absolute path of the target project / work dir"),
         prompt: z.string().min(1).describe("The seed instruction sent to the agent"),
         provider: z
           .enum(DISPATCH_PROVIDERS)
           .optional()
-          .describe("Optional provider pin; omitted, routing may choose Claude or Codex by task"),
+          .describe(
+            "Only when the user chose a provider: pins it and picks its best model for the taskType. Omit it otherwise",
+          ),
         model: z
           .string()
           .trim()
           .min(1)
           .optional()
           .describe(
-            "Model override; auto (default) routes by task, default preserves the CLI model",
+            "Only when the user chose a model (pass its provider too): overrides the routing; default keeps the CLI's own model. Omit it otherwise",
           ),
-        complexity: z
-          .enum(["simple", "standard", "complex"])
-          .optional()
-          .describe(
-            "Task difficulty: simple for bounded chores, standard for ordinary coding, complex for architecture or risky changes. Inferred from prompt when omitted.",
-          ),
+        taskType: z.enum(TASK_TYPES).optional().describe(TASK_TYPE_HELP),
         checkout: workspaceCheckoutSchema.optional(),
         worktree: z
           .boolean()
@@ -279,6 +282,7 @@ function buildServer(): McpServer {
         const outcome = await dispatch({ ...args, fromSessionId });
         return ok(
           `${outcome.message} ${outcome.advice} (dispatchId: ${outcome.dispatchId})` +
+            (outcome.modelSelection ? ` (model: ${outcome.modelSelection.reason})` : "") +
             (outcome.subscriptionId ? ` (subscriptionId: ${outcome.subscriptionId})` : ""),
         );
       } catch (e) {
@@ -1205,7 +1209,7 @@ app.post("/api/dispatch", async (req: Request, res: Response) => {
       fromSessionId,
       subscribe,
       model,
-      complexity,
+      taskType,
       checkout,
       role,
     } = req.body ?? {};
@@ -1216,19 +1220,21 @@ app.post("/api/dispatch", async (req: Request, res: Response) => {
     if (
       (checkout !== undefined && !workspaceCheckoutSchema.safeParse(checkout).success) ||
       (model !== undefined && (typeof model !== "string" || !model.trim())) ||
-      (complexity !== undefined && !["simple", "standard", "complex"].includes(complexity)) ||
+      (taskType !== undefined && !isTaskType(taskType)) ||
       (provider !== undefined && !isDispatchProvider(provider)) ||
       (subscribe !== undefined && typeof subscribe !== "boolean") ||
       (role !== undefined && role !== null && !isRole(role))
     ) {
-      res.status(400).send("Invalid provider, model, complexity, subscribe, or role");
+      res
+        .status(400)
+        .send(`Invalid provider, model, taskType (${TASK_TYPES.join(", ")}), subscribe, or role`);
       return;
     }
     const outcome = await dispatch({
       subscribe,
       role: isRole(role) ? role : null,
       model,
-      complexity,
+      taskType,
       project,
       prompt,
       provider,

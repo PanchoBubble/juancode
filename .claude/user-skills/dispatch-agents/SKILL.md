@@ -1,6 +1,6 @@
 ---
 name: dispatch-agents
-description: Dispatch tasks to separate, real CLI sessions through juancode from any project. Use when the user asks to dispatch agents, start separate sessions, or hand work to another agent. Defaults to the calling agent's provider, with user overrides and task-specific switches. Use juancode rather than built-in subagents for these requests.
+description: Dispatch tasks to separate, real CLI sessions through juancode from any project. Use when the user asks to dispatch agents, start separate sessions, or hand work to another agent. The sidecar picks the model from the task type; a provider or model the user chose wins. Use juancode rather than built-in subagents for these requests.
 ---
 
 # dispatch-agents
@@ -16,35 +16,36 @@ Never inject a shadow HOME/CODEX_HOME or mcpServers overrides — the dispatched
 inherits the user's environment untouched. Use the dispatch API's fields for choices
 it supports rather than constructing CLI flags yourself.
 
-## Provider choice
+## Task type, provider and model
 
-- Follow the user's explicit provider choice first.
-- Otherwise use the provider of the agent making this dispatch: Claude Code →
-  `claude`, Codex → `codex`, OpenCode → `opencode`. A child dispatching more agents
-  defaults to its own provider in turn. This also works outside a juancode session;
-  use your own CLI identity, without needing a parent session id.
-- You may choose another provider when it better fits the task or an independent
-  perspective would help. Briefly state why when reporting the dispatch; no extra
-  confirmation is needed just to choose a provider within the authorized task.
-- Always pass the selected `provider` explicitly. Omission enables the sidecar's
-  automatic routing and does not guarantee the parent's provider. Do not infer the
-  provider from whichever session happens to be active in the app.
+Pass `taskType`, the kind of work the child does, and **omit `provider` and `model`**.
+The sidecar picks both from the task type and uses the fallback when the first choice's
+CLI or model is unavailable. The table lives in `apps/oracle-mcp/src/dispatch-model.ts`
+in the juancode repo; do not copy it into prompts or pick models from memory.
 
-Set `DISPATCH_PROVIDER` to that choice before using the examples below.
+| `taskType`   | For                                         |
+| ------------ | ------------------------------------------- |
+| `planning`   | Plans, architecture                         |
+| `risky-code` | Large or risky code changes                 |
+| `long-run`   | Long unattended runs, orchestrators         |
+| `review`     | Code review, bug finding                    |
+| `research`   | Web research                                |
+| `data`       | Data analysis                               |
+| `feature`    | Normal features                             |
+| `small-fix`  | Small clear fixes, tests, testers           |
+| `frontend`   | Frontend, design                            |
+| `writing`    | Docs, copy                                  |
+| `lookup`     | Quick read-only questions (find, summarize) |
 
-## Model by role (the one place these defaults live)
-
-Pass `model` explicitly, chosen by the child's role, and say which you chose and why.
-An explicit user choice wins. `model:"default"` requests the CLI's own default.
-
-| Role                                             | `claude` | `codex`                                    |
-| ------------------------------------------------ | -------- | ------------------------------------------ |
-| Planner, design, large or risky implementation   | `opus`   | `gpt-6.1-sol` (`gpt-6-astra` if demanding) |
-| Tester, small well-specified implementation      | `sonnet` | `gpt-6.1-sol`                              |
-| Read-only lookup (find, summarize, gather facts) | `haiku`  | `gpt-6-luna`                               |
-
-For `opencode` and `kimi` omit `model` (the CLI's own default). `dispatch-ticket` uses
-this table too.
+- Judge by the ticket's real scope. Without `taskType` the sidecar guesses from `role`
+  and the prompt, and a prompt that only names a ticket is guessed as `feature`.
+- Pass `provider` or `model` only when the **user** chose one; that choice wins. A
+  provider alone gets that provider's best model for the task type. With a `model`, pass
+  its `provider` too (a lone model goes to Claude). `model:"default"` keeps the CLI's own.
+- Do not default to your own provider. A child dispatching more agents follows the same
+  rules.
+- The reply's `modelSelection` says which model and task type were used and why; include
+  it when you report the dispatch.
 
 ## Procedure
 
@@ -89,17 +90,15 @@ this table too.
 
    ```bash
    jq -n --arg project "<abs project path>" \
-         --arg provider "$DISPATCH_PROVIDER" \
-         --arg model "<model from the role table>" \
+         --arg taskType "<task type from the table>" \
          --arg from "${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}" \
          --rawfile prompt "$DISPATCH_SCRATCH/prompt.txt" \
-     '{project:$project, prompt:$prompt, provider:$provider, model:$model, worktree:true, fromSessionId:$from}' \
+     '{project:$project, prompt:$prompt, taskType:$taskType, worktree:true, fromSessionId:$from}' \
      | curl -s -m 30 -X POST http://127.0.0.1:4281/api/dispatch \
          -H 'content-type: application/json' --data-binary @-
    ```
 
-   `provider` is the explicit choice above (`claude`, `codex`, `opencode`, or another
-   provider supported by the running sidecar). Optional fields:
+   Optional fields: `provider` and `model` (only when the user chose them, see above),
    `worktree` (default here: true — set false only when the user wants it in the main
    checkout), `ticket` (a ticket id; enforces one live session per ticket — pass it
    whenever the work is a ticket), `role` (`orchestrator`, `planner`, `implementer` or

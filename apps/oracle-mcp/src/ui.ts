@@ -660,7 +660,7 @@ export const consoleHtml = /* html */ `<!doctype html>
           <textarea id="d-prompt" placeholder="What should the agent do?"></textarea>
           <div class="grid2">
             <div><label>Provider</label>
-              <select id="d-prov">${DISPATCH_PROVIDERS.map((p) => `<option>${p}</option>`).join("")}</select></div>
+              <select id="d-prov"><option value="">auto</option>${DISPATCH_PROVIDERS.map((p) => `<option>${p}</option>`).join("")}</select></div>
             <div><label>Worktree</label>
               <select id="d-wt"><option value="false">No</option><option value="true">Yes</option></select></div>
           </div>
@@ -1145,7 +1145,7 @@ $("#d-go").onclick = async () => {
   const btn = $("#d-go"); btn.disabled = true; btn.textContent = "Dispatching…";
   try {
     const out = await api("/api/dispatch", { method:"POST", body: JSON.stringify({
-      project, prompt, provider: $("#d-prov").value, worktree: $("#d-wt").value === "true" }) });
+      project, prompt, provider: $("#d-prov").value || undefined, worktree: $("#d-wt").value === "true" }) });
     $("#d-prompt").value = "";
     // The server acks for real now: distinguish "session started" from "queued for
     // when the app answers" and from "this was a repeat of a dispatch already

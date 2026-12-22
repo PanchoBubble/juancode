@@ -10,10 +10,11 @@ tickets by dispatching child sessions — a planner, then one implementer per ti
 (plus a wrap-up tester only when warranted or requested) — and reacting to their RESULT blocks. There is no workflow engine: this
 skill is the loop, and your message queue is its clock.
 
-Dispatch mechanics (preflight, provider, model-by-role table, response states) are the
+Dispatch mechanics (preflight, task types, response states) are the
 **dispatch-agents** skill; the per-ticket prompt block is **dispatch-ticket**'s
 "juancode conventions block". Read both; this skill only adds the loop. Pass `role` on
-every dispatch — the role's duties live in `apps/oracle-mcp/src/roles.ts`, never paste them.
+every dispatch, plus the `taskType` that fits its work, and omit `provider`/`model` unless
+the user chose one — the role's duties live in `apps/oracle-mcp/src/roles.ts`, never paste them.
 
 ## Rules that keep the loop cheap and unstuck
 
@@ -52,7 +53,7 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    (`sh -c 'bd create "<goal>" -t epic -p 2 --json </dev/null'`), then link it to your
    chain with the `chain_set_epic` MCP tool (`epic`, `fromSessionId: $SELF`) so the app
    shows its tickets and progress; a refusal says why, so note it and carry on. Dispatch a planner
-   (`role:"planner"`, no `ticket`, `worktree:true`, model from the planner row) whose
+   (`role:"planner"`, no `ticket`, `worktree:true`, `taskType:"planning"`) whose
    prompt is the goal, the epic id, and "create the tickets with `--parent <epic>`".
    End your turn. Its RESULT lists the ticket ids.
 
@@ -70,7 +71,7 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    criteria yourself and close the ticket" (or "Leave the ticket open for the tester"
    when the human asked for a tester) and, on rounds > 1, the failing evidence verbatim. Dispatch
    with `role:"implementer"`, `ticket:"<id>"`, `worktree:true`, `fromSessionId:$SELF`,
-   model from the role table. Record the returned `sessionId`. End your turn.
+   `taskType` from the ticket's scope (`feature`, `small-fix`, `risky-code`, `frontend`, …). Record the returned `sessionId`. End your turn.
 
 4. **On an implementer RESULT.**
    - `status: done` → check its commit is on `origin/main`
@@ -110,7 +111,7 @@ checkout (dispatch-agents step 2), `SCRATCH` = your scratchpad. Keep the loop st
    the epic's children (`bd list --parent <epic> --all`). If the chain changed behavior
    that implementers' targeted tests did not cover, or the human asked for testing,
    dispatch ONE tester
-   now: `role:"tester"`, `worktree:true`, prompt "Verify bd tickets <id1> <id2> … against
+   now: `role:"tester"`, `taskType:"small-fix"`, `worktree:true`, prompt "Verify bd tickets <id1> <id2> … against
    their acceptance criteria; the implementations are on main. Test each once, in this one
    session, within <N> credits / <M> minutes; do not re-test other tickets. Close each
    ticket that passes." Say the close explicitly: "verify" alone reads as "change

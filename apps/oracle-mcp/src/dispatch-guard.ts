@@ -12,7 +12,7 @@ import type { WorkspaceCheckout } from "./workspace-checkout.ts";
 // id, so the ledger never sees the two as the same work. This module supplies the
 // two keys that do:
 //
-//   - a request **fingerprint** (project + provider + model + complexity + worktree + prompt, or a
+//   - a request **fingerprint** (project + provider + model + task type + worktree + prompt, or a
 //     caller-supplied idempotency key): a blind retry of the same POST collapses
 //     onto the first dispatch instead of creating a second session.
 //   - the **bd ticket id**, read out of the prompt: at most one live session per
@@ -65,7 +65,7 @@ export interface FingerprintInput {
   prompt: string;
   provider?: string;
   model?: string | null;
-  complexity?: string;
+  taskType?: string;
   worktree?: boolean;
   checkout?: WorkspaceCheckout;
   /** A caller-supplied key. When set it replaces the content hash outright, so a
@@ -94,7 +94,7 @@ export function requestFingerprint(req: FingerprintInput): string {
         req.worktree ? "1" : "0",
         req.prompt,
         req.model?.trim() || "auto",
-        req.complexity ?? "auto",
+        req.taskType ?? "auto",
         ...(req.checkout ? [JSON.stringify(req.checkout)] : []),
       ].join("\u0000"),
     )

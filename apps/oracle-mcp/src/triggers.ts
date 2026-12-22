@@ -449,7 +449,7 @@ export function labelDispatchRequest(
     request: {
       project: match.project,
       prompt: labelPrompt(match.rule, ev),
-      provider: match.rule.provider ?? "claude",
+      provider: match.rule.provider,
       worktree: match.rule.worktree !== false,
       telegramChatId: match.rule.telegramChatId ?? null,
     },

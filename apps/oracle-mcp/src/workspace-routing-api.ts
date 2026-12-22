@@ -5,6 +5,7 @@ import { z } from "zod";
 import { workspaceRouter, workspaceJournal } from "./workspace-routing.ts";
 import { workspaceDecisions } from "./workspace-decisions.ts";
 import { ok, tool } from "./tool-result.ts";
+import { TASK_TYPE_HELP, TASK_TYPES } from "./dispatch-model.ts";
 
 import { getDispatchStatus } from "./dispatch-status.ts";
 import type { WorkspaceRoute } from "./workspace-routing.ts";
@@ -18,8 +19,17 @@ const requestSchema = z
     task: z.string().trim().min(1).optional(),
     fromSessionId: z.string().min(1).optional(),
     orchestrated: z.boolean().optional(),
-    provider: z.enum(["claude", "codex", "opencode"]).optional(),
-    model: z.string().trim().min(1).optional(),
+    provider: z
+      .enum(["claude", "codex", "opencode"])
+      .optional()
+      .describe("Only when the user chose one; omit it otherwise"),
+    model: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("Only when the user chose one; omit it otherwise"),
+    taskType: z.enum(TASK_TYPES).optional().describe(TASK_TYPE_HELP),
     worktree: z.boolean().optional(),
     checkout: workspaceCheckoutSchema.optional(),
   })
