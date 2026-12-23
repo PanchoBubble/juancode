@@ -1235,6 +1235,7 @@ it("triages only new source records in one model call and nudges the needs-owner
     threadId,
     authorId: "someone",
     ownerAuthored: false,
+    addressesOwner: true,
     text: `message ${i}`,
   }));
   const s = setup(store, {
@@ -1364,7 +1365,7 @@ it("posts one hourly chat update naming only the new needs-owner thread, never t
     });
   const updates = () =>
     store.messages("owner-assistant-chat").filter((m) => m.id.startsWith("update:"));
-  const msg = { ...source, authorId: "chris", ownerAuthored: false };
+  const msg = { ...source, authorId: "chris", ownerAuthored: false, addressesOwner: true };
   slack.push({ ...msg, externalId: "s1", threadId: "slack-t1", text: "Etisalat pricing?" });
   await s.mutate(refresh("r1"));
   await s.triageNew();
@@ -1397,6 +1398,83 @@ it("posts one hourly chat update naming only the new needs-owner thread, never t
   store.putServiceState("quietHours", null);
   await s.triageNew();
   expect(updates()).toHaveLength(2);
+});
+
+it("keeps Slack threads that do not involve the owner out of the update and the nudges, but in Today", async () => {
+  const store = storeAt();
+  const base = generator(store);
+  const notify = vi.fn(async () => "ok");
+  const msg = { ...source, authorId: "someone", ownerAuthored: false };
+  const pr = "https://github.com/acme/app/pull/12";
+  const slack: SourceRecord[] = [
+    { ...msg, externalId: "a", threadId: "group", text: "Hi <@S097TS1NVGR>, an API key?" },
+    { ...msg, externalId: "b", threadId: "other-pr", text: `Review <${pr}3|x>` },
+    { ...msg, externalId: "c", threadId: "tagged", text: "Hi", addressesOwner: true },
+    { ...msg, externalId: "d", threadId: "joined", text: "I will take it" },
+    { ...msg, externalId: "e", threadId: "joined", text: "Thanks", ownerAuthored: true },
+    { ...msg, externalId: "f", threadId: "own-pr", text: `Review <${pr}|x>` },
+  ];
+  const mail: SourceRecord[] = [
+    { ...msg, sourceKind: "gmail", externalId: "g", threadId: "mail", text: "Demo video" },
+  ];
+  store.putSource({
+    ...source,
+    sourceKind: "github",
+    externalId: pr,
+    threadId: "acme/app#12",
+    uri: pr,
+  });
+  const s = setup(store, {
+    notify,
+    generate: async (request, schema, options) => {
+      const r = request as { task: string; evidence: SourceRecord[] };
+      if (r.task.startsWith("Extract")) return schema.parse({ version: 1, claims: [] });
+      if (!r.task.startsWith("Triage")) return base(request, schema, options);
+      return schema.parse({
+        version: 1,
+        threads: [...new Set(r.evidence.map((e) => e.threadId))].map((threadId) => ({
+          threadId,
+          verdict: "needs-owner",
+          why: threadId,
+        })),
+      });
+    },
+    sources: () =>
+      [
+        { cov: coverage, records: slack },
+        { cov: { ...coverage, sourceKind: "gmail" as const, scope: "inbox" }, records: mail },
+      ].map(({ cov, records }) => ({
+        ...createFixtureSourceAdapter({ version: 1, coverage: cov, records }),
+        includesRecord: () => true,
+      })),
+  });
+  await enable(s);
+  for (const sourceKind of ["slack", "gmail"] as const)
+    await s.mutate({
+      version: 1,
+      key: `${sourceKind}-consent`,
+      type: "source",
+      sourceKind,
+      accountId: "synthetic",
+      enabled: true,
+      disclosure: "analysis-v1",
+    });
+  await s.mutate(refresh("r1"));
+  await s.triageNew();
+  const update = store.messages("owner-assistant-chat").find((m) => m.id.startsWith("update:"));
+  const kept = ["joined", "mail", "own-pr", "tagged"];
+  expect(
+    update?.text
+      .replace(/^Since \S+ |\.$| \(\w+\)/g, "")
+      .split("; ")
+      .sort(),
+  ).toEqual(kept);
+  const titles = (notify.mock.calls as unknown as [{ title: string }][]).map(([n]) => n.title);
+  expect(titles.sort()).toEqual(kept);
+  expect(s.snapshot().fyi).toEqual([
+    expect.stringMatching(/: group$/),
+    expect.stringMatching(/: other-pr$/),
+  ]);
 });
 
 it("keeps the 200 newest untriaged records and counts the dropped ones for the next brief", async () => {
@@ -1581,6 +1659,7 @@ it("automatically polls consented mail/Slack and revisits meetings on the backgr
               ...source,
               sourceKind: kind,
               ownerAuthored: false,
+              addressesOwner: true,
               externalId: kind,
               threadId: kind,
               occurredAt: "2026-12-02T12:20:00.000Z",

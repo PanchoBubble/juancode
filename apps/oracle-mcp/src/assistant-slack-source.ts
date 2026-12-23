@@ -109,6 +109,10 @@ class ReadFailure extends Error {
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const slackTime = (date: string) => (Date.parse(date) / 1000).toFixed(6);
 
+/** Tags the owner personally: `<@U…>` or `<@U…|Name>`. User groups (`<@S…>`, `<!subteam^S…>`) do not count. */
+export const tagsSlackUser = (text: string, userId: string) =>
+  text.includes(`<@${userId}>`) || text.includes(`<@${userId}|`);
+
 /** Fixed read-only REST methods, explicit channels only; transport is injected, never ambient fetch. */
 export function createSlackSource(
   input: SlackSourceConfig,
@@ -422,6 +426,9 @@ export function createSlackSource(
               ownerAuthored:
                 message.user === config.ownerUserId &&
                 (!message.team || message.team === config.workspaceId),
+              addressesOwner:
+                ["im", "mpim"].includes(channels.find((c) => c.id === channel)!.kind) ||
+                tagsSlackUser(message.text, config.ownerUserId),
             }),
           );
         };

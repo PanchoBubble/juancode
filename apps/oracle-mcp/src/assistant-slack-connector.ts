@@ -15,6 +15,7 @@ import {
   type Coverage,
   type SourceRecord,
 } from "./assistant-sources.ts";
+import { tagsSlackUser } from "./assistant-slack-source.ts";
 
 const PREFIX = "mcp__claude_ai_Slack__";
 const MODEL = process.env.JUANCODE_SLACK_CONNECTOR_MODEL ?? "claude-haiku-4-5-20251001";
@@ -139,6 +140,8 @@ export function previousWorkdayStart(now: Date): Date {
 
 export interface SearchHit {
   channel: string;
+  /** A DM or group DM; a group DM's id starts with C, like a channel's. */
+  direct: boolean;
   user: string;
   ts: string;
   threadTs?: string;
@@ -157,6 +160,7 @@ export function parseSearchHits(text: string): SearchHit[] {
     const body = /^Text: *\n((?:>.*(?:\n|$))*)/m.exec(block)?.[1] ?? "";
     hits.push({
       channel,
+      direct: channel.startsWith("D") || /^Channel: Group DM\b/m.test(block),
       user,
       ts,
       threadTs: field(/^Permalink: .*[?&]thread_ts=(\d{10}\.\d{6})/m),
@@ -363,6 +367,7 @@ export function createSlackSearchSource(
                 uri: `https://${config.domain}.slack.com/archives/${hit.channel}/p${hit.ts.replace(".", "")}`,
                 text,
                 ownerAuthored: hit.user === config.ownerUserId,
+                addressesOwner: hit.direct || tagsSlackUser(hit.text, config.ownerUserId),
               });
             });
           const newest = records.reduce((w, r) => {

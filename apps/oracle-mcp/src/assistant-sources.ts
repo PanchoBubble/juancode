@@ -45,6 +45,8 @@ export const SourceRecordSchema = z
     uri: sourceUri,
     text: z.string().max(16_384),
     ownerAuthored: z.boolean(),
+    /** Slack: a DM or group DM, or a message that tags the owner personally (not a user group). */
+    addressesOwner: z.boolean().optional(),
     deleted: z.boolean().optional(),
   })
   .strict()

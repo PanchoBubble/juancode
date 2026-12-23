@@ -35,6 +35,8 @@ export const sourceRecordSchema = sourceRefSchema
     uri: z.string().url(),
     text: z.string(),
     ownerAuthored: z.boolean(),
+    /** Slack: a DM or group DM, or a message that tags the owner personally (not a user group). */
+    addressesOwner: z.boolean().optional(),
     deleted: z.boolean().optional(),
     // Store-generated fingerprint lets retained history be suppressed without retaining its text.
     contentHash: z

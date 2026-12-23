@@ -44,6 +44,21 @@ describe("createSlackSearchSource", () => {
     return { source, calls };
   };
 
+  it("marks DMs, group DMs and personal tags as addressed to the owner, not user-group tags", async () => {
+    const ann = "Ann <a@x> (ID: U0ANN)";
+    const { source } = setup([
+      results(
+        hit(1, "DM (ID: D0DM)", ann, "1796900000.000100", "> hi") +
+          hit(2, "Group DM (ID: C0GRP)", ann, "1796900001.000100", "> hi") +
+          hit(3, "#infra (ID: C0INF)", ann, "1796900002.000100", "> <@U0OWN|Me> look") +
+          hit(4, "#infra (ID: C0INF)", ann, "1796900003.000100", "> Hi <@S097TS1NVGR>, a key?") +
+          hit(5, "#infra (ID: C0INF)", ann, "1796900004.000100", "> <!subteam^S097TS1NVGR> key?"),
+      ),
+    ]);
+    const page = await source.readPage();
+    expect(page.records.map((r) => r.addressesOwner)).toEqual([true, true, true, false, false]);
+  });
+
   it("reads DMs, group DMs and bot DMs since the previous workday, then resumes after the newest", async () => {
     const { source, calls } = setup([
       results(

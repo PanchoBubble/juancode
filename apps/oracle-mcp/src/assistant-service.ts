@@ -149,6 +149,22 @@ const chatUpdateSchema = z.object({
   // Thread/event keys already posted; a revision of the same thread never posts again.
   sent: z.array(z.string()),
 });
+const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g;
+/** Slack threads that involve the owner: a DM, one that tags them, one they wrote in, or one linking their own PR. */
+function ownerThreads(sources: SourceRecord[]): Set<string> {
+  const prs = new Set(
+    sources.filter((s) => s.sourceKind === "github" && s.ownerAuthored).map((s) => s.externalId),
+  );
+  return new Set(
+    sources
+      .filter(
+        (s) =>
+          s.sourceKind === "slack" &&
+          (s.ownerAuthored || s.addressesOwner || s.text.match(PR_URL)?.some((u) => prs.has(u))),
+      )
+      .map(threadKey),
+  );
+}
 /** Owner nudge sink (notify_owner): one card and at most one ping per matterKey. */
 export type OwnerNotify = (input: {
   matterKey: string;
@@ -686,10 +702,13 @@ export class AssistantService {
         pending: [],
         sent: [],
       };
+      const involved = ownerThreads(this.store.sources());
       for (const v of result.verdicts) {
         const record = records.find((r) => r.threadId === v.threadId)!;
         const key = threadKey(sameEvent.get(threadKey(record)) ?? record);
-        if (v.verdict !== "ignore" && !update.sent.includes(key)) {
+        // Slack threads the owner has no part in stay a line in Today: no chat update, no nudge.
+        const ambient = record.sourceKind === "slack" && !involved.has(threadKey(record));
+        if (v.verdict !== "ignore" && !ambient && !update.sent.includes(key)) {
           update.pending = update.pending.filter((p) => p.key !== key);
           update.pending.push({
             key,
@@ -701,14 +720,14 @@ export class AssistantService {
         // "kind time: why": Today shows the time (message time, or the event's start) and a
         // source icon; the brief seed reads it as is. A later revision of the same thread or
         // event replaces its line instead of adding a second one.
-        if (v.verdict === "fyi") {
+        if (v.verdict === "fyi" || (ambient && v.verdict === "needs-owner")) {
           fyi = fyi.filter((e) => typeof e === "string" || e.key !== key);
           fyi.push({
             key,
             line: `${record.sourceKind} ${record.occurredAt}: ${v.why}`.slice(0, 300),
           });
         }
-        if (v.verdict === "needs-owner")
+        if (v.verdict === "needs-owner" && !ambient)
           await this.notify?.({
             matterKey: `${record.sourceKind}:${record.accountId}:${record.threadId}`,
             // The card's title is the action the owner owes; the body says who and what.
