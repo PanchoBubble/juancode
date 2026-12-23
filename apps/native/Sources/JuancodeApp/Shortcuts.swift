@@ -454,6 +454,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
     case .focusSessionSearch:
         if !model.showingAgentMap { model.focusSessionSearch() }
         else if model.agentMapTerminalHost != nil { model.showFindBar() }
+        else if let find = model.pastWorkFind { find() }
         else { model.showingJumpPalette = true }
     case .refreshTerminal:
         model.deepRefreshSelectedTerminal()

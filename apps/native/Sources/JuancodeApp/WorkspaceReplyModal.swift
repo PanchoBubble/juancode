@@ -5,12 +5,15 @@ import JuancodeWire
 struct WorkspaceReplyModal: View {
     let question: ChainHandoff
     let openSession: (String) -> Void
+    /// The option already chosen where the reply was opened, instead of the recommended one.
+    private let picked: Int?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var replies = WorkspaceReplyStore.shared
     init(question: ChainHandoff, openSession: @escaping (String) -> Void,
-         replyStore: WorkspaceReplyStore = .shared) {
+         replyStore: WorkspaceReplyStore = .shared, picked: Int? = nil) {
         self.question = question
+        self.picked = picked
         self.openSession = openSession
         _replies = State(initialValue: replyStore)
     }
@@ -26,7 +29,9 @@ struct WorkspaceReplyModal: View {
 
     private var project: String? { model.sessions.first { $0.id == question.source.sessionId }?.cwd }
     private var options: [String] { details?.options ?? QuestionItem(question).options }
-    private var isWorkspace: Bool { question.id.count == 64 && question.id.allSatisfy(\.isHexDigit) }
+    /// Workspace decisions carry a 64-hex id and are answered through their own receipt.
+    static func isWorkspace(_ question: ChainHandoff) -> Bool { question.id.count == 64 && question.id.allSatisfy(\.isHexDigit) }
+    private var isWorkspace: Bool { Self.isWorkspace(question) }
     private var unavailable: Bool {
         replies.receipts[question.id] != nil || question.delivery == .submitting
             || !model.assistantQuestions.contains { $0.id == question.id && $0.target == .human }
@@ -129,6 +134,7 @@ struct WorkspaceReplyModal: View {
                 } else {
                     selected = QuestionItem(question).recommended
                 }
+                if let picked, options.indices.contains(picked) { selected = picked }
                 if options.isEmpty { focused = true }
                 if let selected, options.indices.contains(selected) { answer = options[selected] }
             } catch { self.error = "Decision receipt unavailable: \(error.localizedDescription)" }

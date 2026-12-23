@@ -203,11 +203,15 @@ struct AgentMapView: View {
     @State private var tucks = AgentMapTucks()
     /// The width the owner dragged the session panel to (Work at that size), 0 for none (juancode-l4im.37).
     @AppStorage("agentMap.sessionPanel.width") private var panelFreeWidth = 0.0
+    /// The same for two panes side by side, which need more room than one.
+    @AppStorage("agentMap.splitPanel.width") private var splitFreeWidth = 0.0
     /// Follow the repo of the session selected in the sidebar.
     // The right panel's open tab (juancode-l4im.41): it takes the session panel's place.
     @State private var panel: MapPanelTab?
     @AppStorage("workspace.outputs.allProjects") private var allOutputProjects = true
     @State private var compactInboxOpen = false
+    /// The output inbox beside the list in a wide window; a narrow one overlays it.
+    @AppStorage("agentMap.outputs.open") private var wideInboxOpen = false
     @FocusState private var inboxToggleFocused: Bool
     // The PRs panel (juancode-l4im.9).
     @AppStorage("agentMap.prsPanel.width") private var prsWidth = AgentMapPanelWidth.peekWidth
@@ -274,7 +278,10 @@ struct AgentMapView: View {
             let total = outer.size.width
             let compact = total < 1080
             let pebble = selectedSession
-            let railWidth = min(276.0, total)
+            let split = pebble.flatMap(splitPair)
+            let inboxOpen = compact ? compactInboxOpen : wideInboxOpen
+            let railWidth = compact || wideInboxOpen ? min(276.0, total) : 0
+            let freeWidth = split == nil ? panelFreeWidth : splitFreeWidth
             let toolRoom = compact ? total : max(0, total - railWidth)
             let toolWidth: Double = switch tab {
             case .assistant: min(max(assistantWidth, min(AgentMapPanelWidth.peekWidth, toolRoom)), toolRoom)
@@ -291,7 +298,7 @@ struct AgentMapView: View {
             // What the session panel may take: the whole window, or what the side panel leaves.
             let room = total - terminalInset
             let sw = pebble == nil && model.savedOutput == nil ? 0
-                : panelWidth.width(in: total, free: panelFreeWidth, beside: terminalInset)
+                : panelWidth.width(in: total, free: freeWidth, beside: terminalInset)
             let pw = tw + (replacesCanvas ? 0 : sw)
             let savedWidth = model.savedOutput != nil ? panelWidth.width(in: total, free: panelFreeWidth) : 0
             let stableMapWidth = toolRoom
@@ -342,8 +349,13 @@ struct AgentMapView: View {
                     if total > 0 {
                         ZStack(alignment: .topLeading) {
                             AgentMapDenseList(map: shown, groups: groups, selected: selected,
+                                              panes: sw == 0 ? [] : split.map { [$0.pair.first, $0.pair.second] } ?? pebble.map { [$0.id] } ?? [],
                                               openSession: { if model.openMapSession($0, savedOutput: false) { showTerminalPanel($0) } },
-                                              backgroundTap: mapBackgroundTap)
+                                              splitSession: splitSession,
+                                              backgroundTap: mapBackgroundTap,
+                                              action: { live.action($0, live: true) },
+                                              // The narrow layout has its own Outputs bar.
+                                              toggleOutputs: compact ? nil : { wideInboxOpen.toggle() })
                                 .padding(.trailing, mapTrailingInset)
                                 .frame(width: stableMapWidth, height: panelHeight)
                                 .clipped()
@@ -366,21 +378,30 @@ struct AgentMapView: View {
                         .zIndex(0)
                     }
                     if let pebble, sw > 0 {
-                        MapPartHost(key: SessionPanelKey.make(
-                            session: pebble, nav: nav, shownById: shownById, width: panelWidth,
-                            tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
-                            deferResize: panelResizing
-                        )) {
-                            sessionPanel(pebble, deferResize: panelResizing)
+                        Group {
+                            if let split {
+                                AgentMapSplitPanes(pair: split.pair, first: split.first, second: split.second, active: pebble.id,
+                                                   activate: { selected = $0 }, keep: keepPane, tuck: tuckSelected,
+                                                   deferResize: panelResizing)
+                                    .id("split:\(split.first.id):\(split.second.id)")
+                            } else {
+                                MapPartHost(key: SessionPanelKey.make(
+                                    session: pebble, nav: nav, shownById: shownById, width: panelWidth,
+                                    tab: sessionTabOf == pebble.id ? sessionTab : .terminal,
+                                    deferResize: panelResizing
+                                )) {
+                                    sessionPanel(pebble, deferResize: panelResizing)
+                                }
+                                .equatable()
+                            }
                         }
-                        .equatable()
                         .frame(width: sw, height: panelHeight)
                         .overlay(alignment: .leading) {
                             DragResizeHandle(axis: .vertical,
                                              value: Binding(get: { sw }, set: { w in
                                                  let landed = AgentMapPanelWidth.settle(w, in: room)
-                                                 if let free = landed.free { panelFreeWidth = free }
-                                                 else if landed.mode == .work { panelFreeWidth = 0 }
+                                                 let free = landed.free ?? (landed.mode == .work ? 0 : freeWidth)
+                                                 if split == nil { panelFreeWidth = free } else { splitFreeWidth = free }
                                                  panelWidth = landed.mode
                                              }),
                                              min: min(AgentMapPanelWidth.minFree, room), max: room, previewOnly: true)
@@ -439,10 +460,10 @@ struct AgentMapView: View {
                             compactInboxOpen = false
                             openTerminal(id)
                         })
-                            .frame(width: railWidth, height: panelHeight)
-                            .offset(x: compact && !compactInboxOpen ? railWidth : 0)
-                            .allowsHitTesting(!compact || compactInboxOpen)
-                            .accessibilityHidden(compact && !compactInboxOpen)
+                            .frame(width: min(276.0, total), height: panelHeight)
+                            .offset(x: inboxOpen ? 0 : 276)
+                            .allowsHitTesting(inboxOpen)
+                            .accessibilityHidden(!inboxOpen)
                             .clipped()
                             .zIndex(2)
                     }
@@ -576,10 +597,42 @@ struct AgentMapView: View {
         }
         .onChange(of: model.designs.shown == nil) { _, closed in if closed { focused = true } }
         .onChange(of: model.designs.shown) { _, d in if let d { lastDesign = d } }
+        .background {
+            // The narrow layout's own bar carries the shortcut there.
+            Button("Toggle output inbox") { wideInboxOpen.toggle() }
+                .keyboardShortcut("i", modifiers: [.command, .option]).disabled(latest.containerWidth < 1080)
+                .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
         // Model reads that only panels and drafts need, in a part of their own: a new question,
         // a sidebar pick or a design project change never re-runs the map (juancode-m3mt.17).
         .background { MapPartHost(key: true) { watchers }.equatable() }
         .environment(\.colorScheme, .dark)
+    }
+
+    /// The selected session's pair, when both of its sessions are on the map.
+    private func splitPair(_ session: MapSession) -> (pair: SessionPair, first: MapSession, second: MapSession)? {
+        guard let pair = model.sessionPair(for: session.id),
+              let first = model.sessionOnAgentMap(pair.first), let second = model.sessionOnAgentMap(pair.second),
+              first.id == pair.first, second.id == pair.second else { return nil }
+        return (pair, first, second)
+    }
+
+    /// A card's split button: beside the open session, or on its own when none is open.
+    private func splitSession(_ id: String) {
+        guard let open = selected.flatMap({ model.sessionOnAgentMap($0)?.id }), open != id else {
+            if model.openMapSession(id, savedOutput: false) { showTerminalPanel(id) }
+            return
+        }
+        LocalAnalytics.track("map.split")
+        panel = nil
+        model.savedOutputId = nil
+        model.splitOnAgentMap(open, with: id)
+    }
+
+    private func keepPane(_ id: String) {
+        LayoutTransitionGate.shared.begin()
+        model.sessionPairs.remove(session: id)
+        selected = id
     }
 
     /// Requests remain owned by the map shell, independent of which geometry it renders.

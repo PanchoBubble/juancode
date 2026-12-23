@@ -1718,6 +1718,7 @@ final class AppModel {
 
     func openInSplit(_ id: String) {
         guard let target = splitTarget(for: id) else { return }
+        if showingAgentMap { return splitOnAgentMap(target, with: id) }
         let zone: SessionDropZone = sessionPair(for: target)?.second == target ? .leading : .trailing
         selectSidebarSession(target)
         splitSession(target, with: id, zone: zone)
@@ -2017,7 +2018,7 @@ final class AppModel {
     /// tick, so a navigation path added later can't silently leave the set stale.
     func applyReaperProtection() {
         let partner = selection.flatMap { sessionPair(for: $0)?.partner(of: $0) }
-        let ids = Set([selection, partner, activeOracleSessionId].compactMap { $0 })
+        let ids = Set([selection, partner, agentMapTerminalPartner, activeOracleSessionId].compactMap { $0 })
             .union(keepAliveSessions)
             .union(restorePlan.midTurn.subtracting(handledContinueOffers))
         guard ids != pushedProtectedIds else { return }
@@ -7125,6 +7126,26 @@ final class AppModel {
     /// pooled pane stays hidden meanwhile, so one session never has two live surfaces
     /// on its grid.
     var agentMapTerminalHost: String?
+    /// Which mounted view set the host and the panel keys: going from one pane to two mounts the new
+    /// view before the old one goes, and the old one must not clear what the new one set.
+    @ObservationIgnored var agentMapTerminalHostOwner: UUID?
+    @ObservationIgnored var agentMapPanelKeysOwner: UUID?
+    /// The session in the map's other pane when two are open side by side.
+    var agentMapTerminalPartner: String? {
+        agentMapTerminalHost.flatMap { sessionPair(for: $0)?.partner(of: $0) }
+    }
+    /// ⌘F on the Past work page, set while it is up: puts the keyboard in its search field.
+    @ObservationIgnored var pastWorkFind: (() -> Void)?
+
+    /// Opens `id` beside `target` on Agents at work; a session beside `target` already gives way.
+    func splitOnAgentMap(_ target: String, with id: String) {
+        guard TerminalBackend.shared.useGhostty, target != id, openMapSession(id, savedOutput: false) else { return }
+        LayoutTransitionGate.shared.begin()
+        let zone: SessionDropZone = sessionPairs.pair(for: target)?.second == target ? .leading : .trailing
+        sessionPairs.split(target, with: id, zone: zone)
+        noteLivePaneVisible(target)
+        applyReaperProtection()
+    }
 
     /// What ⌘N does on the map: from the Assistant panel a new Assistant chat, from the open
     /// side terminal a clone of its session, else the work composer (juancode-m3mt.44).

@@ -18,9 +18,9 @@ final class SessionPopOuts: NSObject, NSWindowDelegate {
     private(set) var poppedOut: Set<String> = []
     @ObservationIgnored private var windows: [String: NSWindow] = [:]
 
-    func owner(of sessionId: String, mapPanelHost: String?) -> TerminalSurfaceOwner {
+    func owner(of sessionId: String, mapPanelHost: String?, mapPanelPartner: String? = nil) -> TerminalSurfaceOwner {
         if poppedOut.contains(sessionId) { return .window }
-        return mapPanelHost == sessionId ? .mapPanel : .pool
+        return mapPanelHost == sessionId || mapPanelPartner == sessionId ? .mapPanel : .pool
     }
 
     /// Moves the session into its window, made by `make` the first time; a second call

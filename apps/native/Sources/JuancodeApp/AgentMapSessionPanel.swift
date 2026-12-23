@@ -18,16 +18,15 @@ import JuancodeWire
 // session never has two live surfaces driving its grid. Pop out (juancode-l4im.25) moves the
 // terminal to its own window (`SessionPopOuts`) and leaves a 'Bring back' placeholder here.
 
-/// The panel's two snap widths (no Peek, owner 2026-12-13). The map keeps its zoom and position;
-/// only its width changes.
+/// The panel's two snap widths (no Peek, owner 2026-12-13).
 enum AgentMapPanelWidth: CaseIterable {
-    /// Typing goes to the pty; the map keeps 740, or the owner drags the divider to any width.
+    /// Typing goes to the pty; the list keeps its one-column 424, or the owner drags the divider to any width.
     case work
     /// Full terminal width, available through the existing keyboard shortcut.
     case focus
 
     static let peekWidth = 521.0
-    static let mapAtWork = 740.0
+    static let mapAtWork = 424.0
 
     func width(in total: Double) -> Double {
         switch self {
@@ -160,6 +159,7 @@ struct AgentMapSessionPanel: View {
     @State private var focusTerminal = 0
     @State private var confirmingHandoff = false
     @State private var startingChain = false
+    @State private var keysOwner = UUID()
     @State private var fontPoints = TerminalFontZoom.points(forLevel: TerminalZoom.shared.level)
 
     private var meta: SessionMeta? { model.sessions.first { $0.id == session.id } }
@@ -187,9 +187,10 @@ struct AgentMapSessionPanel: View {
             model.attachRunningMapSession(session.id)
             model.noteLivePaneVisible(session.id)
             model.agentMapPanelKeys = (session.id, handle)
+            model.agentMapPanelKeysOwner = keysOwner
             if tab == .terminal, !model.suppressTerminalAutoFocus { focusTerminal &+= 1 }
         }
-        .onDisappear { if model.agentMapPanelKeys?.session == session.id { model.agentMapPanelKeys = nil } }
+        .onDisappear { if model.agentMapPanelKeysOwner == keysOwner { model.agentMapPanelKeys = nil } }
         .onChange(of: tab) { _, new in
             if new == .terminal { focusTerminal &+= 1 }
         }
@@ -482,35 +483,45 @@ struct AgentMapSessionPanel: View {
 
 /// The session's live terminal: the Sessions view's `GhosttyLive` on the same session, so
 /// input takes the same path. Registers itself as the host so the pooled pane steps aside.
-private struct AgentMapTerminal: View {
+struct AgentMapTerminal: View {
     @Environment(AppModel.self) private var model
     let sessionId: String
     let focusToken: Int
     var deferResize: Bool = false
+    /// False for the split pane without the keyboard: it renders but never takes focus itself.
+    var active = true
+    var onFocused: (() -> Void)?
+    @State private var owner = UUID()
+
+    private func host() {
+        model.agentMapTerminalHost = sessionId
+        model.agentMapTerminalHostOwner = owner
+    }
 
     var body: some View {
         let _ = model.activityBox(sessionId)?.activity
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
             // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
             MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
-                        autoFocusOnAppear: !model.suppressTerminalAutoFocus,
-                        deferResize: deferResize)
+                        autoFocusOnAppear: active && !model.suppressTerminalAutoFocus,
+                        deferResize: deferResize, passive: !active, onFocused: onFocused)
                 // A reactivation mints a new live session behind the same id: a new surface.
                 .id(ObjectIdentifier(session))
                 // ⌘F on the map finds here (juancode-l4im.63), as it does over the Sessions view's pane.
                 .overlay(alignment: .top) {
-                    if model.showingFindBar { TerminalFindBar(sessionId: sessionId) }
+                    if active, model.showingFindBar { TerminalFindBar(sessionId: sessionId) }
                 }
                 .onAppear {
                     model.noteLivePaneVisible(sessionId)
-                    model.agentMapTerminalHost = sessionId
+                    if active { host() }
                 }
+                .onChange(of: active) { _, on in if on { host() } }
                 .onChange(of: ObjectIdentifier(session)) { _, _ in
                     model.noteLivePaneVisible(sessionId)
                 }
                 .onDisappear {
-                    if model.agentMapTerminalHost == sessionId { model.agentMapTerminalHost = nil }
-                    model.showingFindBar = false
+                    if model.agentMapTerminalHostOwner == owner { model.agentMapTerminalHost = nil }
+                    if active { model.showingFindBar = false }
                 }
         } else if model.isActivating(sessionId) {
             ProgressView("Resuming session…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -588,6 +599,8 @@ struct MapLiveTerminal: View {
     let focusToken: Int
     var autoFocusOnAppear: Bool = true
     var deferResize: Bool = false
+    var passive = false
+    var onFocused: (() -> Void)?
     @State private var resync = 0
     @State private var refreshResyncTask: Task<Void, Never>?
 
@@ -597,7 +610,7 @@ struct MapLiveTerminal: View {
         let poolKey = GhosttySurfacePool.key(for: session, sessionId: sessionId, in: model)
         GhosttyLive(session: session, remembersSize: false, focusToken: focusToken,
                     resyncToken: model.terminalResyncToken &+ resync,
-                    autoFocusOnAppear: autoFocusOnAppear,
+                    autoFocusOnAppear: autoFocusOnAppear, passive: passive, onFocused: onFocused,
                     onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize,
                     pool: pool, poolKey: poolKey, signpostOpen: true)
             .id(poolKey)

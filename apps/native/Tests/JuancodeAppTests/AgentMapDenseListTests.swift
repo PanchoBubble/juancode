@@ -8,25 +8,6 @@ import JuancodeWire
 @MainActor @Suite(.serialized) struct AgentMapDenseListTests {
     /// juancode-jx9m.16: list cards read the chain status model; a crash the chain moved past is a
     /// grey ended-early shell (the card can close), one nothing took over stays Blocked.
-    /// juancode-jx9m.14: Older groups by day, newest day first, keeping the list's order inside a day.
-    @Test func olderGroupsByDayNewestFirstKeepingOrderWithinADay() {
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC")!
-        let day = 86_400_000
-        let now = 20 * day + 3_600_000
-        func card(_ id: String, _ at: Int) -> DenseMapList.Card {
-            DenseMapList.Card(id: id, title: id, sessions: [], updatedAt: at)
-        }
-        // A selected card promoted out of recency order lands in its own day, not on top.
-        let cards = [card("old", 10 * day), card("today-late", now), card("today-early", 20 * day + 60_000),
-                     card("yesterday", 19 * day + 5)]
-        let days = AgentMapDenseList.olderDays(cards, updated: \.updatedAt, calendar: utc)
-        #expect(days.map { $0.cards.map(\.id) } == [["today-late", "today-early"], ["yesterday"], ["old"]])
-        let clock = Date(timeIntervalSince1970: Double(now) / 1000)
-        #expect(days.map { AgentMapDenseList.dayLabel($0.day, now: clock, calendar: utc) }.prefix(2) == ["Today", "Yesterday"])
-        #expect(AgentMapDenseList.dayLabel(17 * day, now: clock, calendar: utc) != AgentMapDenseList.dayLabel(10 * day, now: clock, calendar: utc))
-    }
-
     /// juancode-vbsb: a sidebar chain focus scrolls the list to that chain's card.
     @Test func chainFocusNamesItsCard() {
         let cards = [DenseMapList.Card(id: "solo", title: "solo", sessions: []),
@@ -272,7 +253,7 @@ import JuancodeWire
                                  handoffs: [], trackedPrs: [], questionAskers: [])
         let groups = MapProjects.groups(map) { _ in "/tmp/one" }
         var opened: [String] = []
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 520),
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1240, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: "old-worker",
@@ -280,22 +261,28 @@ import JuancodeWire
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
-        await Nap.ms(150)
-        host.layoutSubtreeIfNeeded()
+        // The chain arrives after the first layout, and its card animates in.
+        for _ in 0..<50 {
+            await Nap.ms(100)
+            host.layoutSubtreeIfNeeded()
+            if HintRegistry.shared.targets(in: window).count == 5 { break }
+        }
 
-        // Reading order: History, the day's chain grid card (body, lead icon, worker icon, "N/M done ›"),
-        // then the bare solo row (juancode-znj8.2).
+        // Reading order: each card's lead icon and body, the open one first, then 'View more'.
         let targets = HintRegistry.shared.targets(in: window)
-        #expect(targets.count == 6)
-        targets[1].activate()
-        targets[2].activate()
-        targets[3].activate()
-        targets[5].activate()
-        #expect(opened == ["old-orch", "old-orch", "old-worker", "old-solo"])
+        #expect(targets.count == 5)
+        targets.prefix(4).forEach { $0.activate() }
+        #expect(opened == ["old-orch", "old-orch", "old-solo", "old-solo"])
+        // 'View more' swaps the lanes for the Past work page, the newest work's sessions beside the list.
+        targets[4].activate()
+        await Nap.ms(200)
+        host.layoutSubtreeIfNeeded()
+        opened.removeAll()
+        HintRegistry.shared.targets(in: window).forEach { $0.activate() }
+        #expect(opened.contains("old-solo"))
     }
 
-    @Test func liveStateFlipsAndUpdatedAtTicksKeepDenseListOrderAndSectionsStable() async throws {
-        _ = NSApplication.shared
+    @Test func liveStateFlipsAndUpdatedAtTicksKeepTheCardOrderStable() {
         let now = Int(Date.now.timeIntervalSince1970 * 1000)
         var leadA = SessionMeta(id: "lead-a", provider: .claude, cwd: "/tmp/one", title: "Swarm A",
                                 status: .running, exitCode: nil, createdAt: now - 500_000, updatedAt: now - 400_000,
@@ -342,29 +329,6 @@ import JuancodeWire
         #expect(completed1.map(\.id) == ["swarm:swarm-closed"])
         #expect(layout1.older.map(\.id) == ["session:old-recent", "session:old-earlier"])
 
-        // Render initially, then flip lead-a busy -> done (still running), lead-b idle -> busy, and tick updatedAt.
-        let groups1 = MapProjects.groups(map1) { _ in "/tmp/one" }
-        var opened: [String] = []
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 600),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AgentMapDenseList(map: map1, groups: groups1, selected: nil,
-                                                             openSession: { opened.append($0) }).environment(model))
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
-        await Nap.ms(150)
-        host.layoutSubtreeIfNeeded()
-        let initialTargets = HintRegistry.shared.targets(in: window)
-        // Row 1 headers (indices 1, 2) are Swarm A then Swarm B; last two targets are Old recent then Old earlier.
-        #expect(initialTargets.count >= 5)
-        for index in [1, 2, initialTargets.count - 2, initialTargets.count - 1] {
-            initialTargets[index].activate()
-        }
-        let initialOpenedOrder = opened
-        #expect(initialOpenedOrder == ["lead-a", "lead-b", "old-recent", "old-earlier"])
-        let initialActiveFrames = [initialTargets[1].frame, initialTargets[2].frame]
-
         leadA.updatedAt = now
         leadB.updatedAt = now + 5_000
         oldEarlier.updatedAt = now + 10_000
@@ -384,77 +348,6 @@ import JuancodeWire
         // Live status updates in place without moving cards.
         #expect(active2[0].leadState == .done)
         #expect(active2[1].leadState == .working)
-
-        opened.removeAll()
-        let groups2 = MapProjects.groups(map2) { _ in "/tmp/one" }
-        host.rootView = AgentMapDenseList(map: map2, groups: groups2, selected: nil,
-                                          openSession: { opened.append($0) }).environment(model)
-        await Nap.ms(150)
-        host.layoutSubtreeIfNeeded()
-        let updatedTargets = HintRegistry.shared.targets(in: window)
-        #expect(updatedTargets.count == initialTargets.count)
-        for index in [1, 2, updatedTargets.count - 2, updatedTargets.count - 1] {
-            updatedTargets[index].activate()
-        }
-        // Card and section reading order and frames stay identical across working <-> done flips and updatedAt ticks.
-        #expect(opened == initialOpenedOrder)
-        #expect([updatedTargets[1].frame, updatedTargets[2].frame] == initialActiveFrames)
-    }
-
-    @Test func liveDoneCardsStayActiveAndUnclosedWhileExitedDoneCardsMoveToCompleted() async throws {
-        _ = NSApplication.shared
-        func pebble(_ id: String, _ state: MapState, gone: Bool, role: String? = nil) -> MapSession {
-            MapSession(id: id, seatKey: id, title: id, role: role,
-                       status: MapStatus(state: state, processGone: gone),
-                       predecessors: [], children: [], subchains: [])
-        }
-        // Rendered check: the live .done swarm keeps its full active card (with interactive session icon targets),
-        // while the exited .done swarm renders in the compact Completed/Closed layout (no session icon targets).
-        let now = Int(Date.now.timeIntervalSince1970 * 1000)
-        let liveOrchMeta = SessionMeta(id: "live-orch", provider: .claude, cwd: "/tmp/one", title: "Live orch",
-                                       status: .running, exitCode: nil, createdAt: now, updatedAt: now,
-                                       cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
-        let closedOrchMeta = SessionMeta(id: "closed-orch", provider: .claude, cwd: "/tmp/one", title: "Closed orch",
-                                         status: .exited, exitCode: 0, createdAt: now, updatedAt: now,
-                                         cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
-        let model = AppModel(core: FakeOracleCore([liveOrchMeta, closedOrchMeta]))
-        model.sessions = [liveOrchMeta, closedOrchMeta]
-        let map = AgentMap(
-            chains: [
-                MapChain(slug: "live", name: "Live swarm", roots: [
-                    MapSession(id: "live-orch", seatKey: "live-orch", title: "Live orch", role: "orchestrator",
-                               status: MapStatus(state: .done, processGone: false),
-                               predecessors: [], children: [pebble("exited-child", .done, gone: true)], subchains: []),
-                ], subchains: []),
-                MapChain(slug: "closed", name: "Closed swarm", roots: [
-                    MapSession(id: "closed-orch", seatKey: "closed-orch", title: "Closed orch", role: "orchestrator",
-                               status: MapStatus(state: .done, processGone: true),
-                               predecessors: [], children: [pebble("closed-child", .exited, gone: true)], subchains: []),
-                ], subchains: []),
-            ],
-            unchained: [], links: []
-        )
-        let groups = MapProjects.groups(map) { _ in "/tmp/one" }
-        var opened: [String] = []
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 520),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: nil,
-                                                             openSession: { opened.append($0) }).environment(model))
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
-        await Nap.ms(150)
-        host.layoutSubtreeIfNeeded()
-
-        // Active card registers interactive icon targets for live-orch + exited-child; compact Closed card does not.
-        // Targets: History button, live card body, live-orch icon, exited-child icon, live footer browser,
-        //          closed card body, closed chevron.
-        let targets = HintRegistry.shared.targets(in: window)
-        #expect(targets.count == 7)
-        targets[2].activate()
-        targets[3].activate()
-        #expect(opened == ["live-orch", "exited-child"])
     }
 
     @Test func swarmBrowserKeepsLiveDoneSessionsVisibleUnderDefaultAllFilter() {
@@ -495,111 +388,5 @@ import JuancodeWire
         )
         #expect(AgentMapSwarmBrowser.visibleSessions(in: allExited, filter: .all, expanded: false).map(\.id)
                 == ["a", "b"])
-    }
-
-    @Test func eyeToggleWatchesAndUnwatchesCompletedCardAsFullCardWithoutOpeningSession() async throws {
-        _ = NSApplication.shared
-        let savedWatched = UserDefaults.standard.object(forKey: AgentMapDenseList.watchedStorageKey)
-        UserDefaults.standard.set("[]", forKey: AgentMapDenseList.watchedStorageKey)
-        defer {
-            if let savedWatched {
-                UserDefaults.standard.set(savedWatched, forKey: AgentMapDenseList.watchedStorageKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: AgentMapDenseList.watchedStorageKey)
-            }
-        }
-
-        func pebble(_ id: String, _ state: MapState, gone: Bool, role: String? = nil) -> MapSession {
-            MapSession(id: id, seatKey: id, title: id, role: role,
-                       status: MapStatus(state: state, processGone: gone),
-                       predecessors: [], children: [], subchains: [])
-        }
-        let now = Int(Date.now.timeIntervalSince1970 * 1000)
-        let closedOrch = SessionMeta(id: "closed-orch", provider: .claude, cwd: "/tmp/one", title: "Closed orch",
-                                     status: .exited, exitCode: 0, createdAt: now, updatedAt: now,
-                                     cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
-        let closedChild = SessionMeta(id: "closed-child", provider: .codex, cwd: "/tmp/one", title: "Closed child",
-                                      status: .exited, exitCode: 0, createdAt: now, updatedAt: now,
-                                      cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil,
-                                      parentSessionId: "closed-orch")
-        let model = AppModel(core: FakeOracleCore([closedOrch, closedChild]))
-        let savedProject = model.agentMapProject
-        model.agentMapProject = nil
-        defer { model.agentMapProject = savedProject }
-        model.sessions = [closedOrch, closedChild]
-        let map = AgentMap(
-            chains: [
-                MapChain(slug: "closed", name: "Closed swarm", roots: [
-                    MapSession(id: "closed-orch", seatKey: "closed-orch", title: "Closed orch", role: "orchestrator",
-                               status: MapStatus(state: .done, processGone: true),
-                               predecessors: [], children: [pebble("closed-child", .exited, gone: true)], subchains: []),
-                ], subchains: []),
-            ],
-            unchained: [], links: []
-        )
-        let groups = MapProjects.groups(map) { _ in "/tmp/one" }
-        var opened: [String] = []
-        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 460, height: 520),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: nil,
-                                                             openSession: { opened.append($0) }).environment(model))
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
-        await Nap.ms(150)
-        host.layoutSubtreeIfNeeded()
-
-        func click(_ point: CGPoint) async {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                                               pressure: type == .leftMouseDown ? 1 : 0)
-                if let event { window.sendEvent(event) }
-                await Nap.ms(30)
-            }
-            await Nap.ms(100)
-        }
-
-        // Initially unwatched: completed card renders compactly below History (History + card body + chevron = 3 targets).
-        let initialTargets = HintRegistry.shared.targets(in: window)
-        #expect(initialTargets.count == 3)
-        let compactBody = initialTargets[1]
-        let compactChevron = initialTargets[2]
-        // The eye toggle sits between the compact card body and the chevron button.
-        let compactEyePoint = CGPoint(x: (compactBody.frame.maxX + compactChevron.frame.minX) / 2, y: compactChevron.frame.midY)
-        await click(compactEyePoint)
-        for _ in 0..<80 where HintRegistry.shared.targets(in: window).count != 5 { await Nap.ms(20) }
-        host.layoutSubtreeIfNeeded()
-
-        // Watching persists to UserDefaults, never opens the session, and promotes the exited swarm
-        // into the Watching section above Agents at work/History as a full card
-        // (watched card header + closed-orch icon + closed-child icon + footer browser + History = 5 targets).
-        #expect(opened.isEmpty)
-        let persisted = UserDefaults.standard.string(forKey: AgentMapDenseList.watchedStorageKey) ?? ""
-        #expect(DenseMapList.decodeWatched(persisted) == ["swarm:closed"])
-        let watchedTargets = HintRegistry.shared.targets(in: window)
-        #expect(watchedTargets.count == 5)
-        // Watching section renders above the Agents at work header (which holds History), so History is last.
-        let watchedHeader = watchedTargets[0]
-        let historyTarget = watchedTargets[4]
-        #expect(watchedHeader.frame.midY > historyTarget.frame.midY)
-        // Interactive session icons prove the exited watched swarm rendered as a full card, not compact Completed.
-        watchedTargets[1].activate()
-        watchedTargets[2].activate()
-        #expect(opened == ["closed-orch", "closed-child"])
-        opened.removeAll()
-
-        // Clicking the eye in the full watched card header unwatches it without opening the session
-        // and returns it to the compact Completed card below History.
-        let fullEyePoint = CGPoint(x: watchedHeader.frame.maxX + 14, y: watchedHeader.frame.maxY - 10)
-        await click(fullEyePoint)
-        for _ in 0..<80 where HintRegistry.shared.targets(in: window).count != 3 { await Nap.ms(20) }
-        host.layoutSubtreeIfNeeded()
-
-        #expect(opened.isEmpty)
-        let persistedAfter = UserDefaults.standard.string(forKey: AgentMapDenseList.watchedStorageKey) ?? ""
-        #expect(DenseMapList.decodeWatched(persistedAfter).isEmpty)
-        #expect(HintRegistry.shared.targets(in: window).count == 3)
     }
 }

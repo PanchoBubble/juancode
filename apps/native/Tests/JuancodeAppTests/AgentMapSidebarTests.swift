@@ -19,8 +19,13 @@ import JuancodeWire
         app.showingAgentMap = true
         app.agentMapTerminalHost = "left"
         app.openInSplit("right")
-        #expect(app.selection == "left")
+        // The split stays on the map: the covered Sessions view keeps its own selection.
+        #expect(app.showingAgentMap && app.selection == "covered")
         #expect(app.sessionPair(for: "left")?.second == "right")
+        #expect(app.agentMapTerminalPartner == "right")
+        #expect(app.sessionPopOuts.owner(of: "right", mapPanelHost: "left", mapPanelPartner: "right") == .mapPanel)
+        app.showingAgentMap = false
+        app.selection = "left"
         app.editorTabs.openedTerminal("a", for: "left")
         app.editorTabs.openedTerminal("b", for: "right")
         app.showSessionTab(.terminal("b"), for: "right")

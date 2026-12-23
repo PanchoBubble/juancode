@@ -24,8 +24,8 @@ import Testing
     /// The divider (juancode-l4im.37): near Work or Focus it snaps; elsewhere it keeps
     /// the width as Work, never below a usable terminal nor leaving less than a map strip.
     @Test func dividerSnapsNearWidthsAndKeepsAnyOther() {
-        let total = 1364.0  // Work 624 | 740
-        #expect(AgentMapPanelWidth.settle(610, in: total) == (.work, nil))
+        let total = 1364.0  // Work 940 | 424
+        #expect(AgentMapPanelWidth.settle(930, in: total) == (.work, nil))
         #expect(AgentMapPanelWidth.settle(1350, in: total) == (.focus, nil))
         #expect(AgentMapPanelWidth.settle(700, in: total) == (.work, 700))
         #expect(AgentMapPanelWidth.settle(1200, in: total) == (.focus, nil))  // map would be under the strip

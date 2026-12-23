@@ -208,7 +208,7 @@ import JuancodeServices
         defer { window.close() }
         await Nap.ms(150)
         host.layoutSubtreeIfNeeded()
-        // The card header is the first registered control below the History button.
+        // The card's lead icon comes first, then its header.
         let targets = HintRegistry.shared.targets(in: window)
         let header = try #require(targets.dropFirst().first)
         app.openSavedOutput(id: workerResult.id)
@@ -220,13 +220,6 @@ import JuancodeServices
         #expect(core.resumedIds.withLock { $0 } == (finished ? [lead.id] : []))
         #expect(core.reopenedIds.withLock { $0 }.isEmpty)
         #expect(core.created.withLock { $0 }.isEmpty)
-        if !finished {
-            // The Inbox preview opens the swarm's orchestrator, like the card title, not the saved transcript.
-            let output = try #require(targets.dropFirst(2).first)
-            output.activate()
-            #expect(opened == [lead.id, lead.id, lead.id])
-            #expect(app.savedOutputId == nil)
-        }
     }
 
     @Test func closedSnapshotsStayInActiveAndHistoryWithoutChangingTerminalOrRespawning() async throws {

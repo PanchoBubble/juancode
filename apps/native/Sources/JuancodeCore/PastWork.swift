@@ -1,0 +1,128 @@
+import Foundation
+
+/// The Lanes list of Agents at work (designs/list-view-split.fig, 'A · Lanes'): which lane a card
+/// is in, what its line of facts says, and what a finished piece of work reported.
+public enum WorkLane: Equatable, Sendable {
+    case needsYou, running, past
+
+    /// Anything not asking and not working is past work, a live agent between prompts included.
+    public static func of(_ card: DenseMapList.Card, needsYou: Bool) -> WorkLane {
+        if needsYou { return .needsYou }
+        return card.sessions.contains(where: DenseMapList.isWorking) ? .running : .past
+    }
+}
+
+/// "3 sessions · $9.76 · lead 52%": what a card says about its sessions.
+public struct WorkFacts: Equatable, Sendable {
+    public var sessions: Int
+    /// Every session's spend, earlier sessions of a lineage included; nil when none reports one.
+    public var cost: Double?
+    /// The lead's context use; the only session a chain's work goes on in.
+    public var contextPercent: Int?
+
+    public init(_ card: DenseMapList.Card, metas: [String: SessionMeta]) {
+        sessions = card.sessions.count
+        cost = Set(card.sessions.flatMap { [$0.id] + $0.predecessors })
+            .compactMap { metas[$0] }.aggregateUsage()?.costUsd
+        let lead = card.terminalSessionId ?? card.sessions.first?.id
+        contextPercent = lead.flatMap { metas[$0]?.usage?.contextPercent }
+    }
+}
+
+/// The parts of an agent's final reply the detail shows apart: what it did and what it left open.
+/// Only the reply's own words; a reply with no list or label yields its first paragraph.
+public struct WorkReport: Equatable, Sendable {
+    public var did: [String] = []
+    public var leftOpen: [String] = []
+    /// The commit it names, when it names one.
+    public var commit: String?
+
+    /// A dispatched agent's closing RESULT block says it stopped on a blocker or a question.
+    public static func endedBlocked(_ reply: String) -> Bool {
+        let tail = reply.suffix(2000)
+        return tail.contains("status: blocked") || tail.contains("status: question")
+    }
+
+    private static let openWords = ["skipped", "not checked", "not done", "not tested", "left open", "left out",
+                                    "open:", "remaining", "still to do", "follow-up", "followup", "todo", "next step"]
+
+    public init(_ reply: String) {
+        var prose: [String] = []
+        var underOpen = false, fenced = false
+        for raw in OutputInbox.stripANSI(String(reply.prefix(20_000))).split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") { fenced.toggle(); continue }
+            if fenced || line.isEmpty || line == "RESULT" { continue }
+            let lower = line.lowercased()
+            if ["status:", "ticket:", "verified:"].contains(where: lower.hasPrefix) { continue }
+            let bullet = line.firstMatch(of: #/^(?:[-*+•]|\d+[.)])\s+/#)
+            let body = bullet.map { String(line[$0.range.upperBound...]) } ?? line
+            let text = OutputInbox.preview(body)
+            guard !text.isEmpty else { continue }
+            // A heading or a "Left open:" label opens a section; its bullets belong to it.
+            let heading = bullet == nil && (line.hasPrefix("#") || line.hasSuffix(":")
+                || (line.hasPrefix("**") && line.hasSuffix("**")))
+            let saysOpen = Self.openWords.contains { text.lowercased().hasPrefix($0) }
+            if heading { underOpen = saysOpen; continue }
+            if saysOpen || (underOpen && bullet != nil) {
+                leftOpen.append(text)
+            } else if bullet != nil {
+                did.append(text)
+            } else {
+                underOpen = false
+                prose.append(text.hasPrefix("changed: ") ? String(text.dropFirst("changed: ".count)) : text)
+            }
+        }
+        commit = reply.firstMatch(of: #/(?i)\b(?:commit|sha)[\s:`(]*([0-9a-f]{7,40})\b/#).map { String($0.1) }
+        if did.isEmpty { did = Array(prose.prefix(2)) }
+        did = Array(did.prefix(6))
+        leftOpen = Array(leftOpen.prefix(4))
+    }
+}
+
+public enum PastWork {
+    /// Context use from which adding work starts a fresh session instead of filling this one.
+    public static let fullContextPercent = 80
+
+    /// Past work's groups, newest first.
+    public enum Period: Int, CaseIterable, Sendable {
+        case today, yesterday, thisWeek, earlier
+
+        public var label: String {
+            switch self {
+            case .today: "Today"
+            case .yesterday: "Yesterday"
+            case .thisWeek: "This week"
+            case .earlier: "Earlier"
+            }
+        }
+
+        public static func of(_ ms: Int, now: Date = Date(), calendar: Calendar = .current) -> Period {
+            let day = calendar.startOfDay(for: Date(timeIntervalSince1970: Double(ms) / 1000))
+            let days = calendar.dateComponents([.day], from: day, to: calendar.startOfDay(for: now)).day ?? 0
+            return days <= 0 ? .today : days == 1 ? .yesterday : days < 7 ? .thisWeek : .earlier
+        }
+    }
+
+    /// A fresh session's first prompt: the request, then the earlier work's final reply as the note.
+    public static func handoffPrompt(title: String, sessionId: String, checkout: String,
+                                     reply: String?, request: String) -> String {
+        var parts = ["Continue the earlier work \"\(title)\". What to do now:", request]
+        if let reply = reply.map({ OutputInbox.stripANSI($0).trimmingCharacters(in: .whitespacesAndNewlines) }), !reply.isEmpty {
+            parts.append("Handoff note, the earlier session's final reply:\n\n" + String(reply.prefix(8000)))
+        }
+        parts.append("The earlier session is \(sessionId); read its transcript only if you need more. "
+            + "It worked in \(checkout); anything it did not push may still be there.")
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Where `text` is in a reply, as the search snippets the daemon cuts: "…kept the [voice]…".
+    public static func excerpt(of text: String, in reply: String) -> String? {
+        let body = OutputInbox.stripANSI(String(reply.prefix(20_000)))
+        guard let hit = body.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
+        let from = body.index(hit.lowerBound, offsetBy: -40, limitedBy: body.startIndex) ?? body.startIndex
+        let to = body.index(hit.upperBound, offsetBy: 80, limitedBy: body.endIndex) ?? body.endIndex
+        func plain(_ part: Substring) -> String { part.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")") }
+        return (from > body.startIndex ? "…" : "") + plain(body[from..<hit.lowerBound]) + "[" + plain(body[hit]) + "]" + plain(body[hit.upperBound..<to]) + (to < body.endIndex ? "…" : "")
+    }
+}

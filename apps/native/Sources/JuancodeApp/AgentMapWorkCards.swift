@@ -1,0 +1,242 @@
+import JuancodeCore
+import JuancodeWire
+import SwiftUI
+
+// The small parts the Lanes list and its Past work page share (designs/list-view-split.fig).
+
+/// The design's warm card inks; state colours stay in `AgentMapStyle`.
+enum WorkStyle {
+    static let cardFill = Color(red: 0.133, green: 0.125, blue: 0.137)
+    static let cardEdge = Color(red: 0.204, green: 0.196, blue: 0.212)
+    static let needsFill = Color(red: 0.173, green: 0.129, blue: 0.106)
+    static let accentEdge = Color(red: 0.478, green: 0.310, blue: 0.208)
+    static let selectedFill = Color(red: 0.204, green: 0.149, blue: 0.122)
+}
+
+struct WorkCard: ViewModifier {
+    var selected = false
+    var needsYou = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(needsYou ? WorkStyle.needsFill : WorkStyle.cardFill, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(selected ? WorkspaceTheme.accent : needsYou ? WorkStyle.accentEdge : WorkStyle.cardEdge))
+    }
+}
+
+struct WorkButtonStyle: ButtonStyle {
+    enum Kind { case primary, accent, quiet }
+    var kind = Kind.quiet
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(kind == .primary ? AgentMapStyle.ink : kind == .accent ? WorkspaceTheme.accent : AgentMapStyle.label.opacity(0.8))
+            .padding(.horizontal, 9).frame(height: 24)
+            .background(kind == .primary ? WorkspaceTheme.accent : kind == .accent ? WorkStyle.selectedFill : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(kind == .accent ? WorkStyle.accentEdge : Color.white.opacity(0.08)))
+            .contentShape(Rectangle())
+            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+            .clickCursor()
+    }
+}
+
+struct LeadTag: View {
+    var body: some View {
+        Text("LEAD").font(.system(size: 9, weight: .bold)).foregroundStyle(WorkspaceTheme.accent)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(WorkStyle.selectedFill, in: RoundedRectangle(cornerRadius: 3)).fixedSize()
+    }
+}
+
+/// How full a session's context is: a short bar and its percent, warmer as it fills.
+struct ContextUse: View {
+    let percent: Int
+    var lead = false
+
+    private var color: Color {
+        percent >= 85 ? WorkspaceTheme.accent : percent >= 70 ? AgentMapStyle.color(.working) : AgentMapStyle.color(.done)
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.14))
+                Capsule().fill(color).frame(width: 24 * Double(min(max(percent, 0), 100)) / 100)
+            }.frame(width: 24, height: 4)
+            Text("\(lead ? "lead " : "")\(percent)%").monospacedDigit()
+                .foregroundStyle(percent >= 70 ? color : AgentMapStyle.labelDim)
+        }
+        .fixedSize()
+        .help("Context used\(lead ? " in the lead session" : "")")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(lead ? "Lead context" : "Context") \(percent) percent used")
+    }
+}
+
+/// "3 sessions · $9.76 · ▬ lead 52%".
+struct WorkFactsLine: View {
+    let facts: WorkFacts
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("\(facts.sessions) session\(facts.sessions == 1 ? "" : "s")")
+            if let cost = SessionUsageFormat.cost(facts.cost) {
+                Text("·")
+                Text(cost).fontWeight(.semibold).foregroundStyle(AgentMapStyle.label.opacity(0.85)).help("Estimated spend, every session")
+            }
+            if let percent = facts.contextPercent {
+                Text("·")
+                ContextUse(percent: percent, lead: facts.sessions > 1)
+            }
+        }
+        .lineLimit(1).fixedSize().foregroundStyle(AgentMapStyle.labelDim)
+    }
+}
+
+/// A card's split glyph; while its session is one of two open panes it is that pane's L or R.
+struct SplitButton: View {
+    let session: String?
+    let panes: [String]
+    let contains: (String) -> Bool
+    let split: (String) -> Void
+
+    init(session: String?, panes: [String], contains: @escaping (String?) -> Bool, split: @escaping (String) -> Void) {
+        self.session = session
+        self.panes = panes
+        self.contains = { contains($0) }
+        self.split = split
+    }
+
+    var body: some View {
+        if panes.count == 2, let side = panes.firstIndex(where: contains) {
+            PaneBadge(first: side == 0)
+        } else if let session, TerminalBackend.shared.useGhostty {
+            Button { split(session) } label: {
+                Image(systemName: "rectangle.split.2x1.fill").font(.system(size: 11)).foregroundStyle(AgentMapStyle.labelDim)
+                    .frame(width: 22, height: 20).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).clickCursor()
+            .disabled(panes.contains(where: contains))
+            .help(panes.isEmpty ? "Open it; the next one you split opens beside it" : "Open beside the open session")
+            .accessibilityLabel("Open in split")
+        }
+    }
+}
+
+struct PaneBadge: View {
+    let first: Bool
+    var body: some View {
+        Text(first ? "L" : "R").font(.system(size: 10, weight: .bold)).foregroundStyle(AgentMapStyle.ink)
+            .frame(width: 18, height: 18).background(WorkspaceTheme.accent, in: RoundedRectangle(cornerRadius: 4))
+            .help(first ? "Open in the left pane" : "Open in the right pane")
+            .accessibilityLabel(first ? "Left pane" : "Right pane")
+    }
+}
+
+/// How a finished piece of work ended, from what juancode knows: never a guess from its prose.
+enum PastOutcome: Equatable {
+    case done, idle, endedEarly, blocked
+    case prOpen(number: Int, url: String)
+
+    var label: String {
+        switch self {
+        case .done: "Done"
+        case .idle: "Idle, still open"
+        case .endedEarly: "Ended early"
+        case .blocked: "Stopped, blocked"
+        case let .prOpen(number, _): "PR #\(number) open"
+        }
+    }
+
+    var isUnfinished: Bool { self != .done && self != .idle }
+    var color: Color { AgentMapStyle.color(isUnfinished ? .working : self == .idle ? .idle : .done) }
+}
+
+struct PastOutcomeMark: View {
+    let outcome: PastOutcome
+    var body: some View {
+        Image(systemName: outcome == .done ? "checkmark" : "circle")
+            .font(.system(size: 9, weight: .bold)).foregroundStyle(outcome.color).frame(width: 12)
+            .accessibilityHidden(true)
+    }
+}
+
+struct PastOutcomeLabel: View {
+    let outcome: PastOutcome
+    var body: some View {
+        HStack(spacing: 4) {
+            PastOutcomeMark(outcome: outcome)
+            Text(outcome.label).fontWeight(.semibold).foregroundStyle(outcome.color)
+        }.lineLimit(1).fixedSize()
+    }
+}
+
+struct PastWorkActions: View {
+    let continueWork: () -> Void
+    let add: () -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: continueWork) { Label("Continue", systemImage: "arrow.counterclockwise") }
+                .buttonStyle(WorkButtonStyle(kind: .accent)).help("Reopen its session where it stopped")
+            Button("+ Add to it", action: add)
+                .buttonStyle(WorkButtonStyle()).help("Give it something more to do")
+        }.fixedSize()
+    }
+}
+
+/// One finished card with what the page shows about it. Text from the reply is worked out only
+/// for the entries on screen: there can be hundreds.
+struct PastWorkEntry: Identifiable {
+    let card: DenseMapList.Card
+    let facts: WorkFacts
+    let origin: String
+    let project: String?
+    let updatedAt: Int
+    /// The lead's final reply, else the newest one any of its sessions left.
+    let reply: AttentionItem?
+    let pr: TrackedPr?
+    let status: ChainStatus?
+
+    var id: String { card.id }
+    var lead: MapSession? { card.sessions.first { $0.id == card.terminalSessionId } ?? card.sessions.first }
+
+    init(card: DenseMapList.Card, facts: WorkFacts, origin: String, project: String?, updatedAt: Int,
+         replies: [String: AttentionItem], prs: [String: TrackedPr], status: ChainStatus?) {
+        self.card = card
+        self.facts = facts
+        self.origin = origin
+        self.project = project
+        self.updatedAt = updatedAt
+        self.status = status
+        func ids(_ s: MapSession) -> [String] { [s.id] + s.predecessors }
+        let leadReply = (card.sessions.first { $0.id == card.terminalSessionId } ?? card.sessions.first)
+            .flatMap { ids($0).lazy.compactMap { replies[$0] }.first }
+        reply = leadReply ?? card.sessions.flatMap(ids).compactMap { replies[$0] }.max { $0.createdAt < $1.createdAt }
+        pr = card.sessions.lazy.flatMap(ids).compactMap { prs[$0] }.first
+    }
+
+    /// Finished work is no longer in the map's groups, so its own project names it.
+    var originLabel: String { origin.isEmpty ? project.map(MapProjects.name) ?? "Oracle" : origin }
+    var report: WorkReport? { (reply?.result?.output).map(WorkReport.init) }
+    var summary: String? { report?.did.first }
+
+    var outcome: PastOutcome {
+        if let pr { return .prOpen(number: pr.number, url: pr.url) }
+        if status == .done(endedEarly: true) { return .endedEarly }
+        if let output = reply?.result?.output, WorkReport.endedBlocked(output) { return .blocked }
+        return lead?.status.processGone == false ? .idle : .done
+    }
+}
+
+/// Which finished work the Past work page has open, nil card for the newest.
+struct PastWorkTarget: Equatable {
+    var card: String?
+    /// 'Add to it' was pressed: the composer takes the keyboard.
+    var composing = false
+}

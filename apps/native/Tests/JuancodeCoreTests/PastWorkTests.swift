@@ -1,0 +1,70 @@
+import Foundation
+import Testing
+@testable import JuancodeCore
+import JuancodeWire
+
+@Suite struct PastWorkTests {
+    private func session(_ id: String, _ state: MapState, gone: Bool = false, predecessors: [String] = []) -> MapSession {
+        MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: gone),
+                   predecessors: predecessors, children: [], subchains: [])
+    }
+
+    /// A live agent between prompts is past work too, and one working child keeps the whole card running.
+    @Test func lanes() {
+        let idle = DenseMapList.Card(id: "a", title: "a", sessions: [session("a", .done)])
+        let mixed = DenseMapList.Card(id: "b", title: "b", sessions: [session("b", .done), session("c", .working)])
+        #expect(WorkLane.of(idle, needsYou: false) == .past)
+        #expect(WorkLane.of(mixed, needsYou: false) == .running)
+        #expect(WorkLane.of(mixed, needsYou: true) == .needsYou)
+    }
+
+    @Test func factsSumTheLineageAndReadTheLeadsContext() {
+        func meta(_ id: String, cost: Double, tokens: Int) -> SessionMeta {
+            SessionMeta(id: id, provider: .claude, cwd: "/w", title: id, status: .exited, exitCode: 0, createdAt: 1, updatedAt: 1,
+                        cliSessionId: nil, skipPermissions: false, worktreePath: nil,
+                        usage: SessionUsage(inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2,
+                                            costUsd: cost, contextTokens: tokens, contextWindow: 100, model: nil))
+        }
+        let metas = ["lead": meta("lead", cost: 1, tokens: 52), "old": meta("old", cost: 2, tokens: 99), "w": meta("w", cost: 4, tokens: 10)]
+        let card = DenseMapList.Card(id: "c", title: "c", sessions: [session("lead", .done, predecessors: ["old"]), session("w", .done)])
+        let facts = WorkFacts(card, metas: metas)
+        #expect(facts.sessions == 2 && facts.cost == 7 && facts.contextPercent == 52)
+        #expect(WorkFacts(card, metas: [:]).cost == nil)
+    }
+
+    @Test func reportSplitsWhatWasDoneFromWhatWasLeft() {
+        let report = WorkReport("""
+        Notes are in.
+
+        - Modal shows the **whole** log
+        - Notes and yours are told apart
+
+        Left open:
+        - Search inside the notes
+
+        Skipped the Intel test.
+
+        RESULT
+        status: blocked
+        changed: 3 files, commit 953a0e8d1
+        """)
+        #expect(report.did == ["Modal shows the whole log", "Notes and yours are told apart"])
+        #expect(report.leftOpen == ["Search inside the notes", "Skipped the Intel test."])
+        #expect(report.commit == "953a0e8d1")
+        #expect(WorkReport("Fixed the crash.\nIt was a race.").did == ["Fixed the crash.", "It was a race."])
+        #expect(WorkReport.endedBlocked("RESULT\nstatus: blocked\n") && !WorkReport.endedBlocked("status: done"))
+    }
+
+    @Test func excerptMarksTheMatchLikeTheDaemonsSnippets() {
+        let hit = PastWork.excerpt(of: "VOICE", in: "kept the calm voice [v2], cut the intro")
+        #expect(hit == "kept the calm [voice] (v2), cut the intro")
+        #expect(PastWork.excerpt(of: "music", in: "voice") == nil)
+    }
+
+    @Test func periods() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let day = 86_400_000, now = Date(timeIntervalSince1970: 20 * 86_400 + 3600)
+        #expect([20, 19, 15, 13].map { PastWork.Period.of($0 * day + 5, now: now, calendar: utc) } == [.today, .yesterday, .thisWeek, .earlier])
+    }
+}

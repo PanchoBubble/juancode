@@ -4613,7 +4613,8 @@ struct SessionContainer: View {
                     let visible = chromeShown
                         && ((entry.session === current && agentShown)
                             || (isPartner && model.editorTabs.isShown(.agent, for: entry.sessionId)))
-                        && model.sessionPopOuts.owner(of: entry.sessionId, mapPanelHost: model.agentMapTerminalHost) == .pool
+                        && model.sessionPopOuts.owner(of: entry.sessionId, mapPanelHost: model.agentMapTerminalHost,
+                                                         mapPanelPartner: model.agentMapTerminalPartner) == .pool
                     let rect = isPartner ? (partner ?? .zero) : CGRect(origin: .zero, size: size)
                     // `entry.live` re-types the pooled handle (see `LivePanePool.Entry.live`).
                     if let session = entry.live {
