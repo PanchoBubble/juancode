@@ -202,7 +202,8 @@ pub struct Deleted {
     /// The tree the row named, when it had one. Reported even on a failed reap, so
     /// the path a human has to remove by hand reaches the client.
     pub worktree_path: Option<String>,
-    /// Whether the reap succeeded. `None` when there was no tree.
+    /// Whether the reap succeeded. `None` when there was no tree, or another session
+    /// still records it.
     pub worktree_removed: Option<bool>,
 }
 
@@ -525,28 +526,47 @@ impl SessionRegistry {
         // Reclaiming reads owners afresh on its first lookup, which runs under the pool
         // lock: the snapshot above predates a concurrent create's take, and reclaiming
         // from it handed one slot to two live sessions (juancode-s8ht).
-        let fresh: std::sync::OnceLock<HashMap<String, worktree::pool::SlotOwner>> =
+        let fresh: std::sync::OnceLock<HashMap<String, Vec<worktree::pool::SlotOwner>>> =
             std::sync::OnceLock::new();
         let fresh_owners =
             || fresh.get_or_init(|| self.slot_owners().unwrap_or_else(|_| owners.clone()));
-        let owner_of = |path: &str| fresh_owners().get(path).cloned();
-        let evict = |owner: &worktree::pool::SlotOwner| {
-            let slot = fresh_owners()
+        // Several rows can name one slot. It is as busy as the busiest of them.
+        let owner_of = |path: &str| {
+            fresh_owners()
+                .get(path)?
                 .iter()
-                .find(|(_, o)| o.session_id == owner.session_id)
-                .map(|(path, _)| path.as_str());
-            slot.is_some_and(|slot| self.park_off_slot(&owner.session_id, slot))
+                .max_by_key(|o| (o.running, o.updated_at_ms))
+                .cloned()
+        };
+        let park_all = |slot: &str, rows: &[worktree::pool::SlotOwner]| {
+            rows.iter()
+                .all(|o| !o.running && self.park_off_slot(&o.session_id, slot))
+        };
+        let evict = |owner: &worktree::pool::SlotOwner| {
+            fresh_owners()
+                .iter()
+                .find(|(_, rows)| rows.iter().any(|o| o.session_id == owner.session_id))
+                .is_some_and(|(slot, rows)| park_all(slot, rows))
+        };
+        // A row that outlived the park may have been reopened there and left edits.
+        let vacate = |path: &str| {
+            owners.get(path).is_none_or(|rows| {
+                worktree::pool::is_clean(std::path::Path::new(path)) && park_all(path, rows)
+            })
         };
         let pool = worktree::pool::Pool {
             max_idle: settings.max_slots,
-            in_use: &|path| owners.contains_key(path),
+            vacate: &vacate,
             reclaim: settings.reclaim_oldest.then_some(worktree::pool::Reclaim {
                 owner: &owner_of,
                 evict: &evict,
             }),
         };
         take(&pool)
-            .map(|(made, _)| made)
+            .map(|(made, stages)| {
+                info!(tree = %made.path, ?stages, "took a worktree");
+                made
+            })
             .map_err(|e| StateError::Worktree(e.0))
     }
 
@@ -598,33 +618,34 @@ impl SessionRegistry {
     }
 
     /// Who holds each pooled slot, for choosing which one a full repo gives up.
-    fn slot_owners(&self) -> Result<HashMap<String, worktree::pool::SlotOwner>, StateError> {
+    fn slot_owners(&self) -> Result<HashMap<String, Vec<worktree::pool::SlotOwner>>, StateError> {
         let rows = self
             .inner
             .store
             .all()
             .map_err(|e| StateError::Store(e.to_string()))?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|m| {
-                let path = m.worktree_path.clone()?;
-                // A create's row is written before its pty spawns; it is already running.
-                let running = self.get(&m.id).is_some_and(|live| {
-                    live.pty.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-                        || live.meta.lock().unwrap_or_else(|e| e.into_inner()).status
-                            == SessionStatus::Running
+        let mut owners: HashMap<String, Vec<worktree::pool::SlotOwner>> = HashMap::new();
+        for m in rows {
+            let Some(path) = m.worktree_path.clone() else {
+                continue;
+            };
+            // A create's row is written before its pty spawns; it is already running.
+            let running = self.get(&m.id).is_some_and(|live| {
+                live.pty.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                    || live.meta.lock().unwrap_or_else(|e| e.into_inner()).status
+                        == SessionStatus::Running
+            });
+            owners
+                .entry(path)
+                .or_default()
+                .push(worktree::pool::SlotOwner {
+                    session_id: m.id,
+                    title: m.title,
+                    updated_at_ms: m.updated_at,
+                    running,
                 });
-                Some((
-                    path,
-                    worktree::pool::SlotOwner {
-                        session_id: m.id,
-                        title: m.title,
-                        updated_at_ms: m.updated_at,
-                        running,
-                    },
-                ))
-            })
-            .collect())
+        }
+        Ok(owners)
     }
 
     /// Build the registry over the services it composes with, rehydrate whatever the
@@ -1953,6 +1974,13 @@ impl SessionRegistry {
             }
         }
 
+        // Another row still naming the tree may be an agent working in it: releasing
+        // would detach its branch, or force-remove its uncommitted files.
+        let shared = meta.worktree_path.as_ref().is_some_and(|path| {
+            self.slot_owners()
+                .map_or(true, |owners| owners.contains_key(path))
+        });
+        let release_tree = release_tree && !shared;
         let worktree_removed = meta.worktree_path.as_ref().filter(|_| release_tree).map(
             |path| match worktree::pool::release(path, self.max_idle_worktrees()) {
                 Ok(released) => {
@@ -3295,7 +3323,10 @@ mod draft_tests {
         // Split across two frames: `\` then `\r`.
         advance_draft(&mut state, b"second line\\", 300);
         advance_draft(&mut state, b"\r", 400);
-        assert_eq!(state.draft_ms, 400, "split backslash-Enter keeps draft open");
+        assert_eq!(
+            state.draft_ms, 400,
+            "split backslash-Enter keeps draft open"
+        );
         assert_eq!(state.submit_ms, 0);
 
         // Ctrl-J (LF), Option+Enter (ESC+CR), and CSI-u Shift+Enter keep draft open.
@@ -3304,7 +3335,10 @@ mod draft_tests {
         advance_draft(&mut state, b"\x1b\r", 600);
         assert_eq!(state.draft_ms, 600, "Option+Enter keeps draft open");
         advance_draft(&mut state, b"\x1b[13;2u", 700);
-        assert_eq!(state.draft_ms, 600, "CSI-u keeps draft open without faking typing");
+        assert_eq!(
+            state.draft_ms, 600,
+            "CSI-u keeps draft open without faking typing"
+        );
 
         // Backspacing a trailing backslash means the next Enter really submits.
         advance_draft(&mut state, b"\\", 800);

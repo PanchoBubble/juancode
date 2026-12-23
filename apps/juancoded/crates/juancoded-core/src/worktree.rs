@@ -135,7 +135,7 @@ fn safe_name(name: &str) -> bool {
 /// separately is what stops the next person optimising the cheap one.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CreateStages {
-    /// `rev-parse` twice: is this a work tree, and where is its root.
+    /// `rev-parse`: is this a work tree, and where is its root.
     pub repo_root_ms: f64,
     /// Resolving the base branch, including the `git fetch` that refreshes it.
     pub base_ref_ms: f64,
@@ -648,7 +648,15 @@ fn refresh_base(repo_cwd: &str, branch: &str) -> bool {
         fetch_clock().settle(&key, false);
         return false;
     };
-    let deadline = Instant::now() + fetch_budget();
+    let started = Instant::now();
+    // The last fetch here outlived the budget, so this one will too: waiting would
+    // delay the create and learn nothing.
+    let budget = if fetch_clock().is_slow(&key) {
+        Duration::ZERO
+    } else {
+        fetch_budget()
+    };
+    let deadline = started + budget;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -671,6 +679,7 @@ fn refresh_base(repo_cwd: &str, branch: &str) -> bool {
     // unwaited child stays a zombie for the life of the daemon.
     std::thread::spawn(move || {
         let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        fetch_clock().note_speed(&key, started.elapsed());
         fetch_clock().settle(&key, ok);
     });
     false
@@ -688,6 +697,8 @@ struct FetchClock {
 struct FetchState {
     last: HashMap<String, Instant>,
     in_flight: HashSet<String>,
+    /// Remotes whose last fetch took longer than [`FETCH_BUDGET`].
+    slow: HashSet<String>,
 }
 
 impl FetchClock {
@@ -703,6 +714,20 @@ impl FetchClock {
     fn begin(&self, key: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.in_flight.insert(key.to_string())
+    }
+
+    fn is_slow(&self, key: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.slow.contains(key)
+    }
+
+    fn note_speed(&self, key: &str, took: Duration) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if took > FETCH_BUDGET {
+            state.slow.insert(key.to_string());
+        } else {
+            state.slow.remove(key);
+        }
     }
 
     fn settle(&self, key: &str, ok: bool) {
@@ -744,10 +769,7 @@ pub fn default_base_branch(cwd: &str) -> Option<String> {
 /// The top level of the work tree `cwd` sits in, or `None` when it is not one (or
 /// git is absent).
 fn repo_root(cwd: &str) -> Option<String> {
-    let inside = git(cwd, &["rev-parse", "--is-inside-work-tree"])?;
-    if inside.trim() != "true" {
-        return None;
-    }
+    // Fails outside a work tree, so it answers both questions in one exec.
     let root = git(cwd, &["rev-parse", "--show-toplevel"])?;
     let root = root.trim();
     if root.is_empty() {
@@ -1261,6 +1283,20 @@ mod tests {
             git(made.path.as_str(), &["rev-parse", "--abbrev-ref", "@{u}"]).is_none(),
             "the session branch must not track origin/main"
         );
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    /// Waiting on a remote that outlived the budget last time only delays the create.
+    #[test]
+    fn a_remote_known_to_be_slow_is_not_waited_for() {
+        let (parent, root) = repo("slow-remote-known");
+        let cwd = root.to_str().unwrap();
+        run(&root, &["remote", "add", "origin", cwd]);
+        pin_fetch_budget(Duration::from_secs(60));
+        fetch_clock().note_speed(&format!("{cwd}\u{0}main"), FETCH_BUDGET * 2);
+        assert!(!refresh_base(cwd, "main"), "it returned before the fetch");
+        fetch_clock().note_speed(&format!("{cwd}\u{0}main"), Duration::ZERO);
+        assert!(!fetch_clock().is_slow(&format!("{cwd}\u{0}main")));
         std::fs::remove_dir_all(&parent).ok();
     }
 

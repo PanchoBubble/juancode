@@ -111,6 +111,15 @@ impl Harness {
         self.restart_keeping(retention)
     }
 
+    /// Restart with the store edited while no daemon holds it.
+    pub fn restart_after(mut self, edit: impl FnOnce(&std::path::Path)) -> Self {
+        let (dir, store, retention) = (self.dir.clone(), self.store.clone(), self.retention);
+        self.keep_dir = true;
+        drop(self);
+        edit(&store);
+        Self::reopen_keeping(dir, store, retention)
+    }
+
     /// Restart under a different cap: the daemon that comes back up having been told
     /// to keep fewer sessions than the one that wrote the store.
     pub fn restart_keeping(mut self, retention: usize) -> Self {

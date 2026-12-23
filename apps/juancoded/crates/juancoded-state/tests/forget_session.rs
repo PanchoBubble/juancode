@@ -460,3 +460,63 @@ async fn deleting_a_rolled_over_session_keeps_its_successors_worktree() {
         "the successor's work survives its predecessor's delete"
     );
 }
+
+/// Sessions that came back after being deleted (juancode-j06t) still named slots that
+/// had been parked, which kept those slots from ever being reused. The slot goes to
+/// the next session, and the dead row lets go of it, so deleting that row later does
+/// not touch the new session's files.
+#[tokio::test]
+async fn a_dead_row_neither_holds_a_parked_slot_nor_harms_its_next_session() {
+    let harness = Harness::new("ghost-slot");
+    let root = repo(&harness.dir);
+    let isolated = || {
+        let mut req = request(&root);
+        req.isolate_worktree = true;
+        req
+    };
+    let ghost = harness.sessions.create(isolated()).expect("a create");
+    let slot = ghost.worktree_path.clone().expect("a slot");
+    let mut events = harness.sessions.subscribe();
+    harness.sessions.kill(&ghost.id).expect("kill");
+    harness::wait_for_exit(&mut events, &ghost.id).await;
+    // Parked under a row that still names it.
+    juancoded_core::worktree::pool::release(&slot, 20).expect("parked");
+
+    let next = harness.sessions.create(isolated()).expect("a create");
+    assert_eq!(next.worktree_path.as_deref(), Some(slot.as_str()));
+    let row = harness.sessions.meta(&ghost.id).expect("the row is kept");
+    assert_eq!(row.worktree_path, None);
+    assert!(row.parked_branch.is_some(), "it can still be reopened");
+
+    std::fs::write(Path::new(&slot).join("half-done.txt"), "wip\n").unwrap();
+    harness.sessions.delete(&ghost.id).expect("delete");
+    assert!(Path::new(&slot).join("half-done.txt").exists());
+}
+
+/// Deleting one of two sessions that record the same tree must not detach or remove
+/// it: the other may be working there.
+#[tokio::test]
+async fn deleting_a_session_leaves_a_tree_another_session_still_records() {
+    let harness = Harness::new("shared-tree");
+    let root = repo(&harness.dir);
+    let mut req = request(&root);
+    req.isolate_worktree = true;
+    let live = harness.sessions.create(req).expect("a create");
+    let tree = live.worktree_path.clone().expect("a slot");
+    let other = harness.sessions.create(request(&root)).expect("a create");
+    // No client path makes two rows share a tree; old data does.
+    let harness = harness.restart_after(|store| {
+        rusqlite::Connection::open(store)
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET worktree_path = ?1 WHERE id = ?2",
+                [&tree, &other.id],
+            )
+            .unwrap();
+    });
+
+    std::fs::write(Path::new(&tree).join("half-done.txt"), "wip\n").unwrap();
+    let deleted = harness.sessions.delete(&other.id).expect("delete");
+    assert_eq!(deleted.worktree_removed, None);
+    assert!(Path::new(&tree).join("half-done.txt").exists());
+}

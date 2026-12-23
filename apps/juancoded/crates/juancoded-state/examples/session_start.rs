@@ -120,10 +120,10 @@ async fn main() {
     }
 
     println!("\npooled worktree setup stages (ms, {runs} runs, each released for the next)");
-    let nobody = |_: &str| false;
+    let vacant = |_: &str| true;
     let pool = worktree::pool::Pool {
         max_idle: worktree::pool::DEFAULT_MAX_IDLE_PER_REPO,
-        in_use: &nobody,
+        vacate: &vacant,
         reclaim: None,
     };
     let mut pooled = Vec::new();

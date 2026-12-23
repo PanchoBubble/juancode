@@ -42,6 +42,10 @@ pub const DEFAULT_MAX_IDLE_PER_REPO: usize = 20;
 const STAMP: &str = "juancode-parked";
 const SLOT_PREFIX: &str = "slot-";
 
+/// Git writes files one at a time by default. Four workers cut a new 45k-file tree in
+/// 2.8-3.5 s instead of 6.1 s here; eight were no faster.
+const PARALLEL_CHECKOUT: &str = "checkout.workers=4";
+
 /// Serialises take, park and eviction within this process: two creates must not be
 /// handed the same slot, and an eviction must not remove the tree a take just claimed.
 static POOL_LOCK: Mutex<()> = Mutex::new(());
@@ -110,9 +114,10 @@ pub fn max_idle_per_repo_at(path: &Path) -> usize {
 /// What a pooled create needs to know about the rest of the daemon.
 pub struct Pool<'a> {
     pub max_idle: usize,
-    /// Whether some session row still records this path as its tree. A stamp says a
-    /// slot is idle; this is the second opinion, for a daemon that died mid-take.
-    pub in_use: &'a dyn Fn(&str) -> bool,
+    /// The second opinion on a slot stamped idle: `false` keeps it out of this take.
+    /// Rows of dead sessions still naming the slot are detached here, or they would
+    /// hold it forever and later act on the next session's tree.
+    pub vacate: &'a dyn Fn(&str) -> bool,
     /// `None`: a full repo gets a new slot past the cap.
     pub reclaim: Option<Reclaim<'a>>,
 }
@@ -174,11 +179,20 @@ impl Target<'_> {
     fn add_args<'b>(&'b self, path: &'b str, base: Option<&'b str>) -> Vec<&'b str> {
         match self {
             Self::New(branch) => {
-                let mut args = vec!["worktree", "add", "--no-track", "-b", branch, path];
+                let mut args = vec![
+                    "-c",
+                    PARALLEL_CHECKOUT,
+                    "worktree",
+                    "add",
+                    "--no-track",
+                    "-b",
+                    branch,
+                    path,
+                ];
                 args.extend(base);
                 args
             }
-            Self::Existing(r) => vec!["worktree", "add", path, r],
+            Self::Existing(r) => vec!["-c", PARALLEL_CHECKOUT, "worktree", "add", path, r],
         }
     }
 }
@@ -202,7 +216,7 @@ fn recently_handed_out(slot: &Path) -> bool {
 /// No staged, unstaged or untracked change. The untracked cache lets the next status
 /// skip re-reading every unchanged directory, which is most of its cost in a big tree
 /// (a 36k-file checkout); it is stored in the tree's index, so it persists per slot.
-fn is_clean(tree: &Path) -> bool {
+pub fn is_clean(tree: &Path) -> bool {
     git(
         &tree.to_string_lossy(),
         &["-c", "core.untrackedCache=true", "status", "--porcelain"],
@@ -339,7 +353,7 @@ pub fn checkout_timed(
 ) -> Result<(CreatedWorktree, CreateStages), WorktreeError> {
     let pool = Pool {
         max_idle: pool.max_idle.max(1),
-        in_use: pool.in_use,
+        vacate: pool.vacate,
         reclaim: if pool.max_idle == 0 {
             None
         } else {
@@ -424,7 +438,10 @@ fn take_slot(
         idle_slots(&worktrees_dir)
             .into_iter()
             .map(|(p, _)| p)
-            .find(|p| !(pool.in_use)(&p.to_string_lossy()) && unstamp(p))
+            .find(|p| (pool.vacate)(&p.to_string_lossy()) && unstamp(p))
+            // Under the lock: unstamped and ownerless until its row is written, it
+            // would be the first slot a concurrent create in a full repo reclaims.
+            .inspect(|p| mark_handed_out(p))
     };
     let dir = match reused {
         Some(slot) => {
@@ -445,7 +462,6 @@ fn take_slot(
             None => cut_slot(repo_cwd, &worktrees_dir, target, base.as_deref())?,
         },
     };
-    mark_handed_out(&dir);
     stages.worktree_add_ms = step.elapsed().as_secs_f64() * 1000.0;
     let path = dir.to_string_lossy().to_string();
     let step = std::time::Instant::now();
@@ -508,6 +524,7 @@ fn cut_slot(
         // Held until `worktree add` creates it, so a concurrent create picks the
         // next number.
         let _ = std::fs::create_dir(&dir);
+        mark_handed_out(&dir);
         dir
     };
     let path = dir.to_string_lossy().to_string();
@@ -596,14 +613,14 @@ mod tests {
     use super::super::tests::{repo, run};
     use super::*;
 
-    fn nobody(_: &str) -> bool {
-        false
+    fn vacant(_: &str) -> bool {
+        true
     }
 
     fn pooled(max_idle: usize) -> Pool<'static> {
         Pool {
             max_idle,
-            in_use: &nobody,
+            vacate: &vacant,
             reclaim: None,
         }
     }
@@ -676,10 +693,10 @@ mod tests {
         let (made, _) = make(&root, "held0001", &pooled(20));
         release(&made.path, 20).unwrap();
         let held = made.path.clone();
-        let in_use = move |p: &str| p == held;
+        let vacate = move |p: &str| p != held;
         let pool = Pool {
             max_idle: 20,
-            in_use: &in_use,
+            vacate: &vacate,
             reclaim: None,
         };
         let (next, stages) = make(&root, "next0001", &pool);
@@ -756,7 +773,7 @@ mod tests {
     ) -> Pool<'a> {
         Pool {
             max_idle: 2,
-            in_use: &nobody,
+            vacate: &vacant,
             reclaim: Some(Reclaim {
                 owner: lookup,
                 evict,
@@ -883,6 +900,52 @@ mod tests {
         );
         assert!(!stages.reused_slot);
         assert!(evicted.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    /// A taken slot has no row yet while git switches it, so a concurrent create in a
+    /// full repo ranked it first and both sessions got it (oracle-of1). The hook holds
+    /// the first create inside its switch.
+    #[test]
+    fn a_slot_being_switched_is_not_reclaimed_by_a_concurrent_create() {
+        use std::os::unix::fs::PermissionsExt;
+        let (parent, root) = repo("pool-switching");
+        let (idle, _) = make(&root, "idle0001", &pooled(1));
+        release(&idle.path, 1).unwrap();
+        // As if it was last handed out longer ago than the grace.
+        if let Some(map) = HANDED_OUT.lock().unwrap().as_mut() {
+            map.remove(Path::new(&idle.path));
+        }
+        let hooks = parent.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let (hook, started) = (hooks.join("post-checkout"), parent.join("started"));
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch '{}'\nsleep 2\n", started.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+
+        let lookup = |_: &str| None;
+        let evict = |_: &SlotOwner| true;
+        let racing = root.clone();
+        let first = std::thread::spawn(move || make(&racing, "race0001", &pooled(1)).0);
+        while !started.exists() {
+            assert!(!first.is_finished(), "the hook never ran");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pool = Pool {
+            max_idle: 1,
+            ..reclaiming(&lookup, &evict)
+        };
+        let (second, _) = make(&root, "race0002", &pool);
+        let first = first.join().unwrap();
+        assert_eq!(first.path, idle.path);
+        assert_ne!(second.path, first.path, "two sessions in one slot");
         std::fs::remove_dir_all(&parent).ok();
     }
 
