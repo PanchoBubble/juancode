@@ -62,13 +62,16 @@ export function handoffReadyUrl(sessionId: string): string {
   return `http://127.0.0.1:${port}/api/sessions/${encodeURIComponent(sessionId)}/handoff/ready`;
 }
 
+/** How every note request starts, so its turn can be told apart from real work. */
+const HANDOFF_REQUEST_LEAD = "Context handoff: this session is being replaced by a fresh one";
+
 /** The note request, queued into the old session. One line, so it arrives as one
  *  message however the queue delivers it. It ends with the agent signalling the note
  *  itself, so the handoff no longer depends on the sidecar still waiting when the
  *  queued request finally lands. */
 export function handoffRequestPrompt(sessionId: string): string {
   return (
-    "Context handoff: this session is being replaced by a fresh one so the long context " +
+    `${HANDOFF_REQUEST_LEAD} so the long context ` +
     "stops being re-read every turn. Do not continue the task. Reply with a handoff note " +
     `of at most ${HANDOFF_MAX_LINES} lines between a line ${HANDOFF_BEGIN} and a line ` +
     `${HANDOFF_END}, covering: the goal; the current state (done, in progress, uncommitted); ` +
@@ -99,6 +102,24 @@ export function extractHandoffNote(text: string): string | null {
   if (begin < 0) return null;
   const note = text.slice(begin + HANDOFF_BEGIN.length, end).trim();
   return note ? note : null;
+}
+
+/** The final message of the session's latest real work, for the owner; `key` identifies it, so one
+ *  reply is told once. Handoff turns are skipped, not only their reply: the request goes
+ *  out on the idle edge, so it can already be in the transcript when the finish before it
+ *  is announced. Null when there is nothing but a handoff. */
+export function ownerReply(messages: SessionMessage[]): { text: string; key: string } | null {
+  let handoff = false;
+  const work = messages.filter((m) => {
+    if (m.role === "user") handoff = m.text.trimStart().startsWith(HANDOFF_REQUEST_LEAD);
+    return !handoff;
+  });
+  // The final message only: the turn's earlier progress lines would push the result out.
+  const last = work
+    .slice(work.findLastIndex((m) => m.role === "user") + 1)
+    .findLast((m) => m.role === "assistant");
+  if (!last) return work.length < messages.length ? null : { text: "", key: "" };
+  return { text: last.text.trim(), key: `${last.seq}:${last.text}` };
 }
 
 /** What the handoff needs to know about the session it replaces. */

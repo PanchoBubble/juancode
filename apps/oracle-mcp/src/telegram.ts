@@ -31,7 +31,8 @@ import { decisionOwner } from "./workspace-decisions.ts";
 import { withTicketTitles } from "./ticket-titles.ts";
 import { telegramChat } from "./telegram-chat.ts";
 import { fetchMessages } from "./session-reads.ts";
-import { latestAssistantResponse } from "./session-notifications.ts";
+import { ownerReply } from "./session-handoff.ts";
+import { extractResultBlock } from "./result-block.ts";
 import { clearTelegramSession, getTelegramSession, setTelegramSession } from "./telegram-store.ts";
 import {
   listObserved,
@@ -315,6 +316,9 @@ export interface BridgeState {
   lastChains: Map<number, string[]>;
   activity: Map<string, LiveActivity>;
   lastNotified: Map<string, string>;
+  /** `sessionId` → key of the last reply a finish ping carried. A session flickers
+   *  busy→idle without a new turn, which must not send the same result again. */
+  lastTold: Map<string, string>;
   /** `chatId:sessionId` → when a stuck advisory was last sent there. The daemon caps
    *  and cools these down already; this second gate exists because a chat can observe
    *  many sessions and the daemon's cooldown is per session, not per reader. */
@@ -333,6 +337,7 @@ export function newBridgeState(
     lastChains: new Map(),
     activity: new Map(),
     lastNotified: new Map(),
+    lastTold: new Map(),
     lastStuck: new Map(),
     usageLatch: new UsageAlertLatch(thresholds),
   };
@@ -387,9 +392,10 @@ export interface TelegramDeps {
    *  session nobody typed says where it came from. Optional — omitted in tests
    *  that don't care. */
   originTrigger?: (dispatchId: string) => Promise<TriggerOrigin | null>;
-  /** The agent's final reply of its latest turn, so a finish ping says what it did.
+  /** The agent's latest reply to real work, so a finish ping says what it did; null =
+   *  only a context handoff, nothing to tell (session-handoff.ts ownerReply).
    *  Optional — omitted in tests that don't care. */
-  lastReply?: (sessionId: string) => Promise<string>;
+  lastReply?: (sessionId: string) => Promise<{ text: string; key: string } | null>;
   /** Type text straight into a session's pty (waiting/idle sessions). */
   deliver: (sessionId: string, text: string) => Promise<void>;
   /** Queue text for in-order delivery on the session's next idle (busy sessions). */
@@ -491,7 +497,7 @@ function defaultDeps(token: string): TelegramDeps {
     answer: closeHandoff,
     originChat: dispatchOriginChat,
     originTrigger: dispatchTriggerOrigin,
-    lastReply: async (id) => latestAssistantResponse((await fetchMessages(id, 12)).messages),
+    lastReply: async (id) => ownerReply((await fetchMessages(id, 40)).messages),
     deliver: deliverReply,
     queue: queueMessages,
     keys: sendKeys,
@@ -1381,7 +1387,8 @@ function forgetNotified(state: BridgeState, sessionId: string): void {
  * sets `notify`, and `classifyActivity` keeps just needs-input / finished-turn. A
  * per-chat last-kind memory suppresses byte-identical repeats (e.g. after a WS
  * reconnect replays a state). Every non-notify event still lands in the activity
- * cache so /sessions and /status stay accurate.
+ * cache so /sessions and /status stay accurate. A finish pings once per result: a context
+ * handoff turn, or a settle with no new reply, sends nothing.
  */
 export async function notifySessionEvent(
   ev: SessionActivityEvent,
@@ -1415,6 +1422,16 @@ export async function notifySessionEvent(
     if (origin !== null && !chats.includes(origin)) chats.push(origin);
   }
   if (chats.length === 0) return;
+
+  // Read before routing: a held ping keeps its own result, and a silent one never
+  // replaces it. An unreadable transcript still pings, without the reply.
+  let reply = "";
+  if (kind === "finished" && deps.lastReply) {
+    const r = await deps.lastReply(ev.sessionId).catch(() => ({ text: "", key: "" }));
+    if (!r || (r.key && state.lastTold.get(ev.sessionId) === r.key)) return;
+    if (r.key) state.lastTold.set(ev.sessionId, r.key);
+    reply = plainReply(r.text);
+  }
 
   // send() names the session in it, so the Today card says which session (oracle-20h).
   const summary = { title: notifyText(kind), body: "", sessionId: ev.sessionId };
@@ -1450,12 +1467,7 @@ export async function notifySessionEvent(
     // Mirror the desktop change badge into the finish ping: "finished its turn,
     // 3 files changed (+120/−44)" when the settled turn left unreviewed changes.
     const badge = kind === "finished" ? changesText(ev.changes) : null;
-    let reply = "";
-    if (kind === "finished" && deps.lastReply) {
-      const r = (await deps.lastReply(ev.sessionId).catch(() => "")).trim();
-      if (r) reply = `\n\n${r.length > REPLY_CHARS ? `${r.slice(0, REPLY_CHARS)}…` : r}\n`;
-    }
-    const text = `${notifyIcon(kind)} ${header}${via}\n${notifyText(kind)}${badge ? `, ${badge}` : ""}${reply}\n${hint}`;
+    const text = `${notifyIcon(kind)} ${header}${via}\n${notifyText(kind)}${badge ? `, ${badge}` : ""}${reply && `\n\n${reply}\n`}\n${hint}`;
 
     for (const chatId of chats) {
       const key = `${chatId}:${ev.sessionId}`;
@@ -1481,6 +1493,7 @@ export async function notifySessionEvent(
           });
         }
       } catch (e) {
+        state.lastTold.delete(ev.sessionId); // not told after all; the next settle may retry
         console.warn("telegram notify failed:", e instanceof Error ? e.message : e);
       }
     }
@@ -1497,6 +1510,16 @@ export async function notifySessionEvent(
 
 /** How much of the agent's last reply a finish ping carries (Telegram caps a message at 4096). */
 const REPLY_CHARS = 1500;
+
+/** A reply as plain phone text: Telegram gets no parse_mode, so markdown marks would show,
+ *  and a "done" RESULT block repeats the prose above it for the dispatcher. */
+function plainReply(text: string): string {
+  const block = extractResultBlock(text) ?? "";
+  const at = /^status:\s*done\b/im.test(block) ? text.lastIndexOf(block) : -1;
+  let t = at > 0 ? text.slice(0, at) : text;
+  t = t.replace(/\*\*/g, "").replace(/^#+ /gm, "").trim();
+  return t.length > REPLY_CHARS ? `${t.slice(0, REPLY_CHARS)}…` : t;
+}
 
 /** How long a chat is left alone about one session after a stuck advisory. */
 export const STUCK_COOLDOWN_MS = 15 * 60 * 1000;
@@ -1898,8 +1921,8 @@ export function startTelegramBridge(
  * Relay durable dispatch outcomes (dispatch-results.jsonl, written by the native
  * app) to Telegram (juancode-2kz.1): every failure — a dispatch rejected for a bad
  * project path or a failed spawn must reach the remote caller, not just the Oracle
- * pty on the Mac — plus a start-confirmation for dispatches this sidecar queued
- * offline. Fans out to the same chats an MCP-initiated observe would target.
+ * pty on the Mac. A queued dispatch that started is a Mac notice only. Fans out to
+ * the same chats an MCP-initiated observe would target.
  * No-op (null) without a bot token; returns a stop function otherwise.
  */
 export function startDispatchResultRelay(
@@ -1925,6 +1948,7 @@ export function startDispatchResultRelay(
         ...(record.sessionId ? { sessionId: record.sessionId } : {}),
       },
       send: async () => {
+        if (record.ok) return;
         for (const chatId of await resolveObserverChatIds()) {
           await send(chatId, text).catch((e) =>
             console.error("telegram dispatch relay failed:", e instanceof Error ? e.message : e),

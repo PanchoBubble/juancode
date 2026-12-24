@@ -31,6 +31,8 @@ import type { SessionSummary } from "./telegram-format.ts";
 import type { ChatReply } from "./oracle.ts";
 import { fakeChainDeps } from "./chains-fake.ts";
 import { parseStuckEvent } from "./native-events.ts";
+import { handoffRequestPrompt, ownerReply } from "./session-handoff.ts";
+import type { SessionMessage } from "./session-reads.ts";
 import { gateEvents, TrustGate, type GateEvent } from "./assistant-gate.ts";
 import { ApprovalRefs } from "./assistant-approval-refs.ts";
 import {
@@ -759,7 +761,10 @@ describe("notifySessionEvent", () => {
   it("carries the agent's last reply in a finished ping, clipped", async () => {
     const deps = makeDeps({
       observers: observers([100]),
-      lastReply: vi.fn(async () => "Shipped the campaigns store. " + "x".repeat(2000)),
+      lastReply: vi.fn(async () => ({
+        text: "Shipped the campaigns store. " + "x".repeat(2000),
+        key: "1",
+      })),
     });
     await notifySessionEvent(
       { sessionId: "aaaa-1111", state: "idle", notify: true },
@@ -770,6 +775,53 @@ describe("notifySessionEvent", () => {
     expect(text).toContain("finished its turn\n\nShipped the campaigns store. x");
     expect(text).toContain("…\n\n↩️");
     expect(text.length).toBeLessThan(1700);
+  });
+
+  // The sequence behind Telegram messages 654-656 and 682-684 (oracle-qaj).
+  it("pings a result once, stays silent through its handoff, still pings what comes next", async () => {
+    const messages: SessionMessage[] = [];
+    const say = (role: SessionMessage["role"], text: string) =>
+      messages.push({ seq: messages.length, role, text });
+    const deps = makeDeps({
+      observers: observers([100]),
+      lastReply: async () => ownerReply(messages),
+    });
+    const state = newBridgeState();
+    const settle = async (to: "idle" | "waiting_input" = "idle") => {
+      await notifySessionEvent(
+        { sessionId: "aaaa-1111", state: "busy", notify: false },
+        deps,
+        state,
+      );
+      await notifySessionEvent({ sessionId: "aaaa-1111", state: to, notify: true }, deps, state);
+    };
+    const texts = () => (deps.send as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[1]));
+
+    say("user", "build the lanes");
+    say("assistant", "Committing and pushing.");
+    say("assistant", "## Lanes\n**Built** and on main.\n\nRESULT\nstatus: done\nticket: x-1");
+    // The request is queued on the idle edge, so it can beat the result's own ping.
+    say("user", handoffRequestPrompt("aaaa-1111"));
+    await settle();
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain("\n\nLanes\nBuilt and on main.\n\n↩️");
+
+    await settle(); // flicker, no new reply
+    say("assistant", "<<<HANDOFF>>>\nGOAL\n<<<END HANDOFF>>>");
+    say("toolResult", '{"ok":true}');
+    say("assistant", "The handoff note is written. I'm stopping here.");
+    await settle();
+    expect(texts()).toHaveLength(1);
+
+    await settle("waiting_input");
+    expect(texts()).toHaveLength(2);
+    expect(texts()[1]).toContain("needs your input");
+
+    say("user", "one more thing");
+    say("assistant", "Failed: the push was rejected.\n\nRESULT\nstatus: blocked");
+    await settle();
+    expect(texts()).toHaveLength(3);
+    expect(texts()[2]).toContain("Failed: the push was rejected.\n\nRESULT\nstatus: blocked");
   });
 
   it("omits the badge when there is no rollup, and never badges needs-input", async () => {
@@ -1043,7 +1095,7 @@ describe("startDispatchResultRelay", () => {
       await settle();
       expect(send).toHaveBeenCalledTimes(1);
 
-      // A success for a dispatch queued here IS relayed as a start confirmation.
+      // Nor is the start of one queued here: housekeeping, the Mac shows it.
       markQueuedDispatch("d-3");
       emit!({
         dispatchId: "d-3",
@@ -1053,8 +1105,8 @@ describe("startDispatchResultRelay", () => {
         error: null,
         at: 3,
       });
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-      expect(send.mock.calls[1]![1]).toContain("s-2");
+      await settle();
+      expect(send).toHaveBeenCalledTimes(1);
 
       stop!();
       expect(stopped).toHaveBeenCalled();

@@ -23,8 +23,8 @@ sidecar only **relays intent and reads state**:
 real error for a bad path/provider); with the app down the dispatch is durably
 queued in `dispatch.jsonl` and starts exactly once on the app's next launch (the
 app persists its mailbox offset and dedupes by `dispatchId`). Outcomes are also
-written to `dispatch-results.jsonl`, which the sidecar tails to relay failures —
-and queued-dispatch starts — to Telegram. `ask` requires the **native app to be
+written to `dispatch-results.jsonl`, which the sidecar tails to relay failures
+to Telegram. `ask` requires the **native app to be
 running**. `list_issues`/`create_issue` work whenever `bd` is installed.
 
 ### Agent notifications
@@ -344,8 +344,8 @@ question inbox at the top of the native chain view or by replying to the Telegra
 either closes the handoff with the answer as its reason, and the daemon queues the answer
 into the asker's session queue, once, for the close that wins.
 
-A finish ping goes out once per turn: a replayed settle is deduped, but once the session
-goes busy again, or a Telegram reply is delivered to it, its next finish pings again.
+A finish ping goes out once per result: a settle with no new reply (a replay, or a
+busy→idle flicker) and a context-handoff turn send nothing.
 
 #### Control keys (juancode-uigs)
 
