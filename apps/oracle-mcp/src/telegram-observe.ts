@@ -34,6 +34,8 @@ export interface OutboundRef {
   at: number;
   /** Set when the message is a chain_ask question: a reply answers that handoff. */
   handoffId?: string;
+  /** Set on an update that asked for no reply: a reply goes to the Assistant, not the session. */
+  info?: boolean;
 }
 
 /** Newest-first cap on the outbound correlation log. */
