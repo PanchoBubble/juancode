@@ -45,6 +45,24 @@ import JuancodeCore
         }
     }
 
+    /// Opening the panel is what counts as seeing finished work, and a relaunch remembers it.
+    @Test func openingASessionMarksItsWorkSeen() throws {
+        _ = NSApplication.shared
+        let suite = "opened-on-map-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        OpenedSessions(since: 0).save(to: defaults)
+        let core = FakeOracleCore([meta("a"), meta("b")], liveIds: [])
+        let app = AppModel(core: core, dismissalsDefaults: defaults)
+        app.showingAgentMap = true
+        app.agentMapActivePanel = nil
+        #expect(app.openedSessions.isUnseen("a", lastActivity: 5))
+        app.agentMapLastSession = "a"
+        let relaunched = AppModel(core: core, dismissalsDefaults: defaults)
+        #expect(!relaunched.openedSessions.isUnseen("a", lastActivity: 5))
+        #expect(relaunched.openedSessions.isUnseen("b", lastActivity: 5))
+    }
+
     @Test func clearsTheProjectFilterThatHidesTheSession() {
         _ = NSApplication.shared
         let rows = [meta("filtered")]

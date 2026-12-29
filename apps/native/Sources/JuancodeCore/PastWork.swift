@@ -5,7 +5,7 @@ import Foundation
 public enum WorkLane: Equatable, Sendable {
     case needsYou, active, past
 
-    /// How long a card nobody is working in or asking from stays Active.
+    /// How long a card nobody is working in or asking from stays Active, once the owner has seen it.
     public static let restsAfterMs = 24 * 60 * 60 * 1000
 
     /// What a session records this long after a by-hand move is its kill settling, once its process is gone.
@@ -13,8 +13,9 @@ public enum WorkLane: Equatable, Sendable {
 
     /// All times in ms since epoch. A card moved to Past work stays there until something newer than
     /// the move happens: a session working, a question (`askedAt`), or a session's `recorded` activity.
+    /// `unseen`: its lead did something the owner has not opened, which keeps it Active at any age.
     public static func of(_ card: DenseMapList.Card, needsYou: Bool, lastActivity: Int, now: Int,
-                          move: LaneMove? = nil, askedAt: Int? = nil,
+                          unseen: Bool = false, move: LaneMove? = nil, askedAt: Int? = nil,
                           recorded: (MapSession) -> Int = { _ in 0 }) -> WorkLane {
         var lastActivity = lastActivity
         if let move, move.past {
@@ -28,7 +29,7 @@ public enum WorkLane: Equatable, Sendable {
         }
         if needsYou { return .needsYou }
         if card.sessions.contains(where: DenseMapList.isWorking) { return .active }
-        return now - lastActivity > restsAfterMs ? .past : .active
+        return !unseen && now - lastActivity > restsAfterMs ? .past : .active
     }
 }
 

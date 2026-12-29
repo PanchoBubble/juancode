@@ -51,7 +51,7 @@ struct AgentMapDenseList: View {
 
     /// The cards of one render, sorted into lanes, with what every card needs looked up once.
     private struct Lanes {
-        /// Asking, working or active within 24h, in a fixed order; `needsYou` marks the ones that wait on the owner.
+        /// Asking, working, active within 24h or not opened since it finished, in a fixed order; `needsYou` marks the ones that wait on the owner.
         var active: [DenseMapList.Card] = []
         var needsYou: Set<String> = []
         /// An active card's own project, and how many others its sessions work in.
@@ -183,9 +183,12 @@ struct AgentMapDenseList: View {
             let activity = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.activityAt }.max() ?? card.updatedAt
             let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
             let move = LaneMove.of(card, in: moves, chains: model.chains)
+            // Only the lead: it is what opening the card shows.
+            let lead = (card.terminalSessionId ?? card.sessions.first?.id).flatMap { metas[$0] }
+            let unseen = lead.flatMap { m in m.lastActivityAt.map { model.openedSessions.isUnseen(m.id, lastActivity: $0) } } ?? false
             let lane = WorkLane.of(
                 card, needsYou: question != nil || Self.status(card)?.needsAttention == true,
-                lastActivity: activity, now: nowMs(), move: move,
+                lastActivity: activity, now: nowMs(), unseen: unseen, move: move,
                 // A question re-read at launch is stamped then, not when it was asked.
                 askedAt: Self.latestQuestion(card, handoffs: model.assistantQuestions,
                                              prose: model.proseQuestions.filter { !$0.value.restored })?.askedAt,

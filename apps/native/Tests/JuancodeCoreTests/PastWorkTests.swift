@@ -27,6 +27,30 @@ import JuancodeWire
         #expect([idle.standing, exited.standing, mixed.standing] == ["Idle", "Exited", "Waiting on agents"])
     }
 
+    /// Finished work the owner has not opened stays Active at any age, unless they moved it themselves.
+    @Test func unseenWorkStaysActive() throws {
+        let suite = "opened-sessions-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let day = WorkLane.restsAfterMs, done = 10 * day, now = done + 3 * day
+        let card = DenseMapList.Card(id: "session:a", title: "a", sessions: [session("a", .done)])
+        func lane(_ opened: OpenedSessions, move: LaneMove? = nil) -> WorkLane {
+            WorkLane.of(card, needsYou: false, lastActivity: done, now: now,
+                        unseen: opened.isUnseen("a", lastActivity: done), move: move)
+        }
+        var opened = OpenedSessions.load(from: defaults, now: done - day)
+        #expect(lane(opened) == .active)
+        #expect(lane(opened, move: LaneMove(card: "session:a", at: done + 1, past: true)) == .past)
+        opened.open(["a"], at: done - 1) // looked at while it was still working
+        #expect(lane(opened) == .active)
+        opened.open(["a"], at: done + 1)
+        #expect(lane(opened) == .past)
+        opened.save(to: defaults)
+        #expect(OpenedSessions.load(from: defaults, now: now) == opened)
+        // Work from before tracking began does not come back.
+        #expect(lane(OpenedSessions(since: done)) == .past)
+    }
+
     /// Moved by hand: stays in Past work through old questions and a kill's late writes, until something new.
     @Test func movedByHand() {
         let day = WorkLane.restsAfterMs, at = 10 * day, late = at + WorkLane.killSettlesMs

@@ -820,6 +820,7 @@ final class AppModel {
         self.core = core
         self.needsYouDismissalsDefaults = dismissalsDefaults
         self.needsYouDismissals = NeedsYouDismissals.load(from: dismissalsDefaults)
+        self.openedSessions = OpenedSessions.load(from: dismissalsDefaults, now: nowMs())
         // The GitHub panel reads the PR surface off the core over HTTP, so it needs the
         // route and — on a core that advertises no `github` — the sentence saying why
         // there is none. Handed over once: `core` never changes for the life of a run.
@@ -979,7 +980,18 @@ final class AppModel {
         sessions.filter { unreadSessions.contains($0.id) && $0.cwd != OraclePaths.controlDir }
     }
 
+    /// When the owner last had each session open; what keeps finished work nobody saw in Active.
+    private(set) var openedSessions: OpenedSessions {
+        didSet { if openedSessions != oldValue { openedSessions.save(to: needsYouDismissalsDefaults) } }
+    }
+
+    /// The owner has `id` in front of them.
     private func clearUnread(_ id: String) {
+        openedSessions.open([id], at: nowMs())
+        clearUnreadMarks(id)
+    }
+
+    private func clearUnreadMarks(_ id: String) {
         let hadUnseen = unseenCompletions.contains(id)
         unseenCompletions.remove(id)
         // A cleared done-unseen check drops the row out of the bubbled tier.
@@ -999,7 +1011,8 @@ final class AppModel {
     /// background sessions leaves a sidebar that is all colour and therefore no signal.
     func markRead(sessionIds: [String]) {
         let ids = Set(sessionIds)
-        for id in ids { clearUnread(id) }
+        openedSessions.open(ids, at: nowMs())
+        for id in ids { clearUnreadMarks(id) }
         markResultsRead(sessionIds: ids)
         workAtRiskNotices.removeAll { ids.contains($0.sessionId) }
     }
@@ -1019,7 +1032,8 @@ final class AppModel {
     /// Clear the colours on every visible session at once — the bell's "Mark all read".
     func markAllRead() {
         markResultsRead(sessionIds: Set(unreadResults.map(\.sessionId)))
-        for id in Set(sessions.map(\.id)).union(unreadSessions) { clearUnread(id) }
+        openedSessions = OpenedSessions(since: nowMs())
+        for id in Set(sessions.map(\.id)).union(unreadSessions) { clearUnreadMarks(id) }
     }
 
     /// Is this one of Oracle's own sessions (rooted in its control dir)?
@@ -1874,6 +1888,10 @@ final class AppModel {
                     // none of the turn-end bookkeeping below applies to them.
                     self.syncSidebarOrder()
                     return
+                }
+                // A turn that ends in front of the owner is seen work.
+                if prev != st, st != .busy, self.isWatchingSession(s.id) {
+                    self.openedSessions.open([s.id], at: nowMs())
                 }
                 // Sidebar "done since you last looked" check (juancode-t9p): set on
                 // a turn finishing off-screen, dropped when a new turn starts.
@@ -7899,7 +7917,7 @@ final class AppModel {
             if showingAgentMap { clearSelection() } else { selection = editorParent ?? neighbor }
         }
         if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
-        clearUnread(id)
+        clearUnreadMarks(id)
         navHistory.prune(keeping: { $0.session != id && $0.agentMapSession != id })
         refresh()
         // Nothing to reap from here: the core that CUT the tree is the core that
@@ -7993,7 +8011,7 @@ final class AppModel {
                 else { selection = editorParent.flatMap { idSet.contains($0) ? nil : $0 } ?? fallback }
             }
             if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
-            clearUnread(id)
+            clearUnreadMarks(id)
         }
         refresh()
     }
