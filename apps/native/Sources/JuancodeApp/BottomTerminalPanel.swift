@@ -169,7 +169,10 @@ struct BottomTerminalPanel: View {
                 if TerminalBackend.shared.useGhostty {
                     GhosttyEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
                                      focusOnAppear: model.shellFocusPending, isEditor: false,
-                                     onFocused: { model.shellFocusPending = false }, onExit: {})
+                                     onFocused: { model.shellFocusPending = false },
+                                     onOpenPath: { model.openEditorOverlay(model.currentSessionId, file: $0,
+                                                                           line: $1, root: cwd) },
+                                     onExit: {})
                 } else {
                     SwiftTermEphemeral(pty: pty, hidden: hidden, focusToken: focusToken,
                                        focusOnAppear: model.shellFocusPending, isEditor: false,

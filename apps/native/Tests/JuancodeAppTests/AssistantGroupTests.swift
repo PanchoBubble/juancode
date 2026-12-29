@@ -450,8 +450,12 @@ final class FakeOracleCore: CoreClient, @unchecked Sendable {
     let editorRoots = OSAllocatedUnfairLock<[String]>(initialState: [])
     func openEditorPty(cwd: String, file: String, line: Int?, cols: Int, rows: Int) throws -> EphemeralPty {
         editorRoots.withLock { $0.append(cwd) }
-        throw Refused()
+        let editor = FakeShell(cwd: cwd)
+        guard editors.withLock({ $0?.append(editor) }) != nil else { throw Refused() }
+        return EphemeralPty(id: UUID().uuidString, backend: editor)
     }
+    /// Editors opened so far; nil until a test turns them on, which refuses them.
+    let editors = OSAllocatedUnfairLock<[FakeShell]?>(initialState: nil)
     /// Shells opened so far; nil until a test turns them on, which refuses them.
     let shells = OSAllocatedUnfairLock<[FakeShell]?>(initialState: nil)
     func openTerminalPty(cwd: String, cols: Int, rows: Int) throws -> EphemeralPty {

@@ -29,6 +29,18 @@
             return word
         }
 
+        /// juancode patch (juancode-givn.7): the viewport row holding the word under a
+        /// window-space point, and that word's first cell, so the host can read the
+        /// `path:line` around it (word selection stops at the colon).
+        public func wordRow(atWindowPoint windowPoint: NSPoint) -> (text: String, column: Int)? {
+            guard word(atWindowPoint: windowPoint) != nil, let hit = surface?.quicklookWord(),
+                  let columns = surface?.size()?.columns, columns > 0 else { return nil }
+            let offset = Int(hit.offsetStart)
+            guard let text = surface?.viewportRow(offset / Int(columns), columns: Int(columns))
+            else { return nil }
+            return (text, offset % Int(columns))
+        }
+
         /// Invoke a named Ghostty binding action (e.g. "copy_to_clipboard",
         /// "clear_screen"). Returns true when the action dispatched.
         @discardableResult

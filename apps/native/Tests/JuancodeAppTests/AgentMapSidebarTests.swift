@@ -46,14 +46,15 @@ import JuancodeWire
         let session = SessionMeta(id: "visible", provider: .codex, cwd: "/repo", title: "Work",
             status: .running, exitCode: nil, createdAt: 1, updatedAt: 1, cliSessionId: nil,
             skipPermissions: false, worktreePath: "/checkout", usage: nil)
-        let core = FakeOracleCore([session], liveIds: [session.id])
+        _ = NSApplication.shared
+        let core = FakeOracleCore([session], liveIds: [session.id], capabilities: ["editor"])
         let app = AppModel(core: core)
         let oracle = OracleModel(app: app)
         app.selection = "covered"
         app.showingAgentMap = true
         performShortcut(.openEditor, model: app, oracle: oracle)
         #expect(core.editorRoots.withLock { $0 }.isEmpty)
-        app.agentMapTerminalHost = session.id
+        app.agentMapLastSession = session.id
         performShortcut(.openEditor, model: app, oracle: oracle)
         #expect(core.editorRoots.withLock { $0 } == ["/checkout"])
         #expect(app.selection == "covered")

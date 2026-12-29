@@ -963,7 +963,7 @@ struct SwiftTermLive: View {
     /// to the views drawn under the pane — see `TerminalHitClip`.
     var topHitInset: CGFloat = 0
     /// ⌘-click / ⌘⇧-click on a `path:line` in the terminal calls this with the path
-    /// and optional line, so the host can open it (see `AppModel.openEditorSession`).
+    /// and optional line, so the host can open it (see `AppModel.openEditorOverlay`).
     var onOpenPath: ((String, Int?) -> Void)? = nil
     /// ⌘-click on a session id / chain slug / ticket id (see `AppModel.openTerminalRef`).
     var onOpenRef: ((String) -> Bool)? = nil

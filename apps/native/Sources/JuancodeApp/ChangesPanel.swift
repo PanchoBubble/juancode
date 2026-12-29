@@ -586,7 +586,7 @@ struct ChangesPanel: View {
                                 .id(file.path)
                                 .contextMenu {
                                     Button("Open in editor session") {
-                                        model.openEditorSession(sessionId, file: file.path)
+                                        model.openEditorOverlay(sessionId, file: file.path)
                                     }
                                     .disabled(file.status == .deleted)
                                 }

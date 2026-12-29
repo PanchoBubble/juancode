@@ -30,8 +30,10 @@ public enum TerminalPathLink {
     }
 
     /// Parse the first qualifying path token, preferring the one whose character span
-    /// covers `preferColumn` when the line holds several (the clicked column).
-    public static func parse(in line: String, preferColumn: Int) -> (path: String, line: Int?)? {
+    /// covers `preferColumn` when the line holds several (the clicked column). `strict`
+    /// takes only that one, so a click elsewhere on the line opens nothing.
+    public static func parse(in line: String, preferColumn: Int,
+                             strict: Bool = false) -> (path: String, line: Int?)? {
         let pattern = #"([~\w./+@\-]*[/.][~\w./+@\-]*)(?::(\d+))?(?::\d+)?"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
         let ns = line as NSString
@@ -59,7 +61,8 @@ public enum TerminalPathLink {
             candidates.append((m.range, path, lineNo))
         }
         guard !candidates.isEmpty else { return nil }
-        let hit = candidates.first { NSLocationInRange(preferColumn, $0.range) } ?? candidates[0]
+        let under = candidates.first { NSLocationInRange(preferColumn, $0.range) }
+        guard let hit = under ?? (strict ? nil : candidates[0]) else { return nil }
         return (hit.path, hit.line)
     }
 }
