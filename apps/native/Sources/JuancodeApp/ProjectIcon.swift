@@ -87,6 +87,48 @@ import JuancodeCore
     }
 }
 
+struct ProjectIconArtwork: View {
+    let project: String
+    let size: CGFloat
+    @AppStorage private var data: Data?
+
+    init(project: String, size: CGFloat = 16) {
+        self.project = project
+        self.size = size
+        _data = AppStorage(ProjectIcons.key(project))
+    }
+
+    private static let images = NSCache<NSData, NSImage>()
+
+    private static func image(_ data: Data) -> NSImage? {
+        let key = data as NSData
+        if let cached = images.object(forKey: key) { return cached }
+        guard let image = NSImage(data: data) else { return nil }
+        images.setObject(image, forKey: key)
+        return image
+    }
+
+    var body: some View {
+        let tint = AgentMapStyle.project(project)
+        let symbol = data.flatMap { String(data: $0, encoding: .utf8) }
+        Group {
+            if let symbol {
+                Image(systemName: symbol).font(.system(size: size / 2, weight: .medium)).foregroundStyle(tint)
+            } else if let data, let image = Self.image(data) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                Text(CollapsedRail.Tile.initials(for: project))
+                    .font(.system(size: size * 13 / 36, weight: .bold)).foregroundStyle(SidebarStyle.projectName)
+            }
+        }
+        .frame(width: size, height: size)
+        .background(symbol == nil ? WorkspaceTheme.raised : tint.opacity(0.2))
+        .clipShape(RoundedRectangle(cornerRadius: size * 8 / 36))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct ProjectIcon: View {
     let tile: CollapsedRail.Tile
     let current: Bool
@@ -109,28 +151,13 @@ struct ProjectIcon: View {
     private var tint: Color { AgentMapStyle.project(tile.project) }
     private var symbol: String? { data.flatMap { String(data: $0, encoding: .utf8) } }
 
-    private var icon: some View {
-        Group {
-            if let symbol {
-                Image(systemName: symbol).font(.system(size: 18, weight: .medium)).foregroundStyle(tint)
-            } else if let data, let image = NSImage(data: data) {
-                Image(nsImage: image).resizable().scaledToFill()
-            } else {
-                Text(tile.initials).font(.system(size: 13, weight: .bold)).foregroundStyle(SidebarStyle.projectName)
-            }
-        }
-        .frame(width: 36, height: 36)
-        .background(symbol == nil ? WorkspaceTheme.raised : tint.opacity(0.2))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            if current { RoundedRectangle(cornerRadius: 8).strokeBorder(SidebarStyle.projectName) }
-        }
-    }
-
     var body: some View {
         Button(action: open) {
             VStack(spacing: 3) {
-                icon
+                ProjectIconArtwork(project: tile.project, size: 36)
+                    .overlay {
+                        if current { RoundedRectangle(cornerRadius: 8).strokeBorder(SidebarStyle.projectName) }
+                    }
                 HStack(spacing: 6) {
                     Text("\(tile.open)").foregroundStyle(WorkspaceTheme.accent)
                     Text("\(tile.working)").foregroundStyle(SidebarStyle.working)

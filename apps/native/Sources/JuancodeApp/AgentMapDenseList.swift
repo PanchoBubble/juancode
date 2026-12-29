@@ -354,6 +354,7 @@ struct AgentMapDenseList: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.card.title).font(.system(size: 12, weight: .semibold))
                     HStack(spacing: 5) {
+                        if let project = entry.project { ProjectIconArtwork(project: project) }
                         Text(entry.project.map(MapProjects.name) ?? entry.originLabel).fontWeight(.semibold)
                             .foregroundStyle(entry.project.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
                         Text("· \(shortAge(entry.updatedAt)) · \(entry.outcome.label)").foregroundStyle(AgentMapStyle.labelDim)
@@ -502,7 +503,7 @@ struct AgentMapDenseList: View {
         let past = lanes.past.first { $0.id == card.id }
         let project = past?.project ?? groups.first { $0.sessions.contains(card.sessions.first?.id ?? "") }?.project
         return HStack(spacing: 5) {
-            if let project { Circle().fill(AgentMapStyle.project(project)).frame(width: 6, height: 6) }
+            if let project { ProjectIconArtwork(project: project) }
             Text(past?.originLabel ?? lanes.origins[card.id] ?? "").lineLimit(1)
         }.foregroundStyle(AgentMapStyle.labelDim)
     }
@@ -544,6 +545,7 @@ struct AgentMapDenseList: View {
         let others = project?.others ?? 0
         let working = card.sessions.first.map(DenseMapList.isWorking) == true
         return HStack(spacing: 6) {
+            if let project = project?.main { ProjectIconArtwork(project: project) }
             Text(project?.main.map(MapProjects.name) ?? "Assistant").fontWeight(.semibold)
                 .foregroundStyle(project?.main.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
             if others > 0 { Text("+\(others) project\(others == 1 ? "" : "s")").foregroundStyle(AgentMapStyle.labelDim) }

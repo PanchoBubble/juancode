@@ -9,13 +9,13 @@ public enum CollapsedRail {
         public let project: String
         public let open: Int
         public let working: Int
-        public var name: String {
-            let last = (project as NSString).lastPathComponent
-            return last.isEmpty ? project : last
-        }
+        public var name: String { MapProjects.name(project) }
+        public var initials: String { Self.initials(for: project) }
+
         /// Two letters for the tile: the first letters of the first two words of the
         /// name ("luma-core" → LC), else its first two letters ("juancode" → JU).
-        public var initials: String {
+        public static func initials(for project: String) -> String {
+            let name = MapProjects.name(project)
             let words = name.split(whereSeparator: { "-_. ".contains($0) })
             let letters = words.count > 1 ? words.prefix(2).compactMap(\.first).map(String.init).joined()
                                           : String(name.prefix(2))

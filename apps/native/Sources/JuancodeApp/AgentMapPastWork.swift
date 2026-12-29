@@ -281,7 +281,7 @@ private struct PastWorkOrigin: View {
     let entry: PastWorkEntry
     var body: some View {
         HStack(spacing: 5) {
-            if let project = entry.project { Circle().fill(AgentMapStyle.project(project)).frame(width: 6, height: 6) }
+            if let project = entry.project { ProjectIconArtwork(project: project) }
             Text(entry.originLabel).lineLimit(1)
         }.foregroundStyle(AgentMapStyle.labelDim)
     }
