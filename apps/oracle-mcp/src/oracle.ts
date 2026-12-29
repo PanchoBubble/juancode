@@ -768,7 +768,7 @@ async function persistChatSession(
 }
 
 /** A short, single-line label for a chat session, from its opening prompt. */
-function deriveTitle(text: string): string {
+export function deriveTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/, 1)[0]?.trim() ?? "";
   if (!firstLine) return "New chat";
   return firstLine.length > 50 ? firstLine.slice(0, 49).trimEnd() + "…" : firstLine;

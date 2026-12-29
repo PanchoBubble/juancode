@@ -176,12 +176,15 @@ export async function queueForSession(
   sessionId: string,
   texts: string[],
   telegramChatId?: number,
-): Promise<{ queued: number; state: string; warning?: string }> {
+): Promise<{ queued: number; ids: string[]; state: string; warning?: string }> {
+  const at = Date.now(); // before the message can reach the transcript
   const ids = await queueMessages(sessionId, texts);
   let warning: string | undefined;
   if (telegramChatId !== undefined) {
     try {
-      for (const id of ids) await awaitReply(telegramChatId, sessionId, id);
+      const sent = texts.map((t) => t.trim()).filter(Boolean);
+      for (const [i, id] of ids.entries())
+        await awaitReply(telegramChatId, sessionId, id, at, sent[i]);
     } catch (e) {
       // The messages are queued: failing the call now would invite a second send.
       warning = `Queued, but the answer will not be sent to chat ${telegramChatId}: ${e instanceof Error ? e.message : String(e)}`;
@@ -191,6 +194,7 @@ export async function queueForSession(
   const session = list && (list.find((s) => s.id === sessionId) ?? null);
   return {
     queued: ids.length,
+    ids,
     state: queuedState(session, sessionActivity(sessionId)),
     ...(warning ? { warning } : {}),
   };

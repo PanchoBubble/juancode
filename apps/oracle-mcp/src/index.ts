@@ -22,7 +22,6 @@ import { loadEnvFile } from "./load-env.ts";
 const loaded = loadEnvFile(join(dirname(fileURLToPath(import.meta.url)), "..", ".env"));
 if (loaded.length) console.log(`oracle-mcp: loaded ${loaded.length} var(s) from .env`);
 import express, { type Request, type Response } from "express";
-import { codexChatStream } from "./chat-codex.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -39,8 +38,6 @@ import {
   projectOverview,
   listSessions,
   sessionsSnapshot,
-  oracleChat,
-  oracleChatStream,
   resetChat,
   sendKeys,
 } from "./oracle.ts";
@@ -71,7 +68,7 @@ import {
   parseSessionStates,
 } from "./dispatch-status.ts";
 import { waitForDispatch } from "./dispatch-wait.ts";
-import { listChatSessions, removeChatSession } from "./chat-store.ts";
+import { registerChatRoutes } from "./chat-routes.ts";
 import {
   observeSessionForOracle,
   unobserveSessionForOracle,
@@ -161,7 +158,7 @@ import {
   startTelegramBridge,
 } from "./telegram.ts";
 
-/** Where phone-composer uploads land. The Oracle's `claude -p` runs on this same
+/** Where phone-composer uploads land. The conversations run on this same
  *  machine, so a temp-dir path is directly readable once inlined into the message. */
 const UPLOAD_DIR = join(tmpdir(), "oracle-uploads");
 
@@ -1559,59 +1556,7 @@ app.post("/api/unobserve", async (req: Request, res: Response) => {
   }
 });
 
-app.post("/api/chat", async (req: Request, res: Response) => {
-  try {
-    const { text, sessionId } = req.body ?? {};
-    if (typeof text !== "string" || !text.trim()) {
-      res.status(400).send("text is required");
-      return;
-    }
-    res.json(await oracleChat(text, typeof sessionId === "string" ? sessionId : null));
-  } catch (e) {
-    sendErr(res, e);
-  }
-});
-
-// Live chat over Server-Sent Events: the console POSTs here and reads the Oracle's
-// reply as it streams (`event: delta`), then a terminal `event: done` carrying the
-// (possibly new) session id. The console falls back to the blocking /api/chat above
-// when SSE is unavailable (old browser, or a proxy that buffers the stream). Auth is
-// the same as every other route.
-app.post("/api/chat/stream", async (req: Request, res: Response) => {
-  const { text, sessionId, provider } = req.body ?? {};
-  if (typeof text !== "string" || !text.trim()) {
-    res.status(400).send("text is required");
-    return;
-  }
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream; charset=utf-8",
-    "Cache-Control": "no-cache, no-transform",
-    Connection: "keep-alive",
-    // Disable proxy buffering (nginx/cloudflared) so deltas reach the phone live.
-    "X-Accel-Buffering": "no",
-  });
-  // An initial comment opens the stream promptly through intermediaries.
-  res.write(": open\n\n");
-  const sse = (event: string, data: unknown) => {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  };
-  // Abort the underlying `claude` child if the phone navigates away mid-turn.
-  const ac = new AbortController();
-  res.on("close", () => ac.abort());
-  try {
-    const sid = typeof sessionId === "string" ? sessionId : null;
-    const onDelta = (chunk: string) => sse("delta", { text: chunk });
-    const done =
-      provider === "codex"
-        ? await codexChatStream(text, sid, onDelta)
-        : await oracleChatStream(text, sid, onDelta, ac.signal);
-    sse("done", { sessionId: done.sessionId, isError: done.isError });
-  } catch (e) {
-    sse("error", { message: e instanceof Error ? e.message : String(e) });
-  } finally {
-    res.end();
-  }
-});
+registerChatRoutes(app);
 
 // Read-only live view of a session's screen, streamed as SSE. Frames arrive over
 // the sidecar's shared native WS (subscribeScreen row-diffs) and go out as
@@ -1645,9 +1590,8 @@ app.get("/api/sessions/:id/screen", (req: Request, res: Response) => {
 });
 
 // Accept an image/audio file's raw bytes from the phone composer, persist them, and
-// return the absolute path. The Oracle runs `claude -p` on this same Mac with
-// --dangerously-skip-permissions, so a saved path inlined into the chat message is
-// read by claude directly — mirrors apps/server's /api/uploads + the apps/web flow.
+// return the absolute path. The conversation runs on this same Mac, so a saved path
+// inlined into the chat message is read by its CLI directly — mirrors apps/server's /api/uploads + the apps/web flow.
 // `express.raw` handles any content type for this route only; the global json parser
 // leaves non-json bodies untouched.
 app.post("/api/uploads", express.raw({ type: () => true, limit: "100mb" }), (req, res) => {
@@ -1744,30 +1688,6 @@ app.post("/api/queue", async (req: Request, res: Response) => {
     }
     const chat = typeof body.telegramChatId === "number" ? body.telegramChatId : undefined;
     res.json({ ok: true, ...(await queueForSession(sessionId, messages, chat)) });
-  } catch (e) {
-    sendErr(res, e);
-  }
-});
-
-// Past phone-chat sessions, so the console can list + continue any of them. Continuity
-// is `claude --resume` under the hood; we persist only the session record, no transcript.
-app.get("/api/chat/sessions", async (_req: Request, res: Response) => {
-  try {
-    res.json(await listChatSessions());
-  } catch (e) {
-    sendErr(res, e);
-  }
-});
-
-app.post("/api/chat/sessions/delete", async (req: Request, res: Response) => {
-  try {
-    const id = (req.body ?? {}).id;
-    if (typeof id !== "string" || !id) {
-      res.status(400).send("id is required");
-      return;
-    }
-    await removeChatSession(id);
-    res.json({ ok: true });
   } catch (e) {
     sendErr(res, e);
   }

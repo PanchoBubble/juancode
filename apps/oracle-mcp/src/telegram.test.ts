@@ -23,15 +23,18 @@ import {
   startDispatchResultRelay,
   startTelegramBridge,
   STUCK_COOLDOWN_MS,
+  sweepAwaits,
+  type ChatSent,
   type TelegramDeps,
   type TgUpdate,
 } from "./telegram.ts";
+import { SendProblem } from "./assistant-conversation.ts";
+import { bindChat, chatBinding } from "./chat-bindings.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markQueuedDispatch, type DispatchResultRecord } from "./dispatch-results.ts";
 import type { SessionSummary } from "./telegram-format.ts";
-import type { ChatReply } from "./oracle.ts";
 import {
   awaitedReplies,
   awaitReply,
@@ -53,15 +56,7 @@ import {
   type RoutingConfig,
 } from "./notify-router.ts";
 import { Presence } from "./presence.ts";
-import {
-  beginTurn,
-  claimUpdate,
-  clearTelegramSession,
-  finishTurn,
-  getTelegramSession,
-  setTelegramSession,
-  unfinishedTurns,
-} from "./telegram-store.ts";
+import { beginTurn, claimUpdate, finishTurn, unfinishedTurns } from "./telegram-store.ts";
 
 /** Route one update and wait for the Oracle turn it may have queued. */
 async function handleUpdate(
@@ -195,10 +190,9 @@ const SESSIONS: SessionSummary[] = [
 
 function makeDeps(overrides: Partial<TelegramDeps> = {}): TelegramDeps {
   return {
-    chat: vi.fn(async (): Promise<ChatReply> => ({ reply: "ok", isError: false, sessionId: "s1" })),
+    chat: vi.fn(async (): Promise<ChatSent> => ({ sessionId: "s1", note: "", prompt: false })),
     getSession: vi.fn(async () => null),
     setSession: vi.fn(async () => {}),
-    clearSession: vi.fn(async () => {}),
     send: vi.fn(async () => 900),
     typing: vi.fn(async () => {}),
     react: vi.fn(async () => {}),
@@ -321,23 +315,19 @@ describe("handleUpdate", () => {
     expect(deps.send).not.toHaveBeenCalled();
   });
 
-  it("routes an allowed message through the shared backend and persists the session", async () => {
-    const deps = makeDeps({
-      getSession: vi.fn(async () => "prev-session"),
-      chat: vi.fn(async () => ({ reply: "the answer", isError: false, sessionId: "new-session" })),
-    });
+  it("puts an allowed message into the chat's conversation and binds it", async () => {
+    const deps = makeDeps({ getSession: vi.fn(async () => "saved-id") });
     await handleUpdate(msg(5, "what's up"), allowed, deps);
-    expect(deps.chat).toHaveBeenCalledWith("what's up", "prev-session", 100, expect.any(Function));
-    expect(deps.setSession).toHaveBeenCalledWith(100, "new-session");
-    expect(deps.send).toHaveBeenCalledWith(100, "the answer");
+    expect(deps.chat).toHaveBeenCalledWith("what's up", "saved-id", 100);
+    expect(deps.setSession).toHaveBeenCalledWith(100, "s1");
+    expect(deps.send).not.toHaveBeenCalled(); // the answer comes when the turn ends
   });
 
-  it("shows a 👀 reaction + typing before working, then clears the reaction", async () => {
+  it("shows a 👀 reaction + typing while handing over, then 👍", async () => {
     const deps = makeDeps();
     await handleUpdate(msg(5, "what's up"), allowed, deps);
-    // 👀 reaction set on the user's message, then cleared (null) when done.
     expect(deps.react).toHaveBeenNthCalledWith(1, 100, 7, "👀");
-    expect(deps.react).toHaveBeenLastCalledWith(100, 7, null);
+    expect(deps.react).toHaveBeenLastCalledWith(100, 7, "👍");
     expect(deps.typing).toHaveBeenCalledWith(100);
   });
 
@@ -350,7 +340,7 @@ describe("handleUpdate", () => {
     await handleUpdate(update, allowed, deps);
     expect(deps.react).not.toHaveBeenCalled();
     expect(deps.typing).toHaveBeenCalledWith(100);
-    expect(deps.send).toHaveBeenCalled();
+    expect(deps.chat).toHaveBeenCalled();
   });
 
   it("does not show the working indicator for /new or /start", async () => {
@@ -363,7 +353,7 @@ describe("handleUpdate", () => {
   it("/new clears the chat's session and confirms", async () => {
     const deps = makeDeps();
     await handleUpdate(msg(5, "/new"), allowed, deps);
-    expect(deps.clearSession).toHaveBeenCalledWith(100);
+    expect(deps.setSession).toHaveBeenCalledWith(100, null);
     expect(deps.chat).not.toHaveBeenCalled();
     expect(deps.send).toHaveBeenCalledTimes(1);
   });
@@ -371,32 +361,67 @@ describe("handleUpdate", () => {
   it("/start clears the session and greets", async () => {
     const deps = makeDeps();
     await handleUpdate(msg(5, "/start"), allowed, deps);
-    expect(deps.clearSession).toHaveBeenCalledWith(100);
+    expect(deps.setSession).toHaveBeenCalledWith(100, null);
     expect(deps.chat).not.toHaveBeenCalled();
   });
 
-  it("does not persist a session when the backend returns none", async () => {
+  it("says why a message is not in, and keeps a conversation that was started", async () => {
     const deps = makeDeps({
-      chat: vi.fn(async () => ({ reply: "hi", isError: false, sessionId: null })),
+      chat: vi.fn(async () => {
+        throw new SendProblem("The daemon refused the message", "s9");
+      }),
     });
     await handleUpdate(msg(5, "hello"), allowed, deps);
+    expect(deps.send).toHaveBeenCalledWith(100, "⚠️ The daemon refused the message");
+    expect(deps.setSession).toHaveBeenCalledWith(100, "s9");
+    expect(deps.react).toHaveBeenLastCalledWith(100, 7, null);
+
+    vi.mocked(deps.chat).mockRejectedValue(new SendProblem("no history", null));
+    vi.mocked(deps.setSession).mockClear();
+    await handleUpdate(msg(5, "hello"), allowed, deps);
+    expect(deps.send).toHaveBeenLastCalledWith(100, "⚠️ no history");
+    expect(deps.setSession).not.toHaveBeenCalled(); // the old binding stays
+  });
+
+  it("offers the keys when the message waits behind a terminal prompt", async () => {
+    const deps = makeDeps({
+      chat: vi.fn(async () => ({ sessionId: "s1", note: "⏸ held", prompt: true })),
+    });
+    await handleUpdate(msg(5, "hello"), allowed, deps);
+    expect(deps.send).toHaveBeenCalledWith(100, "⏸ held", { keyboard: [keyPadRow("s1")] });
+    expect(deps.outbound.record).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }));
+  });
+
+  it("/chats lists the conversations and /chat continues one, for allowed users only", async () => {
+    const conversations = vi.fn(async () => [
+      { id: "aa-1", title: "Trip", createdAt: 1, updatedAt: 2 },
+      { id: "bb-2", title: "Taxes", createdAt: 1, updatedAt: 1 },
+    ]);
+    const deps = makeDeps({ conversations, getSession: vi.fn(async () => "aa-1") });
+    const state = newBridgeState();
+    await handleUpdate(msg(5, "/chats"), allowed, deps, state);
+    expect(deps.send).toHaveBeenCalledWith(
+      100,
+      expect.stringContaining("1. ✓ Trip\n2. Taxes"),
+      expect.anything(),
+    );
+    await handleUpdate(msg(5, "/chat 2"), allowed, deps, state);
+    expect(deps.setSession).toHaveBeenLastCalledWith(100, "bb-2");
+    const tap = (from: number): TgUpdate => ({
+      update_id: 1,
+      callback_query: {
+        id: "cb",
+        from: { id: from },
+        message: { message_id: 3, chat: { id: 100 } },
+        data: "c:aa-1",
+      },
+    });
+    await handleUpdate(tap(5), allowed, deps, state);
+    expect(deps.setSession).toHaveBeenLastCalledWith(100, "aa-1");
+    vi.mocked(deps.setSession).mockClear();
+    await handleUpdate(tap(999), allowed, deps, state);
+    await handleUpdate(msg(5, "/chat nope"), allowed, deps, state);
     expect(deps.setSession).not.toHaveBeenCalled();
-  });
-
-  it("prefixes backend errors with a warning marker", async () => {
-    const deps = makeDeps({
-      chat: vi.fn(async () => ({ reply: "boom", isError: true, sessionId: null })),
-    });
-    await handleUpdate(msg(5, "hello"), allowed, deps);
-    expect(deps.send).toHaveBeenCalledWith(100, "⚠️ boom");
-  });
-
-  it("chunks long replies into multiple sends", async () => {
-    const deps = makeDeps({
-      chat: vi.fn(async () => ({ reply: "y".repeat(9000), isError: false, sessionId: null })),
-    });
-    await handleUpdate(msg(5, "hello"), allowed, deps);
-    expect((deps.send as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1);
   });
 });
 
@@ -589,7 +614,7 @@ describe("reply-to-notification routing", () => {
     const deps = makeDeps();
     await handleUpdate(replyMsg("hello", 12345), allowed, deps);
     expect(deps.deliver).not.toHaveBeenCalled();
-    expect(deps.chat).toHaveBeenCalledWith("hello", null, 100, expect.any(Function));
+    expect(deps.chat).toHaveBeenCalledWith("hello", null, 100);
   });
 
   const quoting = (text: string, replied: object, extra: object = {}): TgUpdate => ({
@@ -1104,27 +1129,20 @@ describe("handleUpdate — voice messages", () => {
   it("transcribes, echoes the transcript, and routes it to the backend", async () => {
     const deps = makeDeps({
       transcribe: vi.fn(async () => "  what's the deploy status  "),
-      chat: vi.fn(async () => ({ reply: "all green", isError: false, sessionId: "sid" })),
     });
     await handleUpdate(voiceMsg(5, "FILE123"), allowed, deps);
     expect(deps.transcribe).toHaveBeenCalledWith("FILE123");
-    // Transcript echoed with a mic marker, then the real reply.
+    // Transcript echoed with a mic marker.
     expect(deps.send).toHaveBeenNthCalledWith(1, 100, "🎙️ what's the deploy status");
-    expect(deps.chat).toHaveBeenCalledWith(
-      "what's the deploy status",
-      null,
-      100,
-      expect.any(Function),
-    );
-    expect(deps.setSession).toHaveBeenCalledWith(100, "sid");
-    expect(deps.send).toHaveBeenLastCalledWith(100, "all green");
+    expect(deps.chat).toHaveBeenCalledWith("what's the deploy status", null, 100);
+    expect(deps.setSession).toHaveBeenCalledWith(100, "s1");
   });
 
-  it("shows the working indicator and clears it", async () => {
+  it("shows the working indicator while handing over", async () => {
     const deps = makeDeps();
     await handleUpdate(voiceMsg(5, "F"), allowed, deps);
     expect(deps.react).toHaveBeenNthCalledWith(1, 100, 7, "👀");
-    expect(deps.react).toHaveBeenLastCalledWith(100, 7, null);
+    expect(deps.react).toHaveBeenLastCalledWith(100, 7, "👍");
   });
 
   it("ignores voice notes from non-allowed users without transcribing", async () => {
@@ -2149,7 +2167,7 @@ describe("presence-aware routing of observer pings", () => {
   });
 });
 
-describe("poll loop with a long Oracle turn", () => {
+describe("poll loop with a slow hand-over", () => {
   let dir: string;
   let bridge: AbortController | null = null;
   const prevDir = process.env.JUANCODE_ORACLE_DIR;
@@ -2190,7 +2208,7 @@ describe("poll loop with a long Oracle turn", () => {
       started.push({ text, sessionId, chatId });
       return new Promise((resolve, reject) =>
         settle.set(text, {
-          ok: (id) => resolve({ reply: `re: ${text}`, isError: false, sessionId: id }),
+          ok: (sessionId) => resolve({ sessionId, note: "", prompt: false }),
           fail: () => reject(new Error("turn blew up")),
         }),
       );
@@ -2260,8 +2278,8 @@ describe("poll loop with a long Oracle turn", () => {
     const deps = makeDeps({
       chat,
       inbox,
-      getSession: getTelegramSession,
-      setSession: setTelegramSession,
+      getSession: chatBinding,
+      setSession: bindChat,
     });
     const voice = { ...voiceMsg(5, "F", { messageId: 2 }), update_id: 2 };
     fakeTelegram([at(1, "first"), voice, at(3, "third"), at(4, "/help")]);
@@ -2320,20 +2338,19 @@ describe("poll loop with a long Oracle turn", () => {
   });
 
   it("keeps /new fresh: turns accepted before it finish in the old thread", async () => {
-    await setTelegramSession(100, "old");
+    await bindChat(100, "old");
     const { chat, started, settle, texts } = heldChat();
     const updates = [at(1, "a"), at(2, "b"), at(3, "/new")];
     const deps = makeDeps({
       chat,
       inbox,
-      getSession: getTelegramSession,
-      setSession: setTelegramSession,
-      clearSession: clearTelegramSession,
+      getSession: chatBinding,
+      setSession: bindChat,
     });
     fakeTelegram(updates);
     start(deps);
     await vi.waitFor(() =>
-      expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("fresh Oracle thread")),
+      expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("new conversation")),
     );
     updates.push(at(4, "c"));
     settle.get("a")!.ok("old-2");
@@ -2426,6 +2443,112 @@ describe("the answer goes back to the chat that asked", () => {
     await turn(deps, state);
     expect(vi.mocked(deps.send).mock.calls.map((c) => c[0])).toEqual([100]);
     expect(deps.route).not.toHaveBeenCalled();
+  });
+
+  // An Assistant conversation (juancode-krvn.16): the whole reply, from the transcript.
+  const said = (seq: number, role: SessionMessage["role"], text: string, atMs = Date.now()) => ({
+    seq,
+    role,
+    text,
+    atMs,
+  });
+  const chatting = (messages: SessionMessage[], overrides: Partial<TelegramDeps> = {}) =>
+    awaiting({
+      isConversation: async () => true,
+      getSession: vi.fn(async () => "aaaa-1111"),
+      messages: async () => messages,
+      ...overrides,
+    });
+  const owe = (text = "how is it going", itemId = "q1", at = Date.now() - 60_000) =>
+    awaitReply(100, "aaaa-1111", itemId, at, text);
+
+  it("answers a conversation's chat with the full reply, which a reply continues", async () => {
+    await owe();
+    const long = "y".repeat(5000);
+    const deps = chatting([said(1, "user", "how is\nit going"), said(2, "assistant", long)], {
+      observers: { ...makeDeps().observers, chatsFor: vi.fn(async () => [100]) }, // no ping on top
+    });
+    const state = newBridgeState();
+    await turn(deps, state);
+    const texts = vi.mocked(deps.send).mock.calls.map((c) => c[1]);
+    expect(texts.join("")).toBe(long);
+    expect(deps.outbound.record).toHaveBeenCalledWith(expect.objectContaining({ chat: true }));
+
+    const ref = { sessionId: "aaaa-1111", title: "fix tests", chat: true };
+    const next = makeDeps({
+      outbound: { record: vi.fn(async () => {}), lookup: vi.fn(async () => ref) },
+      getSession: vi.fn(async () => "other"),
+    });
+    const reply = msg(5, "and then?");
+    reply.message!.reply_to_message = { message_id: 33 };
+    await handleUpdate(reply, new Set([5]), next);
+    expect(next.chat).toHaveBeenCalledWith("and then?", "aaaa-1111", 100);
+    expect(next.setSession).not.toHaveBeenCalled();
+  });
+
+  it("delivers once an answer whose turn ended while the sidecar was down", async () => {
+    await owe();
+    const deps = chatting([
+      said(1, "user", "how is it going"),
+      said(2, "toolCall", "{}"),
+      said(3, "assistant", "all green"),
+      said(4, "user", "typed on the Mac later"),
+      said(5, "assistant", "not for the phone"),
+    ]);
+    const state = newBridgeState();
+    // Running, with no activity reported since the restart: the transcript decides.
+    deps.turnEnded = async () => false;
+    await sweepAwaits(deps, state);
+    expect(deps.send).not.toHaveBeenCalled();
+    deps.turnEnded = async () => true;
+    await Promise.all([sweepAwaits(deps, state), notifySessionEvent(finish, deps, state)]);
+    await sweepAwaits(deps, state);
+    expect(vi.mocked(deps.send).mock.calls).toEqual([[100, "all green"]]);
+  });
+
+  it("does not take a working turn's text for its answer, and says when it died", async () => {
+    await owe();
+    const messages = [
+      said(1, "user", "how is it going"),
+      said(2, "assistant", "let me look"),
+      said(3, "toolCall", "{}"),
+    ];
+    const state = newBridgeState();
+    state.activity.set("aaaa-1111", "idle");
+    const deps = chatting(messages);
+    await sweepAwaits(deps, state);
+    expect(deps.send).not.toHaveBeenCalled();
+    const dead = [{ ...SESSIONS[0]!, status: "exited" }];
+    const after = chatting(messages.slice(0, 1), { sessions: async () => dead });
+    await sweepAwaits(after, state);
+    await sweepAwaits(after, state);
+    expect(vi.mocked(after.send).mock.calls).toEqual([
+      [100, expect.stringContaining("stopped before it answered")],
+    ]);
+  });
+
+  it("keeps the answer owed while Telegram is unreachable", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await owe();
+    const messages = [said(1, "user", "how is it going"), said(2, "assistant", "all green")];
+    const state = newBridgeState();
+    state.activity.set("aaaa-1111", "idle");
+    const down = chatting(messages, { send: vi.fn(async () => Promise.reject(new Error("net"))) });
+    await sweepAwaits(down, state);
+    const up = chatting(messages);
+    await sweepAwaits(up, state);
+    expect(up.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the waiting chat about a prompt that holds its answer up", async () => {
+    await owe();
+    const deps = chatting([], { route: undefined });
+    const ask = { sessionId: "aaaa-1111", state: "waiting_input", notify: true } as const;
+    await notifySessionEvent(ask, deps, newBridgeState());
+    expect(deps.send).toHaveBeenCalledWith(100, expect.any(String), {
+      keyboard: [keyPadRow("aaaa-1111")],
+    });
+    expect(await awaitedReplies("aaaa-1111")).toHaveLength(1);
   });
 
   it("keeps every record and subscription written at the same time", async () => {

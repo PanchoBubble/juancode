@@ -1,3 +1,7 @@
+// Since juancode-krvn.16 the console uses the Assistant's own sessions
+// (assistant-conversation.ts) and this file is only read, as the backup they are migrated
+// from; what writes it serves the headless chat code that juancode-krvn.18 removes.
+//
 // Phone-chat session persistence for the Oracle sidecar. The headless phone chat
 // (`oracleChat` in oracle.ts) resumes a `claude` conversation by session id; this
 // store keeps the LIST of those sessions so the web console can show past chats and
@@ -59,14 +63,12 @@ async function writeStore(sessions: ChatSession[]): Promise<void> {
   await writeFile(sessionsFile(), JSON.stringify(sessions, null, 2), "utf8");
 }
 
-/** One-time migration: if the store is empty but the legacy single-session file
+/** If the store is empty but the legacy single-session file
  *  exists, adopt that id as one session so the prior phone conversation isn't lost. */
 async function migrateLegacy(now: number): Promise<ChatSession[]> {
   const prev = (await readFile(legacySessionFile(), "utf8").catch(() => "")).trim();
   if (!prev) return [];
-  const migrated: ChatSession[] = [{ id: prev, title: "Earlier chat", createdAt: now, updatedAt: now }];
-  await writeStore(migrated);
-  return migrated;
+  return [{ id: prev, title: "Earlier chat", createdAt: now, updatedAt: now }];
 }
 
 /** List persisted chat sessions, most-recently-updated first. `now` seeds the

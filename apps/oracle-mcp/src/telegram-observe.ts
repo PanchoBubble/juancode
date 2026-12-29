@@ -39,6 +39,8 @@ export interface OutboundRef {
   handoffId?: string;
   /** Set on an update that asked for no reply: a reply goes to the Assistant, not the session. */
   info?: boolean;
+  /** Set on an answer from an Assistant conversation: a reply continues that conversation. */
+  chat?: boolean;
 }
 
 /** Newest-first cap on the outbound correlation log. */
@@ -157,6 +159,8 @@ export interface AwaitedReply {
    *  answer. Absent for text typed straight into the session. */
   itemId?: string;
   at: number;
+  /** How the message starts, to find its turn in the transcript after a restart. */
+  text?: string;
 }
 
 const awaitsFile = () => join(oracleDir(), "oracle-telegram-awaits.json");
@@ -180,9 +184,16 @@ export function awaitReply(
   sessionId: string,
   itemId?: string,
   now: number = Date.now(),
+  text?: string,
 ): Promise<void> {
   return locked(async () => {
-    const next: AwaitedReply = { chatId, sessionId, ...(itemId ? { itemId } : {}), at: now };
+    const next: AwaitedReply = {
+      chatId,
+      sessionId,
+      ...(itemId ? { itemId } : {}),
+      at: now,
+      ...(text ? { text: text.replace(/\s+/g, " ").trim().slice(0, 300) } : {}),
+    };
     const all = await readJsonArray(awaitsFile(), isAwaited);
     const rest = all.filter((a) => !sameAwait(a, next));
     // Capped: a session that is deleted or never finishes leaves its record behind.
@@ -190,8 +201,10 @@ export function awaitReply(
   });
 }
 
-export async function awaitedReplies(sessionId: string): Promise<AwaitedReply[]> {
-  return (await readJsonArray(awaitsFile(), isAwaited)).filter((a) => a.sessionId === sessionId);
+/** The answers owed for one session, or all of them. */
+export async function awaitedReplies(sessionId?: string): Promise<AwaitedReply[]> {
+  const all = await readJsonArray(awaitsFile(), isAwaited);
+  return sessionId === undefined ? all : all.filter((a) => a.sessionId === sessionId);
 }
 
 export function dropAwaited(done: AwaitedReply[]): Promise<void> {

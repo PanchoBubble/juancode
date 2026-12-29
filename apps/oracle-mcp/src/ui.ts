@@ -369,7 +369,7 @@ export const consoleHtml = /* html */ `<!doctype html>
   .attach .a-status:empty { display: none; }
   /* Preview tray — a chip per picked/recorded file, shown above the composer.
      Each chip previews the media and carries a ✕ to drop it before sending; the
-     saved path is appended to the message on send (the Oracle's claude -p reads
+     saved path is appended to the message on send (the conversation's CLI reads
      it), so a raw path never clutters the input box. */
   .a-tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0 0; }
   .a-tray[hidden] { display: none; }
@@ -1434,13 +1434,10 @@ function mdLite(s){ return esc(s)
   .replace(/\\*\\*([^*]+)\\*\\*/g, "<b>$1</b>")
   .replace(/\`([^\`]+)\`/g, "<code>$1</code>")
   .replace(/^[-*] /gm, "• "); }
-// The claude session id the current thread resumes (null = a fresh chat). We persist
-// only the session record server-side — the transcript isn't kept — so switching to a
-// past chat starts with an empty log but continues its context on the next message.
+// The conversation in view, one of the Assistant's sessions on the Mac (null = a new one).
 let currentSessionId = null;
 let currentChatTitle = "";
-// Persist the active chat across page reloads. The session list + transcript
-// continuity already live server-side (oracle-chat-sessions.json + claude --resume);
+// Persist the active chat across page reloads. The conversation itself lives on the Mac;
 // the browser only needs to remember WHICH session it was in, since currentSessionId
 // is in-memory and resets to null on reload — making the conversation look lost.
 const ACTIVE_CHAT_KEY = "oracle-active-chat";
@@ -1461,11 +1458,7 @@ const emptyConsult =
   '<div class="chat-empty"><span class="emoji">✦</span>'
   + '<div class="big">Consult the Oracle</div>'
   + '<div class="small">Ask about cross-project work, the board,<br/>or have it dispatch an agent for you.</div></div>';
-const emptyContinue =
-  '<div class="chat-empty"><span class="emoji">↩</span>'
-  + '<div class="big">Continuing this chat</div>'
-  + '<div class="small">Your earlier context is kept.<br/>Send a message to pick up where you left off.</div></div>';
-function showChatEmpty(){ $("#log").innerHTML = currentSessionId ? emptyContinue : emptyConsult; }
+function showChatEmpty(){ $("#log").innerHTML = emptyConsult; }
 function addMsg(cls, text){
   if ($("#log .chat-empty")) $("#log").innerHTML = "";
   const d = document.createElement("div"); d.className = "msg "+cls;
@@ -1479,7 +1472,7 @@ async function send(){
   const ready = pendingAtts.filter((a) => a.status === "done" && a.path);
   if (!text && !ready.length) return;
   const wasNew = !currentSessionId;
-  // Sent to the Oracle: the question plus each saved path so \`claude -p\` can read
+  // Sent to the Oracle: the question plus each saved path so it can read
   // the files. Shown in the bubble: the question + file names (not long paths).
   const sendText = [text].concat(ready.map((a) => a.path)).filter(Boolean).join(" ");
   const names = ready.map((a) => a.name).join(", ");
@@ -1492,17 +1485,14 @@ async function send(){
   $("#log").appendChild(typing); $("#log").scrollTop = $("#log").scrollHeight;
   $("#c-send").disabled = true;
   try {
-    await streamTurn(sendText, typing);      // live SSE — reply (incl. attachment paths) renders as it arrives
-  } catch(_e){
-    setConn(false);
-    // Streaming was unusable before any reply text showed (old browser, or a proxy
-    // that buffers SSE) — fall back to the one-shot blocking turn, reusing the bubble.
-    try { await blockingTurn(sendText, typing); }
-    catch(e2){ setConn(false); typing.remove(); addMsg("or err", e2.message); }
+    // Chosen up front, never as a second try: the first may have reached the conversation.
+    await (typeof ReadableStream === "function" ? streamTurn : blockingTurn)(sendText, typing);
+  } catch(e){
+    typing.remove(); addMsg("or err", e.message);
   }
   $("#c-send").disabled = false;
 }
-// One blocking turn against /api/chat — the fallback when SSE can't be used.
+// One blocking turn against /api/chat, for a browser that can't read a stream.
 async function blockingTurn(text, typing){
   const r = await api("/api/chat", { method:"POST", body: JSON.stringify({ text, sessionId: currentSessionId }) });
   setConn(true); typing.remove();
@@ -1522,39 +1512,37 @@ function parseSseFrame(frame, handle){
   let parsed; try { parsed = JSON.parse(data); } catch(_){ return; }
   handle(event, parsed);
 }
-// Stream one turn over SSE (POST /api/chat/stream). Throws — so send() can fall back —
-// ONLY when nothing was rendered yet; once any delta shows, later errors are annotated
-// in place instead (re-running the turn would duplicate the visible reply).
+// Stream one turn over SSE (POST /api/chat/stream). Never sent again: a lost connection
+// does not stop the turn, so say where its answer will be instead.
 async function streamTurn(text, typing){
-  const res = await fetch(authed("/api/chat/stream"), {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, sessionId: currentSessionId }),
-  });
-  if (!res.ok || !res.body || typeof res.body.getReader !== "function") throw new Error("stream unavailable");
-  setConn(true);
-
-  let bubble = null, raw = "", gotDelta = false, sawError = false;
-  const appendDelta = (t) => {
-    if (!bubble) { typing.remove(); bubble = addMsg("or", ""); }
-    raw += t; bubble.innerHTML = mdLite(raw);
-    $("#log").scrollTop = $("#log").scrollHeight;
-  };
+  const chat = currentSessionId;
+  let accepted = null, bubble = null, raw = "", ended = false;
+  const here = () => currentSessionId === (accepted || chat); // still the conversation in view
   const handle = (event, data) => {
-    if (event === "delta" && data && typeof data.text === "string") { gotDelta = true; appendDelta(data.text); }
-    else if (event === "done") {
-      if (data && data.sessionId) { currentSessionId = data.sessionId; saveActiveChat(); } // adopt the live thread id + remember it across reloads
-      if (!bubble) { typing.remove(); bubble = addMsg(data && data.isError ? "or err" : "or", "(no reply)"); }
-      else if (data && data.isError) bubble.classList.add("err");
-    } else if (event === "error") {
-      sawError = true;
-      if (gotDelta) addMsg("or err", (data && data.message) || "stream interrupted");
+    if (event === "accepted") {
+      if (here()) { currentSessionId = data.sessionId; saveActiveChat(); }
+      accepted = data.sessionId;
+    } else if (event === "done" || event === "error") {
+      ended = true; typing.remove();
+      if (event === "error" && (here() || !accepted)) addMsg("or err", data.message || "failed");
+    } else if (!here()) { return; }
+    else if (event === "notice") addMsg("or", data.text);
+    else if (event === "delta") {
+      if (!bubble) { typing.remove(); bubble = addMsg("or", ""); }
+      raw += data.text; bubble.innerHTML = mdLite(raw);
+      $("#log").scrollTop = $("#log").scrollHeight;
     }
   };
-
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "";
   try {
+    const res = await fetch(authed("/api/chat/stream"), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text, sessionId: chat }),
+    });
+    if (!res.ok) { ended = true; throw new Error((await res.text()) || "HTTP " + res.status); }
+    setConn(true);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
     for (;;) {
       const r = await reader.read();
       if (r.done) break;
@@ -1566,12 +1554,14 @@ async function streamTurn(text, typing){
       }
     }
   } catch(e){
-    if (!gotDelta) throw e;                 // nothing shown yet → safe to fall back
-    addMsg("or err", "stream interrupted"); return;
+    if (ended) throw e;
+    setConn(false);
   }
-  if (buf.trim()) parseSseFrame(buf, handle); // flush any trailing frame
-  // Stream closed having shown nothing usable → let send() fall back to /api/chat.
-  if (!gotDelta && (sawError || !bubble)) { typing.remove(); throw new Error("empty stream"); }
+  if (ended) return;
+  typing.remove();
+  if (here()) addMsg("or err", accepted
+    ? "Connection lost. The conversation has your message and goes on; open it again from the list to see the answer."
+    : "Connection lost. Your message may have arrived: check the conversation before sending it again.");
 }
 $("#c-send").onclick = send;
 $("#c-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
@@ -1583,7 +1573,7 @@ $("#c-input").addEventListener("input", (e) => {
 // ── Attachments (image / voice → the Oracle) ──────────────
 // Phones have no drag-drop or paste, so offer explicit tap targets. Each file is
 // uploaded to the sidecar (POST /api/uploads) and its saved absolute path is inlined
-// into the composer; the headless \`claude -p\` Oracle reads that path like any other.
+// into the message; the conversation runs on the Mac and reads that path like any other.
 // Mirrors the apps/web AttachBar flow (50 MB client ceiling; server caps at 100 MB).
 const MAX_UPLOAD = 50 * 1024 * 1024;
 function fmtSize(n){ return n < 1048576 ? Math.round(n/1024)+" KB" : (n/1048576).toFixed(1)+" MB"; }
@@ -1591,7 +1581,7 @@ function setAStatus(msg, isErr){ const el = $("#a-status"); el.textContent = msg
 
 // Media picked/recorded for the next message. Each file uploads to the sidecar
 // right away; on send its saved path is appended to the message text so the
-// headless \`claude -p\` Oracle can read the file. A preview chip per file lets
+// conversation on the Mac can read the file. A preview chip per file lets
 // you drop it before sending — the raw path never lands in the input box.
 let pendingAtts = [];
 function newAttId(){ return crypto.randomUUID ? crypto.randomUUID() : "a" + Date.now() + "-" + pendingAtts.length; }
@@ -1684,21 +1674,27 @@ function startNewChat(){
   $("#chat-sessions").hidden = true; clearAtts(); setAStatus(""); showChatEmpty(); $("#c-input").focus();
 }
 async function selectChat(id, title){
-  currentSessionId = id; setChatTitle(title); saveActiveChat();
-  $("#chat-sessions").hidden = true; clearAtts(); setAStatus(""); showChatEmpty(); $("#c-input").focus();
+  $("#chat-sessions").hidden = true; clearAtts(); setAStatus("");
+  $("#log").innerHTML = '<div class="chat-empty"><div class="small">Opening…</div></div>';
+  currentSessionId = id; setChatTitle(title);
+  try {
+    const chat = await api("/api/chat/sessions/open", { method:"POST", body: JSON.stringify({ id }) });
+    setConn(true);
+    if (currentSessionId !== id) return; // moved on meanwhile
+    currentSessionId = chat.id; setChatTitle(chat.title); saveActiveChat();
+    $("#log").innerHTML = "";
+    chat.messages.forEach((m) => addMsg(m.role === "user" ? "me" : "or", m.text));
+    if (!chat.messages.length) showChatEmpty();
+  } catch(e){
+    if (currentSessionId !== id) return;
+    currentSessionId = null; setChatTitle("New chat"); showChatEmpty(); addMsg("or err", e.message);
+  }
 }
-// Restore the chat you were in across a page reload. Validate the stored id against
-// the live list so a deleted session falls back to a fresh chat; keep it on a network
-// error so a transient outage doesn't wipe the active conversation.
+// Restore the chat you were in across a page reload. The stored id is kept when it can't
+// be opened now, so an outage doesn't lose the conversation.
 async function restoreActiveChat(){
   const saved = readActiveChat();
-  if (!saved) return;
-  try {
-    const list = await api("/api/chat/sessions"); setConn(true);
-    const match = Array.isArray(list) ? list.find((s) => s.id === saved.id) : null;
-    if (!match) { saveActiveChat(); return; } // currentSessionId still null → clears the stale entry
-    currentSessionId = match.id; setChatTitle(match.title || saved.title || "Chat"); showChatEmpty();
-  } catch (_) { setConn(false); /* offline — retry on next reload, keep stored id */ }
+  if (saved) await selectChat(saved.id, saved.title || "Chat");
 }
 async function loadChatSessions(){
   const el = $("#chat-sessions");

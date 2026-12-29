@@ -1,3 +1,7 @@
+// Since juancode-krvn.16 a chat's conversation is in chat-bindings.ts, and
+// oracle-telegram-sessions.json is only read, as the backup it is migrated from; what
+// writes it here serves the headless chat code that juancode-krvn.18 removes.
+//
 // Per-Telegram-chat session mapping for the Oracle Telegram bridge (juancode-c6y).
 // The bridge routes every Telegram message through the SAME headless Oracle backend
 // the browser console uses (`oracleChat` in oracle.ts → `claude -p` + `--resume`).
@@ -71,11 +75,14 @@ export function locked<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Every Telegram chat id that has an Oracle binding. This is the fan-out target
- *  for observer subscriptions created OUTSIDE Telegram (the MCP tool / HTTP
- *  endpoint), which carry no chat context of their own — see observer-trigger.ts. */
+/** Every Telegram chat id in this file (chat-bindings.ts has the newer ones). */
 export async function listTelegramChatIds(): Promise<number[]> {
   return (await readStore()).map((s) => s.chatId);
+}
+
+/** Every Claude conversation id in this file. */
+export async function listTelegramSessionIds(): Promise<string[]> {
+  return (await readStore()).map((s) => s.sessionId).filter(Boolean);
 }
 
 /** The `claude` session id bound to a Telegram chat, or null if none yet (a fresh

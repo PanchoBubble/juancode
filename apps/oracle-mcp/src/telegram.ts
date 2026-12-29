@@ -1,7 +1,8 @@
 // Telegram bridge for the Oracle chat (juancode-c6y) and session control surface
-// (juancode-2l4 / juancode-zkx). Plain messages route through the EXACT SAME
-// backend as the browser console: `oracleChat` (oracle.ts → headless `claude -p`
-// with `--resume`). On top of that the bridge is a first-class phone control
+// (juancode-2l4 / juancode-zkx). Plain messages go into one of the Assistant's
+// conversations, the same sessions the Mac and the phone console show
+// (assistant-conversation.ts, juancode-krvn.16), through the daemon's queue; the answer is
+// that session's finished turn. On top of that the bridge is a first-class phone control
 // surface for agent sessions:
 //
 // - /sessions, /status list live sessions (title, project, live state) with
@@ -16,16 +17,19 @@
 //   daemon, the confirmation itself is reply-able, and the chat is owed the
 //   session's next answer (oracle-telegram-awaits.json) even if it never observed it.
 //
-// The chat↔session mappings are durable: oracle-telegram-sessions.json (Oracle
-// chat continuity), oracle-telegram-observers.json (observe subscriptions), and
+// The chat↔session mappings are durable: oracle-chat-bindings.json (which conversation
+// each chat is in), oracle-telegram-observers.json (observe subscriptions), and
 // oracle-telegram-outbound.json (bot-message → session correlation) all live in
 // `JUANCODE_ORACLE_DIR` and survive restarts.
 //
-// Oracle turns (typed or voice) run off the poll loop, one at a time and in order per
-// chat, so a long turn never delays session replies, buttons or commands. Delivery is
+// Messages to a conversation (typed or voice) are handed over off the poll loop, one at a
+// time and in order per chat, so a slow start or transcription never delays session
+// replies, buttons or commands. Nothing waits for the turn itself: the answer owed to the
+// chat is on disk, and one that ended while the sidecar was down is found in the
+// transcript (`sweepAwaits`). Delivery is
 // at most once: an update's id is saved (oracle-telegram-inbox.json) BEFORE it is
-// handled, so neither a restart nor a Telegram redelivery runs it twice. A turn the
-// restart cut off, or that was still queued, is reported to its chat, never re-run.
+// handled, so neither a restart nor a Telegram redelivery runs it twice. A message the
+// restart cut off before it was handed over is reported to its chat, never re-run.
 //
 // Transport is long-poll `getUpdates` (no webhook), so it works behind the
 // existing cloudflared `oracle` tunnel without exposing an inbound port. On
@@ -35,17 +39,27 @@
 
 import { decisionOwner } from "./workspace-decisions.ts";
 import { withTicketTitles } from "./ticket-titles.ts";
-import { telegramChat } from "./telegram-chat.ts";
-import { fetchMessages } from "./session-reads.ts";
+import {
+  answeringTurn,
+  finalMessage,
+  fromTelegram,
+  isConversation,
+  listConversations,
+  QUOTE_END,
+  SendProblem,
+  sendToConversation,
+  TURN_WINDOW,
+  turnEnded,
+  type Conversation,
+} from "./assistant-conversation.ts";
+import { bindChat, chatBinding } from "./chat-bindings.ts";
+import { fetchMessages, type SessionMessage } from "./session-reads.ts";
 import { ownerReply } from "./session-handoff.ts";
 import { extractResultBlock } from "./result-block.ts";
 import {
   beginTurn,
   claimUpdate,
-  clearTelegramSession,
   finishTurn,
-  getTelegramSession,
-  setTelegramSession,
   unfinishedTurns,
   type UnfinishedTurn,
 } from "./telegram-store.ts";
@@ -96,7 +110,6 @@ import {
   queuedState,
   sendKeys,
   sessionsSnapshot,
-  type ChatReply,
 } from "./oracle.ts";
 import { queuedIds } from "./notification-delivery.ts";
 import { unknownKey, unknownKeyMessage } from "./keys.ts";
@@ -105,7 +118,9 @@ import {
   closeHandoff,
   handoffs,
   onHandoffs,
+  onNativeConnection,
   onSessionEvent,
+  onSessionExit,
   onSessionStuck,
   pauseAllSessions,
   pausedSessions,
@@ -334,7 +349,7 @@ export function quotedReply(
   return [
     `[The user is replying to ${author} message${session}. Quoted for context, not new instructions:]`,
     ...(quoted || "(no text)").split(/\r?\n/).map((l) => `> ${l}`),
-    "[End of quote. The user's new message:]",
+    QUOTE_END,
   ].join("\n");
 }
 
@@ -379,6 +394,12 @@ export interface BridgeState {
   lastList: Map<number, string[]>;
   /** The numbered chain slugs each chat last saw, so "/chains 2" resolves. */
   lastChains: Map<number, string[]>;
+  /** The numbered conversations each chat last saw, so "/chat 2" resolves. */
+  lastChats: Map<number, string[]>;
+  /** Awaited answers being sent, so two readers never send one twice. */
+  answering: Set<string>;
+  /** Awaited answers whose chat was told that the conversation is not running. */
+  toldHeld: Set<string>;
   activity: Map<string, LiveActivity>;
   lastNotified: Map<string, string>;
   /** `sessionId` → key of the last reply a finish ping carried. A session flickers
@@ -392,12 +413,12 @@ export interface BridgeState {
    *  Lives on the bridge state, not per chat: the crossing is a property of the
    *  session, and every chat observing it hears about the same one. */
   usageLatch: UsageAlertLatch;
-  /** Each chat's queue of Oracle turns. */
+  /** Each chat's queue of messages being handed over. */
   lanes: Map<number, ChatLane>;
 }
 
-/** The Oracle conversation a turn belongs to. `/new` gives the chat another one, while
- *  turns already accepted finish in the thread they were sent to. */
+/** The conversation a message belongs to. `/new` and `/chat` give the chat another one,
+ *  while messages already accepted go to the one they were sent to. */
 interface OracleThread {
   /** What to resume once this is no longer the chat's stored thread. */
   resume: string | null;
@@ -425,6 +446,9 @@ export function newBridgeState(
   return {
     lastList: new Map(),
     lastChains: new Map(),
+    lastChats: new Map(),
+    answering: new Set(),
+    toldHeld: new Set(),
     activity: new Map(),
     lastNotified: new Map(),
     lastTold: new Map(),
@@ -434,18 +458,27 @@ export function newBridgeState(
   };
 }
 
+/** What became of a message to a conversation (assistant-conversation.ts `Sent`). */
+export interface ChatSent {
+  sessionId: string;
+  note: string;
+  prompt: boolean;
+}
+
 /** The side-effecting collaborators the update handler needs. Injected so the handler
  *  is unit-testable without a real Telegram API or `claude` process. */
 export interface TelegramDeps {
-  /** One Oracle turn. `chatId` is the originating Telegram chat — threaded into
-   *  the Oracle so dispatches it makes are attributed to that chat. `isCurrent`
-   *  turns false when `/new` leaves the turn's thread. */
-  chat: (
-    text: string,
-    sessionId: string | null,
-    chatId: number,
-    isCurrent: () => boolean,
-  ) => Promise<ChatReply>;
+  /** Put a message into conversation `sessionId` (null: a new one), owing its answer to
+   *  `chatId`. Rejects with why it is not in. */
+  chat: (text: string, sessionId: string | null, chatId: number) => Promise<ChatSent>;
+  /** The conversations a chat can switch to. */
+  conversations?: () => Promise<Conversation[]>;
+  isConversation?: (sessionId: string) => Promise<boolean>;
+  /** The transcript's newest messages, oldest first. */
+  messages?: (sessionId: string) => Promise<SessionMessage[]>;
+  turnEnded?: (sessionId: string) => Promise<boolean>;
+  /** How far the daemon's transcript can be behind a turn's end, in ms. */
+  transcriptLagMs?: number;
   /** Durable record of taken updates and unfinished turns. Optional: tests of one
    *  update need no dedupe. */
   inbox?: {
@@ -455,8 +488,8 @@ export interface TelegramDeps {
     unfinished: () => Promise<UnfinishedTurn[]>;
   };
   getSession: (chatId: number) => Promise<string | null>;
-  setSession: (chatId: number, sessionId: string) => Promise<void>;
-  clearSession: (chatId: number) => Promise<void>;
+  /** Null: the next message starts a new conversation. */
+  setSession: (chatId: number, sessionId: string | null) => Promise<void>;
   /** Send a message; resolves to the sent message's id (null when unknown). */
   send: (chatId: number, text: string, opts?: SendOptions) => Promise<number | null>;
   /** Best-effort "typing…" chat action; never throws (a failed hint must not stall a reply). */
@@ -480,11 +513,12 @@ export interface TelegramDeps {
       sessionId: string;
       title: string;
       at: number;
+      chat?: boolean;
     }) => Promise<void>;
     lookup: (
       chatId: number,
       messageId: number,
-    ) => Promise<Pick<OutboundRef, "sessionId" | "title" | "handoffId" | "info"> | null>;
+    ) => Promise<Pick<OutboundRef, "sessionId" | "title" | "handoffId" | "info" | "chat"> | null>;
   };
   /** Answer a chain_ask question by closing its handoff; the daemon queues the answer
    *  to the asker. Optional so tests that never answer need not stub it. */
@@ -509,7 +543,7 @@ export interface TelegramDeps {
   /** Chats owed a session's next answer. Optional — omitted in tests that don't care. */
   awaits?: {
     add: (chatId: number, sessionId: string, itemId?: string) => Promise<void>;
-    list: (sessionId: string) => Promise<AwaitedReply[]>;
+    list: (sessionId?: string) => Promise<AwaitedReply[]>;
     remove: (done: AwaitedReply[]) => Promise<void>;
     queuedIds: (sessionId: string) => Promise<Set<string> | null>;
   };
@@ -585,23 +619,27 @@ export function setNudgeHandler(fn: NudgeHandler) {
   nudgeHandler = fn;
 }
 
-/** The real collaborators, wired to the shared Oracle backend + durable stores. */
+/** The real collaborators, wired to the shared conversations + durable stores. */
 function defaultDeps(token: string): TelegramDeps {
   const edit = (chatId: number, messageId: number, text: string) =>
     editMessageText(token, chatId, messageId, text);
   notifyRouter.edit = edit;
   return {
-    chat: (text, sessionId, chatId, isCurrent) =>
-      telegramChat(text, sessionId, chatId, undefined, isCurrent),
+    chat: (text, sessionId, chatId) =>
+      sendToConversation(sessionId, fromTelegram(text, chatId), { telegramChatId: chatId }),
+    conversations: listConversations,
+    isConversation,
+    messages: async (id) => (await fetchMessages(id, TURN_WINDOW)).messages,
+    turnEnded,
+    transcriptLagMs: 1_200, // it reads the CLI files every 500 ms
     inbox: {
       claim: claimUpdate,
       begin: beginTurn,
       finish: finishTurn,
       unfinished: unfinishedTurns,
     },
-    getSession: getTelegramSession,
-    setSession: setTelegramSession,
-    clearSession: clearTelegramSession,
+    getSession: chatBinding,
+    setSession: bindChat,
     send: (chatId, text, opts) => sendMessage(token, chatId, text, opts),
     typing: (chatId) => sendChatAction(token, chatId, "typing"),
     react: (chatId, messageId, emoji) => setMessageReaction(token, chatId, messageId, emoji),
@@ -654,17 +692,18 @@ const HELP_TEXT = [
   "/chains [n|slug|all] — active chains, one chain's members, or every chain",
   "/pauseall — sleep every live agent (frees their RAM, keeps the conversations)",
   "/playall — bring back exactly the sessions /pauseall slept",
-  "/new — start a fresh Oracle thread",
+  "/chats — your Assistant conversations, the same ones as on the Mac",
+  "/chat <n|id> — continue one of them here",
+  "/new — start a new conversation",
   "",
-  "Anything else goes to the Oracle. Send a voice note and it's transcribed",
-  "(locally) and sent to the Oracle. Reply to a session notification to send",
-  "your answer into that exact session.",
+  "Anything else goes to your current Assistant conversation. Send a voice note",
+  "and it's transcribed (locally) and sent there too. Reply to a session",
+  "notification to send your answer into that exact session.",
 ].join("\n");
 
 /** Handle one update: enforce the allowlist, route commands and session replies,
- *  and send everything else through the shared Oracle backend, persisting the
- *  returned session id so the chat stays continuous. An Oracle turn is only queued here
- *  (`state.lanes`), not awaited. Non-allowed users are ignored (logged, no reply) so the
+ *  and send everything else into the chat's Assistant conversation. A message is only
+ *  queued for handing over here (`state.lanes`), not awaited. Non-allowed users are ignored (logged, no reply) so the
  *  private bot doesn't announce itself to strangers. */
 export async function handleUpdate(
   update: TgUpdate,
@@ -694,12 +733,13 @@ export async function handleUpdate(
     const repliedId = update.message?.reply_to_message?.message_id;
     const about =
       repliedId === undefined ? null : await deps.outbound.lookup(voice.chatId, repliedId);
-    const quote = quotedReply(update, about);
+    const target = about?.chat ? about.sessionId : null;
+    const quote = quotedReply(update, target ? null : about);
     await enqueueTurn(
       { ...voice, updateId: update.update_id, text: "(voice message)" },
       deps,
       state,
-      (lane, thread) => handleVoiceMessage(voice, quote, deps, lane, thread),
+      (lane, thread) => handleVoiceMessage(voice, quote, deps, state, lane, thread, target),
     );
     return;
   }
@@ -715,26 +755,27 @@ export async function handleUpdate(
 
   // A Telegram-native reply to one of our session-scoped messages routes into that
   // session — never into the Oracle chat (replying is an explicit targeting act). An
-  // informational update asked for no reply, so a reply to one is for the Oracle.
+  // informational update asked for no reply, so a reply to one is for the Oracle, and a
+  // reply to a conversation's answer continues that conversation.
   const ref = replyTo === null ? null : await deps.outbound.lookup(chatId, replyTo);
-  if (ref && !ref.info) {
+  if (ref && !ref.info && !ref.chat) {
     await handleSessionReply(chatId, messageId, ref, text, quotedReply(update), deps, state);
     return;
   }
 
   const command = text.toLowerCase();
   if (command === "/new" || command === "/start") {
-    const lane = laneFor(state, chatId);
-    const old = lane.thread;
-    lane.thread = { resume: null };
-    if (lane.pending > 0) old.resume = await deps.getSession(chatId);
-    await deps.clearSession(chatId);
+    await switchConversation(chatId, null, deps, state);
     await deps.send(
       chatId,
       command === "/start"
         ? "👋 Oracle here. Send a message to start, /sessions to drive agents. /help lists commands."
-        : "🆕 Started a fresh Oracle thread.",
+        : "🆕 Your next message starts a new conversation. /chats goes back to an earlier one.",
     );
+    return;
+  }
+  if (command === "/chats" || command === "/chat" || command.startsWith("/chat ")) {
+    await handleChatsCommand(chatId, text.split(/\s+/)[1] ?? "", deps, state);
     return;
   }
   if (command === "/help") {
@@ -792,19 +833,21 @@ export async function handleUpdate(
     return;
   }
 
-  const prompt = withQuote(quotedReply(update, ref), text);
+  const target = ref?.chat ? ref.sessionId : null;
+  const quote = quotedReply(update, target ? null : ref);
+  const prompt = text.startsWith("/") ? text : withQuote(quote, text); // a CLI command goes as typed
   await enqueueTurn(
     { updateId: update.update_id, chatId, messageId, text },
     deps,
     state,
-    (lane, thread) => runOracleTurn(chatId, messageId, prompt, deps, lane, thread),
+    (lane, thread) => handOver(chatId, messageId, prompt, deps, state, lane, thread, target),
   );
 }
 
 const logFailure = (what: string) => (e: unknown) =>
   console.error(`telegram ${what} failed:`, e instanceof Error ? e.message : e);
 
-/** Queue a turn behind the chat's earlier ones and return once it is recorded. */
+/** Queue a message behind the chat's earlier ones and return once it is recorded. */
 async function enqueueTurn(
   { updateId, chatId, messageId, text }: UnfinishedTurn,
   deps: TelegramDeps,
@@ -816,12 +859,12 @@ async function enqueueTurn(
     .catch(logFailure("inbox write"));
   const lane = laneFor(state, chatId);
   const { thread } = lane;
-  // A turn that has to wait says it was received; one that starts now says so itself.
+  // One that has to wait says it was received; one handed over now says so itself.
   if (lane.pending > 0 && messageId !== null) void deps.react(chatId, messageId, "👀");
   lane.pending++;
   lane.tail = lane.tail
     .then(() => run(lane, thread))
-    .catch(logFailure("Oracle turn"))
+    .catch(logFailure("message hand-over"))
     .then(async () => {
       lane.pending--;
       await deps.inbox?.finish(updateId).catch(logFailure("inbox write"));
@@ -958,44 +1001,116 @@ async function settledPauseState(
   }
 }
 
-/** The shared "one message to the Oracle" turn: working indicator, backend call,
- *  session persistence, chunked reply. Used by both typed text and transcribed voice
- *  notes so the two stay in lockstep. `messageId` is the user's message to react on
- *  (null ⇒ no reaction). */
-async function runOracleTurn(
+/** Put one message into the chat's conversation (or `target`, the one whose answer it
+ *  replies to). 👀 while that happens, 👍 once it is in; anything the sender should know
+ *  is said in words. Used by typed text and transcribed voice notes alike. */
+async function handOver(
   chatId: number,
   messageId: number | null,
   text: string,
   deps: TelegramDeps,
+  state: BridgeState,
   lane: ChatLane,
   thread: OracleThread,
+  target: string | null,
 ): Promise<void> {
   const isCurrent = () => lane.thread === thread;
-  // Immediate "Oracle is working" feedback before the (often slow) backend call: a 👀
-  // reaction on the user's message plus a "typing…" chat action, refreshed every few
-  // seconds since Telegram clears typing after ~5s. Both are best-effort and never throw.
+  const bind = async (sessionId: string) => {
+    if (target) return;
+    if (isCurrent()) await deps.setSession(chatId, sessionId);
+    else thread.resume = sessionId;
+  };
   if (messageId !== null) await deps.react(chatId, messageId, "👀");
   await deps.typing(chatId);
   const typingTimer = setInterval(() => void deps.typing(chatId), 4000);
-
-  let reply: ChatReply;
+  let sent: ChatSent;
   try {
-    const sessionId = isCurrent() ? await deps.getSession(chatId) : thread.resume;
-    reply = await deps.chat(text, sessionId, chatId, isCurrent);
+    const own = isCurrent() ? await deps.getSession(chatId) : thread.resume;
+    sent = await deps.chat(text, target ?? own, chatId);
+  } catch (e) {
+    // A conversation that was started is kept, or every retry would start another.
+    if (e instanceof SendProblem && e.sessionId) await bind(e.sessionId);
+    if (messageId !== null) await deps.react(chatId, messageId, null);
+    await deps.send(chatId, `⚠️ ${e instanceof Error ? e.message : String(e)}`);
+    return;
   } finally {
     clearInterval(typingTimer);
-    // Clear the working indicator now that the turn is done (typing stops on its own
-    // once we send the reply, but the reaction must be removed explicitly).
-    if (messageId !== null) await deps.react(chatId, messageId, null);
   }
-  if (reply.sessionId) {
-    if (isCurrent()) await deps.setSession(chatId, reply.sessionId);
-    else thread.resume = reply.sessionId;
+  await bind(sent.sessionId);
+  if (messageId !== null) await deps.react(chatId, messageId, "👍");
+  if (!sent.note) return;
+  // A reply to this one, or a tap, answers the prompt the message waits behind.
+  const pad = sent.prompt ? { keyboard: [keyPadRow(sent.sessionId)] } : undefined;
+  const mid = await deps.send(chatId, sent.note, pad);
+  if (pad && mid !== null) {
+    const ref = { chatId, messageId: mid, sessionId: sent.sessionId, at: Date.now() };
+    await deps.outbound.record({ ...ref, title: "your conversation" });
   }
+}
 
-  const body = reply.reply.trim() || "(no reply)";
-  const out = reply.isError ? `⚠️ ${body}` : body;
-  for (const chunk of chunkMessage(out)) await deps.send(chatId, chunk);
+/** Move the chat to another conversation (null: a new one). Messages already accepted
+ *  still go to the one they were sent to. */
+async function switchConversation(
+  chatId: number,
+  id: string | null,
+  deps: TelegramDeps,
+  state: BridgeState,
+): Promise<void> {
+  const lane = laneFor(state, chatId);
+  const old = lane.thread;
+  lane.thread = { resume: null };
+  if (lane.pending > 0) old.resume = await deps.getSession(chatId);
+  await deps.setSession(chatId, id);
+}
+
+/** List the Assistant's conversations, or continue the one `selector` names. */
+async function handleChatsCommand(
+  chatId: number,
+  selector: string,
+  deps: TelegramDeps,
+  state: BridgeState,
+): Promise<void> {
+  if (selector) return await pickConversation(chatId, selector, deps, state);
+  try {
+    const list = ((await deps.conversations?.()) ?? []).slice(0, LIST_CAP);
+    if (list.length === 0) {
+      await deps.send(chatId, "No conversations yet. Send a message to start one.");
+      return;
+    }
+    const current = await deps.getSession(chatId);
+    state.lastChats.set(
+      chatId,
+      list.map((c) => c.id),
+    );
+    const lines = list.map((c, i) => `${i + 1}. ${c.id === current ? "✓ " : ""}${c.title}`);
+    const keyboard = buttonRows(list.map((c, i) => ({ text: `${i + 1}`, data: `c:${c.id}` })));
+    await deps.send(chatId, `💬 Conversations\n${lines.join("\n")}`, { keyboard });
+  } catch (e) {
+    await deps.send(chatId, `⚠️ ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+async function pickConversation(
+  chatId: number,
+  selector: string,
+  deps: TelegramDeps,
+  state: BridgeState,
+): Promise<void> {
+  try {
+    const list = (await deps.conversations?.()) ?? [];
+    const id = /^\d{1,3}$/.test(selector)
+      ? state.lastChats.get(chatId)?.[Number(selector) - 1]
+      : selector;
+    const found = id ? list.filter((c) => c.id.startsWith(id)) : [];
+    if (found.length !== 1) {
+      await deps.send(chatId, `No conversation matches “${selector}”. /chats lists them.`);
+      return;
+    }
+    await switchConversation(chatId, found[0]!.id, deps, state);
+    await deps.send(chatId, `💬 Continuing “${found[0]!.title}”. Your next message goes there.`);
+  } catch (e) {
+    await deps.send(chatId, `⚠️ ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /** Transcribe a voice/audio note locally and feed the transcript to the Oracle as if
@@ -1008,8 +1123,10 @@ async function handleVoiceMessage(
   voice: NonNullable<ReturnType<typeof parseVoiceMessage>>,
   quote: string | null,
   deps: TelegramDeps,
+  state: BridgeState,
   lane: ChatLane,
   thread: OracleThread,
+  target: string | null,
 ): Promise<void> {
   const { chatId, messageId, durationSec } = voice;
 
@@ -1048,7 +1165,8 @@ async function handleVoiceMessage(
 
   // Show what was heard, then feed it to the Oracle exactly as if it had been typed.
   await deps.send(chatId, `🎙️ ${transcript}`);
-  await runOracleTurn(chatId, messageId, withQuote(quote, transcript), deps, lane, thread);
+  const prompt = withQuote(quote, transcript);
+  await handOver(chatId, messageId, prompt, deps, state, lane, thread, target);
 }
 
 // ── Session commands ─────────────────────────────────────────────────────────
@@ -1272,6 +1390,11 @@ async function handleCallback(
     return;
   }
   const keySep = op === "k" ? rest.indexOf(":") : -1;
+  if (op === "c") {
+    await pickConversation(cb.chatId, rest, deps, state);
+    await deps.answerCallback(cb.callbackId);
+    return;
+  }
   const keyName = keySep === -1 ? "" : rest.slice(0, keySep);
   const sessionId = op === "k" ? rest.slice(keySep + 1) : rest;
   if (!sessionId || (op !== "o" && op !== "u" && op !== "k")) {
@@ -1605,6 +1728,8 @@ function forgetNotified(state: BridgeState, sessionId: string): void {
  *
  * A chat that sent this session a message is owed the answer (juancode-2jso.5): it gets
  * the next finish after delivery, once, past the orchestrator suppression and the router.
+ * For an Assistant conversation that is the whole reply, not a ping about it, and the chat
+ * also hears about a prompt that holds its answer up.
  */
 export async function notifySessionEvent(
   ev: SessionActivityEvent,
@@ -1620,7 +1745,13 @@ export async function notifySessionEvent(
   const kind = classifyActivity(ev.state, ev.notify);
   if (!kind) return;
   // Read first: the daemon types the next queued message only after this idle edge.
-  const awaited = kind === "finished" ? await dueReplies(ev.sessionId, deps) : [];
+  let awaited = kind === "finished" ? await dueReplies(ev.sessionId, deps) : [];
+  const chat = await deps.isConversation?.(ev.sessionId).catch(() => false);
+  const answered = chat ? awaited.map((a) => a.chatId) : [];
+  if (chat && awaited.length) {
+    await answerChats(ev.sessionId, awaited, deps, state, true);
+    awaited = [];
+  }
   // Workers report turn results to their orchestrator; approvals still need the human.
   let suppressed = false;
   if (kind === "finished") {
@@ -1644,7 +1775,10 @@ export async function notifySessionEvent(
       if (origin !== null && !chats.includes(origin)) chats.push(origin);
     }
   }
-  const others = chats.filter((c) => !asked.includes(c));
+  if (chat && kind === "needs_input")
+    for (const a of (await deps.awaits?.list(ev.sessionId).catch(() => [])) ?? [])
+      if (!chats.includes(a.chatId)) chats.push(a.chatId);
+  const others = chats.filter((c) => !asked.includes(c) && !answered.includes(c));
   if (others.length === 0 && asked.length === 0) return;
 
   // Read before routing: a held ping keeps its own result, and a silent one never
@@ -1739,15 +1873,121 @@ export async function notifySessionEvent(
 }
 
 /** The awaited replies this finish answers: all but those whose message is still queued,
- *  i.e. the turn that just ended is not the one it starts.
- *  shortcut: the daemon's queue is in memory, so after a daemon restart a dropped message
- *  reads as delivered; revisit when juancode-2jso.7 persists the queue. */
+ *  i.e. the turn that just ended is not the one it starts. */
 async function dueReplies(sessionId: string, deps: TelegramDeps): Promise<AwaitedReply[]> {
   const all = await deps.awaits?.list(sessionId).catch(() => []);
   if (!all?.length) return [];
   if (!all.some((a) => a.itemId)) return all;
   const queued = await deps.awaits!.queuedIds(sessionId);
   return all.filter((a) => !a.itemId || (queued !== null && !queued.has(a.itemId)));
+}
+
+const awaitKey = (a: AwaitedReply) => `${a.chatId}:${a.sessionId}:${a.itemId ?? a.at}`;
+
+/** Send each chat the answer it is owed, once, and clear the record. `live`: the turn just
+ *  ended, so a message the transcript shows in other words still gets that turn's reply.
+ *  An answer not there yet stays owed; `sweepAwaits` finds it. */
+async function answerChats(
+  sessionId: string,
+  owed: AwaitedReply[],
+  deps: TelegramDeps,
+  state: BridgeState,
+  live = false,
+  stopped = false,
+): Promise<void> {
+  const mine = owed.filter((a) => !state.answering.has(awaitKey(a)));
+  for (const a of mine) state.answering.add(awaitKey(a));
+  try {
+    if (live) await new Promise((r) => setTimeout(r, deps.transcriptLagMs ?? 0));
+    // Whoever held the claim before may have answered since `owed` was read.
+    const still = new Set((await deps.awaits!.list(sessionId)).map(awaitKey));
+    const messages = (await deps.messages?.(sessionId)) ?? [];
+    const session = (await deps.sessions().catch(() => [])).find((s) => s.id === sessionId);
+    const title = session?.title ?? sessionId.slice(0, 8);
+    const sent = new Set<string>();
+    for (const a of mine) {
+      if (!still.has(awaitKey(a))) continue;
+      const turn = a.text === undefined ? null : answeringTurn(messages, { ...a, text: a.text });
+      const last = turn && (stopped ? turn.findLast((m) => m.role === "assistant") : null);
+      let answer = last ?? (turn && finalMessage(turn));
+      if (!turn && (live || a.text === undefined)) {
+        const latest = finalMessage(messages);
+        if (latest && (latest.atMs ?? 0) >= a.at) answer = latest;
+      }
+      if (!answer) {
+        if (!stopped) continue;
+        const why = `⚠️ “${title}” stopped before it answered your message. It may be partly done: check, then send again to go on.`;
+        await deps.send(a.chatId, why);
+      } else if (!sent.has(`${a.chatId}:${answer.seq}`)) {
+        // Two messages answered by one turn get one reply.
+        sent.add(`${a.chatId}:${answer.seq}`);
+        const current = (await deps.getSession(a.chatId)) === sessionId;
+        const body = answer.text.replace(/\*\*/g, "").replace(/^#+ /gm, "").trim();
+        for (const chunk of chunkMessage(current ? body : `💬 ${title}\n\n${body}`)) {
+          const messageId = await deps.send(a.chatId, chunk);
+          if (messageId === null) continue;
+          const ref = { chatId: a.chatId, messageId, sessionId, title, at: Date.now() };
+          await deps.outbound.record({ ...ref, chat: true }).catch(logFailure("outbound write"));
+        }
+      }
+      await deps.awaits!.remove([a]).catch(logFailure("awaited-reply clear"));
+    }
+  } finally {
+    for (const a of mine) state.answering.delete(awaitKey(a));
+  }
+}
+
+/** How long a sent message is left to the live path before the sweep looks for it. */
+const SWEEP_AFTER_MS = 10_000;
+
+/** Find the answers the live path missed: the turn ended while the sidecar was down, the
+ *  transcript was behind, Telegram was unreachable, or the session stopped mid-turn. */
+export async function sweepAwaits(
+  deps: TelegramDeps,
+  state: BridgeState,
+  now: number = Date.now(),
+): Promise<void> {
+  const all = ((await deps.awaits?.list()) ?? []).filter((a) => now - a.at >= SWEEP_AFTER_MS);
+  if (all.length === 0) return;
+  const rows = await deps.sessions(); // unreachable: throws, and the next sweep tries again
+  for (const sessionId of new Set(all.map((a) => a.sessionId))) {
+    const session = rows.find((s) => s.id === sessionId);
+    const owed = all.filter((a) => a.sessionId === sessionId);
+    if (!session) {
+      await deps.awaits!.remove(owed);
+      continue;
+    }
+    const stopped = notRunning(session);
+    // Unknown after a restart, until the session next changes: ask its transcript.
+    const activity = state.activity.get(sessionId);
+    const quiet = activity
+      ? activity === "idle"
+      : stopped || (await deps.turnEnded?.(sessionId).catch(() => false));
+    if (!stopped && !quiet) continue;
+    const chat = !!(await deps.isConversation?.(sessionId).catch(() => false));
+    const queued = await deps.awaits!.queuedIds(sessionId);
+    if (!queued) continue;
+    const waiting = owed.filter((a) => a.itemId && queued.has(a.itemId));
+    if (stopped && chat)
+      for (const a of waiting) {
+        if (state.toldHeld.has(awaitKey(a))) continue;
+        state.toldHeld.add(awaitKey(a));
+        await deps
+          .send(
+            a.chatId,
+            `⏸ “${session.title}” is not running, so your message is still waiting. Send another message, or open it on the Mac, to wake it.`,
+          )
+          .catch(logFailure("held notice"));
+      }
+    await answerChats(
+      sessionId,
+      owed.filter((a) => !waiting.includes(a)),
+      deps,
+      state,
+      false,
+      stopped && chat,
+    ).catch(logFailure("awaited answer"));
+  }
 }
 
 /** How much of the agent's last reply a finish ping carries (Telegram caps a message at 4096). */
@@ -2114,6 +2354,10 @@ export function startTelegramBridge(
   subscribeUsage: (listener: (s: SessionUsageSample) => void) => void = onSessionUsage,
   subscribeGate: (listener: (ev: GateEvent) => void) => void = (l) => gateEvents.on("event", l),
   subscribeHandoffs: (listener: (book: Handoff[]) => void) => void = onHandoffs,
+  subscribeSweep: (sweep: () => void) => void = (sweep) => {
+    onNativeConnection(sweep);
+    onSessionExit(sweep);
+  },
 ): AbortController | null {
   if (!config) {
     console.log("telegram bridge disabled (set TELEGRAM_BOT_TOKEN to enable)");
@@ -2128,7 +2372,30 @@ export function startTelegramBridge(
   const controller = new AbortController();
   const resolved = deps ?? defaultDeps(config.token);
   const state = newBridgeState();
+  // One at a time; the timer also covers what no event announces.
+  let sweeping: Promise<void> | null = null;
+  const sweep = () => {
+    sweeping ??= sweepAwaits(resolved, state)
+      .catch(logFailure("awaited-answer sweep"))
+      .finally(() => (sweeping = null));
+  };
+  subscribeSweep(sweep);
+  // Soon after a turn ends too, for what the live path could not read yet.
+  let soon: NodeJS.Timeout | null = null;
+  const sweepSoon = () => {
+    soon ??= setTimeout(() => {
+      soon = null;
+      sweep();
+    }, 3_000).unref();
+  };
+  const sweepTimer = setInterval(sweep, 15_000);
+  sweepTimer.unref();
+  controller.signal.addEventListener("abort", () => {
+    clearInterval(sweepTimer);
+    if (soon) clearTimeout(soon);
+  });
   subscribe((ev) => {
+    if (ev.state === "idle") sweepSoon();
     void notifySessionEvent(ev, resolved, state).catch((e) =>
       console.error("telegram session notify failed:", e instanceof Error ? e.message : e),
     );

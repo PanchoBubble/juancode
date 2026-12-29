@@ -142,9 +142,8 @@ lists recent dispatches with their merged outcomes for the console.
 1. **Web console (no Claude plan requirement).** The sidecar serves a mobile-first
    page at `/` plus a small REST API. Open `https://oracle.<your-domain>/?token=<token>`
    in a phone browser, authenticate once via Cloudflare Access (browser cookie), and use
-   the **Issues / Sessions / Chat** tabs. **Chat** runs a headless `claude -p` turn
-   in the control dir (clean text, no TUI) with conversation continuity. This is the
-   path to use when custom MCP connectors aren't available on your Claude plan.
+   the **Issues / Sessions / Chat** tabs. **Chat** shows the
+   Assistant's conversations, the same sessions as on the Mac. This is the path to use when custom MCP connectors aren't available on your Claude plan.
 2. **MCP custom connector.** If your Claude plan supports custom connectors, add
    `https://oracle.<your-domain>/mcp?token=<token>` directly (see step 4 below). Same
    capabilities, exposed as MCP tools.
@@ -226,19 +225,19 @@ pnpm --filter @juancode/oracle-mcp start
 
 Environment variables (all optional):
 
-| Var                              | Default                 | Purpose                                                                                                                                                              |
-| -------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ORACLE_MCP_PORT`                | `4281`                  | Port the sidecar listens on                                                                                                                                          |
-| `ORACLE_MCP_HOST`                | `127.0.0.1`             | Bind address (keep on localhost — the tunnel reaches it)                                                                                                             |
-| `JUANCODE_ORACLE_DIR`            | `~/.juancode/oracle`    | Oracle control dir (mailboxes + `bd` tracker)                                                                                                                        |
-| `JUANCODE_API`                   | `http://127.0.0.1:4280` | Native app's embedded server base URL                                                                                                                                |
-| `JUANCODE_BD_BIN`                | `bd`                    | Path to the `bd` binary                                                                                                                                              |
-| `TELEGRAM_BOT_TOKEN`             | _(unset)_               | BotFather token. When set, the sidecar long-polls Telegram and routes messages through the same Oracle chat backend as the browser console. Unset ⇒ bridge disabled. |
-| `ALLOWED_USER_IDS`               | _(empty)_               | Comma/space-separated numeric Telegram user ids allowed to use the bridge. Empty ⇒ every message is ignored.                                                         |
-| `JUANCODE_GH_WEBHOOK_SECRET`     | _(unset)_               | HMAC secret for `POST /api/github-webhook`. Unset ⇒ the endpoint answers 503 and PR tracking stays poll-only. See "GitHub webhooks" below.                           |
-| `JUANCODE_CONTEXT_ALERT_PERCENT` | _(unset)_               | Context-pressure line (percent of the model's window) that pings observing Telegram chats. Unset/`0` ⇒ no context pings. See "Cost + context alerts".                |
-| `JUANCODE_SESSION_SPEND_CAP_USD` | _(unset)_               | Estimated spend on one session that pings observing chats, in USD. Unset/`0` ⇒ no spend alerts.                                                                      |
-| `JUANCODE_HANDOFF_ALERT_TOKENS`  | _(unset)_               | Context size in tokens past which observing chats are told a handoff would be cheaper (e.g. `250000`). Unset/`0` ⇒ no handoff pings. See "Session handoff".          |
+| Var                              | Default                 | Purpose                                                                                                                                                                        |
+| -------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ORACLE_MCP_PORT`                | `4281`                  | Port the sidecar listens on                                                                                                                                                    |
+| `ORACLE_MCP_HOST`                | `127.0.0.1`             | Bind address (keep on localhost — the tunnel reaches it)                                                                                                                       |
+| `JUANCODE_ORACLE_DIR`            | `~/.juancode/oracle`    | Oracle control dir (mailboxes + `bd` tracker)                                                                                                                                  |
+| `JUANCODE_API`                   | `http://127.0.0.1:4280` | Native app's embedded server base URL                                                                                                                                          |
+| `JUANCODE_BD_BIN`                | `bd`                    | Path to the `bd` binary                                                                                                                                                        |
+| `TELEGRAM_BOT_TOKEN`             | _(unset)_               | BotFather token. When set, the sidecar long-polls Telegram and routes messages into the Assistant conversations the Mac and the browser console show. Unset ⇒ bridge disabled. |
+| `ALLOWED_USER_IDS`               | _(empty)_               | Comma/space-separated numeric Telegram user ids allowed to use the bridge. Empty ⇒ every message is ignored.                                                                   |
+| `JUANCODE_GH_WEBHOOK_SECRET`     | _(unset)_               | HMAC secret for `POST /api/github-webhook`. Unset ⇒ the endpoint answers 503 and PR tracking stays poll-only. See "GitHub webhooks" below.                                     |
+| `JUANCODE_CONTEXT_ALERT_PERCENT` | _(unset)_               | Context-pressure line (percent of the model's window) that pings observing Telegram chats. Unset/`0` ⇒ no context pings. See "Cost + context alerts".                          |
+| `JUANCODE_SESSION_SPEND_CAP_USD` | _(unset)_               | Estimated spend on one session that pings observing chats, in USD. Unset/`0` ⇒ no spend alerts.                                                                                |
+| `JUANCODE_HANDOFF_ALERT_TOKENS`  | _(unset)_               | Context size in tokens past which observing chats are told a handoff would be cheaper (e.g. `250000`). Unset/`0` ⇒ no handoff pings. See "Session handoff".                    |
 
 ### Cost + context alerts (juancode-lncw)
 
@@ -297,34 +296,32 @@ how much context the successor needs to reread.
 
 ### Telegram bridge (juancode-c6y)
 
-With `TELEGRAM_BOT_TOKEN` set, you can chat with Oracle from Telegram using the
-**same brain and session model** as the browser console — each message is routed
-through `oracleChat` (headless `claude -p` with `--resume`), identical to `/api/chat`.
-Transport is long-poll `getUpdates` (no webhook), so it works behind the existing
-`oracle` Cloudflare Tunnel with no inbound port. Each Telegram chat keeps its **own**
-`claude` session id (separate from the browser thread, no cross-talk); `/new` (or
-`/start`) resets it. Replies are chunked to Telegram's 4096-char limit. Only users in
-`ALLOWED_USER_IDS` are answered; everyone else is silently ignored.
+With `TELEGRAM_BOT_TOKEN` set, a Telegram chat talks to one of the **Assistant's
+conversations**: a real CLI session in the control dir, the same one the Mac and the phone
+console show (`src/assistant-conversation.ts`). A message goes in through the daemon's queue;
+the answer is that session's finished turn, sent whole to the chat that asked and to no
+other. Transport is long-poll `getUpdates` (no webhook), so it works behind the existing
+`oracle` Cloudflare Tunnel with no inbound port. Only users in `ALLOWED_USER_IDS` are
+answered; everyone else is silently ignored.
 
-Oracle turns run off the poll loop, one at a time and in order per chat, so session
-replies, buttons and commands are handled while a turn runs. Each update is handled **at
-most once**: its id is saved in `oracle-telegram-inbox.json` before anything acts on it, so
-a restart or a Telegram redelivery never repeats it. A turn that was running or queued when
-the sidecar stopped is reported to its chat on the next start, to resend if still wanted.
+`/new` (or `/start`) makes the next message start a conversation, `/chats` lists them and
+`/chat <n|id>` continues one. Replying to an answer continues the conversation it came from.
+Text starting with `/` that is not a bot command goes to the CLI as typed. The binding is in
+`oracle-chat-bindings.json`.
 
-#### Provider fallback (juancode-c8m)
+Handing a message over runs off the poll loop, in order per chat, and nothing waits for the
+turn. Each update is handled **at most once**: its id is saved in `oracle-telegram-inbox.json`
+before anything acts on it. The answer owed is saved too (`oracle-telegram-awaits.json`), so
+one whose turn ended while the sidecar was down is found in the transcript and sent then.
 
-Telegram turns try **Claude → GPT → Kimi**. A turn that Claude cannot answer (CLI
-failure, error result such as a usage limit, or an empty reply) is re-sent to
-`codex exec --json …` and then `kimi --agent-file … -p …`, both with the inherited
-environment and from the Oracle control dir. The reply says which provider answered.
-Claude and Codex resume **their own** conversation for the chat (`codex exec resume
-<thread>`); the ids live next to the Claude id in `oracle-telegram-sessions.json` and
-`/new` clears them all. Kimi has no send check, so it answers in **text only**: each turn
-is a fresh conversation under an agent profile with `tools: []`. A fallback answer leaves the
-chat's Claude binding untouched, so turns a fallback answered are not in Claude's thread.
-Override binaries with `JUANCODE_CODEX_BIN` / `JUANCODE_KIMI_BIN`. The browser console
-stays Claude-only.
+A sleeping conversation is woken first. A new one starts on Claude; when Claude cannot start,
+on Codex, then OpenCode, and the chat is told which. A message is refused, with the reason, when
+the conversation's CLI would not ask before sending (`src/assistant-gate-status.ts`).
+
+**Conversations from before juancode-krvn.16** were headless Claude ones, listed in
+`oracle-telegram-sessions.json` and `oracle-chat-sessions.json`. Each becomes a session the
+first time it is used, with its history. Both files are only read and stay as a backup. One
+whose transcript is gone from `~/.claude/projects` cannot be opened, and says so.
 
 #### Replies and pings
 
@@ -332,11 +329,11 @@ Every session-scoped bot message (a needs-input or finish ping, a stuck advisory
 `✅ Sent to` confirmation, an `/api/notify` ping) is logged with its Telegram message id
 in `~/.juancode/oracle/oracle-telegram-outbound.json`. A Telegram **reply** to one of
 them is resolved through that log and typed into that session's pty. A plain message
-with no reply-to, or a reply to anything not in the log, goes to the Oracle chat
-(`oracle-telegram-sessions.json`, one Oracle session per chat).
+with no reply-to, or a reply to anything not in the log, goes to the chat's Assistant
+conversation.
 
 A message sent straight to the Bot API (curl with the token) is not in the log, so a
-reply to it can only reach the Oracle. To ping about a session so replies route back to
+reply to it can only reach that conversation. To ping about a session so replies route back to
 it, use `POST /api/notify` or the `oracle_notify_session` MCP tool:
 
 ```sh

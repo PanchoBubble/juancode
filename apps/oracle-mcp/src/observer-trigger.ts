@@ -7,7 +7,7 @@
 //
 // With no chatId of its own, an Oracle/MCP-initiated observe fans the subscription
 // out to every Telegram chat that could receive it: every chat with an Oracle
-// binding (oracle-telegram-sessions.json) plus the allowlisted user ids (for a
+// binding (chat-bindings.ts, or the older oracle-telegram-sessions.json) plus the allowlisted user ids (for a
 // private 1:1 chat Telegram's chatId == userId, so this lets the very first observe
 // work before the bot has ever been messaged). It writes to the SAME
 // oracle-telegram-observers.json store as /observe, so subscriptions created here
@@ -15,6 +15,7 @@
 
 import { sessionsSnapshot } from "./oracle.ts";
 import { parseSessionList, projectName } from "./telegram-format.ts";
+import { boundChatIds } from "./chat-bindings.ts";
 import { listTelegramChatIds } from "./telegram-store.ts";
 import { observeSession, observerChats, unobserveSession } from "./telegram-observe.ts";
 
@@ -39,7 +40,7 @@ function allowedChatIds(raw: string | undefined = process.env.ALLOWED_USER_IDS):
 /** The chats an Oracle/MCP-initiated observe should target: known Oracle-bound
  *  chats ∪ allowlisted ids, deduped, order-stable (known first). */
 export async function resolveObserverChatIds(): Promise<number[]> {
-  const known = await listTelegramChatIds();
+  const known = [...(await listTelegramChatIds()), ...(await boundChatIds())];
   const seen = new Set<number>();
   const out: number[] = [];
   for (const id of [...known, ...allowedChatIds()]) {
