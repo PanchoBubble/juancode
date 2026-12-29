@@ -208,6 +208,9 @@ pub trait SessionsApi: Send + Sync {
     /// ones there.
     fn fold_usage(&self, id: &str, records: &[TranscriptRecord]);
 
+    /// Record that the CLI said something at `at_ms`. A fake with no rows ignores it.
+    fn note_activity(&self, _id: &str, _at_ms: i64) {}
+
     /// Persist every live session's newest bytes before the process goes away.
     ///
     /// On the trait because the daemon's shutdown path only ever holds a
@@ -518,6 +521,10 @@ impl SessionsApi for SessionRegistry {
 
     fn fold_usage(&self, id: &str, records: &[TranscriptRecord]) {
         SessionRegistry::fold_usage(self, id, records)
+    }
+
+    fn note_activity(&self, id: &str, at_ms: i64) {
+        SessionRegistry::note_activity(self, id, at_ms)
     }
 
     fn flush_all(&self) -> usize {

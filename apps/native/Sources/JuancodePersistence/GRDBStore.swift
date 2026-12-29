@@ -156,6 +156,11 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
                 try db.execute(sql: "DROP INDEX IF EXISTS idx_sessions_meta")
             }
 
+            if !cols.contains("last_activity_at") {
+                try db.execute(sql: "ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER")
+                try db.execute(sql: "DROP INDEX IF EXISTS idx_sessions_meta")
+            }
+
             // A covering index over exactly `metaColumns`, so `list()` reads the
             // sidebar's session list straight out of the index and never opens a
             // `sessions` row — whose `scrollback` column makes almost every row spill
@@ -165,7 +170,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
                 CREATE INDEX IF NOT EXISTS idx_sessions_meta ON sessions(
                     created_at DESC, id, provider, cwd, title, status, exit_code, updated_at,
                     cli_session_id, skip_permissions, worktree_path, usage, archived, dormant,
-                    dispatch_id, parent_session_id, prompt_delivery, successor_of
+                    dispatch_id, parent_session_id, prompt_delivery, successor_of, last_activity_at
                 );
                 """)
 
@@ -331,7 +336,8 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             parentSessionId: r["parent_session_id"],
             dispatchId: r["dispatch_id"],
             promptDelivery: Self.decodePromptDelivery(r["prompt_delivery"]),
-            successorOf: r["successor_of"]
+            successorOf: r["successor_of"],
+            lastActivityAt: r["last_activity_at"]
         )
     }
 
@@ -369,13 +375,13 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     private static func insert(_ meta: SessionMeta, _ db: Database) throws {
             try db.execute(sql: """
                 INSERT INTO sessions (id, provider, cwd, title, status, exit_code, cli_session_id,
-                                      scrollback, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, parent_session_id, prompt_delivery, successor_of, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      scrollback, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, parent_session_id, prompt_delivery, successor_of, created_at, updated_at, last_activity_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [
                     meta.id, meta.provider.rawValue, meta.cwd, meta.title, meta.status.rawValue,
                     meta.exitCode, meta.cliSessionId, meta.skipPermissions ? 1 : 0,
                     meta.worktreePath, Self.encodeUsage(meta.usage), meta.archived ? 1 : 0,
-                    meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.createdAt, meta.updatedAt,
+                    meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.createdAt, meta.updatedAt, meta.lastActivityAt,
                 ])
     }
 
@@ -385,12 +391,12 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             try db.execute(sql: """
                 UPDATE sessions
                 SET title = ?, status = ?, exit_code = ?, cli_session_id = ?, scrollback = ?,
-                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, successor_of = ?, updated_at = ?
+                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, successor_of = ?, updated_at = ?, last_activity_at = ?
                 WHERE id = ?
                 """, arguments: [
                     meta.title, meta.status.rawValue, meta.exitCode, meta.cliSessionId, text,
                     meta.skipPermissions ? 1 : 0, meta.worktreePath, Self.encodeUsage(meta.usage),
-                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.updatedAt, meta.id,
+                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.updatedAt, meta.lastActivityAt, meta.id,
                 ])
         }
     }
@@ -405,12 +411,12 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
             try db.execute(sql: """
                 UPDATE sessions
                 SET title = ?, status = ?, exit_code = ?, cli_session_id = ?,
-                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, successor_of = ?, updated_at = ?
+                    skip_permissions = ?, worktree_path = ?, usage = ?, archived = ?, dormant = ?, dispatch_id = ?, parent_session_id = ?, prompt_delivery = ?, successor_of = ?, updated_at = ?, last_activity_at = ?
                 WHERE id = ?
                 """, arguments: [
                     meta.title, meta.status.rawValue, meta.exitCode, meta.cliSessionId,
                     meta.skipPermissions ? 1 : 0, meta.worktreePath, Self.encodeUsage(meta.usage),
-                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.updatedAt, meta.id,
+                    meta.archived ? 1 : 0, meta.dormant ? 1 : 0, meta.dispatchId, meta.parentSessionId, Self.encodePromptDelivery(meta.promptDelivery), meta.successorOf, meta.updatedAt, meta.lastActivityAt, meta.id,
                 ])
     }
 
@@ -516,7 +522,7 @@ public final class GRDBStore: PersistentStore, MessageQueuePersistence, TrackedP
     static let metaColumns = """
         id, provider, cwd, title, status, exit_code, created_at, updated_at, \
         cli_session_id, skip_permissions, worktree_path, usage, archived, dormant, dispatch_id, \
-        parent_session_id, prompt_delivery, successor_of
+        parent_session_id, prompt_delivery, successor_of, last_activity_at
         """
 
     /// The exact statement `list()` runs, shared with the test that asserts its plan.

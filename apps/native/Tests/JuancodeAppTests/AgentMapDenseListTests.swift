@@ -370,7 +370,7 @@ import JuancodeWire
             ]
         )
         #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .all).map(\.id)
-                == ["working-child", "live-orch", "exited-child"])
+                == ["live-orch", "working-child", "exited-child"])
         #expect(AgentMapSwarmBrowser.visibleSessions(in: mixed, filter: .finished).map(\.id)
                 == ["live-orch", "exited-child"])
 

@@ -117,6 +117,7 @@ impl TranscriptSource for CodexJsonl {
                 continue;
             };
             let payload = &row["payload"];
+            let at = row["timestamp"].as_str().and_then(crate::time::epoch_ms);
             // item_completed also mirrors these messages. Read only response_item
             // so each user prompt and assistant reply is emitted exactly once.
             if row["type"] == "response_item" && payload["type"] == "message" {
@@ -137,7 +138,7 @@ impl TranscriptSource for CodexJsonl {
                         _ => None,
                     };
                     if let Some(event) = event {
-                        out.push(Emitted::new(None, None, event));
+                        out.push(Emitted::new(at, None, event));
                     }
                 }
                 continue;
@@ -165,7 +166,7 @@ impl TranscriptSource for CodexJsonl {
                 .unwrap_or(0)
                 .min(input);
             out.push(Emitted::new(
-                None,
+                at,
                 None,
                 TranscriptEvent::UsageSnapshot {
                     usage: TokenUsage {

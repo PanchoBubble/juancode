@@ -19,6 +19,7 @@ import JuancodeCore
             "{\"state\":\"\(state)\",\"verified\":false,\"reason\":\"synthetic evidence\",\"at\":42}".utf8))
     }
     meta.successorOf = "predecessor"
+    meta.lastActivityAt = 77
     meta.promptDelivery = try delivery("pending")
     store!.insert(meta)
     #expect(store!.get(meta.id)?.promptDelivery == meta.promptDelivery)
@@ -27,6 +28,7 @@ import JuancodeCore
     store!.updateMeta(meta)
     #expect(store!.list().first?.promptDelivery == meta.promptDelivery)
     #expect(store!.list().first?.successorOf == "predecessor")
+    #expect(store!.list().first?.activityAt == 77)
     meta.promptDelivery = try delivery("failed")
     store!.update(meta, scrollback: Array("retained".utf8))
     store = nil

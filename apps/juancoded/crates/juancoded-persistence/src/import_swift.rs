@@ -199,6 +199,7 @@ fn translate(row: &SwiftRow) -> SessionMeta {
         exit_code: row.exit_code,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        last_activity_at: row.updated_at,
         cli_session_id: row.cli_session_id.clone(),
         skip_permissions: row.skip_permissions,
         worktree_path: row.worktree_path.clone(),

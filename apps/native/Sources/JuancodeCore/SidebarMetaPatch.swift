@@ -41,6 +41,11 @@ public func metaPatchOutcome(for meta: SessionMeta, in sessions: [SessionMeta]) 
     var invisible = meta
     invisible.usage = held.usage
     invisible.updatedAt = held.updatedAt
+    // The stamp moves on every transcript poll; publishing it once a minute is ample
+    // for a 24h rule.
+    if abs((meta.lastActivityAt ?? 0) - (held.lastActivityAt ?? 0)) < 60_000 {
+        invisible.lastActivityAt = held.lastActivityAt
+    }
     if invisible == held, meta.usage?.badgeLabel == held.usage?.badgeLabel {
         return .noChange
     }
@@ -123,6 +128,7 @@ public func sidebarGroupingFields(_ meta: SessionMeta, matchingTitle: Bool) -> S
     var out = meta
     out.usage = nil
     out.updatedAt = 0
+    out.lastActivityAt = nil
     if !matchingTitle { out.title = "" }
     return out
 }

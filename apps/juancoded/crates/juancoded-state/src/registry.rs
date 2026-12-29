@@ -2818,6 +2818,19 @@ impl SessionRegistry {
         });
     }
 
+    /// Move the row's `last_activity_at` forward. A backlog read passes the file's own
+    /// old timestamps, so it never makes a resumed session look busy today.
+    pub fn note_activity(&self, id: &str, at_ms: i64) {
+        let Some(live) = self.get(id) else {
+            return;
+        };
+        self.edit_meta(id, &live, |meta| {
+            let newer = at_ms > meta.last_activity_at;
+            meta.last_activity_at = meta.last_activity_at.max(at_ms);
+            newer
+        });
+    }
+
     /// Announce a stuck-session advisory for `id`.
     ///
     /// It reads the session's row only to carry its `dispatch_id`, so an advisory

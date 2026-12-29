@@ -3,12 +3,25 @@ import Foundation
 /// The Lanes list of Agents at work (designs/list-view-split.fig, 'A · Lanes'): which lane a card
 /// is in, what its line of facts says, and what a finished piece of work reported.
 public enum WorkLane: Equatable, Sendable {
-    case needsYou, running, past
+    case needsYou, active, past
 
-    /// Anything not asking and not working is past work, a live agent between prompts included.
-    public static func of(_ card: DenseMapList.Card, needsYou: Bool) -> WorkLane {
+    /// How long a card nobody is working in or asking from stays Active.
+    public static let restsAfterMs = 24 * 60 * 60 * 1000
+
+    /// Both times in ms since epoch.
+    public static func of(_ card: DenseMapList.Card, needsYou: Bool, lastActivity: Int, now: Int) -> WorkLane {
         if needsYou { return .needsYou }
-        return card.sessions.contains(where: DenseMapList.isWorking) ? .running : .past
+        if card.sessions.contains(where: DenseMapList.isWorking) { return .active }
+        return now - lastActivity > restsAfterMs ? .past : .active
+    }
+}
+
+extension DenseMapList.Card {
+    /// What an Active card that asks nothing says it is doing.
+    public var standing: String {
+        if sessions.first.map(DenseMapList.isWorking) == true { return "Working" }
+        if sessions.contains(where: DenseMapList.isWorking) { return "Waiting on agents" }
+        return sessions.contains { !$0.status.processGone } ? "Idle" : "Exited"
     }
 }
 

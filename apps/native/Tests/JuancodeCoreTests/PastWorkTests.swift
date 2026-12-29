@@ -9,13 +9,22 @@ import JuancodeWire
                    predecessors: predecessors, children: [], subchains: [])
     }
 
-    /// A live agent between prompts is past work too, and one working child keeps the whole card running.
+    /// A resting card stays Active for 24h; a working or asking one however old it is.
     @Test func lanes() {
         let idle = DenseMapList.Card(id: "a", title: "a", sessions: [session("a", .done)])
+        let exited = DenseMapList.Card(id: "e", title: "e", sessions: [session("e", .exited, gone: true)])
         let mixed = DenseMapList.Card(id: "b", title: "b", sessions: [session("b", .done), session("c", .working)])
-        #expect(WorkLane.of(idle, needsYou: false) == .past)
-        #expect(WorkLane.of(mixed, needsYou: false) == .running)
-        #expect(WorkLane.of(mixed, needsYou: true) == .needsYou)
+        let day = WorkLane.restsAfterMs, now = 10 * day
+        func lane(_ card: DenseMapList.Card, age: Int, needsYou: Bool = false) -> WorkLane {
+            WorkLane.of(card, needsYou: needsYou, lastActivity: now - age, now: now)
+        }
+        for card in [idle, exited] {
+            #expect(lane(card, age: day) == .active)
+            #expect(lane(card, age: day + 1) == .past)
+        }
+        #expect(lane(mixed, age: 3 * day) == .active)
+        #expect(lane(idle, age: 3 * day, needsYou: true) == .needsYou)
+        #expect([idle.standing, exited.standing, mixed.standing] == ["Idle", "Exited", "Waiting on agents"])
     }
 
     @Test func factsSumTheLineageAndReadTheLeadsContext() {

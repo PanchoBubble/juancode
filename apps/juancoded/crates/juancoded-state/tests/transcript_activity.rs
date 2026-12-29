@@ -160,3 +160,25 @@ async fn a_prompt_in_the_transcript_is_proof_it_was_taken_since_a_given_moment()
     assert!(!h.sessions.prompt_taken(&id, "ship it later", 0));
     assert!(!h.sessions.prompt_taken(&id, "  ", 0));
 }
+
+/// The 24h rule reads this stamp: an old record replayed on resume must not move it
+/// back, and editing or killing the session must not move it forward.
+#[tokio::test]
+async fn last_activity_moves_only_with_newer_transcript_times() {
+    let h = Harness::new("transcript-last-activity");
+    let cwd = h.dir.to_string_lossy().into_owned();
+    let id = h.create(&cwd, 80, 24, 1).await;
+    let mut rx = h.sessions.subscribe();
+    let at = |h: &Harness| h.sessions.meta(&id).unwrap().last_activity_at;
+    let born = at(&h);
+
+    h.sessions.note_activity(&id, born - 1);
+    assert_eq!(at(&h), born);
+    h.sessions.note_activity(&id, born + 5);
+    assert_eq!(at(&h), born + 5);
+
+    h.sessions.mark_dormant(&id);
+    h.sessions.kill(&id).expect("kill");
+    wait_for_exit(&mut rx, &id).await;
+    assert_eq!(at(&h), born + 5);
+}

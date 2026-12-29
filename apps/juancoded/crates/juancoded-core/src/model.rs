@@ -131,6 +131,10 @@ pub struct SessionMeta {
     /// ms since epoch, matching the TS `Date.now()` shape.
     pub created_at: i64,
     pub updated_at: i64,
+    /// ms since epoch of the CLI's newest transcript record. Unlike `updated_at`, no
+    /// resume, exit, daemon restart or row edit moves it.
+    #[serde(default)]
+    pub last_activity_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_session_id: Option<String>,
     pub skip_permissions: bool,
@@ -218,6 +222,7 @@ impl SessionMeta {
             exit_code: None,
             created_at: now_ms,
             updated_at: now_ms,
+            last_activity_at: now_ms,
             cli_session_id: None,
             skip_permissions,
             worktree_path: None,

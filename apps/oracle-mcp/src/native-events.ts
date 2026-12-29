@@ -1114,6 +1114,8 @@ export interface Handoff {
   summary: string;
   createdAt: number;
   updatedAt: number;
+  /** Newest transcript record, ms since epoch; absent from an older daemon. */
+  lastActivityAt?: number;
   state: "pending" | "acknowledged" | "closed";
   closureReason?: string;
   evidenceRef?: string;
@@ -1169,6 +1171,7 @@ function parseHandoff(raw: unknown): Handoff | null {
     summary: typeof r.summary === "string" ? r.summary : "",
     createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : 0,
+    lastActivityAt: typeof r.lastActivityAt === "number" ? r.lastActivityAt : undefined,
     state,
     ...(typeof r.beadsIssue === "string" ? { beadsIssue: r.beadsIssue } : {}),
     ...(typeof r.closureReason === "string" ? { closureReason: r.closureReason } : {}),

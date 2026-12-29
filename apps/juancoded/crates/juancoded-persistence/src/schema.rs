@@ -414,6 +414,12 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE queue ADD COLUMN source    TEXT NOT NULL DEFAULT 'wire';
     ALTER TABLE queue ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0;
     "#,
+    // 28: when the CLI last said something. Seeded from `updated_at` before the
+    // boot hydrate gets to stamp it.
+    r#"
+    ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0;
+    UPDATE sessions SET last_activity_at = updated_at;
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -457,6 +463,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Old", "migration preserves historical sessions");
+        let active: i64 = conn
+            .query_row("SELECT last_activity_at FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            active, 100,
+            "an old row's activity starts at its updated_at"
+        );
         conn.execute_batch("INSERT INTO usage_events(ts,kind,name,session_id) VALUES(0,'lifecycle','session.created','old');
             DELETE FROM sessions WHERE id='old';").unwrap();
         migrate(&conn).unwrap();

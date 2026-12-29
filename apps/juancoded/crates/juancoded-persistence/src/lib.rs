@@ -349,6 +349,7 @@ fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
         exit_code: row.get("exit_code")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
+        last_activity_at: row.get("last_activity_at")?,
         cli_session_id: row.get("cli_session_id")?,
         skip_permissions: row.get::<_, i64>("skip_permissions")? != 0,
         worktree_path: row.get("worktree_path")?,
@@ -374,7 +375,7 @@ fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
 const SESSION_COLUMNS: &str = "id, provider, cwd, title, status, exit_code, created_at, \
      updated_at, cli_session_id, skip_permissions, worktree_path, usage, archived, dormant, \
      title_is_manual, kind, parent_session_id, dispatch_id, preset, pinned_model, parked_branch, \
-     prompt_delivery, successor_of";
+     prompt_delivery, successor_of, last_activity_at";
 
 impl SqliteStore {
     /// One statement either way, so a delete cannot land between an existence check
@@ -400,8 +401,8 @@ impl SqliteStore {
             "INSERT INTO sessions (id, provider, cwd, title, status, exit_code, created_at, \
              updated_at, cli_session_id, skip_permissions, worktree_path, usage, archived, \
              dormant, title_is_manual, kind, parent_session_id, dispatch_id, preset, pinned_model, \
-             parked_branch, prompt_delivery, successor_of) \
-             SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?24 \
+             parked_branch, prompt_delivery, successor_of, last_activity_at) \
+             SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?24,?25 \
              WHERE ?23 = 0 OR EXISTS (SELECT 1 FROM sessions WHERE id = ?1) \
              ON CONFLICT(id) DO UPDATE SET provider=excluded.provider, cwd=excluded.cwd, \
              title=excluded.title, status=excluded.status, exit_code=excluded.exit_code, \
@@ -412,7 +413,7 @@ impl SqliteStore {
              parent_session_id=excluded.parent_session_id, dispatch_id=excluded.dispatch_id, \
              preset=excluded.preset, pinned_model=excluded.pinned_model, \
              parked_branch=excluded.parked_branch, prompt_delivery=excluded.prompt_delivery, \
-             successor_of=excluded.successor_of",
+             successor_of=excluded.successor_of, last_activity_at=excluded.last_activity_at",
             params![
                 meta.id,
                 meta.provider.as_str(),
@@ -438,6 +439,7 @@ impl SqliteStore {
                 prompt_delivery,
                 only_existing,
                 meta.successor_of,
+                meta.last_activity_at,
             ],
         )?;
         Ok(changed > 0)

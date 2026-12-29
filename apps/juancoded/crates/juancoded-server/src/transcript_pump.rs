@@ -237,6 +237,17 @@ impl Pump {
         // already spent, and skipping it would have the badge start every restored
         // session at zero.
         sessions.fold_usage(session, &records);
+        // The record's own time; a CLI that writes none (cursor) counts only when
+        // the batch is live.
+        let stamped = records.iter().filter_map(|r| r.at_ms).max();
+        let live_now = (!self.fresh.contains(session)).then(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64)
+        });
+        if let Some(at) = stamped.or(live_now) {
+            sessions.note_activity(session, at);
+        }
         // The preferred activity signal, and the reason this pump is on the liveness
         // path and not just the history one: a session whose tool call has gone
         // screen-quiet for minutes is still writing records, and the detector holds it

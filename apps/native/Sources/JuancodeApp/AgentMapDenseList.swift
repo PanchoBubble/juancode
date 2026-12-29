@@ -47,7 +47,7 @@ struct AgentMapDenseList: View {
 
     /// The cards of one render, sorted into lanes, with what every card needs looked up once.
     private struct Lanes {
-        /// Asking or working, in a fixed order; `needsYou` marks the ones that wait on the owner.
+        /// Asking, working or active within 24h, in a fixed order; `needsYou` marks the ones that wait on the owner.
         var active: [DenseMapList.Card] = []
         var needsYou: Set<String> = []
         /// An active card's own project, and how many others its sessions work in.
@@ -69,7 +69,11 @@ struct AgentMapDenseList: View {
     }
 
     var body: some View {
-        let lanes = lanes()
+        // Ticks so a card crosses 24h without anything else changing.
+        TimelineView(.everyMinute) { _ in content(lanes()) }
+    }
+
+    private func content(_ lanes: Lanes) -> some View {
         GeometryReader { geometry in
             if past != nil {
                 AgentMapPastWork(
@@ -149,8 +153,8 @@ struct AgentMapDenseList: View {
         out.all = layout.watched + layout.live + layout.older
         let metas = model.resultSessionsById
         for card in out.all {
-            let at = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.updatedAt }.max() ?? 0
-            out.updated[card.id] = max(at, card.updatedAt)
+            let at = card.sessions.flatMap { [$0.id] + $0.predecessors }.compactMap { metas[$0]?.activityAt }.max()
+            out.updated[card.id] = at ?? card.updatedAt
         }
         out.origins = Self.origins(out.all, groups: groups, projects: roots.filter { !MapProjects.isControlPath($0.value, controlDir: control) })
         // Saved results come newest first.
@@ -158,11 +162,12 @@ struct AgentMapDenseList: View {
         let prs = Dictionary(model.trackedList.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
         for card in out.all {
             let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
-            switch WorkLane.of(card, needsYou: question != nil || Self.status(card)?.needsAttention == true) {
+            switch WorkLane.of(card, needsYou: question != nil || Self.status(card)?.needsAttention == true,
+                               lastActivity: out.updated[card.id] ?? 0, now: nowMs()) {
             case .needsYou:
                 out.active.append(card)
                 out.needsYou.insert(card.id)
-            case .running: out.active.append(card)
+            case .active: out.active.append(card)
             case .past:
                 out.past.append(PastWorkEntry(
                     card: card, facts: WorkFacts(card, metas: metas), origin: out.origins[card.id] ?? "",
@@ -552,7 +557,7 @@ struct AgentMapDenseList: View {
                     HStack(spacing: 5) {
                         Circle().strokeBorder(working ? AgentMapStyle.color(.working) : AgentMapStyle.label.opacity(0.75), lineWidth: working ? 3.5 : 1.5)
                             .frame(width: 7, height: 7)
-                        Text(working ? "Working" : "Waiting on agents").foregroundStyle(AgentMapStyle.label.opacity(0.75))
+                        Text(card.standing).foregroundStyle(AgentMapStyle.label.opacity(0.75))
                     }
                 }
             }.fixedSize()
@@ -872,9 +877,14 @@ struct AgentMapSwarmBrowser: View {
 
     enum Filter: String, CaseIterable { case all = "All", needsYou = "Needs you", running = "Running", finished = "Done" }
 
+    /// Finished and its process gone: a turn ending alone never moves a row.
+    private static func hasEnded(_ session: MapSession) -> Bool {
+        DenseMapList.isFinished(session) && session.status.processGone
+    }
+
     static func visibleSessions(in card: DenseMapList.Card, filter: Filter) -> [MapSession] {
         switch filter {
-        case .all: card.sessions.filter { !DenseMapList.isFinished($0) } + card.finished
+        case .all: card.sessions.filter { !hasEnded($0) } + card.sessions.filter(hasEnded)
         case .running: card.sessions.filter(DenseMapList.isWorking)
         case .needsYou: card.sessions.filter { $0.status.state == .needsYou }
         case .finished: card.finished
@@ -898,8 +908,8 @@ struct AgentMapSwarmBrowser: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    section("Active", shown.filter { !DenseMapList.isFinished($0) })
-                    section("Done", shown.filter(DenseMapList.isFinished))
+                    section("Active", shown.filter { !Self.hasEnded($0) })
+                    section("Done", shown.filter(Self.hasEnded))
                     if shown.isEmpty { Text("No sessions match this filter").foregroundStyle(AgentMapStyle.labelDim) }
                 }
             }
@@ -935,7 +945,7 @@ struct AgentMapSwarmBrowser: View {
                 } else {
                     if active { Text(AgentMapStyle.name(state)) }
                     if let meta = model.resultSessionsById[session.id] {
-                        Text(shortAge(meta.updatedAt)).foregroundStyle(AgentMapStyle.labelDim)
+                        Text(shortAge(meta.activityAt)).foregroundStyle(AgentMapStyle.labelDim)
                     }
                 }
             }

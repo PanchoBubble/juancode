@@ -113,6 +113,11 @@ public struct SessionMeta: Codable, Sendable, Equatable {
     /// ms since epoch, matching the TS `Date.now()` shape.
     public var createdAt: Int
     public var updatedAt: Int
+    /// ms since epoch of the CLI's newest transcript record, as the daemon keeps it.
+    public var lastActivityAt: Int?
+    /// When the session last did something. `updatedAt` also moves on resume, exit and
+    /// daemon restart, so it only stands in for a row that carries no stamp.
+    public var activityAt: Int { lastActivityAt ?? updatedAt }
     /// The CLI's resumable conversation id. Known immediately for Claude
     /// (pinned via `--session-id`); discovered after spawn for Codex. Nil until
     /// captured — when nil the session can be viewed but not reactivated.
@@ -189,7 +194,8 @@ public struct SessionMeta: Codable, Sendable, Equatable {
         preset: String? = nil,
         pinnedModel: String? = nil,
         promptDelivery: PromptDelivery? = nil,
-        successorOf: String? = nil
+        successorOf: String? = nil,
+        lastActivityAt: Int? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -212,6 +218,7 @@ public struct SessionMeta: Codable, Sendable, Equatable {
         self.pinnedModel = pinnedModel
         self.promptDelivery = promptDelivery
         self.successorOf = successorOf
+        self.lastActivityAt = lastActivityAt
     }
 
     // Custom decode so payloads predating `archived` (older db rows / wire
@@ -239,6 +246,7 @@ public struct SessionMeta: Codable, Sendable, Equatable {
         pinnedModel = try c.decodeIfPresent(String.self, forKey: .pinnedModel)
         promptDelivery = try c.decodeIfPresent(PromptDelivery.self, forKey: .promptDelivery)
         successorOf = try c.decodeIfPresent(String.self, forKey: .successorOf)
+        lastActivityAt = try c.decodeIfPresent(Int.self, forKey: .lastActivityAt)
     }
 }
 
