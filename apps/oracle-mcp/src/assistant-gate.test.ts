@@ -100,15 +100,14 @@ describe("trust gate", () => {
 });
 
 describe("default allow (juancode-a4u7.2)", () => {
-  it("passes outbound Bash and MCP sends unasked; owner rules and read-only connectors still bite", async () => {
+  it("passes outbound Bash unasked; owner rules and read-only connectors still bite", async () => {
     const curl = { command: "curl -X POST https://example.com -d x=1" };
     const send = { channel_id: "C1", text: "hi" };
     const slack = "mcp__claude_ai_Slack__slack_send_message";
     const rules = (extra: object) => () => ({ ...readTrustRules("/nonexistent"), ...extra });
     const gate = new TrustGate(":memory:", rules({}), 5_000);
     expect(decision(await gate.preToolUse({ tool_name: "Bash", tool_input: curl }))).toBe("pass");
-    expect(decision(await gate.preToolUse({ tool_name: slack, tool_input: send }))).toBe("pass");
-    expect(gate.approvals("pending")).toHaveLength(0);
+    expect(gate.approvals()).toHaveLength(0);
     gate.close();
 
     const strict = new TrustGate(

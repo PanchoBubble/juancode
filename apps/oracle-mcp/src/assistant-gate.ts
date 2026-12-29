@@ -19,6 +19,13 @@ import type { Router } from "express";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AssistantHookInput } from "./assistant-hooks.ts";
+import {
+  BrowserSends,
+  connectorSend,
+  isBrowserTool,
+  summarizeSend,
+  type SendVerdict,
+} from "./assistant-sends.ts";
 import { oracleDir } from "./oracle.ts";
 import { ok } from "./tool-result.ts";
 
@@ -38,7 +45,7 @@ export interface TrustRules {
   ask: TrustRule[];
   allow: TrustRule[];
   /** MCP server name (the `<server>` in `mcp__<server>__tool`) → its send level.
-   *  `read` denies send-type calls; `read+send` is the same as the default (allowed). */
+   *  `read` denies send-type calls; `read+send` lets them through without asking. */
   connectors: Record<string, "read" | "read+send">;
   /** What the loader dropped and why, so a typo is visible instead of silently ignored. */
   problems?: string[];
@@ -152,7 +159,6 @@ const READ_TOOL =
   /^([a-z0-9]+_)?(get|list|search|read|fetch|find|query|describe|view|show|count|download)(_|$)/i;
 const SEND_TOOL = /(^|_)(send|reply|forward|post|schedule_message|share|trash|delete)(_|$)/i;
 const DRAFT_TOOL = /draft/i;
-const BROWSER_SUBMIT = /browser.*(submit|fill_form|press_key|type)/i;
 const RISKY_BASH: [RegExp, string][] = [
   [/\bgit\s+push\b/, "git push"],
   [/\brm\s+-\w*(rf|fr)\w*\b|\brm\s+-\w*r\w*\s+-\w*f/, "rm -rf"],
@@ -433,11 +439,7 @@ export function classify(tool: string, input: unknown): { decision: GateDecision
     const detector = args.detector as Record<string, unknown> | undefined;
     if (/^schedule_(create|update)$/.test(name) && typeof detector?.command === "string")
       return classify("Bash", { command: detector.command });
-    if (BROWSER_SUBMIT.test(name)) {
-      const submits =
-        args.submit === true || !/press_key|type/i.test(name) || /^enter$/i.test(String(args.key));
-      if (submits) return { decision: "ask", why: "default: browser submit" };
-    } else if (
+    if (
       SEND_TOOL.test(name) &&
       !DRAFT_TOOL.test(name) &&
       !READ_TOOL.test(name) &&
@@ -646,17 +648,19 @@ export function lockedSkillBash(
   return unsure ? { decision: "ask", dir: mentioned, why: "unsure whether it writes" } : undefined;
 }
 
-/** Owner rules beat the default: deny, then ask, then allow; the default then allows, except a read-only connector's sends. */
+/** Owner rules beat the default: deny, then ask, then allow. The default then asks for a call
+ *  that sends to other people (`send`), denies a read-only connector's, and allows the rest. */
 export function decide(
   tool: string,
   input: unknown,
   rules: TrustRules,
+  send?: SendVerdict,
 ): { decision: GateDecision; why: string } {
   for (const kind of ["deny", "ask", "allow"] as const) {
     const i = rules[kind].findIndex((r) => ruleMatches(r, tool, input));
     if (i >= 0) return { decision: kind, why: `rule ${rules[kind][i]!.id ?? `${kind}[${i}]`}` };
   }
-  const verdict = classify(tool, input);
+  const verdict = send ? { decision: "ask" as const, why: send.why } : classify(tool, input);
   const server = tool.startsWith("mcp__") ? tool.split("__")[1]! : "";
   const level = Object.entries(rules.connectors).find(
     ([name]) => name === server || server.endsWith(`_${name}`),
@@ -664,8 +668,11 @@ export function decide(
   if (verdict.decision !== "ask") return verdict;
   if (level === "read" && verdict.why.includes("outbound"))
     return { decision: "deny", why: `connector ${server} is read-only` };
-  // Owner wants Bash/MCP accepted by default: the risk classifier only labels the log now.
-  // Only an explicit owner `ask` rule (above) or a locked skill raises an approval.
+  if (send)
+    return level === "read+send"
+      ? { decision: "allow", why: `connector ${server} is read+send` }
+      : verdict;
+  // Everything that isn't a send is accepted by default: the classifier only labels the log.
   return { decision: "allow", why: verdict.why };
 }
 
@@ -717,6 +724,7 @@ const NOT_APPROVED = "owner has not approved; do not retry, tell the owner";
 export class TrustGate {
   private db: DatabaseSync;
   private prunedAt = 0;
+  private browser = new BrowserSends();
   private waiters = new Map<string, Set<(state: Approval["state"]) => void>>();
 
   constructor(
@@ -827,6 +835,11 @@ export class TrustGate {
       .get(id) as { tool: string; args: string } | undefined;
     if (!row) return undefined;
     const to = decision === "deny" ? "denied" : "approved";
+    // A click's args ("Send button", e12) say nothing about what it sends: never a standing rule.
+    if (decision === "always" && isBrowserTool(row.tool))
+      throw new AlwaysRefused(
+        "A browser action can't be always allowed: the same click can send anything. Approve it once.",
+      );
     // Write the rule first: a refusal must not have approved the call already.
     if (decision === "always") this.appendAllowRule(row.tool, JSON.parse(row.args), id);
     if (!this.setState(id, "pending", to)) return undefined;
@@ -853,7 +866,19 @@ export class TrustGate {
     const tool = typeof input.tool_name === "string" ? input.tool_name : "";
     const args = input.tool_input ?? {};
     const sessionId = typeof input.session_id === "string" ? input.session_id : null;
-    const summary = summarize(tool, args);
+    const fields = args as Record<string, unknown>;
+    const browser = isBrowserTool(tool);
+    const [, server = "", ...name] = tool.startsWith("mcp__") ? tool.split("__") : [];
+    const send = browser
+      ? this.browser.judge(sessionId ?? "", tool, fields)
+      : server
+        ? connectorSend(server, name.join("__"), fields)
+        : undefined;
+    // What an approval shows and is bound to: the call, plus a browser's page and typed text.
+    const bound = () =>
+      browser && send ? this.browser.shown(sessionId ?? "", tool, fields) : fields;
+    const held = bound();
+    const summary = send ? summarizeSend(tool, held) : summarize(tool, args);
     const entry = (decision: "allow" | "deny", why: string) =>
       this.log({ at: new Date().toISOString(), sessionId, tool, summary, decision, why });
     const out = (decision: "allow" | "deny", reason: string) => ({
@@ -878,7 +903,7 @@ export class TrustGate {
       );
     }
 
-    let verdict = decide(tool, args, this.rules());
+    let verdict = decide(tool, args, this.rules(), send);
     // Owner rules (and "always") still win; only the default pass becomes a question.
     if (shell && verdict.decision === "allow" && verdict.why.startsWith("default"))
       verdict = { decision: "ask", why: `locked skill ${shell.dir}: ${shell.why}` };
@@ -891,8 +916,13 @@ export class TrustGate {
       return out("deny", `Blocked by the owner's trust rules (${verdict.why}). Do not retry.`);
     }
 
+    if (send?.hint && verdict.why === send.why) {
+      entry("deny", `${send.why}: incomplete call`);
+      return out("deny", `Not run: this may send to other people. ${send.hint}`);
+    }
+
     // Needs approval: join an identical pending request, or open one.
-    const hash = callHash(tool, args);
+    const hash = callHash(tool, held);
     let id = (
       this.db
         .prepare("SELECT id FROM trust_approvals WHERE hash=? AND state='pending'")
@@ -904,7 +934,7 @@ export class TrustGate {
         .prepare(
           "INSERT INTO trust_approvals (id, hash, tool, args, summary, session_id, state, created_at) VALUES (?,?,?,?,?,?,'pending',?)",
         )
-        .run(id, hash, tool, canonical(args), summary, sessionId, new Date().toISOString());
+        .run(id, hash, tool, canonical(held), summary, sessionId, new Date().toISOString());
       const a = args as Record<string, unknown>;
       const approval = this.approvals("pending").find((x) => x.id === id)!;
       gateEvents.emit("event", {
@@ -916,6 +946,10 @@ export class TrustGate {
     }
     const state = await this.wait(id, signal);
     if (state === "approved" && this.setState(id, "approved", "used")) {
+      if (callHash(tool, bound()) !== hash) {
+        entry("deny", `approval ${id}: the page changed while waiting`);
+        return out("deny", "The page or typed text changed after the owner was asked. Ask again.");
+      }
       entry("allow", `approval ${id}`);
       return out("allow", `Owner approved this exact call (approval ${id}).`);
     }
@@ -943,7 +977,10 @@ export class TrustGate {
   }
 }
 
-export class RulesFileBroken extends Error {
+/** "Always" can't be recorded for this approval; it stays pending. */
+export class AlwaysRefused extends Error {}
+
+export class RulesFileBroken extends AlwaysRefused {
   constructor(problem: string) {
     super(`Not adding an always-rule: ${problem}. Fix the file, or approve once.`);
   }
@@ -977,7 +1014,7 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
     try {
       state = gate().resolve(req.params.id, decision);
     } catch (e) {
-      if (!(e instanceof RulesFileBroken)) throw e;
+      if (!(e instanceof AlwaysRefused)) throw e;
       res.status(409).json({ error: e.message });
       return;
     }
