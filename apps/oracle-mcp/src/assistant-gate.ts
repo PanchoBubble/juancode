@@ -26,6 +26,7 @@ import {
   summarizeSend,
   type SendVerdict,
 } from "./assistant-sends.ts";
+import { gateStatus, type GateProvider } from "./assistant-gate-status.ts";
 import { oracleDir } from "./oracle.ts";
 import { ok } from "./tool-result.ts";
 
@@ -793,6 +794,14 @@ export class TrustGate {
       .all(Math.max(1, Math.min(500, limit))) as unknown as ActivityEntry[];
   }
 
+  /** When the gate last checked a call of this CLI session (ms), if ever. */
+  lastChecked(sessionId: string): number | undefined {
+    const row = this.db
+      .prepare("SELECT at FROM trust_activity WHERE session_id=? ORDER BY seq DESC LIMIT 1")
+      .get(sessionId) as { at: string } | undefined;
+    return row && Date.parse(row.at);
+  }
+
   approvals(state?: Approval["state"]): Approval[] {
     const cols =
       "id, hash, tool, summary, session_id AS sessionId, state, created_at AS createdAt, resolved_at AS resolvedAt";
@@ -1027,6 +1036,28 @@ export function registerAssistantGateRoutes(router: Router, gate: () => TrustGat
   // The owner rules as the gate reads them now, with anything it dropped in `problems`.
   router.get("/rules", (_req, res) => {
     res.json({ file: rulesFile(), ...readTrustRules() });
+  });
+  // Is a chat on this CLI gated? Without `launchedAt` (ms): one started now. With it, and the
+  // CLI's own `sessionId`: that open chat.
+  router.get("/gate-status/:provider", async (req, res) => {
+    const provider = req.params.provider;
+    if (!["claude", "codex", "opencode", "kimi"].includes(provider)) {
+      res.status(404).json({ error: "Unknown provider" });
+      return;
+    }
+    const { sessionId, launchedAt } = req.query;
+    if (launchedAt !== undefined && !(Number(launchedAt) > 0)) {
+      res.status(400).json({ error: "launchedAt must be a time in ms" });
+      return;
+    }
+    const chat =
+      launchedAt === undefined
+        ? undefined
+        : {
+            launchedAt: Number(launchedAt),
+            lastChecked: typeof sessionId === "string" ? gate().lastChecked(sessionId) : undefined,
+          };
+    res.json({ provider, ...(await gateStatus(provider as GateProvider, chat)) });
   });
   router.get("/activity", (req, res) => {
     const limit = Number(req.query.limit);

@@ -53,6 +53,7 @@ function makeDeps(over: {
     ],
     getFallbackSession: async (chat, provider) => saved.get(`${chat}:${provider}`) ?? null,
     setFallbackSession: async (chat, provider, id) => void saved.set(`${chat}:${provider}`, id),
+    notGatedNote: async (provider) => `NOT GATED ${provider}\n`,
     system: "SYSTEM",
     cwd: "/control",
   };
@@ -92,7 +93,7 @@ describe("telegramChat fallback order", () => {
     expect(r.isError).toBe(false);
     expect(r.sessionId).toBeNull();
     expect(r.reply).toContain("GPT (Codex) answered (Claude unavailable)");
-    expect(r.reply).toContain("done by gpt");
+    expect(r.reply).toContain("NOT GATED codex\ndone by gpt");
     expect(saved.get("7:codex")).toBe("thread-1");
   });
 

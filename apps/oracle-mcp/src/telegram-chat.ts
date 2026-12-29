@@ -13,6 +13,7 @@
 // The exception: a turn that may already have acted (time limit, or a Claude failure after
 // tool use) is never re-run.
 
+import { notGatedNote } from "./assistant-gate-status.ts";
 import {
   type FallbackProvider,
   type ProviderRun,
@@ -39,6 +40,8 @@ export interface TelegramChatDeps {
   }[];
   getFallbackSession: (chatId: number, provider: FallbackProvider) => Promise<string | null>;
   setFallbackSession: (chatId: number, provider: FallbackProvider, id: string) => Promise<void>;
+  /** Said above a fallback's answer when that CLI ran without the trust gate. */
+  notGatedNote: (provider: FallbackProvider) => Promise<string>;
   system: string;
   cwd: string;
 }
@@ -53,6 +56,7 @@ function defaultDeps(): TelegramChatDeps {
     ],
     getFallbackSession,
     setFallbackSession,
+    notGatedNote,
     system: ORACLE_SYSTEM,
     cwd: oracleDir(),
   };
@@ -102,6 +106,7 @@ export async function telegramChat(
 
   for (const { provider, run } of deps.fallbacks) {
     const resume = await deps.getFallbackSession(chatId, provider);
+    const note = await deps.notGatedNote(provider);
     let result = await run(prompt, resume, deps.cwd);
     if (!result.ok && resume && looksLikeStaleSession(result.reply)) {
       result = await run(prompt, null, deps.cwd);
@@ -111,14 +116,14 @@ export async function telegramChat(
     }
     if (result.timedOut) {
       return {
-        reply: `↪ ${PROVIDER_LABEL[provider]}: ${result.reply}`,
+        reply: `↪ ${PROVIDER_LABEL[provider]}: ${note}${result.reply}`,
         isError: true,
         sessionId: null,
       };
     }
     if (result.ok) {
       return {
-        reply: `↪ ${PROVIDER_LABEL[provider]} answered (${failed.join(" and ")} unavailable)\n\n${result.reply.trim()}`,
+        reply: `↪ ${PROVIDER_LABEL[provider]} answered (${failed.join(" and ")} unavailable)\n\n${note}${result.reply.trim()}`,
         isError: false,
         sessionId: null,
       };

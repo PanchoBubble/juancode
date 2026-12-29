@@ -103,13 +103,14 @@ export function isExecutable(path: string): boolean {
  *  or in the CLI's own install dir (the sidecar can start from a GUI login whose PATH
  *  lacks `~/.kimi-code/bin`), else the bare name so the spawn error says what is missing. */
 export function resolveProviderBin(
-  name: FallbackProvider,
+  name: FallbackProvider | "opencode",
   env: NodeJS.ProcessEnv = process.env,
   home = homedir(),
 ): string {
   const override = env[`JUANCODE_${name.toUpperCase()}_BIN`]?.trim();
   if (override) return override;
-  const extra = name === "kimi" ? [join(home, ".kimi-code", "bin")] : [];
+  const extra =
+    name === "codex" ? [] : [join(home, name === "kimi" ? ".kimi-code" : ".opencode", "bin")];
   const dirs = [...(env.PATH ?? "").split(delimiter), ...extra].filter(Boolean);
   for (const dir of dirs) {
     const candidate = join(dir, name);

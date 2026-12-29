@@ -225,7 +225,8 @@ public func prepareOracleControlDir() throws {
     // even if it evolves across app versions.
     try? Data(oracleAgentsMarkdown.utf8).write(to: URL(fileURLWithPath: OraclePaths.agentsFile))
     provisionOracleAgentConfig(dir)
-    // Background checks (juancode-ia9j.29) get the same MCP and hooks in their own dir.
+    provisionOracleSendGates(dir)
+    // Background checks (juancode-ia9j.29) always run on Claude: same MCP and hooks, own dir.
     if (try? fm.createDirectory(
         atPath: OraclePaths.assistantWorkDir, withIntermediateDirectories: true)) != nil {
         provisionOracleAgentConfig(OraclePaths.assistantWorkDir)
@@ -309,6 +310,102 @@ func provisionOracleAgentConfig(_ dir: String) {
     writeJSONObject(mergeOracleClaudeSettings(settings), to: settingsPath)
 }
 
+/// The trust gate for Assistant chats on Codex and OpenCode, as project files of the control
+/// dir. Codex runs the hook only once the owner trusts it in /hooks, and any change to its text
+/// needs trust again, so keep `oraclePreToolUseCommand` stable.
+func provisionOracleSendGates(_ dir: String) {
+    let fm = FileManager.default
+    let codexDir = (dir as NSString).appendingPathComponent(".codex")
+    let hooksPath = (codexDir as NSString).appendingPathComponent("hooks.json")
+    // A file that exists but does not parse is the owner's to fix: never clobber it.
+    if let file = readJSONObject(hooksPath) {
+        var out = file
+        out["hooks"] = mergeOracleHook(
+            file["hooks"] as? [String: Any] ?? [:], event: "PreToolUse",
+            matcher: ".*",  // Codex's regex engine has no lookahead for Claude's matcher
+            command: oraclePreToolUseCommand())
+        // Untouched when nothing changed: its mtime tells a chat opened before from one after.
+        if !NSDictionary(dictionary: out).isEqual(to: file) {
+            try? fm.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
+            writeJSONObject(out, to: hooksPath)
+        }
+    }
+
+    let plugins = (dir as NSString).appendingPathComponent(".opencode/plugins")
+    let pluginPath = (plugins as NSString).appendingPathComponent("juancode-send-gate.js")
+    let plugin = Data(oracleOpencodePlugin.utf8)
+    if fm.contents(atPath: pluginPath) != plugin {
+        try? fm.createDirectory(atPath: plugins, withIntermediateDirectories: true)
+        try? plugin.write(to: URL(fileURLWithPath: pluginPath), options: .atomic)
+    }
+}
+
+/// OpenCode's side of the gate: asks the sidecar before each tool call and throws to block it.
+/// Its id and the versions it was tried with live in the sidecar's assistant-gate-status.ts.
+let oracleOpencodePlugin = #"""
+// Written by juancode at every launch: edits are overwritten.
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+
+const HOOK = "\#(oracleSidecarURL)\#(oracleHookPath)PreToolUse";
+const STOP = " Ask the owner to fix it; do not retry in a loop.";
+// `execute` only runs a script: each tool the script calls comes through here on its own.
+const SKIP = new Set(["read", "grep", "glob", "execute"]);
+
+// OpenCode names a tool `<server>_<tool>`; only its tool list says where the server name ends.
+async function gateName(ctx, id) {
+  if (id === "shell") return "Bash";
+  const tool = (await ctx.tool.list()).find((t) => t.id === id);
+  if (!tool) throw new Error(`juancode could not tell what ${id} is, so it was not run.` + STOP);
+  if (tool.options?.permission === "browser")
+    throw new Error("OpenCode's own browser can't be checked before it sends, so it is off here.");
+  const server = tool.options?.namespace;
+  return server ? `mcp__${server}__${tool.name}` : id;
+}
+
+async function check(ctx, event) {
+  const name = await gateName(ctx, event.tool);
+  let res;
+  try {
+    const token = readFileSync(`${homedir()}/.juancode/remote-token`, "utf8").trim();
+    res = await fetch(HOOK, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Juancode-Assistant": "1",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        hook_event_name: "PreToolUse",
+        session_id: event.sessionID,
+        cwd: ctx.location?.directory,
+        tool_name: name,
+        tool_input: event.input,
+      }),
+      timeout: false, // Bun would give up after 5 minutes; an approval waits up to 9.5
+      signal: AbortSignal.timeout(590_000),
+    });
+  } catch (e) {
+    throw new Error(`juancode could not check this call (${e?.message ?? e}).` + STOP);
+  }
+  if (!res.ok)
+    throw new Error(`The juancode sidecar refused the check (HTTP ${res.status}).` + STOP);
+  const out = (await res.json())?.hookSpecificOutput;
+  if (out && out.permissionDecision !== "allow")
+    throw new Error(out.permissionDecisionReason ?? "Blocked by the owner's trust rules.");
+}
+
+export default {
+  id: "juancode-send-gate",
+  setup: async (ctx) => {
+    await ctx.tool.hook("execute.before", async (event) => {
+      if (!SKIP.has(event.tool)) await check(ctx, event);
+    });
+  },
+};
+
+"""#
+
 /// The Assistant's browser (juancode-ia9j.21): Playwright MCP driving the installed Google
 /// Chrome, headed, with its own persistent profile beside the control dir (default
 /// `~/.juancode/assistant-browser`), so logins survive restarts and the owner's Chrome profile
@@ -358,19 +455,33 @@ func mergeOracleClaudeSettings(_ settings: [String: Any]) -> [String: Any] {
     ]
     var hooks = out["hooks"] as? [String: Any] ?? [:]
     for h in ours {
-        let kept = (hooks[h.event] as? [[String: Any]] ?? []).filter { entry in
-            !((entry["hooks"] as? [[String: Any]]) ?? []).contains {
-                ($0["command"] as? String)?.contains(oracleHookPath) == true
-            }
-        }
         let command = h.event == "PreToolUse"
             ? oraclePreToolUseCommand() : oracleHookCommand(h.event, onFailure: h.onFailure)
-        hooks[h.event] = kept + [[
-            "matcher": h.matcher,
-            "hooks": [["type": "command", "command": command, "timeout": 600]],
-        ]]
+        hooks = mergeOracleHook(hooks, event: h.event, matcher: h.matcher, command: command)
     }
     out["hooks"] = hooks
+    return out
+}
+
+/// Replace our entry for `event` where it stands (Codex keys trust by position), or add it,
+/// keeping every other hook.
+private func mergeOracleHook(
+    _ hooks: [String: Any], event: String, matcher: String, command: String
+) -> [String: Any] {
+    var out = hooks
+    let entries = hooks[event] as? [[String: Any]] ?? []
+    let isOurs = { (entry: [String: Any]) in
+        ((entry["hooks"] as? [[String: Any]]) ?? []).contains {
+            ($0["command"] as? String)?.contains(oracleHookPath) == true
+        }
+    }
+    var kept = entries.filter { !isOurs($0) }
+    let at = entries.firstIndex(where: isOurs) ?? kept.count
+    kept.insert([
+        "matcher": matcher,
+        "hooks": [["type": "command", "command": command, "timeout": 600]],
+    ], at: at)
+    out[event] = kept
     return out
 }
 
@@ -503,9 +614,11 @@ tell the owner what you wanted to do and stop: never retry it in a loop or route
 around the check with another tool. If the sidecar is down, non-read tools are
 denied; say so and ask the owner to start it.
 
-This check is a Claude Code hook. When this chat runs on Codex (or another
-provider) it is NOT gated yet: be especially careful before outbound actions and
-confirm them with the owner.
+Claude Code and OpenCode chats are checked from the start. A Codex chat is checked only
+once the owner has trusted the hook in `/hooks` and reopened the chat. On Codex, before
+your first outbound action, run `echo gate-check` and look for it in `activity_recent`.
+If it is missing, or you can't tell, this chat is NOT gated: say so to the owner and get
+their yes in chat before each email, Slack message or post to other people.
 
 ## Learned skills
 
