@@ -215,10 +215,15 @@ final class AppModel {
         }
     }
     @ObservationIgnored private var clearingSelectionBehindMap = false
-    /// Drop a session that closed from the terminal view. Not a navigation while Agents at
-    /// work covers it: the owner stays where they are.
+    /// The fallback terminal view is what's on screen. Only the Terminal button leads there;
+    /// juancode-givn.14 removes it, this, and every `selection` write guarded by it.
+    var inTerminalView: Bool {
+        !showingAgentMap && !showingGitHub && !showingBeads && !showingBrief && !showingDiffReview
+    }
+    /// Drop a session that closed from the terminal view. Not a navigation while something
+    /// covers it: the owner stays where they are.
     private func clearSelection() {
-        clearingSelectionBehindMap = showingAgentMap
+        clearingSelectionBehindMap = !inTerminalView
         defer { clearingSelectionBehindMap = false }
         selection = nil
     }
@@ -871,9 +876,8 @@ final class AppModel {
         beadsBoard.willNavigate = { [weak self] in self?.beginNavigationChange() }
         beadsBoard.didNavigate = { [weak self] in self?.endNavigationChange() }
         LaunchClock.step("AppModel first refresh") { refresh() }
-        restoreLaunchSelection() // land back on the pane you were in (juancode restore)
-        // ...under Agents at work, the view the app opens on (juancode-l4im.30); Back returns to that pane.
-        showingAgentMap = true
+        restoreLaunchSession()   // land back on the session you were in (juancode restore)
+        showingAgentMap = true   // ...on Agents at work, the view the app opens on (juancode-l4im.30)
         reviveLaunchPlan()       // ...and bring every other open session back with it
         // Route a clicked agent notification back to its session (juancode-bao):
         // activate the app and select that pane (an assistant chat opens in the
@@ -1409,20 +1413,6 @@ final class AppModel {
         (liveSession(id)?.meta.kind ?? metaCache[id]?.kind) == .editor
     }
 
-    /// Move the sidebar selection by `delta` rows within `navOrder` (clamped). With
-    /// nothing selected, jumps to the first (down) or last (up) row.
-    func moveSelection(by delta: Int) {
-        guard !navOrder.isEmpty else { return }
-        if let cur = selection, let idx = navOrder.firstIndex(of: cur) {
-            selection = navOrder[max(0, min(navOrder.count - 1, idx + delta))]
-        } else {
-            selection = delta >= 0 ? navOrder.first : navOrder.last
-        }
-    }
-
-    func selectFirst() { if let f = navOrder.first { selection = f } }
-    func selectLast() { if let l = navOrder.last { selection = l } }
-
     /// A destination includes the content covering the selected terminal. Keeping
     /// review ids preserves the PR's cached diff, comments and delivery target.
     private struct NavigationDestination: Equatable {
@@ -1521,12 +1511,8 @@ final class AppModel {
         return true
     }
 
-    func goBack(clearingSelectionIfExhausted: Bool = false) {
-        if let previous = navHistory.goBack(from: navigationDestination, exists: navigationDestinationExists) {
-            navigate(to: previous)
-        } else if clearingSelectionIfExhausted {
-            selection = nil
-        }
+    func goBack() {
+        navigate(to: navHistory.goBack(from: navigationDestination, exists: navigationDestinationExists))
     }
 
     func goForward() {
@@ -1537,6 +1523,7 @@ final class AppModel {
         guard let target else { return }
         navigatingHistory = true
         defer { navigatingHistory = false }
+        // Terminal-view and overlay visits carry the covered selection (juancode-givn.14).
         if !target.agentMap { selection = target.session }
         chainView = target.chain
         if let row = target.githubRow { github.select(cwd: row.cwd, pr: row.pr) }
@@ -1582,7 +1569,6 @@ final class AppModel {
     /// don't bounce focus back into the pty, and nudge the list to become first responder.
     func focusSidebar() {
         suppressTerminalAutoFocus = true
-        if selection == nil, !showingAgentMap { selectFirst() }
         sidebarFocusToken &+= 1
     }
 
@@ -1764,9 +1750,9 @@ final class AppModel {
               let meta = sessions.first(where: { $0.id == dropped }),
               meta.kind != .editor
         else { return }
-        if showingAgentMap {
+        if !inTerminalView {
             splitOnAgentMap(target, with: dropped, zone: zone)
-            if currentSessionId != target { openOnAgentMap(target) }
+            if !showingAgentMap || currentSessionId != target { openOnAgentMap(target) }
             return
         }
         LayoutTransitionGate.shared.begin()
@@ -1776,7 +1762,7 @@ final class AppModel {
         if editorTabs.activeTab(for: target) == .editor { editorTabs.select(.agent, for: target) }
         editorTabs.select(.agent, for: dropped)
         sessionPairs.split(target, with: dropped, zone: zone)
-        if selection != target { selection = target }
+        if selection != target { selection = target } // terminal view only (juancode-givn.14)
         noteLivePaneVisible(target)
         markPaneOpening(dropped)
         applyReaperProtection()
@@ -1789,7 +1775,7 @@ final class AppModel {
         guard sessionPairs.pair(for: keeping) != nil else { return }
         LayoutTransitionGate.shared.begin()
         sessionPairs.remove(session: keeping)
-        if selection != keeping { selection = keeping }
+        if inTerminalView, selection != keeping { selection = keeping }
         applyReaperProtection()
         focusTerminal()
     }
@@ -1808,7 +1794,6 @@ final class AppModel {
         guard let target = splitTarget(for: id) else { return }
         if showingAgentMap { return splitOnAgentMap(target, with: id) }
         let zone: SessionDropZone = sessionPair(for: target)?.second == target ? .leading : .trailing
-        selectSidebarSession(target)
         splitSession(target, with: id, zone: zone)
     }
 
@@ -1828,7 +1813,7 @@ final class AppModel {
     /// the right rail and the shortcuts follow the keyboard. No focus bump: the click
     /// already gave it the keyboard.
     func activatePairedPane(_ id: String) {
-        guard selection != id, sessionPair(for: id)?.contains(selection ?? "") == true else { return }
+        guard inTerminalView, selection != id, sessionPair(for: id)?.contains(selection ?? "") == true else { return }
         selection = id
     }
 
@@ -1956,7 +1941,7 @@ final class AppModel {
             // selected, land back on the session it was opened from instead of an
             // empty (black) detail pane, and refocus that terminal.
             if s.meta.kind == .editor, self.selection == s.id,
-               let parent = s.meta.parentSessionId, !self.showingAgentMap {
+               let parent = s.meta.parentSessionId, self.inTerminalView {
                 self.selection = parent
                 self.refresh()
                 self.focusTerminal()
@@ -2404,20 +2389,14 @@ final class AppModel {
     }
 
     /// Land on the session a clicked notification points at (juancode-bao): bring the
-    /// app forward and select that pane, or open an assistant chat in the main pane.
-    /// Selection clears the pending unread + OS notification
-    /// through `clearUnread`.
+    /// app forward and open it on Agents at work, an assistant chat included.
     func revealSession(_ id: String) {
         NSApp.activate(ignoringOtherApps: true)
         if isOracleSession(id) {
             openAssistantChat?(id)
-        } else if showingAgentMap {
-            // On the map: open it in the session panel rather than swap the map for the pane.
+        } else {
             agentNotifier.clear(sessionId: id)
             openOnAgentMap(id)
-        } else {
-            selection = id
-            flashFocusRim() // land the eye on the pane the notification pointed at
         }
     }
 
@@ -2717,7 +2696,7 @@ final class AppModel {
             // A completed spawn must not pull the user away from another session.
             guard currentSessionId == target, sessions.contains(where: { $0.id == target }) else { return }
             splitSession(target, with: created.id, zone: .trailing)
-            if showingAgentMap { agentMapLastSession = created.id } else { selection = created.id }
+            if inTerminalView { selection = created.id } else { agentMapLastSession = created.id }
             focusTerminal()
         }
     }
@@ -2734,7 +2713,7 @@ final class AppModel {
         guard let parent = core.liveSession(sessionId)?.meta
                 ?? sessions.first(where: { $0.id == sessionId }),
               parent.kind != .editor else { return }
-        if selection != sessionId { selection = sessionId }
+        if selection != sessionId { selection = sessionId } // terminal view only (juancode-givn.14)
         leaveSessionPairForEditor(sessionId)
         if editorTabs.hasEditor(sessionId) {
             showSessionTab(.editor, for: sessionId)
@@ -3108,20 +3087,8 @@ final class AppModel {
     /// Import a discovered terminal session: register it as a real juancode session
     /// (fresh internal id, same CLI conversation) and resume its CLI conversation.
     func importExternalSession(_ id: String) {
-        guard let ext = externalSessions.first(where: { $0.id == id }) else { return }
-        let meta = insertExternal(ext)
-        selection = meta.id
-        Task {
-            do {
-                let grid = TerminalGrid.spawn
-                _ = try await offMain { [core, meta] in
-                    try core.resume(meta, cols: grid.cols, rows: grid.rows, priorScrollback: [])
-                }
-                refresh()
-            } catch {
-                errorMessage = "Couldn't resume terminal session: \(error)"
-            }
-        }
+        guard externalSessions.contains(where: { $0.id == id }) else { return }
+        openOnAgentMap(id) // imports the row; the panel's open resumes it
     }
 
     /// Register a discovered conversation as one of our rows. Spawns nothing.
@@ -3151,8 +3118,13 @@ final class AppModel {
                                         cwd: cwd, startMs: startMs)
         core.insertSession(meta)
         refresh()
-        if select { selection = meta.id }
+        // Marked before opening, so the panel doesn't resume it a second time.
+        if select {
+            activatingSessions.insert(meta.id)
+            openOnAgentMap(meta.id)
+        }
         Task {
+            defer { if select { activatingSessions.remove(meta.id) } }
             do {
                 let grid = TerminalGrid.spawn
                 _ = try await offMain { [core, meta] in
@@ -4110,7 +4082,7 @@ final class AppModel {
             }
             // The watch lands seconds later: on Agents at work the owner stays where they are.
             guard !showingAgentMap else { return }
-            selection = sessionId
+            openOnAgentMap(sessionId)
             focusTerminal()
         }
     }
@@ -4799,18 +4771,13 @@ final class AppModel {
 
     // MARK: - Launch restore (juancode restore)
 
-    /// Select the pane the last run ended on, so a crash-restart puts you back where
-    /// you were. Only the selection is restored — mounting that one pane is what
-    /// revives it (`openPersistedPane` from `SessionContainer`), so exactly one CLI
-    /// spawns at launch no matter how many sessions were open. The rest of
-    /// `restorePlan.reopen` stay surfaced as sleeping rows and revive when opened.
-    ///
-    /// No-op when the user is already somewhere (a deep link that beat us here) or the
-    /// planned session vanished between the plan and now.
-    private func restoreLaunchSelection() {
-        guard selection == nil, let focus = restorePlan.focus,
-              sessions.contains(where: { $0.id == focus }) else { return }
-        selection = focus
+    /// Reopen Agents at work's panel on the session you were in. `reviveLaunchPlan` resumes
+    /// it first. No-op when a deep link beat us here or the planned session vanished.
+    private func restoreLaunchSession() {
+        guard agentMapLastSession == nil, let focus = restorePlan.focus,
+              sessions.contains(where: { $0.id == focus && $0.kind != .editor }) else { return }
+        agentMapLastSession = focus
+        noteLivePaneVisible(focus)
     }
 
     /// Pacing for the launch sweep.
@@ -5214,11 +5181,12 @@ final class AppModel {
         let cwd = promptPaletteCwd
         if let session = showingAgentMap ? currentSessionId.flatMap { liveSession($0) } : focusedLiveSession(in: cwd) {
             if submit { session.submit(body) } else { session.insert(body) }
-            if showingAgentMap {
-                focusTerminal()
-            } else {
+            if inTerminalView {
                 selection = session.id
                 terminalFocusToken += 1
+            } else {
+                if !showingAgentMap { openOnAgentMap(session.id) }
+                focusTerminal()
             }
             return
         }
@@ -5856,7 +5824,7 @@ final class AppModel {
     func quickOpenCopyPath(_ path: String) {
         guard let sel = quickOpenSessionId, let session = liveSession(sel) else { return }
         session.insert(path)
-        if !showingAgentMap { selection = sel }
+        if !showingAgentMap, !inTerminalView { openOnAgentMap(sel) }
         focusTerminal()
         showingQuickOpen = false
     }
@@ -6135,8 +6103,9 @@ final class AppModel {
     /// which gets selected. On Agents at work it is the open session's panel when that session
     /// is in this project, else the project's own.
     func runProject(_ project: String) {
-        if showingAgentMap {
+        if !inTerminalView {
             guard let template = runCommands(forProject: project).main else { return }
+            if !showingAgentMap { openAgentMap() }
             let open = mapPanelSessionId.flatMap { storedSession($0) }
             let host = open.flatMap { repoRoot(forSession: $0) == project ? $0.cwd : nil } ?? project
             startRun(template, project: project, checkout: project, host: host)
@@ -6147,7 +6116,7 @@ final class AppModel {
         if let selected, repoRoot(forSession: selected) == project {
             host = selected.cwd
         } else if let member = sessions.first(where: { repoRoot(forSession: $0) == project }) {
-            selection = member.id
+            selection = member.id // terminal view only (juancode-givn.14)
             host = member.cwd
         } else {
             host = project
@@ -6160,7 +6129,7 @@ final class AppModel {
     /// that session's checkout, selecting the session so its panel is on screen.
     func runInSession(_ meta: SessionMeta) {
         guard let template = runCommand(forSession: meta) else { return }
-        if showingAgentMap { openOnAgentMap(meta.id) } else { selection = meta.id }
+        if inTerminalView { selection = meta.id } else { openOnAgentMap(meta.id) }
         startRun(template, project: repoRoot(forSession: meta), checkout: meta.cwd, host: meta.cwd)
     }
 
@@ -6599,6 +6568,7 @@ final class AppModel {
     var savedOutput: AttentionItem? { savedOutputId.flatMap { result(id: $0) } }
     func openSavedOutput(id: String) {
         guard result(id: id) != nil else { return }
+        if !showingAgentMap { openAgentMap() }
         savedOutputId = id
     }
     func closeSavedOutput() {
@@ -7193,59 +7163,6 @@ final class AppModel {
             || savedResults.contains { $0.sessionId == target && ($0.result?.session).map(canReopenSavedResult) == true }
     }
 
-    /// Reopen a closed session from its saved result viewer, on the map or in Sessions view.
-    func reopenSavedResultSession(_ id: String) {
-        if showingAgentMap {
-            openOnAgentMap(id)
-            return
-        }
-        let target = sessionOnAgentMap(id)?.id ?? id
-        savedOutputId = nil
-        if core.session(target) != nil {
-            beginNavigationChange()
-            defer { endNavigationChange() }
-            let wasReviewing = showingDiffReview
-            chainView = nil
-            selection = target
-            if wasReviewing { focusTerminal() }
-            return
-        }
-        guard !isLive(target), !isActivating(target),
-              let meta = savedResults.first(where: { $0.sessionId == target })?.result?.session,
-              canReopenSavedResult(meta) else {
-            _ = openClosedResult(sessionId: id)
-            return
-        }
-        stoppedPanes.remove(target)
-        activatingSessions.insert(target)
-        Task {
-            defer { activatingSessions.remove(target) }
-            let grid = resumeGrid(for: meta)
-            do {
-                _ = try await offMain { [core] in
-                    try core.reopenResult(target, cols: grid.cols, rows: grid.rows)
-                }
-                refresh()
-                chainView = nil
-                selection = target
-                focusTerminal()
-            } catch {
-                errorMessage = "Failed to reopen session: \(error.localizedDescription)"
-                _ = openClosedResult(sessionId: id)
-            }
-        }
-    }
-
-    func openSessionFromMap(_ id: String) {
-        LocalAnalytics.track("map.openSession", sessionId: id)
-        guard isLive(id) else {
-            agentMap(.terminal(id))
-            return
-        }
-        selectSidebarSession(id)
-        focusTerminal()
-    }
-
     /// Only explicit opens revive a PTY. Browsing the map must not launch agents.
     /// `savedOutput: false` (dense-list cards) keeps a closed, unreopenable session on its terminal panel.
     func openMapSession(_ id: String, savedOutput: Bool = true) -> Bool {
@@ -7642,7 +7559,6 @@ final class AppModel {
     }
 
     struct ReturnPoint: Equatable {
-        let onAgentMap: Bool
         /// The session the map's panel had open.
         let mapSession: String?
     }
@@ -7679,7 +7595,7 @@ final class AppModel {
         if chainView == nil { LocalAnalytics.track("panel.chain") }
         ensureLoaded(chain.members.filter { $0.kind == .session }.map(\.ref))
         let returnTo = chainView?.returnTo
-            ?? ReturnPoint(onAgentMap: showingAgentMap, mapSession: agentMapLastSession)
+            ?? ReturnPoint(mapSession: agentMapLastSession)
         // Also closes GitHub, Beads, the brief and a review, which would cover the chain.
         showingAgentMap = true
         UserDefaults.standard.set(mode.rawValue, forKey: ChainOverviewMode.storageKey)
@@ -7691,14 +7607,19 @@ final class AppModel {
 
     /// A sidebar click leaves the chain on the clicked session, even its current tab.
     func selectSidebarSession(_ id: String) {
-        if openClosedResult(sessionId: id) { return }
-        savedOutputId = nil
+        if openClosedResult(sessionId: id) { chainView = nil; return }
+        chainView = nil
+        openOnAgentMap(id)
+    }
+
+    /// The toolbar's Terminal button, the one way into the terminal view. juancode-givn.14 removes it.
+    func showTerminalView(_ id: String?) {
         beginNavigationChange()
         defer { endNavigationChange() }
-        let wasReviewing = showingDiffReview
+        savedOutputId = nil
         chainView = nil
-        selection = id
-        if wasReviewing { focusTerminal() }
+        if let id { selection = id } else { showingAgentMap = false }
+        focusTerminal()
     }
 
     /// Close the chain view and go back to where it was opened from (no session panel,
@@ -7708,11 +7629,6 @@ final class AppModel {
         defer { endNavigationChange() }
         guard let open = chainView else { return }
         chainView = nil
-        guard open.returnTo.onAgentMap else {
-            showingAgentMap = false
-            focusTerminal()
-            return
-        }
         let back = open.returnTo.mapSession.flatMap { panelSession($0) == nil ? nil : $0 }
         if agentMapLastSession != back { agentMapLastSession = back }
         if let back { noteLivePaneVisible(back) }
@@ -7979,7 +7895,7 @@ final class AppModel {
         sessionPairs.remove(session: id)
         pinnedSessions.remove(id)
         if selection == id {
-            if showingAgentMap { clearSelection() } else { selection = editorParent ?? neighbor }
+            if inTerminalView { selection = editorParent ?? neighbor } else { clearSelection() }
         }
         if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
         clearUnreadMarks(id)
@@ -8009,7 +7925,7 @@ final class AppModel {
         // Resolved BEFORE the kill: liveness is read off the registry, so after the
         // kill the dying row would look like every other dead row.
         // On Agents at work the panel keeps the killed session and shows its stopped card.
-        let landing = selection == id && !showingAgentMap ? landingAfterKill(id) : nil
+        let landing = selection == id && inTerminalView ? landingAfterKill(id) : nil
         session.kill()
         stoppedPanes.insert(id)
         if let landing { selection = landing }
@@ -8072,8 +7988,8 @@ final class AppModel {
             sessionPairs.remove(session: id)
             pinnedSessions.remove(id)
             if selection == id {
-                if showingAgentMap { clearSelection() }
-                else { selection = editorParent.flatMap { idSet.contains($0) ? nil : $0 } ?? fallback }
+                if inTerminalView { selection = editorParent.flatMap { idSet.contains($0) ? nil : $0 } ?? fallback }
+                else { clearSelection() }
             }
             if agentMapLastSession == id { replaceAgentMapSession(with: nil) }
             clearUnreadMarks(id)

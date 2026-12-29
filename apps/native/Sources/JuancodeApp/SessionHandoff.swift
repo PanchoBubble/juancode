@@ -192,7 +192,7 @@ extension AppModel {
         guard let next = handoffFollow.successorToSelect(
             selection: showingAgentMap ? agentMapLastSession : selection, sessions: sessions) else { return }
         // On Agents at work the panel follows in place, and nothing navigates.
-        if showingAgentMap { replaceAgentMapSession(with: next) } else { selection = next }
+        if inTerminalView { selection = next } else { replaceAgentMapSession(with: next) }
     }
 
     /// "Check again" after an unknown outcome: a recorded successor, else ready to retry.

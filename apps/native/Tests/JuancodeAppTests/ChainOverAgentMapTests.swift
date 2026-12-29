@@ -54,12 +54,13 @@ import Testing
 
         app.openChain(slug: "swarm")
         app.selectSidebarSession("outside")
-        #expect(app.chainView == nil && !app.showingAgentMap)
+        #expect(app.chainView == nil && app.showingAgentMap)
 
-        // Opened from the terminal view, closing goes back there.
+        // Opened from the terminal view, closing stays on Agents at work.
+        app.showTerminalView("outside")
         app.openChain(slug: "swarm")
         app.exitChain()
-        #expect(!app.showingAgentMap && app.selection == "outside")
+        #expect(app.showingAgentMap && app.chainView == nil)
     }
 
     @Test func aPickedMemberLandsInTheMountedMapsPanel() async {

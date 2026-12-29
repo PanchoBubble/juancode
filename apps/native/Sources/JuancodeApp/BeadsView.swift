@@ -81,7 +81,7 @@ extension AppModel {
     }
 
     func beadsBack() {
-        if !beadsBoard.back() { showingBeads = false }
+        if !beadsBoard.back() { openAgentMap() }
     }
 
     /// Every tracker the board can show: the Oracle's global one first, then each
@@ -124,7 +124,7 @@ struct BeadsView: View {
                     BeadsProjectView(cwd: cwd).id(cwd)
                 } else {
                     // No project: the projects overview is gone, so there is nothing to show.
-                    Color.clear.onAppear { model.showingBeads = false }
+                    Color.clear.onAppear { model.openAgentMap() }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -160,7 +160,7 @@ struct BeadsView: View {
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
             Button { refresh(board) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless).help("Refresh").clickCursor()
-            Button { model.showingBeads = false } label: { Image(systemName: "xmark") }
+            Button { model.openAgentMap() } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless).help("Close").clickCursor()
         }
         .padding(.horizontal, 14)
@@ -313,7 +313,7 @@ private struct BeadsProjectView: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(sessions, id: \.id) { s in
-                        Button { model.selection = s.id } label: {
+                        Button { model.revealSession(s.id) } label: {
                             HStack(spacing: 6) {
                                 Circle().fill(activityTint(model.activity(s.id))).frame(width: 7, height: 7)
                                 Text(s.title).font(.system(size: 12)).lineLimit(1)

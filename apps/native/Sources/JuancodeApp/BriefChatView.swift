@@ -16,7 +16,7 @@ struct BriefChatView: View {
     var body: some View {
         let section = assistant.briefSection
         VStack(spacing: 0) {
-            AssistantPanelHeader(listing: $listing) { if let close { close() } else { model.showingBrief = false } }
+            AssistantPanelHeader(listing: $listing) { if let close { close() } else { model.openAgentMap() } }
             Rectangle().fill(WorkspaceTheme.raised).frame(height: 1)
             if listing {
                 AssistantConversationList(assistant: assistant) { listing = false } onBrief: {
@@ -57,7 +57,7 @@ struct BriefChatView: View {
         .task { if assistant.snapshot == nil { await assistant.load() } }
         .onChange(of: section, initial: true) { visited.insert(section) }
         .onExitCommand {
-            if listing { listing = false } else if let close { close() } else { model.showingBrief = false }
+            if listing { listing = false } else if let close { close() } else { model.openAgentMap() }
         }
         .assistantItemSheet(assistant)
     }

@@ -164,7 +164,7 @@ import JuancodeServices
         app.mapStore.rebuild()
         app.showingAgentMap = true
         #expect(app.canOpenMapTerminal(session.id))
-        app.openSessionFromMap(session.id)
+        app.agentMap(.terminal(session.id))
         #expect(app.agentMapCommand == .terminal(session.id))
         try #require(app.openClosedResult(sessionId: session.id))
         #expect(app.openMapSession(session.id))
@@ -284,7 +284,7 @@ import JuancodeServices
         #expect(app.savedOutputId != nil)
     }
 
-    @Test func closedReadResultReopensOffMapAndFallsBackWhenWorktreeWasReleased() async throws {
+    @Test func closedReadResultReopensOnAgentsAtWorkAndFallsBackWhenWorktreeWasReleased() async throws {
         _ = NSApplication.shared
         let releasedWorktree = try completion("wt-closed", read: true, cliID: "cli-wt", worktreePath: "/worktrees/slot-18")
         let storedRead = try completion("stored-read", read: true, cliID: nil)
@@ -313,24 +313,20 @@ import JuancodeServices
         for _ in 0..<100 where app.isActivating("stored-read") { await Nap.ms(10) }
         #expect(app.savedOutputId == storedRead.id)
 
-        // Off-map: clicking a closed ✓ Read session shows SavedResultViewer, and "Open terminal" reopens it.
-        app.showingAgentMap = false
+        // Over another view: the click lands on Agents at work with the saved output.
+        app.showingGitHub = true
         app.closeSavedOutput()
         app.selectSidebarSession("stored-read")
-        #expect(app.savedOutputId == storedRead.id)
+        #expect(app.showingAgentMap && app.savedOutputId == storedRead.id)
         #expect(app.canReopenSession("stored-read"))
-        let tokenBefore = app.paneOpenToken
-        app.reopenSavedResultSession("stored-read")
-        #expect(app.savedOutputId == nil)
-        #expect(app.selection == "stored-read")
-        #expect(app.isActivating("stored-read"))
-        #expect(app.paneOpenToken == tokenBefore + 1)
+        app.openOnAgentMap("stored-read")
+        #expect(app.savedOutputId == nil && app.agentMapFocusRequest == "stored-read")
 
-        // Off-map saved-result-only session: canReopenSession is true and failed reopenResult restores SavedResultViewer.
         app.selectSidebarSession("reopenable-only")
         #expect(app.savedOutputId == reopenableOnly.id)
         #expect(app.canReopenSession("reopenable-only"))
-        app.reopenSavedResultSession("reopenable-only")
+        app.openOnAgentMap("reopenable-only")
+        #expect(app.openMapSession("reopenable-only"))
         for _ in 0..<100 where app.isActivating("reopenable-only") { await Nap.ms(10) }
         #expect(core.reopenedIds.withLock { $0 } == ["reopenable-only"])
         #expect(app.savedOutputId == reopenableOnly.id)

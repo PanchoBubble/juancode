@@ -230,7 +230,7 @@ struct StartLoopSheet: View {
             // A live orchestrator on this epic already: go to it rather than make a second.
             let session = (reply?["sessionId"] ?? reply?["conflictingSessionId"]) as? String
             if reply?["ok"] as? Bool == true || session != nil {
-                if let session { model.selection = session }
+                if let session { model.revealSession(session) }
                 else { model.errorMessage = (reply?["message"] as? String) ?? "Loop queued." }
                 dismiss()
                 return

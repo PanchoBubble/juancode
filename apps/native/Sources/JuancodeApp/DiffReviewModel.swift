@@ -190,9 +190,8 @@ extension AppModel {
         beginNavigationChange()
         defer { endNavigationChange() }
         guard let id = sessionId ?? currentSessionId else { return }
-        // In the terminal view the review sits over `selection`, so that must be the session
-        // asked for. On Agents at work selecting would leave the map.
-        if !showingAgentMap, selection != id { selection = id }
+        // The review sits over Agents at work, on the session asked for.
+        if !showingAgentMap { openOnAgentMap(id) }
         diffReviewPrId = nil
         diffReviewSessionId = id
         showingDiffReview = true
@@ -236,7 +235,7 @@ extension AppModel {
             if chainCoversMap { terminalFocusToken &+= 1 } else if diffReviewSessionId != nil { focusTerminal() }
             return
         }
-        if fromPr { showingGitHub = true } else { focusTerminal() }
+        if fromPr { showingGitHub = true } else { openAgentMap(); focusTerminal() }
     }
 
     /// ⌘⇧D: over a PR's detail in the GitHub view it reviews that PR, anywhere else
@@ -267,7 +266,7 @@ extension AppModel {
         if let target = diffReview.prTarget(id) {
             openPrDiffReview(target.pr, cwd: target.cwd, intent: target.intent)
         } else if sessions.contains(where: { $0.id == id }) {
-            if showingAgentMap { openOnAgentMap(id) } else { selectSidebarSession(id) }
+            openOnAgentMap(id)
             openDiffReview(id)
         } else {
             errorMessage = "This review's session is no longer available. Its notes are still saved."

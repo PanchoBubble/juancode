@@ -364,7 +364,7 @@ struct GitHubView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Refresh PR details")
-                Button { model.showingGitHub = false } label: {
+                Button { model.openAgentMap() } label: {
                     Image(systemName: "xmark")
                 }
                 .buttonStyle(.borderless)
@@ -387,7 +387,7 @@ struct GitHubView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.appSurface)
-        .onExitCommand { model.showingGitHub = false }
+        .onExitCommand { model.openAgentMap() }
         .onChange(of: model.githubScope.flatMap { model.prs($0) }) { _, _ in
             model.resolvePendingBranchSelect()
         }
@@ -415,7 +415,7 @@ private struct GitHubPrActions: View {
             .help("Review the PR's diff against its base branch in the full-width review (⌘⇧D): comment on lines, send them to the PR's agent")
         if let t = tracked {
             // `selection`'s didSet closes the GitHub view.
-            Button("Go to Session") { model.selection = t.sessionId }
+            Button("Go to Session") { model.revealSession(t.sessionId) }
             Button("Untrack") { model.untrackPr(t.id) }
                 .disabled(!model.supports(.trackedPrs))
         } else {

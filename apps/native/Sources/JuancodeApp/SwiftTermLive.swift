@@ -592,12 +592,12 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         }
         if model.showingBrief, keyCode == 53,
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
-            model.showingBrief = false
+            model.openAgentMap()
             return true
         }
         if model.showingGitHub, keyCode == 53,
            mods.intersection([.command, .shift, .control, .option]).isEmpty {
-            model.showingGitHub = false
+            model.openAgentMap()
             return true
         }
         // The GitHub overlay covers the window, so it owns plain-key nav while it's up

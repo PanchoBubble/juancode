@@ -122,7 +122,7 @@ import Testing
         app.mapStore.rebuild()
 
         // Non-map session X -> Map -> A -> close to overview -> B.
-        app.selectSidebarSession(x.id)
+        app.showTerminalView(x.id)
         #expect(!app.showingAgentMap)
         #expect(app.selection == x.id)
 
@@ -167,7 +167,7 @@ import Testing
         app.sessions = rows
         app.mapStore.rebuild()
 
-        app.selectSidebarSession(bg.id)
+        app.showTerminalView(bg.id)
         app.openAgentMap()
         app.agentMapLastSession = a.id
         app.agentMapLastSession = b.id
@@ -189,6 +189,23 @@ import Testing
         app.goBack()
         #expect(app.showingAgentMap && app.agentMapLastSession == nil)
         #expect(!app.canGoBack)
+    }
+
+    @Test func aSidebarClickAndClosingAnOverlayLandOnAgentsAtWork() {
+        _ = NSApplication.shared
+        let a = meta("land-a"), b = meta("land-b")
+        let app = AppModel(core: FakeOracleCore([a, b], liveIds: [a.id, b.id]))
+        app.sessions = [a, b]
+        app.mapStore.rebuild()
+        app.showingGitHub = true
+        app.selectSidebarSession(b.id)
+        #expect(app.showingAgentMap && !app.showingGitHub && app.agentMapFocusRequest == b.id)
+        #expect(app.selection == nil)
+        app.showingBeads = true
+        app.beadsBack()
+        #expect(app.showingAgentMap && !app.showingBeads)
+        app.revealSession(a.id)
+        #expect(app.agentMapFocusRequest == a.id && app.selection == nil)
     }
 
     @Test func mapToolbarWidthLeavesRoomForHistoryButtonsAcrossWidths() {

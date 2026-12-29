@@ -82,7 +82,7 @@ struct SavedResultViewer: View {
                         }.disabled(pending)
                     }
                     if model.canReopenSession(item.sessionId) {
-                        Button("Open terminal", systemImage: "terminal") { model.reopenSavedResultSession(item.sessionId) }
+                        Button("Open terminal", systemImage: "terminal") { model.openOnAgentMap(item.sessionId) }
                     }
                     Button("Close") { model.closeSavedOutput() }
                     Spacer(minLength: 0)

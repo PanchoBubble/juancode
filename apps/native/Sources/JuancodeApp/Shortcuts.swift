@@ -462,7 +462,7 @@ func performShortcut(_ action: ShortcutAction, model: AppModel, oracle: OracleMo
             model.openEditorForSelection()
         }
     case .splitEditor:
-        if !model.showingAgentMap, let sel = model.selection { model.toggleSplitEditor(sel) }
+        if model.inTerminalView, let sel = model.selection { model.toggleSplitEditor(sel) }
     case .togglePin:
         if let id = pinShortcutTarget(model: model, oracle: oracle) { model.togglePinned(id) }
     case .globalIssues: model.openOracleBeads()

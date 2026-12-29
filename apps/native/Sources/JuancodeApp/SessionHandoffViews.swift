@@ -113,13 +113,7 @@ struct HandoffStatusCard: View {
         default:
             if let successor = model.handoffSuccessor(of: meta.id) {
                 Button("Open new session ›") {
-                    if model.showingAgentMap, model.sessionOnAgentMap(successor) != nil {
-                        model.agentMap(.terminal(successor))
-                    } else {
-                        model.savedOutputId = nil
-                        model.selection = successor
-                        model.showSessionTab(.agent, for: successor)
-                    }
+                    model.openOnAgentMap(successor)
                 }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                     .clickCursor()

@@ -417,7 +417,6 @@ struct JumpPaletteView: View {
             model.selectSidebarSession(meta.id)
         }
         model.focusTerminal()
-        model.flashFocusRim() // flash the landed pane's rim (juancode-vz1)
         dismiss()
     }
 }

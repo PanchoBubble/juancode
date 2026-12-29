@@ -184,18 +184,16 @@ import JuancodeWire
         #expect(app.terminalFocusToken == token + 1)
         #expect(keys == [.focusTerminal])
         app.showingAgentMap = true
-        app.selectSidebarSession("selected-pebble")
-        app.focusTerminal()
+        app.showTerminalView("selected-pebble")
         #expect(!app.showingAgentMap)
         #expect(app.selection == "selected-pebble")
         #expect(app.terminalFocusToken == token + 2)
         #expect(keys == [.focusTerminal])
     }
 
-    /// Clicking a closed/dormant sidebar session without saved output routes on-map through
-    /// `agentMap.hidden`, and off-map bumps `paneOpenToken` even when already selected so
-    /// `SessionContainer` re-runs `openPersistedPane`.
-    @Test func closedDormantSidebarSessionReopensOnMapAndOffMapIncludingRepeatedSelection() {
+    /// Clicking a closed/dormant sidebar session without saved output opens it on Agents at
+    /// work, from the map or from over another view.
+    @Test func closedDormantSidebarSessionOpensOnAgentsAtWork() {
         _ = NSApplication.shared
         let id = UUID().uuidString
         let dormant = SessionMeta(id: id, provider: .codex, cwd: "/luma-desktop",
@@ -213,20 +211,9 @@ import JuancodeWire
         #expect(app.pickOnAgentMap(.session(id)))
         #expect(app.agentMapSidebarRequest == .session(id))
 
-        // Off-map: first selection and repeated selection both mark opening and bump paneOpenToken.
         app.showingAgentMap = false
-        let t0 = app.paneOpenToken
         app.selectSidebarSession(id)
-        #expect(app.selection == id)
-        #expect(app.isActivating(id))
-        #expect(app.paneOpenToken == t0 + 1)
-
-        // Re-selecting the same dormant session (e.g. after returning from map) re-triggers open.
-        app.showingAgentMap = true
-        app.selectSidebarSession(id)
-        #expect(!app.showingAgentMap)
-        #expect(app.selection == id)
-        #expect(app.isActivating(id))
-        #expect(app.paneOpenToken == t0 + 2)
+        #expect(app.showingAgentMap && app.agentMapFocusRequest == id)
+        #expect(app.selection == nil)
     }
 }

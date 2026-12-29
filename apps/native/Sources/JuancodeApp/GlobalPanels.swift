@@ -467,7 +467,7 @@ private struct TrackedIssueRow: View {
                     if let u = URL(string: issue.url) { NSWorkspace.shared.open(u) }
                 }
                 .buttonStyle(.borderless).font(.system(size: 11)).clickCursor()
-                Button("Go to session") { dismiss(); model.selection = issue.sessionId }
+                Button("Go to session") { dismiss(); model.revealSession(issue.sessionId) }
                     .buttonStyle(.borderless).font(.system(size: 11)).clickCursor()
                 Button("Untrack") { model.untrackIssue(issue.id) }
                     .buttonStyle(.borderless).font(.system(size: 11))
@@ -627,7 +627,7 @@ private struct SessionHealthRow: View {
                         .help("Force-terminate this stuck agent (keeps the session so you can inspect it)")
                         .clickCursor()
                 }
-                Button("Go to session") { dismiss(); model.selection = report.id }
+                Button("Go to session") { dismiss(); model.revealSession(report.id) }
                     .buttonStyle(.borderless).font(.system(size: 11)).clickCursor()
                 Button("Dismiss") { model.dismissHealth(report.id) }
                     .buttonStyle(.borderless).font(.system(size: 11))

@@ -161,8 +161,7 @@ struct DispatchGraphPanel: View {
     private func jump(_ node: GraphNode) {
         switch node.jump {
         case .session(let id):
-            model.selection = id
-            model.flashFocusRim()
+            model.revealSession(id)
             dismiss()
         case .pr(let cwd, let number):
             if let t = model.trackedPr(cwd: cwd, number: number) {
@@ -181,8 +180,7 @@ struct DispatchGraphPanel: View {
             UserDefaults.standard.set("Issues", forKey: "session.sidePanel.tab")
             UserDefaults.standard.set(true, forKey: "session.sidePanel.shown")
             model.loadBeads(session.cwd)
-            model.selection = session.id
-            model.flashFocusRim()
+            model.revealSession(session.id)
             dismiss()
         case nil:
             break

@@ -854,7 +854,7 @@ private struct NotificationsBell: View {
                         if askingSessions.contains(meta.id) {
                             openAssistantInbox()
                         } else {
-                            model.selection = meta.id
+                            model.revealSession(meta.id)
                             showing = false
                         }
                     } label: {
@@ -1093,12 +1093,7 @@ private struct WorkspaceViewSwitcher: View {
             }
             WorkspaceIconButton(label: "Terminal", systemImage: "terminal",
                                 isSelected: !model.showingAgentMap) {
-                if let id = model.agentMapTerminalHost ?? model.selection {
-                    model.selectSidebarSession(id)
-                } else {
-                    model.showingAgentMap = false
-                    model.focusTerminal()
-                }
+                model.showTerminalView(model.agentMapTerminalHost ?? model.selection)
             }
         }
     }
@@ -2853,8 +2848,7 @@ struct SidebarView: View {
             Section {
                 ForEach(issues) { issue in
                     Button {
-                        model.selection = issue.sessionId
-                        if model.showingGitHub { model.showingGitHub = false }
+                        model.revealSession(issue.sessionId)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "ticket")

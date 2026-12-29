@@ -546,8 +546,6 @@ struct AgentMapView: View {
                         closePanel()
                     } else if selected != nil {
                         tuckSelected()
-                    } else {
-                        model.showingAgentMap = false
                     }
                 }
             }

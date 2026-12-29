@@ -57,7 +57,7 @@ import JuancodeWire
         await Nap.ms(30)
         model.showingAgentMap = false
         oracle.openAssistantChat("oracle-b")
-        #expect(model.selection == "oracle-b")
+        #expect(model.showingAgentMap && model.agentMapFocusRequest == "oracle-b")
         #expect(oracle.oracleSessionId == "oracle-b")
         #expect(core.created.withLock { $0 }.isEmpty)
     }
