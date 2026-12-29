@@ -148,9 +148,9 @@ struct AgentMapSessionPanel: View {
     let select: (String) -> Void
     /// '‹ Map': hand the keyboard back to the map.
     let backToMap: () -> Void
-    /// ⌘. and 'Tuck ›': slide the panel to the map's edge; the session keeps running.
+    /// ⌘W, ⌘. and 'Tuck ›': slide the panel to the map's edge; the session keeps running.
     let tuck: () -> Void
-    /// 'x' and ⌘W: close it for real, off the edge too.
+    /// 'x': close it for real, off the edge too.
     let close: () -> Void
     /// True while the enclosing map panel is animating a width/height change.
     var deferResize: Bool = false
@@ -214,7 +214,7 @@ struct AgentMapSessionPanel: View {
             tab = .terminal
             focusTerminal &+= 1
         case .cycleWidth: width = width.next
-        case .close: close()
+        case .close: tuck()
         }
     }
 
@@ -256,10 +256,10 @@ struct AgentMapSessionPanel: View {
                         .background(RoundedRectangle(cornerRadius: 6).stroke(AgentMapStyle.groundEdge))
                 }
                 .buttonStyle(.plain).clickCursor()
-                .help("Tuck it to the map's edge; it keeps running (⌘. or click the map)")
+                .help("Tuck it to the map's edge; it keeps running (⌘W or ⌘.)")
                 MapCloseButton(action: close)
                     .foregroundStyle(AgentMapStyle.labelDim).clickCursor()
-                    .help("Close the panel (⌘W)")
+                    .help("Close the panel")
             }
         }
         .padding(16)

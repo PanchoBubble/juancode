@@ -1033,11 +1033,11 @@ struct AgentMapView: View {
         panelWidth = .work
     }
 
-    /// A click on empty map or list space puts the open session panel away.
+    /// A click on empty map or list space puts the Assistant and saved output away; the
+    /// session panel stays (⌘W tucks it, juancode-wlzn).
     private func mapBackgroundTap() {
         model.savedOutputId = nil
         if panel == .assistant { closePanel() }
-        tuckSelected()
     }
 
     /// Slides the open session panel to the map's edge, remembering its tab and width.

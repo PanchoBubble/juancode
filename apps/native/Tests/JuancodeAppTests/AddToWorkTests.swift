@@ -94,6 +94,52 @@ import Testing
         #expect(core.liveKillIds.withLock { $0 }.isEmpty)
     }
 
+    /// juancode-wlzn: a click on empty list space keeps the session panel; ⌘W tucks it, and on
+    /// the map never closes a session, the one selected under the map included.
+    @Test func commandWOnTheMapTucksThePanelAndNeverKills() async throws {
+        _ = NSApplication.shared
+        let row = SessionMeta(id: "solo", provider: .claude, cwd: "/tmp/one", title: "Solo",
+                              status: .running, exitCode: nil, createdAt: 1, updatedAt: 1,
+                              cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+        let core = FakeOracleCore([row], liveIds: ["solo"])
+        let app = AppModel(core: core)
+        let oracle = OracleModel(app: app)
+        let savedProject = app.agentMapProject
+        defer { app.agentMapProject = savedProject }
+        app.sessions = [row]
+        app.selection = "solo"
+        app.agentMapProject = nil
+        app.mapStore.rebuild()
+        app.openAgentMap()
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1440, height: 800),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        app.hostWindow = window
+        window.contentView = NSHostingView(rootView: AgentMapView().environment(app).environment(oracle))
+        window.orderBack(nil)
+        defer { window.close() }
+        await Nap.ms(400)
+        app.agentMap(.terminal("solo"))
+        await Nap.ms(500)
+        #expect(app.agentMapTerminalHost == "solo")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: CGPoint(x: 200, y: 200), modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                           context: nil, eventNumber: 0, clickCount: 1,
+                                           pressure: type == .leftMouseDown ? 1 : 0)
+            if let event { window.sendEvent(event) }
+            await Nap.ms(30)
+        }
+        await Nap.ms(500)
+        #expect(app.agentMapTerminalHost == "solo")
+        performShortcut(.closeSession, model: app, oracle: oracle)
+        await Nap.ms(500)
+        #expect(app.agentMapTerminalHost == nil)
+        performShortcut(.closeSession, model: app, oracle: oracle) // nothing open: nothing to close
+        #expect(app.showingAgentMap)
+        #expect(core.liveKillIds.withLock { $0 }.isEmpty)
+    }
+
     private func terminals(in view: NSView) -> Set<String> {
         var ids = Set(view.subviews.flatMap { terminals(in: $0) })
         if let id = (view as? GhosttyHostView)?.agentSessionID { ids.insert(id) }

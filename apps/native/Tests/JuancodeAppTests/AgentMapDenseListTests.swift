@@ -178,9 +178,9 @@ import JuancodeWire
         }
     }
 
-    /// juancode-kh9y: the List is the default map view, so a click on its empty space must tuck
-    /// the open session panel the way a canvas click does, while a card click still opens it.
-    @Test func emptySpaceClickTucksAndCardClickStillOpens() async throws {
+    /// juancode-kh9y: the List is the default map view, so a click on its empty space must reach
+    /// the map's background tap, while a card click still opens its session.
+    @Test func emptySpaceClickReachesTheMapAndCardClickStillOpens() async throws {
         _ = NSApplication.shared
         let now = Int(Date.now.timeIntervalSince1970 * 1000)
         let row = SessionMeta(id: "solo", provider: .claude, cwd: "/tmp/one", title: "Solo session",
@@ -191,13 +191,13 @@ import JuancodeWire
         let map = AgentMap.build(sessions: [row], activities: ["solo": .busy], chains: ChainBook([]),
                                  handoffs: [], trackedPrs: [], questionAskers: [])
         let groups = MapProjects.groups(map) { _ in row.cwd }
-        var opened: [String] = [], splits: [String] = [], tucks = 0
+        var opened: [String] = [], splits: [String] = [], backgroundTaps = 0
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 432, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: AgentMapDenseList(map: map, groups: groups, selected: "solo",
                                                            openSession: { opened.append($0) },
-                                                           splitSession: { splits.append($0) }, backgroundTap: { tucks += 1 }).environment(model))
+                                                           splitSession: { splits.append($0) }, backgroundTap: { backgroundTaps += 1 }).environment(model))
         window.contentView = host
         window.orderBack(nil)
         defer { window.close() }
@@ -216,7 +216,7 @@ import JuancodeWire
         }
         // Window coordinates are bottom-up: near the bottom is empty list space below the one card.
         await click(CGPoint(x: 216, y: 40))
-        #expect(tucks == 1)
+        #expect(backgroundTaps == 1)
         #expect(opened.isEmpty)
         let card = try #require(HintRegistry.shared.targets(in: window).last)
         await click(CGPoint(x: card.frame.midX, y: card.frame.midY))
@@ -226,7 +226,7 @@ import JuancodeWire
         NSApp.sendEvent(control)
         #expect(splits == ["solo"])
         #expect(opened == ["solo"])
-        #expect(tucks == 1)
+        #expect(backgroundTaps == 1)
     }
 
     @Test func olderChainAndSoloCardsOpenLeadAndSession() async throws {

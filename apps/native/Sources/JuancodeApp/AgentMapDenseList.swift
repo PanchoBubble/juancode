@@ -16,7 +16,7 @@ struct AgentMapDenseList: View {
     var openSession: (String) -> Void
     /// Opens a session beside the one already open.
     var splitSession: (String) -> Void = { _ in }
-    /// A click on empty list space, as on the canvas map: tucks the open session panel.
+    /// A click on empty list space, as on the canvas map. The session panel stays open.
     var backgroundTap: () -> Void = {}
     /// A working session's latest tool.
     var action: (String) -> MapCurrentAction? = { _ in nil }
