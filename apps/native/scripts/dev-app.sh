@@ -40,6 +40,7 @@ case "${1:-}" in
 esac
 
 if [ -z "$APP_BIN" ]; then
+"$NATIVE/../../scripts/build-canvas.sh" >&2 || true # the design canvas page; the app runs without it
 # Swift 6.4.2 aborts the app at runtime ("freed pointer was not the last allocation") on any
 # Task.sleep(for:). NoTaskSleepForTests catches it too, but only under `swift test`.
 if sleeps=$(grep -rnE --include='*.swift' '\.sleep\((for|until):' "$NATIVE/Sources" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'); then

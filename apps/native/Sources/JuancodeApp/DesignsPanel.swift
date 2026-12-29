@@ -69,6 +69,8 @@ final class DesignsStore {
     private(set) var lastActivity: [String: DesignEvent] = [:]
     /// Whether the sidecar's event stream is connected; the poll stops listing while it is.
     private(set) var streaming = false
+    /// Why the live canvas cannot be used (its page did not build, the sidecar is away), or nil.
+    private(set) var canvasProblem: String? = "Checking the live canvas…"
     /// Render stamps: a frame's PNG is refetched when its own stamp or its doc's moves, so an
     /// event naming one frame does not refetch the others.
     private(set) var frameStamps: [String: Double] = [:]
@@ -198,6 +200,22 @@ final class DesignsStore {
                 docErrors[doc.path] = error.localizedDescription
             }
         }
+    }
+
+    /// Asks the sidecar whether it has the live canvas page (juancode-wq6i.12).
+    func checkCanvas() async {
+        struct State: Decodable { var available: Bool; var reason: String? }
+        let problem: String?
+        do {
+            let state: State = try await get(DesignRoutes.canvas(base))
+            problem = state.available ? nil : state.reason ?? "The live canvas is unavailable."
+        } catch {
+            if Task.isCancelled { return }
+            // The page rides out a restart by itself; closing it would lose the owner's place.
+            if canvasProblem == nil, error is URLError { return }
+            problem = "Live canvas unavailable: \(error.localizedDescription)"
+        }
+        if canvasProblem != problem { canvasProblem = problem }
     }
 
     // MARK: Pushed changes (juancode-r9e3.2)
@@ -431,6 +449,8 @@ struct DesignFrameViewer: View {
     /// Over the agents map (juancode-l4im.24): the whole-doc canvas's camera; nil fits the doc.
     @State private var docCamera: AgentMapCamera?
     @State private var docDragStart: CGPoint?
+    @AppStorage(DesignCanvasSwitch.key) private var liveCanvas = false
+    @State private var canvasFits = 0
 
     private enum ConfirmDelete { case doc, screen }
 
@@ -444,6 +464,7 @@ struct DesignFrameViewer: View {
         Set(chat.flatMap { $0.pins.compactMap(\.commentId) })
     }
     private var otherComments: [DesignComment] { comments.filter { !$0.resolved && !chatComments.contains($0.id) } }
+    private var live: Bool { liveCanvas && store.canvasProblem == nil }
     private var fittedView: Bool { zoom == 1 && pan == .zero }
     /// The picked reference, else the first other state (the other one of a pair); nil out
     /// of compare or when no other state is left, which shows the single view.
@@ -462,7 +483,9 @@ struct DesignFrameViewer: View {
             let width = AgentMapPanelWidth.prsWidth(inspectorWidth, in: outer.size.width, besideSession: true)
             HStack(spacing: 0) {
                 GeometryReader { geo in
-                    if model.showingAgentMap {
+                    if live {
+                        DesignCanvasPane(base: store.base, doc: shown.path, frame: f.id, touch: canvasTouch, fit: canvasFits)
+                    } else if model.showingAgentMap {
                         docCanvas(geo.size)
                     } else if let ref = reference {
                         // Both fitted at one scale, so a spacing change reads at its true size.
@@ -501,7 +524,7 @@ struct DesignFrameViewer: View {
                 .background(Color.black.opacity(0.25))
                 // ⌘0 fits even while the pill is hidden.
                 .background {
-                    Button("Fit") { zoom = 1; pan = .zero; docCamera = nil }
+                    Button("Fit") { zoom = 1; pan = .zero; docCamera = nil; canvasFits += 1 }
                         .keyboardShortcut("0", modifiers: .command)
                         .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
                 }
@@ -660,11 +683,13 @@ struct DesignFrameViewer: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 10).frame(height: 40)
             Divider().padding(.top, 4)
+            DesignCanvasSwitch().padding(.horizontal, 10).padding(.vertical, 8)
+            Divider()
             if states.count > 1 {
                 sectionHeader("STATES") {
                     Text("← →").font(.system(size: 10)).foregroundStyle(.tertiary).help("Switch state (← →)")
                     // The whole-doc canvas already lays the states side by side.
-                    if !model.showingAgentMap {
+                    if !model.showingAgentMap, !live {
                         Button(comparing ? "End compare" : "Compare") { comparing.toggle() }
                             .controlSize(.small).clickCursor()
                             .help(comparing ? "Back to the single view of this state"
@@ -899,10 +924,18 @@ struct DesignFrameViewer: View {
         .allowsHitTesting(false)
     }
 
+    /// The layers an agent's last call touched, under its session's name.
+    private var canvasTouch: DesignCanvasTouch? {
+        guard let e = store.editing[shown.path], let id = e.sessionId else { return nil }
+        return DesignCanvasTouch(ids: e.nodes.map(\.id), who: editorName(id), at: e.at)
+    }
+
+    private func editorName(_ id: String) -> String { model.sessions.first { $0.id == id }?.title ?? "An agent" }
+
     /// "<session> is editing <frame>" for a few seconds after an agent's last edit.
     @ViewBuilder private var editingBanner: some View {
         if let e = store.editing[shown.path], let id = e.sessionId {
-            let who = model.sessions.first { $0.id == id }?.title ?? "An agent"
+            let who = editorName(id)
             let frame = e.frames.first.flatMap { store.frameName(shown.path, $0) } ?? shown.docName
             HStack(spacing: 6) {
                 Circle().fill(WorkspaceTheme.inProgress).frame(width: 6, height: 6)

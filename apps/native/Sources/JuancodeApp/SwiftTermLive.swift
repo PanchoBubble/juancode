@@ -612,6 +612,9 @@ func installPaneNavigation(model: AppModel, oracle: OracleModel, shortcuts: Shor
         return false
     }
     return NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        if let taken = MainActor.assumeIsolated({
+            DesignCanvasKeys.handle(event) { model.designs.shown = nil }
+        }) { return taken ? nil : event }
         if MainActor.assumeIsolated({ routeAppShortcut(event) }) { return nil }
         let keyCode = event.keyCode
         let mods = event.modifierFlags

@@ -1,0 +1,87 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #1e1e1e;
+  color: #ddd;
+  font: 11.5px system-ui;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+main,
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  outline: none;
+}
+.notice {
+  margin: 0;
+  padding: 24px;
+  color: #999;
+}
+.outline {
+  position: absolute;
+  border: 2px solid #ffd866;
+  pointer-events: none;
+}
+.outline b {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  background: #ffd866;
+  color: #000;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.status,
+.lost {
+  position: absolute;
+  right: 12px;
+  padding: 4px 10px;
+  border-radius: 11px;
+  background: #2c2c2ee6;
+}
+.status {
+  bottom: 12px;
+  max-width: 60%;
+  pointer-events: none;
+}
+.status small {
+  display: block;
+  opacity: 0.85;
+}
+.status[data-status="offline"] {
+  background: #8a5a00;
+}
+.status[data-status="not saved"],
+.status[data-status="unavailable"],
+.status[data-status="failed"],
+.lost {
+  background: #a33;
+  color: #fff;
+}
+.lost {
+  bottom: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 80%;
+}
+.lost button {
+  border: 0;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: #fff3;
+  color: inherit;
+  font: inherit;
+}

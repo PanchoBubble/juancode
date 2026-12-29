@@ -1,5 +1,6 @@
 // The live canvas's way in (juancode-wq6i.11): the room WebSocket, the page and the Mac's fonts.
 
+import { existsSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import express, { type Express } from "express";
@@ -11,6 +12,24 @@ import { upgradeRefusal } from "./remote-auth.ts";
 export const ROOM_PATH = "/api/designs/room";
 /** Where the built canvas page goes; until it is built the route answers 404. */
 const CANVAS_PAGE = fileURLToPath(new URL("../../design-canvas/dist", import.meta.url));
+
+/** Whether the canvas page can be opened, and why not. `scripts/build-canvas.sh` builds it when the
+ *  app is launched, and leaves the reason beside `dist` when that fails. */
+export function canvasPageState(dist = CANVAS_PAGE): { available: boolean; reason?: string } {
+  if (existsSync(`${dist}/index.html`)) return { available: true };
+  let failure = "";
+  try {
+    failure = readFileSync(`${dist}-error.log`, "utf8").trim();
+  } catch {
+    // never built here
+  }
+  return {
+    available: false,
+    reason: failure
+      ? `The canvas page did not build. Fix it and run \`pnpm jc restart\`.\n${failure.slice(Math.max(failure.search(/\bError: /), 0)).slice(0, 400)}`
+      : "The canvas page is not built yet. Run `pnpm jc restart`.",
+  };
+}
 
 /** `ws://…/api/designs/room?path=<abs .fig path>`. Upgrades skip Express, so the origin and token
  *  rules of the other routes are applied here. */
@@ -37,6 +56,9 @@ export function serveDesignRooms(server: Server, pairingToken: string): void {
 }
 
 export function registerCanvasRoutes(app: Express): void {
+  app.get("/api/designs/canvas", (_req, res) => {
+    res.json(canvasPageState());
+  });
   app.get("/api/designs/fonts", async (_req, res) => {
     res.json(await designFonts());
   });

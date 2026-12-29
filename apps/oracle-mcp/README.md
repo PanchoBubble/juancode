@@ -613,12 +613,16 @@ origin and token rules as the routes.
   version wins and the socket closes with 4000 to rejoin; `{editsLost}` comes first if that dropped
   unsaved edits.
 - **Memory:** a doc with a canvas open, or with unsaved edits, is never evicted.
+- **The page:** `apps/design-canvas` (OpenPencil's editor, juancode-wq6i.12), shown by the native
+  app's Designs viewer when View is set to Live canvas. `pnpm jc start|restart|watch` rebuilds it (`scripts/build-canvas.sh`)
+  when its sources or the lockfile changed; a failed build leaves `dist-error.log` and no page.
 
 | Route                                    | Returns                                                                                    |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `GET /api/designs/fonts`                 | the Mac's font families, for `fontManager.setHostFontCatalog`                              |
 | `GET /api/designs/font?family=…&style=…` | one face's bytes, for `setHostFontLoader`                                                  |
 | `GET /designs/canvas/`                   | the canvas page, from `apps/design-canvas/dist`, under a strict CSP; 404 until it is built |
+| `GET /api/designs/canvas`                | `{available, reason?}`: whether that page is built, and the build's error if not           |
 
 ```sh
 P=$(pwd); F=$(curl -s "localhost:4281/api/designs?project=$P" | jq -r '.[0].path')

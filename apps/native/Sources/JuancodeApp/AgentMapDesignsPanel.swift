@@ -14,6 +14,7 @@ struct AgentMapDesignsPanel: View {
     @Environment(AppModel.self) private var model
     @State private var collapsed: Set<String> = []
     @State private var search = ""
+    @AppStorage(DesignCanvasSwitch.key) private var liveCanvas = false
 
     private var store: DesignsStore { model.designs }
 
@@ -51,6 +52,7 @@ struct AgentMapDesignsPanel: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
+            DesignCanvasSwitch().padding(.horizontal, 16).padding(.bottom, 10)
             TextField("Search designs, pages and states", text: $search)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Search designs, pages and states")
@@ -84,7 +86,9 @@ struct AgentMapDesignsPanel: View {
                         }
                         .padding(.horizontal, 16).padding(.top, 12)
                         DesignChatPanel(shown: shown, selected: $pin, mapStyle: true)
-                        Text("click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
+                        Text(liveCanvas && store.canvasProblem == nil
+                            ? "double-click text to edit · ⌘Z undo · to pin a comment, switch View to Pictures"
+                            : "click canvas: pin and type there · ← → states · esc cancels the pin, then returns to the map")
                             .font(.system(size: 10)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
                             .padding(.horizontal, 16).padding(.bottom, 10)
                     }
