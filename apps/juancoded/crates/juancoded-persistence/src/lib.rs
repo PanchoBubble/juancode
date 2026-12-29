@@ -857,7 +857,10 @@ mod tests {
         let mut m = meta("new", "/tmp/proj", 10);
         m.successor_of = Some("old".into());
         store.upsert(&m).unwrap();
-        assert_eq!(store.get("new").unwrap().unwrap().successor_of.as_deref(), Some("old"));
+        assert_eq!(
+            store.get("new").unwrap().unwrap().successor_of.as_deref(),
+            Some("old")
+        );
         store.upsert(&meta("plain", "/tmp/proj", 11)).unwrap();
         assert_eq!(store.get("plain").unwrap().unwrap().successor_of, None);
     }

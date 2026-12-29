@@ -635,7 +635,11 @@ async fn reactivate_recovers_a_missing_cursor_id_on_demand() {
         (calls.load(std::sync::atomic::Ordering::SeqCst) >= 1).then_some(())
     })
     .await;
-    assert!(registry.meta("cursor-exited").unwrap().cli_session_id.is_none());
+    assert!(registry
+        .meta("cursor-exited")
+        .unwrap()
+        .cli_session_id
+        .is_none());
 
     let attached = registry
         .reactivate("cursor-exited", 1, 80, 24)

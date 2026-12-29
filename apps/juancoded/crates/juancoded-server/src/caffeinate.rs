@@ -31,7 +31,11 @@ impl Drop for CaffeinateTask {
     fn drop(&mut self) {
         self.handle.abort();
         // Release synchronously rather than waiting for the aborted task to unwind.
-        let _ = self.release.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let _ = self
+            .release
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 }
 
@@ -43,7 +47,10 @@ pub fn should_hold(sessions: &dyn SessionsApi, tracked_prs: Option<&TrackedPrs>)
 
 /// Watch session and tracked-PR lifecycle events and hold macOS power assertions
 /// whenever [`should_hold`] is true.
-pub fn spawn(sessions: Arc<dyn SessionsApi>, tracked_prs: Option<Arc<TrackedPrs>>) -> CaffeinateTask {
+pub fn spawn(
+    sessions: Arc<dyn SessionsApi>,
+    tracked_prs: Option<Arc<TrackedPrs>>,
+) -> CaffeinateTask {
     spawn_with(sessions, tracked_prs, || Box::new(OsHold::acquire()))
 }
 
@@ -194,7 +201,10 @@ mod macos {
         fn IOPMAssertionRelease(assertion_id: IOPMAssertionID) -> IOReturn;
     }
 
-    pub(super) fn create_assertion(kind: &CStr, reason: &CStr) -> Result<IOPMAssertionID, IOReturn> {
+    pub(super) fn create_assertion(
+        kind: &CStr,
+        reason: &CStr,
+    ) -> Result<IOPMAssertionID, IOReturn> {
         unsafe {
             let cf_kind = CFStringCreateWithCString(
                 std::ptr::null(),
@@ -214,12 +224,8 @@ mod macos {
                 return Err(-1);
             }
             let mut id: IOPMAssertionID = 0;
-            let rc = IOPMAssertionCreateWithName(
-                cf_kind,
-                K_IOPM_ASSERTION_LEVEL_ON,
-                cf_reason,
-                &mut id,
-            );
+            let rc =
+                IOPMAssertionCreateWithName(cf_kind, K_IOPM_ASSERTION_LEVEL_ON, cf_reason, &mut id);
             CFRelease(cf_reason);
             CFRelease(cf_kind);
             if rc == K_IO_RETURN_SUCCESS {
@@ -312,7 +318,10 @@ mod tests {
         wait_for(&held, false).await;
 
         // Spawning again re-acquires, and dropping the guard releases synchronously.
-        let meta2 = h.sessions.create(spawn_req()).expect("spawn second /bin/cat");
+        let meta2 = h
+            .sessions
+            .create(spawn_req())
+            .expect("spawn second /bin/cat");
         wait_for(&held, true).await;
         assert_eq!(acquires.load(Ordering::SeqCst), 2);
 

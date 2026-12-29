@@ -246,9 +246,15 @@ async fn attaching_with_zero_grid_does_not_resize_the_pty_or_claim_ownership() {
     // Confirm the pty itself is still 80x24: resizing to 80x24 is a no-op (`applied: false`),
     // while resizing to 92x38 actually moves it once (`applied: true`).
     let same = harness.sessions.resize(&id, PHONE, 80, 24);
-    assert!(!same.applied && !same.denied, "pty was still 80x24: {same:?}");
+    assert!(
+        !same.applied && !same.denied,
+        "pty was still 80x24: {same:?}"
+    );
     let panel = harness.sessions.resize(&id, PHONE, 92, 38);
-    assert!(panel.applied && !panel.denied, "panel resize applied once: {panel:?}");
+    assert!(
+        panel.applied && !panel.denied,
+        "panel resize applied once: {panel:?}"
+    );
     assert_one_grid(&harness.sessions, &id, "panel resize after 0x0 attach");
 }
 

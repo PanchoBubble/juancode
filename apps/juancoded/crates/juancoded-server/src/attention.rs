@@ -1518,8 +1518,8 @@ mod tests {
         // Reconcile on broadcast lag resolves stale completion when a dormant/exited session wakes.
         child.running.store(false, Ordering::Relaxed);
         child.dormant.store(true, Ordering::Relaxed);
-        let mut persisted = serde_json::from_str::<Vec<AttentionItem>>(&store.attention().unwrap())
-            .unwrap();
+        let mut persisted =
+            serde_json::from_str::<Vec<AttentionItem>>(&store.attention().unwrap()).unwrap();
         persisted
             .iter_mut()
             .find(|i| i.id == first_id)
@@ -1564,8 +1564,7 @@ mod tests {
         store
             .save_attention(&serde_json::to_string(&persisted).unwrap())
             .unwrap();
-        let engine =
-            Attention::with_results(child.api(), store.clone(), Some(store)).unwrap();
+        let engine = Attention::with_results(child.api(), store.clone(), Some(store)).unwrap();
         let on_boot = engine
             .list()
             .unwrap()

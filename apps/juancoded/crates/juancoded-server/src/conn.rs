@@ -5610,10 +5610,8 @@ mod tests {
             ),
             &mut fanout,
         ));
-        let successor = created_id(&wire.step(
-            create(None, None, None, Some(worker.clone())),
-            &mut fanout,
-        ));
+        let successor =
+            created_id(&wire.step(create(None, None, None, Some(worker.clone())), &mut fanout));
 
         assert_eq!(
             wire.sessions()
@@ -6291,22 +6289,45 @@ mod tests {
             fn subscribe(&self) -> tokio::sync::broadcast::Receiver<SessionEvent> {
                 self.inner.subscribe()
             }
-            fn ids(&self) -> Vec<String> { self.inner.ids() }
-            fn sessions(&self) -> Vec<SessionMeta> { self.inner.sessions() }
-            fn meta(&self, id: &str) -> Option<SessionMeta> { self.inner.meta(id) }
-            fn is_running(&self, id: &str) -> bool { self.inner.is_running(id) }
-            fn program_status(&self, id: &str) -> Vec<juancoded_vt::program_status::ProgramStatusRecord> {
+            fn ids(&self) -> Vec<String> {
+                self.inner.ids()
+            }
+            fn sessions(&self) -> Vec<SessionMeta> {
+                self.inner.sessions()
+            }
+            fn meta(&self, id: &str) -> Option<SessionMeta> {
+                self.inner.meta(id)
+            }
+            fn is_running(&self, id: &str) -> bool {
+                self.inner.is_running(id)
+            }
+            fn program_status(
+                &self,
+                id: &str,
+            ) -> Vec<juancoded_vt::program_status::ProgramStatusRecord> {
                 self.inner.program_status(id)
             }
             fn activity(&self, id: &str) -> Option<juancoded_core::model::SessionActivity> {
                 self.inner.activity(id)
             }
-            fn snapshot(&self, id: &str) -> Option<juancoded_vt::Snapshot> { self.inner.snapshot(id) }
-            fn grid(&self, id: &str) -> Option<(u16, u16)> { self.inner.grid(id) }
-            fn scrollback(&self, id: &str) -> Option<String> { self.inner.scrollback(id) }
-            fn grid_owner(&self, id: &str) -> Option<ClientId> { self.inner.grid_owner(id) }
-            fn retention(&self) -> usize { self.inner.retention() }
-            fn create(&self, req: CreateRequest) -> Result<SessionMeta, StateError> { self.inner.create(req) }
+            fn snapshot(&self, id: &str) -> Option<juancoded_vt::Snapshot> {
+                self.inner.snapshot(id)
+            }
+            fn grid(&self, id: &str) -> Option<(u16, u16)> {
+                self.inner.grid(id)
+            }
+            fn scrollback(&self, id: &str) -> Option<String> {
+                self.inner.scrollback(id)
+            }
+            fn grid_owner(&self, id: &str) -> Option<ClientId> {
+                self.inner.grid_owner(id)
+            }
+            fn retention(&self) -> usize {
+                self.inner.retention()
+            }
+            fn create(&self, req: CreateRequest) -> Result<SessionMeta, StateError> {
+                self.inner.create(req)
+            }
             fn create_as(&self, id: String, req: CreateRequest) -> Result<SessionMeta, StateError> {
                 self.inner.create_as(id, req)
             }
@@ -6379,11 +6400,15 @@ mod tests {
             ) -> Result<(), StateError> {
                 self.inner.set_meta(id, title, archived)
             }
-            fn input(&self, id: &str, data: &[u8]) -> Result<(), StateError> { self.inner.input(id, data) }
+            fn input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
+                self.inner.input(id, data)
+            }
             fn human_input(&self, id: &str, data: &[u8]) -> Result<(), StateError> {
                 self.inner.human_input(id, data)
             }
-            fn queue(&self, id: &str) -> Vec<juancoded_state::QueuedMessage> { self.inner.queue(id) }
+            fn queue(&self, id: &str) -> Vec<juancoded_state::QueuedMessage> {
+                self.inner.queue(id)
+            }
             fn queue_message(
                 &self,
                 id: &str,
@@ -6394,7 +6419,13 @@ mod tests {
             fn dequeue_message(&self, id: &str, message_id: &str) -> Result<bool, StateError> {
                 self.inner.dequeue_message(id, message_id)
             }
-            fn resize(&self, id: &str, owner: ClientId, cols: u16, rows: u16) -> juancoded_state::ResizeOutcome {
+            fn resize(
+                &self,
+                id: &str,
+                owner: ClientId,
+                cols: u16,
+                rows: u16,
+            ) -> juancoded_state::ResizeOutcome {
                 self.inner.resize(id, owner, cols, rows)
             }
             fn take_grid(
@@ -6406,19 +6437,33 @@ mod tests {
             ) -> juancoded_state::ResizeOutcome {
                 self.inner.take_grid(id, owner, cols, rows)
             }
-            fn release_grid(&self, id: &str, owner: ClientId) { self.inner.release_grid(id, owner) }
-            fn release_client(&self, owner: ClientId) { self.inner.release_client(owner) }
-            fn kill(&self, id: &str) -> Result<(), StateError> { self.inner.kill(id) }
-            fn delete(&self, id: &str) -> Result<juancoded_state::Deleted, StateError> { self.inner.delete(id) }
+            fn release_grid(&self, id: &str, owner: ClientId) {
+                self.inner.release_grid(id, owner)
+            }
+            fn release_client(&self, owner: ClientId) {
+                self.inner.release_client(owner)
+            }
+            fn kill(&self, id: &str) -> Result<(), StateError> {
+                self.inner.kill(id)
+            }
+            fn delete(&self, id: &str) -> Result<juancoded_state::Deleted, StateError> {
+                self.inner.delete(id)
+            }
             fn on_transcript(&self, id: &str, records: &[juancoded_transcripts::TranscriptRecord]) {
                 self.inner.on_transcript(id, records)
             }
             fn fold_usage(&self, id: &str, records: &[juancoded_transcripts::TranscriptRecord]) {
                 self.inner.fold_usage(id, records)
             }
-            fn flush_all(&self) -> usize { self.inner.flush_all() }
-            fn reap_probe(&self, id: &str) -> Option<juancoded_state::ReapProbe> { self.inner.reap_probe(id) }
-            fn mark_dormant(&self, id: &str) -> bool { self.inner.mark_dormant(id) }
+            fn flush_all(&self) -> usize {
+                self.inner.flush_all()
+            }
+            fn reap_probe(&self, id: &str) -> Option<juancoded_state::ReapProbe> {
+                self.inner.reap_probe(id)
+            }
+            fn mark_dormant(&self, id: &str) -> bool {
+                self.inner.mark_dormant(id)
+            }
             fn publish_stuck(&self, id: &str, alert: juancoded_state::StuckAlert) {
                 self.inner.publish_stuck(id, alert)
             }
@@ -6537,7 +6582,10 @@ mod tests {
             if kind == "inputAck" && sid == echo && v["seq"] == 42 {
                 got_ack = true;
             }
-            if kind == "output" && sid == echo && v["data"].as_str().unwrap_or("").contains("qb7q3-ping") {
+            if kind == "output"
+                && sid == echo
+                && v["data"].as_str().unwrap_or("").contains("qb7q3-ping")
+            {
                 got_echo = true;
             }
         }
@@ -6574,7 +6622,11 @@ mod tests {
                     saw_slow_attached,
                     "output for slow session arrived before attached: {v}"
                 );
-                if v["data"].as_str().unwrap_or("").contains("slow-held-output") {
+                if v["data"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("slow-held-output")
+                {
                     saw_slow_output = true;
                 }
             }

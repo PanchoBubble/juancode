@@ -476,7 +476,11 @@ impl Chains {
     /// chain: `session_id` names the caller, never the chain. Retrying with the same
     /// epic is a no-op; a different epic never overwrites one already set
     /// (`chain-epic-conflict`). Returns the chain's slug.
-    pub fn set_epic_for_session(&self, session_id: &str, epic: &str) -> Result<String, ChainRefusal> {
+    pub fn set_epic_for_session(
+        &self,
+        session_id: &str,
+        epic: &str,
+    ) -> Result<String, ChainRefusal> {
         let epic = epic.trim();
         if epic.is_empty() || epic.chars().count() > 200 || epic.chars().any(char::is_whitespace) {
             return Err("chain-epic-invalid");
@@ -911,17 +915,13 @@ impl Chains {
                         any
                     };
                     if !has_orchestrator {
-                        if let Some(existing) = book
-                            .iter()
-                            .find(|c| c.slug == slug)
-                            .and_then(|c| {
-                                c.members.iter().find(|m| {
-                                    m.kind == ChainMemberKind::Session
-                                        && m.ref_id == from_session
-                                        && m.role.is_none()
-                                })
+                        if let Some(existing) = book.iter().find(|c| c.slug == slug).and_then(|c| {
+                            c.members.iter().find(|m| {
+                                m.kind == ChainMemberKind::Session
+                                    && m.ref_id == from_session
+                                    && m.role.is_none()
                             })
-                        {
+                        }) {
                             let mut promoted = existing.clone();
                             promoted.role = Some("orchestrator".into());
                             store.set_member(&slug, &promoted).map_err(store_failed)?;
@@ -939,8 +939,7 @@ impl Chains {
                         url: None,
                         added_at: now_ms(),
                         done: false,
-                        role: promote_source_orchestrator
-                            .then(|| "orchestrator".to_string()),
+                        role: promote_source_orchestrator.then(|| "orchestrator".to_string()),
                         ticket: None,
                     };
                     store.set_member(&slug, &parent).map_err(store_failed)?;
@@ -1845,22 +1844,60 @@ mod tests {
         let seeded = session(&h);
         chains.chain_dispatch(&orch, None, Some("orchestrator"), None, None);
         chains.chain_dispatch(&worker, Some(&orch), Some("implementer"), None, None);
-        chains.chain_dispatch(&seeded, None, Some("orchestrator"), Some("juancode-gxoe"), None);
+        chains.chain_dispatch(
+            &seeded,
+            None,
+            Some("orchestrator"),
+            Some("juancode-gxoe"),
+            None,
+        );
         let slug = chains.chain_of(ChainMemberKind::Session, &orch).unwrap();
-        let epic_of = |slug: &str| chains.list().into_iter().find(|c| c.slug == slug).unwrap().epic;
+        let epic_of = |slug: &str| {
+            chains
+                .list()
+                .into_iter()
+                .find(|c| c.slug == slug)
+                .unwrap()
+                .epic
+        };
 
-        assert_eq!(chains.set_epic_for_session(&worker, "juancode-new"), Err("chain-epic-not-orchestrator"));
-        assert_eq!(chains.set_epic_for_session(&orch, "bad id"), Err("chain-epic-invalid"));
-        assert_eq!(chains.set_epic_for_session("nobody", "juancode-new"), Err("chain-not-found"));
+        assert_eq!(
+            chains.set_epic_for_session(&worker, "juancode-new"),
+            Err("chain-epic-not-orchestrator")
+        );
+        assert_eq!(
+            chains.set_epic_for_session(&orch, "bad id"),
+            Err("chain-epic-invalid")
+        );
+        assert_eq!(
+            chains.set_epic_for_session("nobody", "juancode-new"),
+            Err("chain-not-found")
+        );
         assert_eq!(epic_of(&slug), None);
 
-        assert_eq!(chains.set_epic_for_session(&orch, "juancode-new").as_deref(), Ok(slug.as_str()));
-        assert_eq!(chains.set_epic_for_session(&orch, " juancode-new ").as_deref(), Ok(slug.as_str()));
-        assert_eq!(chains.set_epic_for_session(&orch, "juancode-other"), Err("chain-epic-conflict"));
+        assert_eq!(
+            chains
+                .set_epic_for_session(&orch, "juancode-new")
+                .as_deref(),
+            Ok(slug.as_str())
+        );
+        assert_eq!(
+            chains
+                .set_epic_for_session(&orch, " juancode-new ")
+                .as_deref(),
+            Ok(slug.as_str())
+        );
+        assert_eq!(
+            chains.set_epic_for_session(&orch, "juancode-other"),
+            Err("chain-epic-conflict")
+        );
         assert_eq!(epic_of(&slug).as_deref(), Some("juancode-new"));
 
         let seeded_slug = chains.chain_of(ChainMemberKind::Session, &seeded).unwrap();
-        assert_eq!(chains.set_epic_for_session(&seeded, "juancode-new"), Err("chain-epic-conflict"));
+        assert_eq!(
+            chains.set_epic_for_session(&seeded, "juancode-new"),
+            Err("chain-epic-conflict")
+        );
         assert_eq!(epic_of(&seeded_slug).as_deref(), Some("juancode-gxoe"));
         for id in [orch, worker, seeded] {
             let _ = h.sessions.kill(&id);
@@ -1872,7 +1909,13 @@ mod tests {
         let (h, chains) = engine();
         let looped = session(&h);
         let plain = session(&h);
-        chains.chain_dispatch(&looped, None, Some("orchestrator"), Some("juancode-gxoe"), None);
+        chains.chain_dispatch(
+            &looped,
+            None,
+            Some("orchestrator"),
+            Some("juancode-gxoe"),
+            None,
+        );
         chains.chain_dispatch(&plain, None, Some("orchestrator"), None, None);
         let epic_of = |id: &str| {
             let slug = chains.chain_of(ChainMemberKind::Session, id).unwrap();
@@ -2041,7 +2084,13 @@ mod tests {
         let worker = session(&h);
         let sub = session(&h);
         let sub_worker = session(&h);
-        chains.chain_dispatch(&worker, Some(&top), Some("implementer"), Some("ignored"), None);
+        chains.chain_dispatch(
+            &worker,
+            Some(&top),
+            Some("implementer"),
+            Some("ignored"),
+            None,
+        );
         let parent = chains.chain_of(ChainMemberKind::Session, &top).unwrap();
         let mut rx = chains.subscribe();
 
@@ -2161,16 +2210,27 @@ mod tests {
         let (h, _) = engine();
         let store = Arc::new(SqliteStore::in_memory().unwrap());
         let first = Chains::new(Arc::clone(&h.sessions), store.clone());
-        first.create_named("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "Old name").unwrap();
-        first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "  Auth rewrite  ").unwrap();
-        assert_eq!(first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "   "), Err("chain-name-invalid"));
+        first
+            .create_named("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "Old name")
+            .unwrap();
+        first
+            .rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "  Auth rewrite  ")
+            .unwrap();
+        assert_eq!(
+            first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", "   "),
+            Err("chain-name-invalid")
+        );
         assert_eq!(
             first.rename("0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11", &"x".repeat(201)),
             Err("chain-name-invalid")
         );
         assert_eq!(first.rename("nope", "x"), Err("chain-not-found"));
         let second = Chains::new(Arc::clone(&h.sessions), store);
-        let chain = second.list().into_iter().find(|c| c.slug == "0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11").unwrap();
+        let chain = second
+            .list()
+            .into_iter()
+            .find(|c| c.slug == "0b8f6c1e-5d1a-4c3e-9b7a-2f4e6d8c0a11")
+            .unwrap();
         assert_eq!(chain.name, "Auth rewrite");
     }
 

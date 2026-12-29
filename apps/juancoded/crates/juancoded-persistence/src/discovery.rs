@@ -617,7 +617,10 @@ pub fn cursor_scan_once_excluding(
             if value.get("isSubagent").and_then(|v| v.as_bool()) == Some(true) {
                 continue;
             }
-            let Some(chat_cwd) = value.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+            let Some(chat_cwd) = value
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
             else {
                 continue;
             };
@@ -625,9 +628,10 @@ pub fn cursor_scan_once_excluding(
                 continue;
             }
             let created_ms = match value.get("createdAtMs") {
-                Some(serde_json::Value::Number(n)) => {
-                    n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).unwrap_or(0)
-                }
+                Some(serde_json::Value::Number(n)) => n
+                    .as_i64()
+                    .or_else(|| n.as_f64().map(|f| f as i64))
+                    .unwrap_or(0),
                 _ => 0,
             };
             if created_ms < floor || created_ms > ceiling {
