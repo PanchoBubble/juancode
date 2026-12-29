@@ -490,6 +490,8 @@ struct AgentMapTerminal: View {
     var deferResize: Bool = false
     /// False for the split pane without the keyboard: it renders but never takes focus itself.
     var active = true
+    /// One half of two panes side by side.
+    var split = false
     var onFocused: (() -> Void)?
     @State private var owner = UUID()
 
@@ -518,8 +520,9 @@ struct AgentMapTerminal: View {
         // Read while live too, so a kill or a revive redraws this pane.
         let _ = model.panePhase(sessionId)
         if TerminalBackend.shared.useGhostty, let session = model.liveSession(sessionId) {
-            // remembersSize false: the panel's narrow grid is not the main panes' spawn size.
+            // New sessions spawn at the settled panel's size, never at a split half's or a mid-slide one.
             MapLiveTerminal(session: session, sessionId: sessionId, focusToken: focusToken,
+                        remembersSize: !split && !deferResize,
                         autoFocusOnAppear: active && !model.suppressTerminalAutoFocus,
                         deferResize: deferResize, passive: !active, onFocused: onFocused)
                 // A reactivation mints a new live session behind the same id: a new surface.
@@ -618,6 +621,7 @@ struct MapLiveTerminal: View {
     let session: any LiveSession
     let sessionId: String
     let focusToken: Int
+    var remembersSize = false
     var autoFocusOnAppear: Bool = true
     var deferResize: Bool = false
     var passive = false
@@ -629,7 +633,7 @@ struct MapLiveTerminal: View {
         let refresh = model.mapStore.terminalRefresh[sessionId, default: 0]
         let pool = GhosttySurfacePool.forModel(model)
         let poolKey = GhosttySurfacePool.key(for: session, sessionId: sessionId, in: model)
-        GhosttyLive(session: session, remembersSize: false, focusToken: focusToken,
+        GhosttyLive(session: session, remembersSize: remembersSize, focusToken: focusToken,
                     resyncToken: model.terminalResyncToken &+ resync,
                     autoFocusOnAppear: autoFocusOnAppear, passive: passive, onFocused: onFocused,
                     onOpenRef: { model.openTerminalRef($0) }, deferResize: deferResize,

@@ -78,7 +78,7 @@ struct AgentMapSplitPanes: View {
                     PoppedOutPlaceholder(sessionId: session.id)
                 } else {
                     AgentMapTerminal(sessionId: session.id, focusToken: isActive ? focusTerminal : 0, deferResize: deferResize,
-                                     active: isActive, onFocused: { if !isActive { activate(session.id) } })
+                                     active: isActive, split: true, onFocused: { if !isActive { activate(session.id) } })
                 }
             }.padding(6)
         }

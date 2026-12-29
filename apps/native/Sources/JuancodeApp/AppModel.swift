@@ -209,15 +209,16 @@ final class AppModel {
             // Any session navigation dismisses the review, including selecting the
             // session already underneath a PR review.
             showingDiffReview = false
-            // Remember the pane for the next launch to land on. A click-rate plist
-            // write, and only when it actually changed.
-            if let sel = selection, sel != oldValue, pendingCreate(sel) == nil {
-                UserDefaults.standard.set(sel, forKey: lastFocusedSessionKey)
-            }
+            if selection != oldValue { rememberLastFocused(selection) }
             // The open pane is never a reap candidate — and the pane you just left
             // becomes one again.
             applyReaperProtection()
         }
+    }
+    /// Remember the session for the next launch to revive first (`restorePlan.focus`).
+    private func rememberLastFocused(_ id: String?) {
+        guard let id, pendingCreate(id) == nil else { return }
+        UserDefaults.standard.set(id, forKey: lastFocusedSessionKey)
     }
     @ObservationIgnored lazy var workspaceEntry = WorkspaceEntryModel(
         worktreeDefault: { [weak self] project in self?.worktreeDefault(forProject: project) ?? false },
@@ -411,7 +412,14 @@ final class AppModel {
     /// scrollback — the root of the replay-garble bug class. Capped small: each
     /// mounted pane holds a Metal surface. Evicted panes fall back to
     /// teardown+replay. Rendered by `SessionContainer.terminal` (Ghostty only).
-    var livePanes = LivePanePool<AnyObject>(cap: 5)
+    var livePanes = LivePanePool<AnyObject>(cap: 5) {
+        // An evicted or dead pane's parked surface goes with it, whichever view is up.
+        didSet {
+            if livePanes.entries.map(\.id) != oldValue.entries.map(\.id) {
+                GhosttySurfacePool.forModel(self).pruneUnused()
+            }
+        }
+    }
     /// While true (sidebar is being keyboard-navigated) a freshly-shown terminal must
     /// not auto-grab focus on appear, or each j/k would yank focus back into the pty.
     var suppressTerminalAutoFocus = false
@@ -7186,7 +7194,10 @@ final class AppModel {
     /// and leaving/returning to the map restore the visited session.
     var agentMapLastSession: String? {
         willSet { beginNavigationChange() }
-        didSet { endNavigationChange() }
+        didSet {
+            endNavigationChange()
+            if agentMapLastSession != oldValue { rememberLastFocused(agentMapLastSession) }
+        }
     }
     /// Bumped when Back/Forward navigates to a map destination so `AgentMapView` clears
     /// covering drawers and surfaces the restored session panel.

@@ -12,6 +12,23 @@ import Testing
                     cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
     }
 
+    @Test func openingASessionOnAgentsAtWorkMakesItTheFirstToReviveAtLaunch() {
+        _ = NSApplication.shared
+        let key = "juancode.lastFocusedSession"
+        let previous = UserDefaults.standard.string(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        let rows = [meta("terminal-view"), meta("on-map")]
+        let app = AppModel(core: FakeOracleCore(rows, liveIds: Set(rows.map(\.id))))
+        app.sessions = rows
+        app.selection = "terminal-view"
+        #expect(UserDefaults.standard.string(forKey: key) == "terminal-view")
+        app.showingAgentMap = true
+        app.agentMapLastSession = "on-map"
+        #expect(UserDefaults.standard.string(forKey: key) == "on-map")
+        app.agentMapLastSession = nil // tucked: still the last one used
+        #expect(UserDefaults.standard.string(forKey: key) == "on-map")
+    }
+
     @Test func mapSessionVisitsStepBackAndForwardThroughMountedMap() async {
         _ = NSApplication.shared
         let a = meta("map-a"), b = meta("map-b"), c = meta("map-c")

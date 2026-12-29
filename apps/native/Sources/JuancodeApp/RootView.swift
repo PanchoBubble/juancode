@@ -4538,9 +4538,6 @@ struct SessionContainer: View {
         .onChange(of: pair.flatMap { $0.partner(of: meta.id) }.flatMap { model.liveSession($0) }.map(ObjectIdentifier.init)) { _, _ in
             model.noteLivePaneVisible(meta.id)
         }
-        .onChange(of: model.livePanes.entries.map(\.id)) { _, _ in
-            GhosttySurfacePool.forModel(model).pruneUnused()
-        }
         // Covered (the map, GitHub, a design…), its terminals still sit in AppKit's drag
         // routing: a file dropped on the cover must not type into them (juancode-l4im.49).
         .environment(\.terminalDropsAllowed, chromeShown)
