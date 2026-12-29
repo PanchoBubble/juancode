@@ -23,7 +23,7 @@ struct AgentMapSplitPanes: View {
     @State private var keysOwner = UUID()
 
     var body: some View {
-        GeometryReader { geometry in
+        AgentMapShellStack { GeometryReader { geometry in
             let frames = SessionPairFrames.layout(size: geometry.size, fraction: pair.fraction, bottomInset: 0)
             ZStack(alignment: .topLeading) {
                 pane(first, isFirst: true).frame(width: frames.first.width)
@@ -36,7 +36,7 @@ struct AgentMapSplitPanes: View {
                                  invert: false, previewOnly: true)
                     .frame(height: geometry.size.height).offset(x: frames.divider.midX - 7)
             }
-        }
+        } }
         .padding(10)
         .background(AgentMapStyle.canvas)
         .overlay(alignment: .leading) { Rectangle().fill(AgentMapStyle.groundEdge).frame(width: 1) }
@@ -49,7 +49,7 @@ struct AgentMapSplitPanes: View {
             model.noteLivePaneVisible(active)
             model.agentMapPanelKeys = (active, handle)
             model.agentMapPanelKeysOwner = keysOwner
-            if !model.suppressTerminalAutoFocus { focusTerminal &+= 1 }
+            if !model.suppressTerminalAutoFocus, !model.shellFocusPending { focusTerminal &+= 1 }
         }
         .onDisappear { if model.agentMapPanelKeysOwner == keysOwner { model.agentMapPanelKeys = nil } }
         .onChange(of: active) { _, id in

@@ -137,6 +137,8 @@ struct SwiftTermEphemeral: NSViewRepresentable {
     /// on-screen (a keep-alive re-show has no fresh view for `makeNSView` to focus).
     /// Default 0 → callers that don't drive focus (e.g. the editor) never re-focus.
     var focusToken: Int = 0
+    /// See `GhosttyEphemeral.focusOnAppear`.
+    var focusOnAppear: Bool = true
     /// Every ephemeral pty runs the user's editor except the bottom shell panel,
     /// which opts out: an editor's ⌃-keys go to it, not to app shortcuts.
     var isEditor: Bool = true
@@ -160,7 +162,7 @@ struct SwiftTermEphemeral: NSViewRepresentable {
         // `updateNSView` doesn't fire a redundant re-focus.
         context.coordinator.lastFocusToken = focusToken
         let host = TerminalHostView(terminal: tv)
-        host.focusOnAppear = !hidden
+        host.focusOnAppear = !hidden && focusOnAppear
         host.onTerminalFocused = onFocused
         host.onDrop = { [pty] text in pty.write(Array(text.utf8)) }
         return host

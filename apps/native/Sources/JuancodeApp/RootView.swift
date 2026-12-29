@@ -4465,7 +4465,9 @@ struct SessionContainer: View {
                 // replaced was the toggle jank, juancode-it1). The `hidden` flag still
                 // pauses the shell's rendering while it's off-screen. Never mounts for
                 // folders that never opened a terminal.
-                if model.bottomTerminalShown || !model.terminalPanel(meta.cwd).isEmpty {
+                // Not under Agents at work, which draws the same shells: two live surfaces would
+                // both answer the shell's device queries.
+                if !model.showingAgentMap, model.bottomTerminalShown || !model.terminalPanel(meta.cwd).isEmpty {
                     VStack(spacing: 0) {
                         // Drag the top edge to resize the panel; previewOnly commits once
                         // on release so the shell reflows in a single clean jump. Just

@@ -1089,6 +1089,13 @@ struct GhosttyLivePerformanceTests {
         await show(width: 400, split: true)
         #expect(await eventually { session.appliedGrid()?.cols == 50 })
         #expect(spawn() == [100, 25])
+        // Nor does the shorter terminal above an open shell area.
+        let shellsShown = app.bottomTerminalShown
+        app.bottomTerminalShown = true
+        await show(width: 720, height: 240)
+        #expect(await eventually { session.appliedGrid()?.cols == 90 })
+        #expect(spawn() == [100, 25])
+        app.bottomTerminalShown = shellsShown
 
         // A resume mints a new live session behind the id: pooled again, the old surface gone.
         let resumed = RemoteLiveSession(meta: meta, running: true, transport: resumedTransport, clientId: "mac-1")

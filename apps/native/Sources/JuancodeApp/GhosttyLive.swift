@@ -1530,6 +1530,8 @@ struct GhosttyEphemeral: View {
     /// Bumped by the host to pull the keyboard into this pane once it's already
     /// on-screen (see `SwiftTermEphemeral.focusToken`). Default 0 never re-focuses.
     var focusToken: Int = 0
+    /// False for a pane that mounts without being asked for, so it never takes the keyboard.
+    var focusOnAppear: Bool = true
     /// See `SwiftTermEphemeral.isEditor`.
     var isEditor: Bool = true
     var onFocused: (() -> Void)? = nil
@@ -1542,6 +1544,7 @@ struct GhosttyEphemeral: View {
                 targetSize: proxy.size,
                 hidden: hidden,
                 focusToken: focusToken,
+                focusOnAppear: focusOnAppear,
                 isEditor: isEditor,
                 onFocused: onFocused,
                 onExit: onExit
@@ -1555,6 +1558,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
     var targetSize: CGSize
     var hidden: Bool = false
     var focusToken: Int = 0
+    var focusOnAppear: Bool = true
     var isEditor: Bool = true
     var onFocused: (() -> Void)? = nil
     let onExit: @Sendable () -> Void
@@ -1567,7 +1571,7 @@ struct GhosttyEphemeralRepresentable: NSViewRepresentable {
         context.coordinator.attach(to: tv)
         context.coordinator.lastFocusToken = focusToken
         let host = GhosttyHostView(terminal: tv)
-        host.focusOnAppear = !hidden
+        host.focusOnAppear = !hidden && focusOnAppear
         host.onTerminalFocused = onFocused
         host.onDrop = { [pty] text in pty.write(Array(text.utf8)) }
         return host
