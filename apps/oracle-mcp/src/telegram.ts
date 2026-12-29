@@ -12,9 +12,9 @@
 //   the native-events module's single WS listener (native-events.ts onSessionEvent).
 // - Replying (Telegram-native reply) to any session-scoped bot message routes the
 //   text into that exact session: typed straight into the pty when it's waiting
-//   or idle (deliverReply), queued for the next idle when it's busy
-//   (queueMessages). Delivery is confirmed, and the confirmation itself is
-//   reply-able so the thread stays connected to the session.
+//   (deliverReply), otherwise queued (queueMessages). Delivery is confirmed by the
+//   daemon, and the confirmation itself is reply-able so the thread stays connected to
+//   the session.
 //
 // The chat↔session mappings are durable: oracle-telegram-sessions.json (Oracle
 // chat continuity), oracle-telegram-observers.json (observe subscriptions), and
@@ -87,7 +87,9 @@ import { approvalRefs, type ApprovalRef, type ApprovalRefs } from "./assistant-a
 import { gateEvents, trustGate, type Approval, type GateEvent } from "./assistant-gate.ts";
 import {
   deliverReply,
+  notRunning,
   queueMessages,
+  queuedState,
   sendKeys,
   sessionsSnapshot,
   type ChatReply,
@@ -496,8 +498,9 @@ export interface TelegramDeps {
   lastReply?: (sessionId: string) => Promise<{ text: string; key: string } | null>;
   /** Type text straight into a session's pty (waiting/idle sessions). */
   deliver: (sessionId: string, text: string) => Promise<void>;
-  /** Queue text for in-order delivery on the session's next idle (busy sessions). */
-  queue: (sessionId: string, texts: string[]) => Promise<void>;
+  /** Queue text for delivery when the session can take it; resolves with the queued
+   *  item ids once the daemon shows them, rejects otherwise. */
+  queue: (sessionId: string, texts: string[]) => Promise<string[]>;
   /** Press named control keys in a session's terminal (juancode-uigs). Unlike
    *  `deliver`, which bracketed-pastes literal text, these arrive as keystrokes —
    *  the only way to interrupt a turn or answer an arrows-driven permission prompt
@@ -1488,38 +1491,51 @@ async function handleSessionReply(
     await answerQuestion(chatId, messageId, ref.handoffId, ref.title, text, deps);
     return;
   }
+  const activity = state.activity.get(ref.sessionId);
+  const list = await deps.sessions().catch(() => undefined);
+  const session = list && (list.find((s) => s.id === ref.sessionId) ?? null);
+  if (notRunning(session)) {
+    await deps.send(
+      chatId,
+      `⚠️ Not sent: “${ref.title}” is not running. Resume it, then send again.`,
+    );
+    return;
+  }
+  // The answer to an open prompt, or a reply to the /keys pad (⌨️), is typed straight
+  // in: the queue holds text back while a prompt is open. Those and CLI commands go
+  // without the quote.
+  const pad = quote?.includes("\n> ⌨️ ") === true;
+  const typed = activity === "waiting_input" || (pad && activity !== "busy");
+  const raw = typed || pad || text.startsWith("/");
+  const prompt = raw ? text : withQuote(quote, text);
   try {
-    const activity = state.activity.get(ref.sessionId);
-    const busy = activity === "busy";
-    // A CLI command, the answer to an open prompt, or a reply to the /keys pad (⌨️) is typed as sent.
-    const raw =
-      text.startsWith("/") || activity === "waiting_input" || quote?.includes("\n> ⌨️ ") === true;
-    const prompt = raw ? text : withQuote(quote, text);
-    if (busy) await deps.queue(ref.sessionId, [prompt]);
-    else await deps.deliver(ref.sessionId, prompt);
-    // The chat is now waiting on this session's answer; its finish ping must not
-    // be deduped against the ping being replied to, even if the busy edge is missed.
-    state.lastNotified.delete(`${chatId}:${ref.sessionId}`);
-    if (messageId !== null) await deps.react(chatId, messageId, "👍");
-    const confirmation = busy
-      ? `📥 Queued for “${ref.title}” — delivers when it next goes idle. Reply here to send more.`
-      : `✅ Sent to “${ref.title}”. Reply here to send more.`;
-    const mid = await deps.send(chatId, confirmation);
-    // The confirmation is itself a session-scoped message: replying to it chains.
-    if (mid !== null) {
-      await deps.outbound.record({
-        chatId,
-        messageId: mid,
-        sessionId: ref.sessionId,
-        title: ref.title,
-        at: Date.now(),
-      });
-    }
+    if (typed) await deps.deliver(ref.sessionId, prompt);
+    else await deps.queue(ref.sessionId, [prompt]);
   } catch (e) {
     await deps.send(
       chatId,
-      `⚠️ Couldn't deliver to “${ref.title}”: ${e instanceof Error ? e.message : String(e)}`,
+      `⚠️ Couldn't confirm delivery to “${ref.title}”. ${e instanceof Error ? e.message : String(e)}`,
     );
+    return;
+  }
+  // Past this point the message is in: nothing below may read as a failed send.
+  // The chat is now waiting on this session's answer; its finish ping must not
+  // be deduped against the ping being replied to, even if the busy edge is missed.
+  state.lastNotified.delete(`${chatId}:${ref.sessionId}`);
+  if (messageId !== null) await deps.react(chatId, messageId, "👍");
+  const confirmation = typed
+    ? `✅ Sent to “${ref.title}”. Reply here to send more.`
+    : `📥 Queued for “${ref.title}” — ${queuedState(session, activity)}. Reply here to send more.`;
+  const mid = await deps.send(chatId, confirmation);
+  // The confirmation is itself a session-scoped message: replying to it chains.
+  if (mid !== null) {
+    await deps.outbound.record({
+      chatId,
+      messageId: mid,
+      sessionId: ref.sessionId,
+      title: ref.title,
+      at: Date.now(),
+    });
   }
 }
 

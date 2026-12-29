@@ -552,7 +552,7 @@ export function defaultHandoffDeps(): HandoffDeps {
       }
       return undefined;
     },
-    queue: (id, text) => queueMessages(id, [text]),
+    queue: async (id, text) => void (await queueMessages(id, [text])),
     create: (frame) => wsCreate(() => frame, false, 15_000),
     book: () => readBook(chainDeps),
     createChain: (id, name) => createChain(id, name),

@@ -92,11 +92,7 @@ export class AutoHandoff {
       }
       return;
     }
-    if (
-      this.deps.activity(sessionId) !== "busy" ||
-      this.attempted.has(sessionId)
-    )
-      return;
+    if (this.deps.activity(sessionId) !== "busy" || this.attempted.has(sessionId)) return;
 
     // Reserve before any await: telemetry can arrive again during the source read.
     this.attempted.add(sessionId);
@@ -111,7 +107,11 @@ export class AutoHandoff {
         this.setCompaction(sessionId, "queued", percent);
         await this.whenIdle(sessionId);
         await this.deps.queue(sessionId, "/compact");
-        this.setCompaction(sessionId, "running", this.compactions.get(sessionId)?.percent ?? percent);
+        this.setCompaction(
+          sessionId,
+          "running",
+          this.compactions.get(sessionId)?.percent ?? percent,
+        );
         this.watchCompact(sessionId);
         this.deps.report(`Automatic context compaction queued for ${sessionId}`);
         return;
@@ -202,7 +202,7 @@ export function startAutoHandoff(): void {
     report: (message) => console.log(message),
     assistantDir: oracleDir,
     subscribe: onSessionEvent,
-    queue: (id, text) => queueMessages(id, [text]),
+    queue: async (id, text) => void (await queueMessages(id, [text])),
   });
   running = controller;
   runningPercent = Math.round(fraction * 100);

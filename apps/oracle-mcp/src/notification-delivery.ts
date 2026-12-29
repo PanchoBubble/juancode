@@ -1,5 +1,7 @@
 import { WebSocket } from "ws";
-import { nativeWsUrl } from "./oracle.ts";
+import { sessionActivity } from "./native-events.ts";
+import { nativeWsUrl, queuedState, queueMessages, sessionsSnapshot } from "./oracle.ts";
+import { parseSessionList } from "./telegram-format.ts";
 
 /** Confirm acceptance from a queue snapshot, rather than treating a socket write
  * as success. IDs embedded in the text let a retry reuse a still-queued item.
@@ -159,4 +161,16 @@ export function hasQueuedMessages(sessionId: string): Promise<boolean> {
       }
     });
   });
+}
+
+/** Queue messages to a session and say what happens to them next. Throws only when the
+ *  daemon did not confirm. */
+export async function queueForSession(
+  sessionId: string,
+  texts: string[],
+): Promise<{ queued: number; state: string }> {
+  const ids = await queueMessages(sessionId, texts);
+  const list = await sessionsSnapshot().then(parseSessionList, () => undefined);
+  const session = list && (list.find((s) => s.id === sessionId) ?? null);
+  return { queued: ids.length, state: queuedState(session, sessionActivity(sessionId)) };
 }

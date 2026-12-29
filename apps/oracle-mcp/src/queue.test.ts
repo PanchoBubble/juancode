@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { queueMessages } from "./oracle.ts";
+import { queueForSession } from "./notification-delivery.ts";
+import { startActivityListener, stopActivityListener } from "./native-events.ts";
 
 // `queueMessages` opens a short-lived WS to the native server and sends one
 // `queueMessage` per text, in order. We stand up a throwaway WS server on
@@ -11,21 +13,33 @@ describe("queueMessages", () => {
   let wss: WebSocketServer;
   let received: unknown[];
   let capabilities: string[];
+  let answer: "accept" | "refuse" | "silent";
+  let queued: { id: string; text: string }[];
   const prev = process.env.JUANCODE_API;
 
   beforeEach(async () => {
     received = [];
     capabilities = ["queue"];
+    answer = "accept";
+    queued = [];
     wss = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/ws" });
     wss.on("connection", (sock: WsSocket) => {
       // Frame 0 is the handshake on every real core, and `queueMessages` reads it
       // to feature-detect before sending, so the fake has to send one too.
       sock.send(JSON.stringify({ type: "serverInfo", protocolVersion: 1, capabilities }));
+      const snapshot = (sessionId: string) =>
+        sock.send(JSON.stringify({ type: "queue", sessionId, items: queued }));
       sock.on("message", (data) => {
-        try {
-          received.push(JSON.parse(data.toString()));
-        } catch {
-          /* ignore non-json */
+        const frame = JSON.parse(data.toString());
+        if (frame.type === "subscribeQueue") return snapshot(frame.sessionId);
+        if (frame.type !== "queueMessage") return;
+        received.push(frame);
+        if (answer === "refuse") {
+          const error = { type: "error", sessionId: frame.sessionId };
+          sock.send(JSON.stringify({ ...error, message: "queue-item-not-found" }));
+        } else if (answer === "accept") {
+          queued.push({ id: `q${queued.length}`, text: frame.text });
+          snapshot(frame.sessionId);
         }
       });
     });
@@ -41,7 +55,8 @@ describe("queueMessages", () => {
   });
 
   it("sends one queueMessage per text, in order", async () => {
-    await queueMessages("sess-1", ["first", "second", "third"]);
+    const ids = await queueMessages("sess-1", ["first", "second", "third"]);
+    expect(ids).toEqual(["q0", "q1", "q2"]);
     // Give the server a tick to flush any in-flight frames.
     await new Promise((r) => setTimeout(r, 50));
     expect(received).toEqual([
@@ -83,5 +98,36 @@ describe("queueMessages", () => {
     await expect(queueMessages("sess-5", ["hi"])).rejects.toThrow(/queue/);
     await new Promise((r) => setTimeout(r, 50));
     expect(received).toEqual([]);
+  });
+
+  it("queues the same text again, counting only the new item", async () => {
+    queued = [{ id: "old", text: "yes" }];
+    expect(await queueMessages("sess-6", ["yes"])).toEqual(["q1"]);
+    expect(await queueMessages("sess-6", ["yes", "yes"])).toEqual(["q2", "q3"]);
+    expect(received).toHaveLength(3);
+  });
+
+  it("fails on a refusal, and says the outcome is unknown on silence, without resending", async () => {
+    answer = "refuse";
+    await expect(queueForSession("sess-7", ["hi"])).rejects.toThrow(/refused/);
+    answer = "silent";
+    received.length = 0;
+    await expect(queueMessages("sess-7", ["hi"], 200)).rejects.toThrow(/may or may not be queued/);
+    expect(received).toHaveLength(1);
+  });
+
+  it("says a message to a session at a terminal prompt is held, and why", async () => {
+    wss.once("connection", (sock: WsSocket) => {
+      const activity = { type: "activity", sessionId: "sess-8", state: "waiting_input" };
+      sock.send(JSON.stringify(activity));
+    });
+    startActivityListener();
+    try {
+      await new Promise((r) => setTimeout(r, 100));
+      const result = await queueForSession("sess-8", ["hi"]);
+      expect(result.state).toMatch(/held: a terminal prompt is open/);
+    } finally {
+      stopActivityListener();
+    }
   });
 });

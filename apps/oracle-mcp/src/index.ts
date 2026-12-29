@@ -32,7 +32,7 @@ import {
   createIssue,
   deleteSession,
   deliverReply,
-  queueMessages,
+  notRunning,
   listIssues,
   listProjects,
   projectIssue,
@@ -54,6 +54,8 @@ import {
   UnservedRead,
 } from "./session-reads.ts";
 import { dispatch, DispatchConflictError } from "./dispatch.ts";
+import { queueForSession } from "./notification-delivery.ts";
+import { parseSessionList } from "./telegram-format.ts";
 import {
   DISPATCH_PROVIDERS,
   isDispatchProvider,
@@ -563,7 +565,7 @@ function buildServer(): McpServer {
     {
       title: "Queue messages to a session",
       description:
-        "Queue one or more messages to a running agent session for in-order delivery. Unlike a direct reply, queued messages are held and released one at a time on the session's next idle, so they're delivered in order even while the agent is still busy. The native app must be running.",
+        "Queue one or more messages to an agent session for in-order delivery. The daemon types one at a time once the session can take it: it waits out a running turn, an open terminal prompt, and a session that is not running. The reply says which applies. Success means the daemon confirmed the messages are queued, not that they were typed; on an error, follow what it says before sending again. The native app must be running.",
       inputSchema: {
         sessionId: z
           .string()
@@ -572,14 +574,14 @@ function buildServer(): McpServer {
         messages: z
           .array(z.string().min(1))
           .min(1)
-          .describe("One or more messages, delivered in this order on each idle"),
+          .describe("One or more messages, delivered in this order, one per turn"),
       },
     },
     async (args) => {
       try {
-        await queueMessages(args.sessionId, args.messages);
-        const n = args.messages.length;
-        return ok(`Queued ${n} message${n === 1 ? "" : "s"} to session ${args.sessionId}.`);
+        const r = await queueForSession(args.sessionId, args.messages);
+        const what = `${r.queued} message${r.queued === 1 ? "" : "s"}`;
+        return ok(`Queued ${what} to session ${args.sessionId}: ${r.state}.`);
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -1672,6 +1674,11 @@ app.post("/api/reply", async (req: Request, res: Response) => {
       res.status(400).send("text is required");
       return;
     }
+    const list = await sessionsSnapshot().then(parseSessionList, () => undefined);
+    if (list && notRunning(list.find((s) => s.id === sessionId) ?? null)) {
+      res.status(409).send("Not sent: the session is not running. Resume it, then send again.");
+      return;
+    }
     await deliverReply(sessionId, text);
     res.json({ ok: true });
   } catch (e) {
@@ -1711,9 +1718,8 @@ app.post("/api/keys", async (req: Request, res: Response) => {
   }
 });
 
-// Queue one or more messages to a live session for in-order delivery on its next
-// idle (juancode-r82). Accepts `messages: string[]` (or a single `text`), handed to
-// the native server's persisted per-session queue. The native app must be running.
+// Queue one or more messages to a session (juancode-r82). Accepts `messages: string[]`
+// (or a single `text`). Answers ok only once the daemon shows them in its in-memory queue, with what happens next.
 app.post("/api/queue", async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
@@ -1728,8 +1734,7 @@ app.post("/api/queue", async (req: Request, res: Response) => {
       res.status(400).send("messages (a non-empty string array) or text is required");
       return;
     }
-    await queueMessages(sessionId, messages);
-    res.json({ ok: true });
+    res.json({ ok: true, ...(await queueForSession(sessionId, messages)) });
   } catch (e) {
     sendErr(res, e);
   }

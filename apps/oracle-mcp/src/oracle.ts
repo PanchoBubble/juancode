@@ -414,52 +414,61 @@ export function nativeWsUrl(): string {
  * server's `input` message writes straight to the pty by sessionId (no attach
  * needed), so we open a short-lived WS, bracketed-paste the text so the CLI's TUI
  * treats it as one paste, pause, then send CR to submit — mirroring apps/server's
- * `Session.respond`. Throws a clear error if the native app isn't reachable.
+ * `Session.respond`. Resolves only on the daemon's `inputAck` for the CR. The ack
+ * says the frame was processed, not that a pty took it: callers check the session
+ * is running first.
  */
-export async function deliverReply(sessionId: string, text: string): Promise<void> {
+export async function deliverReply(
+  sessionId: string,
+  text: string,
+  timeoutMs = 5000,
+): Promise<void> {
   const url = nativeWsUrl();
   await new Promise<void>((resolve, reject) => {
     const sock = new WebSocket(url);
-    const fail = (e: unknown) => {
-      try {
-        sock.close();
-      } catch {
-        /* already closing */
-      }
-      reject(
-        e instanceof Error
-          ? e
-          : new Error(`Couldn't reach the juancode app at ${nativeApiBase()} — is it running?`),
-      );
-    };
-    const timer = setTimeout(() => fail(new Error("timed out reaching the native app")), 5000);
-    sock.on("error", (e) => {
+    let typed = false;
+    const finish = (reason?: string) => {
       clearTimeout(timer);
-      fail(e);
+      sock.removeAllListeners();
+      sock.on("error", () => {});
+      sock.close();
+      if (!reason) resolve();
+      else
+        reject(
+          new Error(
+            typed
+              ? `${reason}: the text may or may not have been typed. Check the session before sending again.`
+              : `${reason}. Is the juancode app at ${nativeApiBase()} running?`,
+          ),
+        );
+    };
+    const timer = setTimeout(() => finish("No confirmation from the daemon"), timeoutMs);
+    sock.on("error", () => finish("Couldn't reach the daemon"));
+    sock.on("close", () => finish("The daemon connection closed"));
+    sock.on("message", (data) => {
+      const frame = parseFrame(data.toString());
+      if (frame?.type === "inputAck" && frame.sessionId === sessionId && frame.seq === 2) finish();
     });
     sock.on("open", () => {
-      try {
-        sock.send(JSON.stringify({ type: "input", sessionId, data: `\x1b[200~${text}\x1b[201~` }));
-        // Give the TUI a beat to ingest the paste before the submitting CR, then a
-        // tick to flush before closing.
-        setTimeout(() => {
-          sock.send(JSON.stringify({ type: "input", sessionId, data: "\r" }));
-          setTimeout(() => {
-            clearTimeout(timer);
-            try {
-              sock.close();
-            } catch {
-              /* already closing */
-            }
-            resolve();
-          }, 80);
-        }, 80);
-      } catch (e) {
-        clearTimeout(timer);
-        fail(e);
-      }
+      typed = true;
+      sock.send(
+        JSON.stringify({ type: "input", sessionId, data: `\x1b[200~${text}\x1b[201~`, seq: 1 }),
+      );
+      // Give the TUI a beat to ingest the paste before the submitting CR.
+      setTimeout(() => {
+        if (sock.readyState === sock.OPEN)
+          sock.send(JSON.stringify({ type: "input", sessionId, data: "\r", seq: 2 }));
+      }, 80);
     });
   });
+}
+
+function parseFrame(raw: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -559,71 +568,106 @@ export function missingCapabilityMessage(capability: string, advertised: string[
 }
 
 /**
- * Queue one or more messages to a live session for in-order delivery on its next
- * idle (juancode-r82). Unlike {@link deliverReply} — which types straight into the
- * pty right now — this hands the text to the native server's persisted per-session
- * queue (`queueMessage`), which flushes one message at a time on each idle edge, so
- * the agent receives them in order even while it's still busy. The native server
- * owns the ordering / idle logic; we just enqueue. Messages are queued in the order
- * given. Throws a clear error if the native app isn't reachable.
+ * Queue one or more messages to a session for in-order delivery (juancode-r82), and
+ * confirm the daemon took them: each must show up as a new item in the session's queue
+ * snapshot. Ids already in the first snapshot don't count, so the same text twice is two
+ * messages. Resolves with the new item ids, in order.
  *
- * The `queue` capability is checked against the handshake first: the rust core has
- * no queue and drops the frame silently, and a queue that reports success while
- * nothing was queued is worse than a refusal.
+ * The daemon holds the queue in memory and types one message at a time once the session
+ * can take it: never while a turn runs, a terminal prompt is open, a person is typing
+ * or the session is not running.
+ *
+ * Rejects when nothing was confirmed, saying whether the outcome is known. Never
+ * resends: once the frames are out, a lost answer may mean the message is queued.
  */
-export async function queueMessages(sessionId: string, texts: string[]): Promise<void> {
+export async function queueMessages(
+  sessionId: string,
+  texts: string[],
+  timeoutMs = 5000,
+): Promise<string[]> {
   const items = texts.map((t) => t.trim()).filter((t) => t.length > 0);
-  if (items.length === 0) return;
+  if (items.length === 0) return [];
   const url = nativeWsUrl();
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<string[]>((resolve, reject) => {
     const sock = new WebSocket(url);
-    const fail = (e: unknown) => {
-      try {
-        sock.close();
-      } catch {
-        /* already closing */
-      }
-      reject(
-        e instanceof Error
-          ? e
-          : new Error(`Couldn't reach the juancode app at ${nativeApiBase()} — is it running?`),
+    const ids: (string | undefined)[] = items.map(() => undefined);
+    let before: Set<unknown> | null = null;
+    const finish = (error?: Error) => {
+      clearTimeout(timer);
+      sock.removeAllListeners();
+      sock.on("error", () => {});
+      sock.close();
+      if (error) reject(error);
+      else resolve(ids as string[]);
+    };
+    const count = () => ids.filter(Boolean).length;
+    const lost = (reason: string) => {
+      const some = items.length > 1 ? ` ${count()} of ${items.length} were confirmed.` : "";
+      finish(
+        new Error(
+          before
+            ? `${reason}: the message may or may not be queued.${some} Check the session before sending again.`
+            : `${reason}: nothing was sent. Is the juancode app at ${nativeApiBase()} running?`,
+        ),
       );
     };
-    const timer = setTimeout(() => fail(new Error("timed out reaching the native app")), 5000);
-    sock.on("error", (e) => {
-      clearTimeout(timer);
-      fail(e);
-    });
+    const timer = setTimeout(() => lost("No confirmation from the daemon"), timeoutMs);
+    sock.on("error", () => lost("Couldn't reach the daemon"));
+    sock.on("close", () => lost("The daemon connection closed"));
     sock.on("message", (data) => {
       const capabilities = serverInfoCapabilities(data.toString());
-      if (capabilities === null) return; // not the handshake; ignore the rest
-      if (!capabilities.includes("queue")) {
-        clearTimeout(timer);
-        fail(new Error(missingCapabilityMessage("queue", capabilities)));
+      if (capabilities !== null) {
+        if (!capabilities.includes("queue"))
+          return finish(new Error(missingCapabilityMessage("queue", capabilities)));
+        sock.send(JSON.stringify({ type: "subscribeQueue", sessionId }));
         return;
       }
-      try {
-        // Send each queueMessage in order; the native queue preserves insertion
-        // order (rowid), so delivery order matches. A short tick lets the writes
-        // flush before we close.
-        for (const text of items) {
-          sock.send(JSON.stringify({ type: "queueMessage", sessionId, text }));
-        }
-        setTimeout(() => {
-          clearTimeout(timer);
-          try {
-            sock.close();
-          } catch {
-            /* already closing */
-          }
-          resolve();
-        }, 80);
-      } catch (e) {
-        clearTimeout(timer);
-        fail(e);
+      const frame = parseFrame(data.toString());
+      if (frame?.sessionId !== sessionId) return;
+      if (frame.type === "error") {
+        const why =
+          frame.message === "queue-item-not-found" ? "it has no such session" : frame.message;
+        const some = count() ? ` (${count()} of ${items.length} were queued)` : "";
+        return finish(new Error(`The daemon refused the message: ${String(why)}${some}.`));
       }
+      if (frame.type !== "queue" || !Array.isArray(frame.items)) return;
+      const queued = frame.items as { id?: string; text?: string }[];
+      if (!before) {
+        before = new Set(queued.map((i) => i.id));
+        for (const text of items)
+          sock.send(JSON.stringify({ type: "queueMessage", sessionId, text }));
+        return;
+      }
+      for (const item of queued) {
+        if (!item.id || before.has(item.id) || ids.includes(item.id)) continue;
+        const at = items.findIndex((text, i) => !ids[i] && text === item.text);
+        if (at >= 0) ids[at] = item.id;
+      }
+      if (count() === items.length) finish();
     });
   });
+}
+
+/** What happens next to a message the daemon has queued for a session. `session` is
+ *  null when the list no longer has it, undefined when the list could not be read. */
+export function queuedState(
+  session: { status: string; dormant?: boolean } | null | undefined,
+  activity: "busy" | "idle" | "waiting_input" | undefined,
+): string {
+  if (notRunning(session))
+    return "held: the session is not running, so it goes in only if the session is resumed before the daemon restarts";
+  if (activity === "waiting_input")
+    return "held: a terminal prompt is open in the session; it goes in once that is answered";
+  if (activity === "busy") return "waits for the current turn to finish";
+  if (activity === "idle") return "delivering now";
+  return "the session's current state is unknown";
+}
+
+/** A session known not to have a live pty. False when the list could not be read. */
+export function notRunning(
+  session: { status: string; dormant?: boolean } | null | undefined,
+): boolean {
+  return session === null || (!!session && (session.status !== "running" || !!session.dormant));
 }
 
 export interface ChatReply {

@@ -207,7 +207,7 @@ function makeDeps(overrides: Partial<TelegramDeps> = {}): TelegramDeps {
     },
     originChat: vi.fn(async () => null),
     deliver: vi.fn(async () => {}),
-    queue: vi.fn(async () => {}),
+    queue: vi.fn(async () => ["q1"]),
     keys: vi.fn(async () => {}),
     transcribe: vi.fn(async () => "transcribed text"),
     pause: {
@@ -541,18 +541,20 @@ describe("reply-to-notification routing", () => {
     },
   });
 
-  it("delivers straight into the session when it is not busy, and confirms", async () => {
+  it("queues to an idle session and says it is delivering", async () => {
     const deps = makeDeps({
       outbound: {
         record: vi.fn(async () => {}),
         lookup: vi.fn(async () => ({ sessionId: "aaaa-1111", title: "fix tests" })),
       },
     });
-    await handleUpdate(replyMsg("yes, option 2", 33), allowed, deps);
-    expect(deps.deliver).toHaveBeenCalledWith("aaaa-1111", "yes, option 2");
-    expect(deps.queue).not.toHaveBeenCalled();
+    const state = newBridgeState();
+    state.activity.set("aaaa-1111", "idle");
+    await handleUpdate(replyMsg("yes, option 2", 33), allowed, deps, state);
+    expect(deps.queue).toHaveBeenCalledWith("aaaa-1111", ["yes, option 2"]);
+    expect(deps.deliver).not.toHaveBeenCalled();
     expect(deps.chat).not.toHaveBeenCalled();
-    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("✅ Sent to “fix tests”"));
+    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("delivering now"));
     // The confirmation itself is recorded so replying to it chains.
     expect(deps.outbound.record).toHaveBeenCalledWith(
       expect.objectContaining({ chatId: 100, messageId: 900, sessionId: "aaaa-1111" }),
@@ -641,7 +643,9 @@ describe("reply-to-notification routing", () => {
     const state = newBridgeState();
     const sent = async (text: string, quoted: string) => {
       await handleUpdate(quoting(text, { text: quoted }), allowed, deps, state);
-      return (deps.deliver as ReturnType<typeof vi.fn>).mock.lastCall![1];
+      return state.activity.get("aaaa-1111") === "waiting_input" || quoted.startsWith("⌨️")
+        ? (deps.deliver as ReturnType<typeof vi.fn>).mock.lastCall![1]
+        : (deps.queue as ReturnType<typeof vi.fn>).mock.lastCall![1][0];
     };
     expect(await sent("why?", "Build red")).toMatch(/> Build red\n.*\nwhy\?$/);
     expect(await sent("/compact", "Build red")).toBe("/compact");
@@ -678,19 +682,36 @@ describe("reply-to-notification routing", () => {
     expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("already answered"));
   });
 
-  it("reports a delivery failure instead of throwing", async () => {
+  it("reports an unconfirmed send instead of claiming it", async () => {
     const deps = makeDeps({
-      outbound: {
-        record: vi.fn(async () => {}),
-        lookup: vi.fn(async () => ({ sessionId: "aaaa-1111", title: "fix tests" })),
-      },
-      deliver: vi.fn(async () => {
-        throw new Error("native app is down");
+      outbound: outbound({}),
+      queue: vi.fn(async () => {
+        throw new Error("The daemon refused the message: nope.");
       }),
     });
     await handleUpdate(replyMsg("yes", 33), allowed, deps);
-    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("⚠️ Couldn't deliver"));
+    expect(deps.send).toHaveBeenCalledTimes(1);
+    expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("⚠️ Couldn't confirm"));
     expect(deps.chat).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sleeping", { status: "running", dormant: true }],
+    ["exited", { status: "exited" }],
+  ])("does not say Sent to a %s session, and sends nothing", async (_name, patch) => {
+    for (const activity of ["idle", "waiting_input"] as const) {
+      const deps = makeDeps({
+        outbound: outbound({}),
+        sessions: vi.fn(async () => [{ ...SESSIONS[0]!, ...patch }]),
+      });
+      const state = newBridgeState();
+      state.activity.set("aaaa-1111", activity);
+      await handleUpdate(replyMsg("yes", 33), allowed, deps, state);
+      expect(deps.deliver).not.toHaveBeenCalled();
+      expect(deps.queue).not.toHaveBeenCalled();
+      expect(deps.send).toHaveBeenCalledTimes(1);
+      expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("⚠️ Not sent"));
+    }
   });
 });
 
@@ -792,7 +813,7 @@ describe("notifySessionEvent", () => {
       deps,
       state,
     );
-    expect(deps.deliver).toHaveBeenCalledWith("aaaa-1111", "Status?");
+    expect(deps.queue).toHaveBeenCalledWith("aaaa-1111", ["Status?"]);
     await notifySessionEvent(idle, deps, state);
     const pings = (deps.send as ReturnType<typeof vi.fn>).mock.calls.filter(([, text]) =>
       String(text).includes("finished"),
@@ -2219,7 +2240,7 @@ describe("poll loop with a long Oracle turn", () => {
     start(deps);
 
     await vi.waitFor(() => expect(texts()).toEqual(["long job", "hi from elsewhere"]));
-    expect(deps.deliver).toHaveBeenCalledWith("aaaa-1111", "ship it");
+    expect(deps.queue).toHaveBeenCalledWith("aaaa-1111", ["ship it"]);
     expect(deps.keys).toHaveBeenCalledWith("aaaa-1111", ["esc"]);
     expect(deps.send).toHaveBeenCalledWith(100, expect.stringContaining("/sessions"));
     expect(deps.send).toHaveBeenCalledWith(200, expect.stringContaining("/sessions"));
