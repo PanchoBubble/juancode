@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import JuancodeClient
 import JuancodeCore
 import JuancodeServices
@@ -512,8 +513,17 @@ struct AgentMapDenseList: View {
         }
     }
 
+    /// Triggers on tap instead of tracking the mouse-down: a plain Button keeps it, so a
+    /// row made of buttons never starts its `.onDrag` (oracle-b5i).
+    private struct DraggableRowButtonStyle: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.onTapGesture { configuration.trigger() }
+        }
+    }
+
     private struct RowDrop: DropDelegate {
-        static let type = "com.juancode.active-row"
+        // A UTType, not the bare string: onDrop never matches an undeclared identifier (oracle-b5i).
+        static let type = UTType(exportedAs: "com.juancode.active-row")
         let id: String
         @Binding var dragging: String?
         @Binding var landing: String?
@@ -521,17 +531,20 @@ struct AgentMapDenseList: View {
         let move: @MainActor (String) -> Void
 
         func validateDrop(info: DropInfo) -> Bool {
-            guard let dragging, dragging != id else { return false }
-            return watched.contains(dragging) == watched.contains(id) && info.hasItemsConforming(to: [Self.type])
+            dragging != nil && dragging != id && info.hasItemsConforming(to: [Self.type])
         }
+
+        /// Watched and unwatched rows are separate groups. The drop stays valid across them
+        /// so the row under the pointer can say no, instead of silently ignoring it.
+        private var allowed: Bool { dragging.map { watched.contains($0) == watched.contains(id) } ?? false }
 
         func dropEntered(info: DropInfo) { landing = id }
         func dropExited(info: DropInfo) { if landing == id { landing = nil } }
-        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: allowed ? .move : .forbidden) }
 
         func performDrop(info: DropInfo) -> Bool {
             defer { landing = nil; dragging = nil }
-            guard validateDrop(info: info), let dragging else { return false }
+            guard validateDrop(info: info), allowed, let dragging else { return false }
             move(dragging)
             return true
         }
@@ -549,7 +562,7 @@ struct AgentMapDenseList: View {
                     Button { openSession(lead) } label: {
                         WorkStatusIcon(status: row.status)
                     }
-                    .buttonStyle(.plain).help(row.status.label).accessibilityLabel(row.status.label)
+                    .buttonStyle(DraggableRowButtonStyle()).help(row.status.label).accessibilityLabel(row.status.label)
                     .accessibilityHint(card.sessions.first.map { AgentMapListSessionIcon.tooltip($0, meta: model.resultSessionsById[$0.id]) } ?? card.title)
                     .mapHintTarget("session:\(lead)") { openSession(lead) }
                     .frame(width: layout.status)
@@ -588,7 +601,7 @@ struct AgentMapDenseList: View {
                 .frame(height: 66)
                 .background {
                     Button { openSession(lead) } label: { Color.clear.contentShape(Rectangle()) }
-                        .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
+                        .buttonStyle(DraggableRowButtonStyle()).focusable(false).accessibilityHidden(true)
                 }
                 .overlay(alignment: .leading) {
                     if hovering {
@@ -616,7 +629,7 @@ struct AgentMapDenseList: View {
                     landing = nil
                     // Keep the lead available to pane drops. Only top-level rows vend the private type.
                     let provider = NSItemProvider(object: lead as NSString)
-                    provider.registerDataRepresentation(forTypeIdentifier: RowDrop.type, visibility: .ownProcess) { done in
+                    provider.registerDataRepresentation(forTypeIdentifier: RowDrop.type.identifier, visibility: .ownProcess) { done in
                         done(Data(), nil)
                         return nil
                     }
@@ -640,9 +653,16 @@ struct AgentMapDenseList: View {
             .overlay {
                 if landing == card.id, let from = lanes.active.firstIndex(where: { $0.id == dragging }),
                    let to = lanes.active.firstIndex(where: { $0.id == card.id }) {
-                    WorkspaceTheme.accent.frame(height: 2)
-                        .frame(maxHeight: .infinity, alignment: from < to ? .bottom : .top)
-                        .allowsHitTesting(false)
+                    if let dragging, lanes.watched.contains(dragging) != lanes.watched.contains(card.id) {
+                        Label("Watched rows stay in their own group", systemImage: "nosign")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 5).background(.red, in: Capsule())
+                            .allowsHitTesting(false)
+                    } else {
+                        WorkspaceTheme.accent.frame(height: 2)
+                            .frame(maxHeight: .infinity, alignment: from < to ? .bottom : .top)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             .onDrop(of: [RowDrop.type], delegate: RowDrop(
@@ -664,7 +684,7 @@ struct AgentMapDenseList: View {
                     Text(card.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help(card.title).mapHintTarget(card.id) { openCard(card) }
+                .buttonStyle(DraggableRowButtonStyle()).help(card.title).mapHintTarget(card.id) { openCard(card) }
                 .accessibilityAddTraits(isOpen(card) ? .isSelected : [])
                 .accessibilityActions { moveActions(card, in: lanes) }
                 if lanes.watched.contains(card.id) {
@@ -678,7 +698,7 @@ struct AgentMapDenseList: View {
                         .foregroundStyle(request ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help(row.line).mapHintTarget(hint, enabled: request, action: respond)
+                .buttonStyle(DraggableRowButtonStyle()).help(row.line).mapHintTarget(hint, enabled: request, action: respond)
                 if row.status.reason != nil, card.sessions.first(where: { $0.id == row.sessionId })?.status.state == .failed {
                     WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") {
                         model.acknowledgeFailure(row.sessionId)
