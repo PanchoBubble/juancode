@@ -1,4 +1,5 @@
 import JuancodeCore
+import JuancodeServices
 import SwiftUI
 
 /// Hosted by the stable window toolbar; map arrivals must not dismiss its popovers.
@@ -29,6 +30,7 @@ private struct AgentMapToolbarContent: View {
         HStack(spacing: 8) {
             Text("Agents at work").font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(AgentMapStyle.label).lineLimit(1).minimumScaleFactor(0.65)
+            MapProjectMenu()
             Spacer(minLength: 0)
             ViewThatFits(in: .horizontal) {
                 row(compact: false)
@@ -94,6 +96,36 @@ private struct AgentMapToolbarContent: View {
         }
         .buttonStyle(.plain).clickCursor().help([title, key.map { "(\($0))" }].compactMap { $0 }.joined(separator: " "))
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct MapProjectMenu: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Menu {
+            Picker("Project", selection: $model.agentMapProject) {
+                Text("All projects").tag(String?.none)
+                ForEach(projects, id: \.self) { path in
+                    Text(MapProjects.name(path)).tag(Optional(path))
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack {
+                Text(model.agentMapProject.map(MapProjects.name) ?? "All projects")
+                    .lineLimit(1).font(.system(size: 14, weight: .medium))
+                Image(systemName: "chevron.right").font(.caption)
+            }.foregroundStyle(WorkspaceTheme.secondary)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).clickCursor()
+        .frame(minWidth: 28, maxWidth: 150).help("Filter by project")
+    }
+
+    private var projects: [String] {
+        let roots = model.resultSessions.filter { $0.kind == .agent && !$0.archived }.map { model.repoRoot(forSession: $0) }
+        return Set(roots).filter { !MapProjects.isControlPath($0, controlDir: OraclePaths.controlDir) && !model.isProjectHidden($0) }
+            .sorted { MapProjects.name($0) < MapProjects.name($1) }
     }
 }
 

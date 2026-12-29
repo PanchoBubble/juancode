@@ -208,9 +208,15 @@ import JuancodeServices
         defer { window.close() }
         await Nap.ms(150)
         host.layoutSubtreeIfNeeded()
-        // The card's lead icon comes first, then its header.
+        // The old, finished chain starts behind the Past work disclosure.
+        if finished {
+            let disclosure = try #require(HintRegistry.shared.targets(in: window).first)
+            disclosure.activate()
+            await Nap.ms(100)
+            host.layoutSubtreeIfNeeded()
+        }
         let targets = HintRegistry.shared.targets(in: window)
-        let header = try #require(targets.dropFirst().first)
+        let header = try #require(finished ? targets.dropFirst().first : targets.first)
         app.openSavedOutput(id: workerResult.id)
         header.activate()
         header.activate()

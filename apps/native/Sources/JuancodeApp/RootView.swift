@@ -3496,7 +3496,7 @@ private struct FolderHeader: View {
 /// Edits a project's two run commands: one for the main checkout (the project's
 /// ▶, and sessions on it) and one for worktrees (their sessions' ▶), which falls
 /// back to the main one when left blank. Saving both blank clears them.
-private struct RunCommandEditor: View {
+struct RunCommandEditor: View {
     @Environment(AppModel.self) private var model
     let project: String
     let done: () -> Void

@@ -337,7 +337,7 @@ struct AgentMapView: View {
                         ZStack(alignment: .topLeading) {
                             AgentMapDenseList(map: shown, groups: groups, selected: selected,
                                               panes: sw == 0 ? [] : split.map { [$0.pair.first, $0.pair.second] } ?? pebble.map { [$0.id] } ?? [],
-                                              openSession: { if model.openMapSession($0, savedOutput: false) { showTerminalPanel($0) } },
+                                              openSession: model.openOnAgentMap,
                                               splitSession: splitSession,
                                               backgroundTap: mapBackgroundTap,
                                               action: { live.action($0, live: true) })

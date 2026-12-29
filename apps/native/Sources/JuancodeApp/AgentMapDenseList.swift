@@ -20,10 +20,12 @@ struct AgentMapDenseList: View {
     var action: (String) -> MapCurrentAction? = { _ in nil }
     static let watchedStorageKey = "agentMap.watchedCards"
     static let wideWidth = 860.0
-    /// Two columns of cards from this width, else one.
-    static let twoColumnWidth = 560.0
-    /// Every Active card's height, whatever it shows, so a question never shifts the rows below.
-    static let cardHeight = 104.0
+    private static let minimumRowWidth = 980.0
+    @State private var showingPast = false
+    @State private var showingProjects = false
+    @State private var expanded: Set<String> = []
+    @State private var hovered: String?
+    @State private var editingRun: String?
 
     @Environment(AppModel.self) private var model
     @AppStorage(Self.watchedStorageKey) private var watchedRaw = "[]"
@@ -51,12 +53,8 @@ struct AgentMapDenseList: View {
 
     /// The cards of one render, sorted into lanes, with what every card needs looked up once.
     private struct Lanes {
-        /// Asking, working, active within 24h or not opened since it finished, in a fixed order;
-        /// `attention` marks Needs you and Blocked.
         var active: [DenseMapList.Card] = []
-        var attention: Set<String> = []
-        /// The Inbox's Needs you count for the shown project.
-        var asks = 0
+        var updated: [String: Int] = [:]
         /// An active card's own project, and how many others its sessions work in.
         var projectOf: [String: (main: String?, others: Int)] = [:]
         var past: [PastWorkEntry] = []
@@ -203,10 +201,9 @@ struct AgentMapDenseList: View {
                 movedSessions.formUnion(card.sessions.map(\.id))
             }
             switch lane {
-            case .needsYou:
+            case .needsYou, .active:
                 out.active.append(card)
-                out.attention.insert(card.id)
-            case .active: out.active.append(card)
+                out.updated[card.id] = activity
             case .past:
                 out.past.append(PastWorkEntry(
                     card: card, facts: WorkFacts(card, metas: metas), origin: origins[card.id] ?? "",
@@ -240,7 +237,6 @@ struct AgentMapDenseList: View {
         for id in needs.questions.compactMap(\.sessionId) + needs.sessions.map(\.id) {
             if let root = roots[id], tiles[root] != nil { tiles[root]!.needsYou += 1 }
         }
-        out.asks = model.agentMapProject.map { WorkspaceNeedsYou(model, project: $0).count } ?? needs.count
         out.projects = tiles.values.sorted {
             ($0.open > 0 ? 1 : 0, $0.updatedAt, $0.id) > ($1.open > 0 ? 1 : 0, $1.updatedAt, $1.id)
         }
@@ -251,8 +247,8 @@ struct AgentMapDenseList: View {
 
     private func page(_ lanes: Lanes, size: CGSize) -> some View {
         let compact = size.width < Self.wideWidth
-        let padding = compact ? 14.0 : 20.0
-        let columns = size.width - 2 * padding >= Self.twoColumnWidth ? 2 : 1
+        let padding = compact ? 14.0 : 24.0
+        let columns = size.width - 2 * padding >= 560 ? 2 : 1
         let focus = Self.focusedCard(model.agentMapFocusScope, cards: lanes.active + lanes.past.map(\.card), groups: groups)
         // Include reveals beyond the preview without promoting them above newer work.
         let preview = lanes.past.enumerated().compactMap { index, entry in
@@ -261,27 +257,40 @@ struct AgentMapDenseList: View {
         let shown = lanes.active + preview.map(\.card)
         return ScrollViewReader { scroller in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    projectFilter(lanes, stacked: compact)
-                    activeList(lanes, columns: columns)
-                    Divider()
-                    pastList(preview, lanes: lanes, columns: columns)
-                    if !compact {
-                        Spacer(minLength: 8)
-                        projectStrip(lanes.projects, width: size.width - 2 * padding)
+                VStack(alignment: .leading, spacing: 0) {
+                    let width = size.width - 2 * padding
+                    if width < Self.minimumRowWidth {
+                        ScrollView(.horizontal) { activeList(lanes).frame(width: Self.minimumRowWidth) }
+                    } else {
+                        activeList(lanes)
                     }
+                    disclosure("Past work", count: lanes.past.count, detail: "Browse or add to a session", open: $showingPast)
+                        .mapHintTarget("show-past-work", enabled: !showingPast && !lanes.past.isEmpty) { showingPast = true }
+                        .padding(.top, 8)
+                    if showingPast { pastList(preview, lanes: lanes, columns: columns) }
+                    let names = lanes.projects.prefix(3).map { MapProjects.name($0.id) }
+                    let more = lanes.projects.count - names.count
+                    disclosure("Projects", count: lanes.projects.count,
+                               detail: (names + (more > 0 ? ["\(more) more"] : [])).joined(separator: "     ·     "),
+                               open: $showingProjects)
+                    if showingProjects { projectStrip(lanes.projects, width: width) }
                 }
-                .padding(padding)
-                .animation(.snappy, value: shown.map(\.id))
+                .padding(.horizontal, padding).padding(.top, 20).padding(.bottom, 4)
                 .frame(maxWidth: .infinity, minHeight: size.height, alignment: .topLeading)
                 .background { tapCatcher }
             }
             .background { tapCatcher }
             .onChange(of: shown.first { $0.contains(sessionId: selected) }?.id, initial: true) { _, id in
-                if let id { withAnimation(.snappy) { scroller.scrollTo(id) } }
+                if let id {
+                    if preview.contains(where: { $0.id == id }) { showingPast = true }
+                    withAnimation(.snappy) { scroller.scrollTo(id) }
+                }
             }
             .onChange(of: focus) { _, id in
-                if let id { withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) } }
+                if let id {
+                    if preview.contains(where: { $0.id == id }) { showingPast = true }
+                    withAnimation(.snappy) { scroller.scrollTo(id, anchor: .top) }
+                }
             }
         }
     }
@@ -291,13 +300,20 @@ struct AgentMapDenseList: View {
             .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
     }
 
-    private func laneHeader(_ title: String, count: Int, color: Color) -> some View {
-        HStack(spacing: 7) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(title).font(.system(size: 13, weight: .semibold))
-            Text("\(count)").font(.system(size: 13).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
+    private func disclosure(_ title: String, count: Int, detail: String, open: Binding<Bool>) -> some View {
+        Button { open.wrappedValue.toggle() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: open.wrappedValue ? "chevron.down" : "chevron.right").frame(width: 18)
+                HStack(spacing: 16) {
+                    Text(title)
+                    Text("\(count)")
+                }.frame(width: 162, alignment: .leading)
+                Text(detail).font(.system(size: 13)).foregroundStyle(WorkStyle.muted)
+            }
+            .font(.system(size: 16, weight: .semibold)).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 40).contentShape(Rectangle())
         }
-        .padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        .buttonStyle(.plain).clickCursor().accessibilityValue(open.wrappedValue ? "Expanded" : "Collapsed")
     }
 
     private func emptyLane(_ text: String) -> some View {
@@ -308,31 +324,38 @@ struct AgentMapDenseList: View {
         Array(repeating: GridItem(.flexible(), spacing: 8), count: columns)
     }
 
-    private func activeList(_ lanes: Lanes, columns: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Text("Active").font(.system(size: 13, weight: .semibold))
-                Text("\(lanes.active.count)").font(.system(size: 13).monospacedDigit()).foregroundStyle(AgentMapStyle.labelDim)
-                if lanes.asks > 0 {
-                    Text("· \(lanes.asks) need\(lanes.asks == 1 ? "s" : "") you").font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AgentMapStyle.color(.needsYou))
-                }
-                Spacer(minLength: 4)
-                Text("Newest first").foregroundStyle(AgentMapStyle.labelDim)
+    private func activeList(_ lanes: Lanes) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                Text("Active")
+                Text("\(lanes.active.count)")
+                Text("Last 24h, plus anything you haven’t opened")
+                    .font(.system(size: 13)).foregroundStyle(WorkStyle.muted).padding(.leading, 26)
             }
-            .lineLimit(1).padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: Self.grid(columns), spacing: 8) {
-                ForEach(lanes.active) { activeCard($0, lanes: lanes).id($0.id) }
+            .font(.system(size: 20, weight: .semibold))
+            .frame(height: 30).padding(.bottom, 10)
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            HStack(spacing: 0) {
+                Text("Project").frame(width: 174, alignment: .leading)
+                Text("Session and latest activity").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Child sessions").padding(.leading, 6).frame(width: 238, alignment: .leading)
+                Text("Context").frame(width: 150, alignment: .leading)
+                Text("Updated").frame(width: 92, alignment: .leading)
+            }
+            .padding(.leading, 60).font(.system(size: 13, weight: .medium)).foregroundStyle(WorkStyle.muted)
+            .frame(height: 38).overlay(alignment: .bottom) { separator }
+            ForEach(lanes.active) { card in
+                activeRow(card, lanes: lanes).id(card.id)
             }
             if lanes.active.isEmpty { emptyLane("Nothing is active") }
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
+        }
     }
+
+    private var separator: some View { WorkStyle.cardEdge.frame(height: 1) }
 
     private func pastList(_ entries: [PastWorkEntry], lanes: Lanes, columns: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                laneHeader("Past work", count: lanes.past.count, color: AgentMapStyle.color(.done))
-                    .help("Watched first, then newest by creation date")
                 Spacer()
                 if !entries.isEmpty {
                     Button("View all ›") { past = PastWorkTarget() }
@@ -376,49 +399,11 @@ struct AgentMapDenseList: View {
 
     // MARK: Projects
 
-    private func projectFilter(_ lanes: Lanes, stacked: Bool) -> some View {
-        let current = model.agentMapProject
-        let limit = stacked ? 2 : 4
-        var chips = lanes.projects.filter { $0.open > 0 }.prefix(limit).map { $0 }
-        if let current, !chips.contains(where: { $0.id == current }) {
-            chips = Array(chips.prefix(limit - 1)) + [lanes.projects.first { $0.id == current } ?? ProjectTile(id: current)]
-        }
-        let rest = lanes.projects.filter { tile in !chips.contains { $0.id == tile.id } }
-        return HStack(spacing: 7) {
-            filterChip(stacked ? "All" : "All projects", count: lanes.projects.reduce(0) { $0 + $1.open }, on: current == nil) { model.agentMapProject = nil }
-            ForEach(chips) { tile in
-                filterChip(MapProjects.name(tile.id), count: tile.open, project: tile.id, on: current == tile.id) {
-                    model.agentMapProject = current == tile.id ? nil : tile.id
-                }
-            }
-            if !rest.isEmpty {
-                Menu {
-                    ForEach(rest) { tile in
-                        Button(MapProjects.name(tile.id)) { model.agentMapProject = tile.id }
-                    }
-                } label: {
-                    Text(rest.allSatisfy { $0.open == 0 } && !stacked ? "+\(rest.count) idle" : "+\(rest.count)")
-                        .foregroundStyle(AgentMapStyle.labelDim).padding(.horizontal, 10).frame(height: 24)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(WorkStyle.cardEdge))
-                }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().clickCursor()
-                .help("More projects")
-            }
-            Spacer(minLength: 0)
-            if !stacked {
-                ContextUse(percent: 46)
-                Text("= context used in that session").foregroundStyle(AgentMapStyle.labelDim).lineLimit(1)
-            }
-        }
-    }
-
     private func projectStrip(_ tiles: [ProjectTile], width: Double) -> some View {
         let columns = max(1, Int((width + 12) / 240))
         let shown = allProjects ? tiles : Array(tiles.prefix(columns))
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("Projects").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text("\(tiles.count)").font(.system(size: 13)).foregroundStyle(AgentMapStyle.labelDim)
                 Spacer()
                 if tiles.count > columns {
                     Button(allProjects ? "Show fewer" : "All projects ›") { allProjects.toggle() }
@@ -457,7 +442,7 @@ struct AgentMapDenseList: View {
                     if tile.working > 0 { Text("\(tile.working) working").foregroundStyle(AgentMapStyle.color(.working)) }
                     if tile.open == 0 { Text("Nothing open").fontWeight(.regular).foregroundStyle(AgentMapStyle.labelDim) }
                 }.fontWeight(.semibold)
-                Text(facts.isEmpty ? " " : facts.joined(separator: " · ")).foregroundStyle(AgentMapStyle.labelDim)
+                Text(facts.isEmpty ? " " : facts.joined(separator: " · ")).foregroundStyle(AgentMapStyle.labelDim).padding(.trailing, 44)
             }
             .lineLimit(1).padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .modifier(WorkCard(selected: on))
@@ -465,141 +450,177 @@ struct AgentMapDenseList: View {
         .buttonStyle(.plain).clickCursor()
         .help(on ? "Show every project" : "Show only \(MapProjects.name(tile.id))")
         .accessibilityAddTraits(on ? .isSelected : [])
+        .overlay(alignment: .bottomTrailing) {
+            Button("Run") {
+                if model.runCommands(forProject: tile.id).main == nil { editingRun = tile.id }
+                else { model.runProject(tile.id) }
+            }
+            .buttonStyle(WorkButtonStyle()).padding(6)
+            .popover(isPresented: Binding(get: { editingRun == tile.id }, set: { if !$0 { editingRun = nil } })) {
+                RunCommandEditor(project: tile.id) { editingRun = nil }
+            }
+        }
     }
 
-    // MARK: Cards
+    // MARK: Active rows
 
-    /// Whose it is and where it stands, then one line: the question, or what is running.
-    private func activeCard(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
-        let attention = lanes.attention.contains(card.id)
-        let row = model.sessionRow(card, action: action)
-        let request = attention ? ask(card) : nil
-        return VStack(alignment: .leading, spacing: 4) {
-            cardTop(card, lanes: lanes, row: row, request: request).frame(height: 20)
-            HStack(spacing: 8) {
-                if let lead = card.sessions.first {
-                    AgentMapListSessionIcon(session: lead, size: 20, open: { openSession(lead.id) })
-                        .contextMenu { sessionMenu(lead.id) }
+    @ViewBuilder private func activeRow(_ card: DenseMapList.Card, lanes: Lanes) -> some View {
+        if let lead = card.terminalSessionId ?? card.sessions.first?.id, let row = model.sessionRow(card, action: action) {
+            let project = lanes.projectOf[card.id]
+            let watched = lanes.watched.contains(card.id)
+            let open = isOpen(card)
+            let showing = expanded.contains(card.id)
+            let hovering = hovered == card.id
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Button { openSession(lead) } label: {
+                        WorkStatusIcon(status: row.status)
+                    }
+                    .buttonStyle(.plain).help(row.status.label).accessibilityLabel(row.status.label)
+                    .accessibilityHint(card.sessions.first.map { AgentMapListSessionIcon.tooltip($0, meta: model.resultSessionsById[$0.id]) } ?? card.title)
+                    .mapHintTarget("session:\(lead)") { openSession(lead) }
+                    .frame(width: 60)
+                    HStack(spacing: 8) {
+                        if let path = project?.main { ProjectIconArtwork(project: path, size: 24) }
+                        else { Image(systemName: "asterisk").foregroundStyle(AgentMapStyle.color(.working)).frame(width: 24) }
+                        Text(project?.main.map(MapProjects.name) ?? "Assistant")
+                        if let others = project?.others, others > 0 { Text("+\(others)").fixedSize() }
+                    }
+                    .font(.system(size: 13, weight: .medium)).padding(.trailing, 12)
+                    .frame(width: 174, alignment: .leading).allowsHitTesting(false)
+                    sessionTitle(card, row: row, watched: watched)
+                    Group {
+                        if !card.children.isEmpty {
+                            childChip(card, showing: showing, hovering: hovering)
+                        } else { Color.clear.allowsHitTesting(false) }
+                    }.frame(width: 238, alignment: .leading)
+                    Group {
+                        if let percent = model.resultSessionsById[lead]?.usage?.contextPercent {
+                            WorkContextRing(percent: percent)
+                        } else { Text("—") }
+                    }.frame(width: 150, alignment: .leading).allowsHitTesting(false)
+                    Text(shortAge(lanes.updated[card.id] ?? card.updatedAt))
+                        .foregroundStyle(WorkStyle.muted).frame(width: 92, alignment: .leading).allowsHitTesting(false)
                 }
+                .font(.system(size: 14)).foregroundStyle(WorkspaceTheme.secondary).lineLimit(1)
+                .frame(height: 66)
+                .background {
+                    Button { openSession(lead) } label: { Color.clear.contentShape(Rectangle()) }
+                        .buttonStyle(.plain).focusable(false).accessibilityHidden(true)
+                }
+                .onHover { inside in
+                    if inside { hovered = card.id }
+                    else if hovered == card.id { hovered = nil }
+                }
+                .contextMenu { cardMenu(card, watched: watched, active: true) }
+                .overlay { SecondaryClick(id: lead, split: splitSession) }
+                .draggable(lead)
+                if showing && !card.children.isEmpty {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 10) {
+                            ForEach(card.children) { child in
+                                childCard(child, chain: card.chain)
+                            }
+                        }.frame(height: 92).padding(.vertical, 8)
+                    }
+                    .frame(height: 108).padding(.horizontal, 16).padding(.bottom, 24)
+                }
+            }
+            .background(open ? WorkStyle.openRow : Color.white.opacity(hovering ? 0.045 : showing ? 0.025 : 0),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .leading) { if open { WorkspaceTheme.accent.frame(width: 3) } }
+            .overlay(alignment: .bottom) { separator }
+        }
+    }
+
+    private func sessionTitle(_ card: DenseMapList.Card, row: WorkRow, watched: Bool) -> some View {
+        let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions)
+        let request = question != nil || row.status.needsAttention
+        let hint = question.map { "question:\($0.id)" } ?? (row.status == .needsYou ? "terminal-prompt:" : "blocked:") + row.sessionId
+        let respond = {
+            if let question { reply(question) } else { openSession(row.sessionId) }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
                 Button { openCard(card) } label: {
-                    Text(card.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(card.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help(card.title).mapHintTarget(card.id) { openCard(card) }
-                if lanes.watched.contains(card.id) {
-                    WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill", isSelected: true) { toggleWatch(card) }
+                .accessibilityAddTraits(isOpen(card) ? .isSelected : [])
+                if watched {
+                    WorkspaceIconButton(label: "Stop watching \(card.title)", systemImage: "eye.fill") { toggleWatch(card) }
                 }
                 CardPaneBadge(card: card, panes: panes)
-            }.frame(height: 20)
-            Group {
-                if let request {
-                    askLine(request)
-                } else {
-                    Text(row?.line ?? " ").lineLimit(1).foregroundStyle(AgentMapStyle.labelDim).help(row?.line ?? "")
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 20)
-            cardFooter(card)
-        }
-        .padding(.horizontal, 10).frame(height: Self.cardHeight)
-        .modifier(WorkCard(selected: attention || isOpen(card)))
-        .contextMenu { cardMenu(card, watched: lanes.watched.contains(card.id), active: true) }
-        .overlay { SecondaryClick(id: card.terminalSessionId ?? card.sessions.first?.id, split: splitSession) }
-    }
-
-    private func cardTop(_ card: DenseMapList.Card, lanes: Lanes, row: WorkRow?, request: Request?) -> some View {
-        let project = lanes.projectOf[card.id]
-        let others = project?.others ?? 0
-        let working = row?.status == .working
-        return HStack(spacing: 6) {
-            if let project = project?.main { ProjectIconArtwork(project: project) }
-            Text(project?.main.map(MapProjects.name) ?? "Assistant").fontWeight(.semibold)
-                .foregroundStyle(project?.main.map(AgentMapStyle.project) ?? AgentMapStyle.labelDim)
-            if others > 0 { Text("+\(others) project\(others == 1 ? "" : "s")").foregroundStyle(AgentMapStyle.labelDim) }
-            Spacer(minLength: 4)
-            Group {
-                if let request {
-                    Button(row?.status.label ?? "Needs you", action: request.action)
-                        .buttonStyle(WorkButtonStyle(kind: .primary, height: 20))
-                        .help(request.help)
-                } else {
-                    HStack(spacing: 5) {
-                        Circle().strokeBorder(working ? AgentMapStyle.color(.working) : AgentMapStyle.label.opacity(0.75), lineWidth: working ? 3.5 : 1.5)
-                            .frame(width: 7, height: 7)
-                        Text(row?.status.label ?? "").foregroundStyle(AgentMapStyle.label.opacity(0.75))
-                    }
-                }
-            }.fixedSize()
-        }.lineLimit(1)
-    }
-
-    private struct Request {
-        let text: String
-        let help: String
-        let hint: String
-        var blocked: MapSession? = nil
-        let action: () -> Void
-    }
-
-    private func ask(_ card: DenseMapList.Card) -> Request? {
-        if let question = Self.latestQuestion(card, handoffs: model.assistantQuestions, prose: model.proseQuestions) {
-            let text = OutputInbox.preview(question.text)
-            return Request(text: text, help: text, hint: "question:\(question.id)") { reply(question) }
-        }
-        if let terminal = card.sessions.first(where: { $0.status.state == .needsYou }) {
-            return Request(text: "Asking in its terminal", help: terminal.title, hint: "terminal-prompt:\(terminal.id)") {
-                openSession(terminal.id)
             }
-        }
-        guard let blocked = card.sessions.first(where: { ChainStatus.of($0).reason != nil }),
-              let reason = ChainStatus.of(blocked).reason else { return nil }
-        return Request(text: reason, help: "\(blocked.title): \(reason)", hint: "blocked:\(blocked.id)",
-                       blocked: blocked) { openSession(blocked.id) }
-    }
-
-    private func askLine(_ request: Request) -> some View {
-        HStack(spacing: 8) {
-            Button(action: request.action) {
-                Text(request.text).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).foregroundStyle(AgentMapStyle.color(.needsYou)).help(request.help)
-            .mapHintTarget(request.hint, action: request.action)
-            if let blocked = request.blocked {
-                Button("Open", action: request.action).buttonStyle(WorkButtonStyle(kind: .primary, height: 20)).fixedSize()
-                if blocked.status.state == .failed {
+            HStack {
+                Button(action: request ? respond : { openCard(card) }) {
+                    Text(row.line).font(.system(size: 15))
+                        .foregroundStyle(request ? WorkspaceTheme.accent : WorkspaceTheme.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(row.line).mapHintTarget(hint, enabled: request, action: respond)
+                if row.status.reason != nil, card.sessions.first(where: { $0.id == row.sessionId })?.status.state == .failed {
                     WorkspaceIconButton(label: "Acknowledge: nothing to do", systemImage: "xmark") {
-                        model.acknowledgeFailure(blocked.id)
+                        model.acknowledgeFailure(row.sessionId)
                     }
                 }
             }
-        }
+        }.padding(.trailing, 16)
     }
 
-    /// "1 running · 32 done  All ›", then what it cost and how full the lead's context is.
-    private func cardFooter(_ card: DenseMapList.Card) -> some View {
-        let facts = WorkFacts(card, metas: model.resultSessionsById)
+    private func childChip(_ card: DenseMapList.Card, showing: Bool, hovering: Bool) -> some View {
         let children = card.children
-        let running = children.count(where: DenseMapList.isWorking), done = children.count(where: DenseMapList.isFinished)
-        let waiting = children.count - running - done
-        let counts = [running > 0 ? "\(running) running" : nil, waiting > 0 ? "\(waiting) waiting" : nil, done > 0 ? "\(done) done" : nil]
-        return HStack(spacing: 6) {
-            if !children.isEmpty {
-                Button { browser = card } label: {
-                    HStack(spacing: 6) {
-                        Text(counts.compactMap { $0 }.joined(separator: " · ")).foregroundStyle(AgentMapStyle.labelDim)
-                        Text("All ›").fontWeight(.semibold).foregroundStyle(WorkspaceTheme.accent).fixedSize()
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).clickCursor().help("Browse every session in \(card.title)")
-                .mapHintTarget("swarm-sessions:\(card.chain ?? card.id)") { browser = card }
-            }
-            Spacer(minLength: 4)
-            if let cost = SessionUsageFormat.cost(facts.cost) {
-                Text(cost).foregroundStyle(AgentMapStyle.labelDim).fixedSize().help("Estimated spend, every session")
-            }
-            if let percent = facts.contextPercent { ContextUse(percent: percent) }
+        let working = children.count(where: DenseMapList.isWorking)
+        let count = working > 0 ? "\(children.count) · \(working) working"
+            : children.allSatisfy(DenseMapList.isFinished) ? "\(children.count) ended" : "\(children.count)"
+        func toggle() {
+            if showing { expanded.remove(card.id) } else { expanded.insert(card.id) }
         }
-        .lineLimit(1).frame(height: 14)
+        return Button(action: toggle) {
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach(children.prefix(5)) { child in
+                        Circle().fill(WorkStyle.childColor(ChainStatus.of(child))).frame(width: 8, height: 8)
+                    }
+                }
+                Text(count)
+                if showing || hovering { Image(systemName: showing ? "chevron.down" : "chevron.right") }
+            }
+            .font(.system(size: 13, weight: .medium)).padding(.horizontal, 11).frame(height: 28)
+            .background(.white.opacity(hovering || showing ? 0.11 : 0.06), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain).clickCursor().accessibilityLabel("Child sessions, \(count)")
+        .accessibilityValue(showing ? "Expanded" : "Collapsed")
+        .mapHintTarget("swarm-sessions:\(card.chain ?? card.id)", action: toggle)
+    }
+
+    private func childCard(_ child: MapSession, chain: String?) -> some View {
+        let status = ChainStatus.of(child)
+        let meta = model.resultSessionsById[child.id]
+        let ticket = chain.flatMap { model.chains[$0]?.members.first { $0.ref == child.id }?.ticket }
+        return Button { openSession(child.id) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Circle().fill(WorkStyle.childColor(status)).frame(width: 8, height: 8)
+                    Text(status.label)
+                    Spacer()
+                    if let meta { Text(shortAge(meta.activityAt)) }
+                }
+                Text(child.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(AgentMapStyle.label)
+                HStack {
+                    Text(ticket ?? child.role ?? Providers.spec(for: child.provider).label)
+                    Spacer()
+                    if let percent = meta?.usage?.contextPercent { WorkContextRing(percent: percent, size: 16) }
+                }
+            }
+            .lineLimit(1).font(.system(size: 13)).foregroundStyle(WorkStyle.muted)
+            .padding(.horizontal, 14).frame(width: 226, height: 92)
+            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain).clickCursor().help(AgentMapListSessionIcon.tooltip(child, meta: meta))
+        .mapHintTarget("session:\(child.id)") { openSession(child.id) }
+        .contextMenu { sessionMenu(child.id) }.draggable(child.id)
     }
 
     private func isOpen(_ card: DenseMapList.Card) -> Bool {
@@ -618,6 +639,7 @@ struct AgentMapDenseList: View {
             Label(watched ? "Stop watching" : "Watch", systemImage: watched ? "eye.slash" : "eye")
         }
         if active {
+            if !card.children.isEmpty { Button("Browse all sessions") { browser = card } }
             if !card.sessions.contains(where: DenseMapList.isWorking) {
                 Button("Move to Past work") { move(card, past: true) }
             }
@@ -810,11 +832,11 @@ struct AgentMapListSessionIcon: View {
     }
 }
 
-@MainActor private func filterChip(_ title: String, count: Int, project: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
+@MainActor private func filterChip(_ title: String, count: Int, on: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
         HStack(spacing: 5) {
-            Text(title).font(.system(size: 12, weight: on || project != nil ? .semibold : .regular)).lineLimit(1)
-                .foregroundStyle(project.map(AgentMapStyle.project) ?? AgentMapStyle.label)
+            Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).lineLimit(1)
+                .foregroundStyle(AgentMapStyle.label)
             if count > 0 { Text("\(count)").monospacedDigit().foregroundStyle(AgentMapStyle.labelDim) }
         }
         .padding(.horizontal, 9).frame(height: 26)

@@ -6,11 +6,70 @@ import SwiftUI
 
 /// The design's warm card inks; state colours stay in `AgentMapStyle`.
 enum WorkStyle {
+    static let muted = Color(white: 0.63)
+    static let openRow = Color(red: 0.204, green: 0.165, blue: 0.145)
+
+    static func childColor(_ status: ChainStatus) -> Color {
+        switch status {
+        case .working: AgentMapStyle.color(.working)
+        case .idle: AgentMapStyle.color(.stalled)
+        case .needsYou, .blocked: WorkspaceTheme.accent
+        case .done, .stopped: Color(white: 0.48)
+        }
+    }
+
     static let cardFill = Color(red: 0.133, green: 0.125, blue: 0.137)
     static let cardEdge = Color(red: 0.204, green: 0.196, blue: 0.212)
     static let needsFill = Color(red: 0.173, green: 0.129, blue: 0.106)
     static let accentEdge = Color(red: 0.478, green: 0.310, blue: 0.208)
     static let selectedFill = Color(red: 0.204, green: 0.149, blue: 0.122)
+}
+
+struct WorkStatusIcon: View {
+    let status: ChainStatus
+
+    var body: some View {
+        Group {
+            switch status {
+            case .needsYou, .blocked:
+                Image(systemName: status == .needsYou ? "questionmark.circle.fill" : "exclamationmark.circle.fill")
+                    .resizable().foregroundStyle(WorkspaceTheme.accent)
+            case .working:
+                Circle().strokeBorder(AgentMapStyle.color(.working).opacity(0.25), lineWidth: 4)
+                    .overlay {
+                        Circle().inset(by: 2).trim(from: 0, to: 0.3)
+                            .stroke(AgentMapStyle.color(.working), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+            case .idle:
+                Circle().strokeBorder(AgentMapStyle.color(.idle), lineWidth: 3).padding(3)
+            case .done:
+                Image(systemName: "checkmark").font(.system(size: 21, weight: .bold)).foregroundStyle(AgentMapStyle.color(.done))
+            case .stopped:
+                RoundedRectangle(cornerRadius: 3).fill(.gray).padding(4)
+            }
+        }.frame(width: 24, height: 24)
+    }
+}
+
+struct WorkContextRing: View {
+    let percent: Int
+    var size: CGFloat = 20
+
+    var body: some View {
+        HStack(spacing: size / 2) {
+            Circle().strokeBorder(.white.opacity(0.15), lineWidth: 3)
+                .overlay {
+                    Circle().inset(by: 1.5).trim(from: 0, to: CGFloat(min(max(percent, 0), 100)) / 100)
+                        .stroke(percent >= 70 ? WorkspaceTheme.accent : WorkspaceTheme.secondary,
+                                style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }.frame(width: size, height: size)
+            Text("\(percent)%")
+        }
+        .fixedSize().foregroundStyle(WorkspaceTheme.secondary)
+        .accessibilityElement(children: .ignore).accessibilityLabel("Context \(percent) percent used")
+    }
 }
 
 struct WorkCard: ViewModifier {

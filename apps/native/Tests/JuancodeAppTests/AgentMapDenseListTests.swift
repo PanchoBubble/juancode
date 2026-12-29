@@ -167,7 +167,9 @@ import JuancodeWire
             SessionMeta(id: "dense-\(index)", provider: index.isMultiple(of: 2) ? .codex : .claude,
                         cwd: index.isMultiple(of: 3) ? "/tmp/one" : "/tmp/two", title: index == 20 ? "Solo session" : "Swarm task \(index)",
                         status: .running, exitCode: nil, createdAt: updatedAt, updatedAt: updatedAt,
-                        cliSessionId: nil, skipPermissions: false, worktreePath: nil, usage: nil)
+                        cliSessionId: nil, skipPermissions: false, worktreePath: nil,
+                        usage: SessionUsage(inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+                                            totalTokens: 0, costUsd: nil, contextTokens: 55 + index, contextWindow: 100))
         }
         let chain = Chain(slug: "swarm", name: "Dense swarm", members: rows.dropLast().enumerated().map { index, row in
             var member = ChainMember(kind: .session, ref: row.id, role: index == 0 ? "orchestrator" : nil)
@@ -198,16 +200,22 @@ import JuancodeWire
         let target = try #require(HintRegistry.shared.targets(in: window).last)
         target.activate()
         #expect(opened == ["dense-20"])
+        window.setContentSize(CGSize(width: 1318, height: 600))
+        host.rootView = AgentMapDenseList(map: map, groups: groups, selected: solo.id,
+                                         openSession: { opened.append($0) }).environment(model)
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+        let before = HintRegistry.shared.targets(in: window)
+        let chip = try #require(before.max { $0.frame.minX < $1.frame.minX })
+        chip.activate()
+        await Nap.ms(150)
+        host.layoutSubtreeIfNeeded()
+        let after = HintRegistry.shared.targets(in: window)
+        try #require(after.count > before.count)
+        let child = try #require(after.first { $0.frame.maxY < chip.frame.minY })
+        child.activate()
+        #expect(opened == ["dense-20", "dense-1"])
         if let path = ProcessInfo.processInfo.environment["JUANCODE_MAP_SNAPSHOTS"] {
-            var mixed = map
-            let finished = MapSession(id: "finished", seatKey: "finished", title: "Finished task",
-                                      status: MapStatus(state: .done, processGone: true),
-                                      predecessors: [], children: [], subchains: [])
-            mixed.chains.insert(MapChain(slug: "completed", name: "Completed swarm", roots: [finished], subchains: []), at: 0)
-            host.rootView = AgentMapDenseList(map: mixed, groups: groups, selected: nil,
-                                             openSession: { opened.append($0) }).environment(model)
-            await Nap.ms(100)
-            host.layoutSubtreeIfNeeded()
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
             let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: image)
