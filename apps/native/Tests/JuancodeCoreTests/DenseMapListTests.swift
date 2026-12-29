@@ -232,8 +232,7 @@ import JuancodeWire
         #expect(!DenseMapList.isCompleted(empty))
     }
 
-    /// juancode-9skp: a status change never moves an Active card, and new work lands at the end.
-    @Test func activeOrderIgnoresStatus() {
+    @Test func activeOrderIsWatchedThenNewestRegardlessOfStatus() {
         func card(_ id: String, _ state: MapState) -> DenseMapList.Card {
             DenseMapList.Card(id: id, title: id, sessions: [
                 MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: false),
@@ -241,11 +240,12 @@ import JuancodeWire
         }
         let started = ["old": 1, "mid": 2, "new": 3]
         func order(_ cards: [DenseMapList.Card], watched: Set<String> = []) -> [String] {
-            DenseMapList.activeOrder(cards, watched: watched) { started[$0.id] ?? .max }.map(\.id)
+            DenseMapList.activeOrder(cards, watched: watched) { started[$0.id] ?? 0 }.map(\.id)
         }
-        #expect(order([card("mid", .working), card("old", .working)]) == ["old", "mid"])
-        #expect(order([card("new", .working), card("mid", .needsYou), card("old", .working)]) == ["old", "mid", "new"])
-        #expect(order([card("old", .working), card("new", .working)], watched: ["new"]) == ["new", "old"])
+        #expect(order([card("mid", .working), card("old", .working)]) == ["mid", "old"])
+        #expect(order([card("new", .working), card("mid", .needsYou), card("old", .working)]) == ["new", "mid", "old"])
+        #expect(order([card("old", .working), card("new", .working), card("mid", .done)],
+                      watched: ["old", "mid"]) == ["mid", "old", "new"])
     }
 
     @Test func runningChildrenKeepAFixedOrder() {

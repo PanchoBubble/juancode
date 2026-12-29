@@ -91,11 +91,10 @@ public enum DenseMapList {
         return false
     }
 
-    /// The Active list's order: watched cards, then oldest first. Status plays no part, so a card
-    /// that starts or stops needing the owner stays where it was; new work lands at the end.
+    /// Watched first, then newest by creation date within each group, regardless of status.
     public static func activeOrder(_ cards: [Card], watched: Set<String>, startedAt: (Card) -> Int) -> [Card] {
-        cards.map { (watched.contains($0.id) ? 0 : 1, startedAt($0), $0) }
-            .sorted { ($0.0, $0.1, $0.2.id) < ($1.0, $1.1, $1.2.id) }.map(\.2)
+        cards.map { (watched.contains($0.id) ? 1 : 0, startedAt($0), $0) }
+            .sorted { ($0.0, $0.1, $0.2.id) > ($1.0, $1.1, $1.2.id) }.map(\.2)
     }
 
     public static func isWorking(_ session: MapSession) -> Bool {

@@ -209,7 +209,7 @@ struct AgentMapDenseList: View {
                     updatedAt: activity, replies: replies, prs: prs, status: Self.status(card)))
             }
         }
-        out.active = DenseMapList.activeOrder(out.active, watched: out.watched) { startedAt($0) ?? .max }
+        out.active = DenseMapList.activeOrder(out.active, watched: out.watched) { startedAt($0) ?? 0 }
         for card in out.active {
             let own = card.sessions.compactMap { roots[$0.id] }.filter { !MapProjects.isControlPath($0, controlDir: control) }
             let lead = card.sessions.first?.id ?? ""
@@ -308,7 +308,7 @@ struct AgentMapDenseList: View {
                         .foregroundStyle(AgentMapStyle.color(.needsYou))
                 }
                 Spacer(minLength: 4)
-                Text("Oldest first").foregroundStyle(AgentMapStyle.labelDim)
+                Text("Newest first").foregroundStyle(AgentMapStyle.labelDim)
             }
             .lineLimit(1).padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: Self.grid(columns), spacing: 8) {
