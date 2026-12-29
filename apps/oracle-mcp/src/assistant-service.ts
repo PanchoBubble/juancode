@@ -28,6 +28,7 @@ import {
   type SourceRecord,
 } from "./assistant-types.ts";
 
+type SourceStatus = SyncOutcome & Pick<Coverage, "coveredFrom" | "coveredTo">;
 const id = z.string().trim().min(1).max(128);
 const consent = z.literal("analysis-v1");
 export const ASSISTANT_DISCLOSURE =
@@ -999,9 +1000,21 @@ export class AssistantService {
         op.finish();
       }
     });
-    const coverage = this.store.coverage();
-    return kinds.flatMap((kind): SyncOutcome[] => {
-      const accounts = coverage.filter((c) => c.sourceKind === kind);
+    return this.sourceOutcomes(kinds);
+  }
+  /** Each kind's accounts as they stand: the current selection only, and never silently missing. */
+  private sourceOutcomes(kinds: readonly string[]): SourceStatus[] {
+    const rows = this.store.coverage();
+    return kinds.flatMap((kind): SourceStatus[] => {
+      const accounts = rows.filter((c) => {
+        if (c.sourceKind !== kind) return false;
+        const adapter = this.adapters.get(accountKey(c.sourceKind, c.accountId));
+        if (adapter) return adapter.scope === c.scope;
+        return (
+          c.accountId !== "unconfigured" ||
+          !rows.some((o) => o.sourceKind === kind && o.accountId !== "unconfigured")
+        );
+      });
       if (!accounts.length)
         return [
           {
@@ -1010,6 +1023,8 @@ export class AssistantService {
             enabled: false,
             status: "not-connected",
             lastSuccessAt: null,
+            coveredFrom: null,
+            coveredTo: null,
             reason: null,
           },
         ];
@@ -1021,10 +1036,44 @@ export class AssistantService {
           enabled,
           status: enabled ? c.status : "disabled",
           lastSuccessAt: c.lastSuccessAt,
+          coveredFrom: c.coveredFrom,
+          coveredTo: c.coveredTo,
           reason: c.reason?.slice(0, 120) ?? null,
         };
       });
     });
+  }
+  /**
+   * On-demand read for an acting session: each source's status plus the current records of the
+   * readable ones, under the same enable, account and window rules as the brief. `sync` re-reads
+   * enabled sources first; nothing here can enable one.
+   */
+  async readSources(kinds: readonly string[], sync = false, signal = this.lifetime.signal) {
+    if (this.closed) throw new Error("Assistant stopped");
+    if (sync) await this.syncSources(kinds, signal);
+    const sources = this.sourceOutcomes(kinds).map((s) => ({
+      ...s,
+      readable: s.enabled && !["disabled", "unauthorized", "unavailable"].includes(s.status),
+    }));
+    const readable = new Set(
+      sources.filter((s) => s.readable).map((s) => accountKey(s.sourceKind, s.accountId!)),
+    );
+    // The newest revision of each item wins; a tombstone tied with it hides the item.
+    const latest = new Map<string, SourceRecord>();
+    for (const r of this.store.sources()) {
+      if (!readable.has(accountKey(r.sourceKind, r.accountId))) continue;
+      const key = JSON.stringify([r.sourceKind, r.accountId, r.externalId]);
+      const prev = latest.get(key);
+      const newer = prev
+        ? Date.parse(r.fetchedAt) - Date.parse(prev.fetchedAt) ||
+          Date.parse(r.occurredAt) - Date.parse(prev.occurredAt)
+        : 1;
+      if (newer > 0 || (newer === 0 && r.deleted)) latest.set(key, r);
+    }
+    return {
+      sources,
+      records: [...latest.values()].filter((r) => !!r.text && this.currentRecord(r)),
+    };
   }
   async mutate(input: unknown, signal?: AbortSignal) {
     if (this.closed) throw new Error("Assistant stopped");

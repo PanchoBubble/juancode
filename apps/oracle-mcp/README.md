@@ -567,6 +567,10 @@ the owner started, the owner is pinged through `notify_owner` (Today card + Tele
 matter per doc (`design:<path>`) (juancode-qm7c). The Designs rail also dots a doc that changed
 since the owner last opened it.
 
+`assistant_sources_read {kinds, query?, from?, to?, sync?, limit?}` is the read-only route from
+any agent session to the Assistant's calendar, Gmail, Slack, GitHub and beads records, under each
+source's enable, account and window rules (`assistant-source-tools.ts`).
+
 HTTP routes for the native Designs panel (behind the same auth as every route; errors are
 `{error}` with 400 bad input, 404 unknown file/node, 500 otherwise):
 

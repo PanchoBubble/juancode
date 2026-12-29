@@ -136,6 +136,7 @@ import { registerAttentionTools } from "./attention-tools.ts";
 import { registerDesignRoutes, registerDesignTools } from "./design-tools.ts";
 import { registerActivityTool, trustGate } from "./assistant-gate.ts";
 import { registerMemoryTools } from "./assistant-memory-tools.ts";
+import { registerSourceTools } from "./assistant-source-tools.ts";
 import { watchMemoryExport } from "./assistant-recall.ts";
 import { notifierFor, registerNotifyOwnerTool } from "./assistant-notify-tool.ts";
 import { ownerQuietNow } from "./assistant-notifications.ts";
@@ -780,6 +781,7 @@ function buildServer(): McpServer {
   registerAttentionTools(server);
   registerDesignTools(server, (n) => notifierFor(assistantService).notify(n));
   registerMemoryTools(server, assistantService);
+  registerSourceTools(server, assistantService);
   registerNotifyOwnerTool(server, assistantService);
   registerScheduleTools(server, assistantService);
   registerActivityTool(server);
