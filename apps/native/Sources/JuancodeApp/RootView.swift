@@ -18,19 +18,23 @@ import JuancodeServices
 /// lives in `WindowContent` below, and the toolbar items are each their own view.
 struct RootView: View {
     var body: some View {
-        WindowContent()
-            .onAppear { LaunchClock.markFirstPaint() }
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    SessionHistoryButtons()
-                }
-                .titlebarGlassHidden()
+        // The banner takes its own row, so it never covers a terminal.
+        VStack(spacing: 0) {
+            DevRelaunchBanner()
+            WindowContent()
+        }
+        .onAppear { LaunchClock.markFirstPaint() }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                SessionHistoryButtons()
             }
-            // No window-wide band: one `.toolbarBackground` paints the whole titlebar
-            // (a column's own is ignored), and the sidebar's band must be its surface.
-            // Each column paints its own opaque band instead (`titlebarBand`), which
-            // also keeps scrolled rows from drawing under the traffic lights.
-            .toolbarBackground(.hidden, for: .windowToolbar)
+            .titlebarGlassHidden()
+        }
+        // No window-wide band: one `.toolbarBackground` paints the whole titlebar
+        // (a column's own is ignored), and the sidebar's band must be its surface.
+        // Each column paints its own opaque band instead (`titlebarBand`), which
+        // also keeps scrolled rows from drawing under the traffic lights.
+        .toolbarBackground(.hidden, for: .windowToolbar)
     }
 }
 
@@ -202,7 +206,6 @@ private struct WindowContent: View {
             if model.notesModal != nil { Color.black.opacity(0.65).ignoresSafeArea().allowsHitTesting(false) }
         }
         .sheet(item: $model.notesModal) { NotesModal(target: $0) }
-        .overlay(alignment: .top) { DevRelaunchBanner() }
         // The assistant's snapshot polling + gate-event stream (juancode-pi3d). Mounted here, not
         // in the sidebar group: RootView is the one view that is always mounted.
         .background(AssistantPolling().frame(width: 0, height: 0))

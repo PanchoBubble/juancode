@@ -12,7 +12,8 @@ struct DevRelaunchBanner: View {
 
     var body: some View {
         if let path = Self.readyFile {
-            Group {
+            // Not a Group: with no child it never starts the task; the poll must run while hidden.
+            ZStack {
                 if ready {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.triangle.2.circlepath")
@@ -24,7 +25,8 @@ struct DevRelaunchBanner: View {
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 8)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .task {
