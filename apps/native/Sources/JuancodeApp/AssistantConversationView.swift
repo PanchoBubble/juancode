@@ -642,7 +642,7 @@ private struct AssistantComposer: View {
             let warning = await oracle.gateWarning(provider, chat)
             if !Task.isCancelled { gateWarning = warning }
         }
-        .onChange(of: draft.focusRequests) { if showJuancode == nil { focused = true } }
+        .onChange(of: draft.focusRequests) { if showJuancode == nil || showJuancode?.panel?.isKeyWindow == true { focused = true } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             if showJuancode != nil, note.object is AssistantWindow { focused = true }
         }

@@ -46,13 +46,24 @@ final class AssistantWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    init(model: AppModel, oracle: OracleModel) {
-        super.init(contentRect: CGRect(x: 0, y: 0, width: 521, height: 620),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    static let newChat = Notification.Name("juancode.assistantWindow.newChat")
+    static let frameKey = "juancode.assistantWindowFrame"
+    static let defaultSize = NSSize(width: 521, height: 620)
+    static let minimumSize = NSSize(width: 440, height: 400)
+
+    private let defaults: UserDefaults
+    /// The size the owner chose; the compact state shows less of its height.
+    private var chosen = AssistantWindow.defaultSize
+    private var compactHeight: CGFloat?
+
+    init(model: AppModel, oracle: OracleModel, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        super.init(contentRect: CGRect(origin: .zero, size: Self.defaultSize),
+                   styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
+        contentMinSize = Self.minimumSize
         title = "Assistant"
         level = .floating
         isFloatingPanel = true
-        isMovableByWindowBackground = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
@@ -64,17 +75,63 @@ final class AssistantWindow: NSPanel {
             .environment(\.showJuancode, ShowJuancode(panel: self, model: model)))
         host.sizingOptions = []
         contentView = host
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(remember), name: name, object: self)
+        }
+    }
+
+    /// Persists the full-size frame, keeping the chosen height while compact.
+    @objc private func remember() {
+        guard isVisible else { return }
+        if compactHeight == nil { chosen = frame.size } else { chosen.width = frame.width }
+        defaults.set(NSStringFromRect(CGRect(x: frame.minX, y: frame.maxY - chosen.height,
+                                             width: chosen.width, height: chosen.height)), forKey: Self.frameKey)
+    }
+
+    /// The saved frame while its header can still be reached on some screen, else the same size
+    /// centred on `fallback`.
+    static func placement(saved: CGRect?, screens: [CGRect], fallback: CGRect) -> CGRect {
+        var size = saved?.size ?? defaultSize
+        size = NSSize(width: max(size.width, minimumSize.width), height: max(size.height, minimumSize.height))
+        if let saved {
+            let kept = CGRect(x: saved.minX, y: saved.maxY - size.height, width: size.width, height: size.height)
+            let header = CGRect(x: kept.minX, y: kept.maxY - 55, width: kept.width, height: 55)
+            if screens.contains(where: { let seen = $0.intersection(header); return seen.width >= 100 && seen.height >= 20 }) {
+                return kept
+            }
+        }
+        size = NSSize(width: min(size.width, fallback.width), height: min(size.height, fallback.height))
+        return CGRect(x: fallback.midX - size.width / 2, y: fallback.midY - size.height / 2,
+                      width: size.width, height: size.height)
+    }
+
+    /// The compact state takes its content's height, any other the chosen one; the top edge stays.
+    func fit(compactHeight height: CGFloat?) {
+        let expanding = compactHeight != nil && height == nil
+        compactHeight = height
+        contentMinSize = NSSize(width: Self.minimumSize.width, height: height ?? Self.minimumSize.height)
+        contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: height ?? .greatestFiniteMagnitude)
+        let target = height ?? chosen.height
+        guard target != frame.height else { return }
+        var y = frame.maxY - target
+        if expanding, let area = screen?.visibleFrame { y = max(y, area.minY) }
+        setFrame(CGRect(x: frame.minX, y: y, width: frame.width, height: target), display: true)
     }
 
     func toggle() {
         if isVisible { cancelOperation(nil) } else { open() }
     }
 
-    /// Centres on the pointer's screen; a window already showing stays where it is.
+    /// Opens where it was left; a window already showing stays where it is.
     func open() {
         if !isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
-            let area = screen.visibleFrame
-            setFrameOrigin(NSPoint(x: area.midX - frame.width / 2, y: area.midY - frame.height / 2))
+            var target = Self.placement(saved: defaults.string(forKey: Self.frameKey).map(NSRectFromString),
+                                        screens: NSScreen.screens.map(\.visibleFrame), fallback: screen.visibleFrame)
+            chosen = target.size
+            if let compactHeight {
+                target = CGRect(x: target.minX, y: target.maxY - compactHeight, width: target.width, height: compactHeight)
+            }
+            setFrame(target, display: false)
         }
         makeKeyAndOrderFront(nil)
     }
@@ -95,7 +152,32 @@ final class AssistantWindow: NSPanel {
             cancelOperation(nil)
             return
         }
+        if startsNewChat(event) { return }
         super.sendEvent(event)
+    }
+
+    /// Command chords arrive here first, ahead of the main menu's New Session item.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        startsNewChat(event) || super.performKeyEquivalent(with: event)
+    }
+
+    private func startsNewChat(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, attachedSheet == nil,
+              !event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+              Shortcuts().action(matching: event) == .newSessionSameProject else { return false }
+        if !event.isARepeat { NotificationCenter.default.post(name: Self.newChat, object: self) }
+        return true
+    }
+}
+
+/// Empty header space moves the window: the hosting view otherwise keeps the mouse-down.
+struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {}
+
+    final class Handle: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
     }
 }
 
@@ -133,15 +215,17 @@ private struct FloatingAssistant: View {
                 }.font(.system(size: 13)).padding(.horizontal, 22).padding(.bottom, 18)
             }
         }
-        .frame(width: 521, height: compact ? nil : 620)
+        .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity)
         .fixedSize(horizontal: false, vertical: compact)
         .background(WorkspaceTheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(WorkspaceTheme.border))
         .preferredColorScheme(model.themePreference.colorScheme)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            guard let panel, height != panel.frame.height else { return }
-            panel.setFrame(panel.frame.insetBy(dx: 0, dy: (panel.frame.height - height) / 2), display: true)
+        .onGeometryChange(for: CGFloat?.self) { compact ? $0.size.height : nil } action: { panel?.fit(compactHeight: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: AssistantWindow.newChat)) { note in
+            guard let panel, note.object as? AssistantWindow === panel else { return }
+            oracle.startNewConversation()
+            listing = false
         }
     }
 }

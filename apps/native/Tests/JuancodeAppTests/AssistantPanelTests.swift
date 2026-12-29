@@ -70,8 +70,8 @@ import os
         return window
     }
 
-    private func floating(_ panel: Panel) -> AssistantWindow {
-        let window = AssistantWindow(model: panel.app, oracle: panel.oracle)
+    private func floating(_ panel: Panel, defaults: UserDefaults = .standard) -> AssistantWindow {
+        let window = AssistantWindow(model: panel.app, oracle: panel.oracle, defaults: defaults)
         window.appearance = NSAppearance(named: .darkAqua)
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         window.orderBack(nil)
@@ -105,6 +105,53 @@ import os
         #expect(!window.isVisible)
         #expect(panel.live?.written.withLock { $0.isEmpty } == true)
         #expect(panel.chat.draft.text == "Check my calendar today")
+    }
+
+    @Test func floatingWindowRestoresItsFrameOnlyWhereItCanBeReached() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let other = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        func place(_ saved: CGRect?, _ screens: [CGRect]) -> CGRect {
+            AssistantWindow.placement(saved: saved, screens: screens, fallback: screen)
+        }
+        let saved = CGRect(x: 1800, y: 100, width: 700, height: 800)
+        #expect(place(saved, [screen, other]) == saved)
+        // The second display is gone: same size, centred on the pointer's screen.
+        #expect(place(saved, [screen]) == CGRect(x: 370, y: 50, width: 700, height: 800))
+        // Header above the screen: unreachable, so it moves.
+        #expect(screen.contains(place(CGRect(x: 100, y: 600, width: 521, height: 620), [screen])))
+        #expect(place(nil, [screen]).size == AssistantWindow.defaultSize)
+    }
+
+    @Test func floatingWindowStartsAChatOnCommandNAndKeepsItsSize() async throws {
+        let panel = await open(history(1))
+        let suite = "juancode.tests.assistantWindow"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let window = floating(panel, defaults: defaults)
+        defer { window.close(); panel.window.close(); defaults.removePersistentDomain(forName: suite) }
+        func saved() -> NSSize? { defaults.string(forKey: AssistantWindow.frameKey).map { NSRectFromString($0).size } }
+        await Nap.ms(300)
+        window.setContentSize(NSSize(width: 700, height: 800))
+        await Nap.ms(300)
+        #expect(window.frame.size == NSSize(width: 700, height: 800))
+        // Empty header space takes the mouse-down for a window drag.
+        let content = try #require(window.contentView)
+        func dragsAt(_ x: CGFloat) -> Bool {
+            content.hitTest(NSPoint(x: x, y: content.bounds.height - 27)) is WindowDragArea.Handle
+        }
+        #expect(dragsAt(350) && !dragsAt(105))
+
+        let top = window.frame.maxY
+        let commandN = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "n", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
+        #expect(window.performKeyEquivalent(with: commandN))
+        #expect(await until { panel.oracle.oracleSessionId == nil && window.frame.height < 400 })
+        #expect(window.frame.width == 700 && window.frame.maxY == top)
+        // The compact height is not the one remembered.
+        #expect(saved() == NSSize(width: 700, height: 800))
+        panel.oracle.oracleSessionId = "c1"
+        #expect(await until { window.frame.height == 800 })
     }
 
     /// What AppKit does for the reader's own scrolling; a window off screen takes no wheel events.

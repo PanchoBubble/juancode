@@ -125,6 +125,7 @@ struct AssistantPanelHeader: View {
                 .help("Close").accessibilityLabel("Close Assistant")
         }
         .padding(.leading, 20).padding(.trailing, 14).frame(height: 55)
+        .background { if showJuancode != nil { WindowDragArea() } }
     }
 }
 
