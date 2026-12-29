@@ -346,8 +346,8 @@ import JuancodeWire
         #expect(completed2.map(\.id) == completed1.map(\.id))
         #expect(layout2.older.map(\.id) == layout1.older.map(\.id))
         // Live status updates in place without moving cards.
-        #expect(active2[0].leadState == .done)
-        #expect(active2[1].leadState == .working)
+        #expect(active2[0].sessions.first?.status.state == .done)
+        #expect(active2[1].sessions.first?.status.state == .working)
     }
 
     @Test func swarmBrowserKeepsLiveDoneSessionsVisibleUnderDefaultAllFilter() {

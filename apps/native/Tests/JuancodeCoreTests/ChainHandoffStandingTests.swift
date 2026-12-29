@@ -25,4 +25,22 @@ import Testing
         toHuman.target = .human
         #expect(toHuman.standing(owner: nil, activity: nil) == .needsYou)
     }
+
+    @Test func onlyAHandoffNobodyPickedUpIsStalled() {
+        #expect(handoff.isStalled(owner: owner(), activity: .idle))
+        #expect(!handoff.isStalled(owner: owner(), activity: .busy))
+        var acknowledged = handoff
+        acknowledged.state = .acknowledged
+        #expect(!acknowledged.isStalled(owner: owner(), activity: .idle))
+        // A successor that ran took it on; one that never ran, or an unrelated owner, did not.
+        var fromOld = handoff
+        fromOld.source = .session("s0")
+        var next = owner()
+        next.successorOf = "s0"
+        #expect(fromOld.isStalled(owner: next, activity: .idle))
+        next.usage = SessionUsage(inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2, costUsd: nil)
+        #expect(!fromOld.isStalled(owner: next, activity: .idle))
+        next.successorOf = "other"
+        #expect(fromOld.isStalled(owner: next, activity: .idle))
+    }
 }

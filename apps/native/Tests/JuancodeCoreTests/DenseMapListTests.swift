@@ -232,7 +232,7 @@ import JuancodeWire
         #expect(!DenseMapList.isCompleted(empty))
     }
 
-    @Test func childrenKeepStableMapOrderWhileLeadStateTracksLiveWorkAndChildSlotsClamps() {
+    @Test func childrenKeepStableMapOrderWhileWaitingLineTracksLiveWorkAndChildSlotsClamps() {
         func pebble(_ id: String, _ state: MapState) -> MapSession {
             MapSession(id: id, seatKey: id, title: id, status: MapStatus(state: state, processGone: state == .exited),
                        predecessors: [], children: [], subchains: [])
@@ -242,20 +242,25 @@ import JuancodeWire
             sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .working), pebble("idle", .idle), pebble("w2", .starting)]
         )
         #expect(workingSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
-        #expect(workingSwarm.leadState == .working)
+        #expect(workingSwarm.waitingOn == "Lead finished its turn · waiting on 2 agents")
 
         let flippedSwarm = DenseMapList.Card(
             id: "swarm:w", title: "W", chain: "w",
             sessions: [pebble("lead", .idle), pebble("done", .done), pebble("w1", .idle), pebble("idle", .working), pebble("w2", .done)]
         )
         #expect(flippedSwarm.children.map(\.id) == ["done", "w1", "idle", "w2"])
-        #expect(flippedSwarm.leadState == .working)
+        #expect(flippedSwarm.waitingOn == "Lead finished its turn · waiting on 1 agent")
 
         let idleSwarm = DenseMapList.Card(
             id: "swarm:i", title: "I", chain: "i",
             sessions: [pebble("lead", .needsYou), pebble("done", .done)]
         )
-        #expect(idleSwarm.leadState == .needsYou)
+        #expect(idleSwarm.waitingOn == nil)
+        // A failed or blocked lead did not finish its turn.
+        for state in [MapState.failed, .stalled, .needsYou] {
+            let card = DenseMapList.Card(id: "swarm:f", title: "F", chain: "f", sessions: [pebble("lead", state), pebble("w", .working)])
+            #expect(card.waitingOn == nil)
+        }
 
         #expect(DenseMapList.childSlots(width: 100, progressWidth: 80) == 0)
         #expect(DenseMapList.childSlots(width: 26 + 6 + 50 + 3 * 17, progressWidth: 50) == 3)

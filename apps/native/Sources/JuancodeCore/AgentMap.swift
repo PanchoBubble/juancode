@@ -34,7 +34,7 @@ public struct MapStatus: Equatable, Sendable {
     /// and the map must never hide an owner request.
     /// - meta: the session's row, nil when the store no longer has it.
     /// - openQuestion: the Needs you panel lists a question from this session.
-    /// - stalledHandoff: it owns an open handoff whose standing is stalled.
+    /// - stalledHandoff: it owns an open handoff it never picked up (`ChainHandoff.isStalled`).
     /// - stuck: the daemon flagged it stuck (repeating one call, or quiet while claiming to
     ///   work). A busy session is never Stalled (juancode-l4im.35): an orchestrator waiting on
     ///   its children is quiet and busy, so the flag only counts once the turn has ended.
@@ -47,7 +47,7 @@ public struct MapStatus: Equatable, Sendable {
         guard let meta else { return MapStatus(state: memberDone ? .done : .exited, processGone: true) }
         let running = !gone
         let delivery = meta.promptDelivery?.state
-        if delivery == "refused" || delivery == "failed" { return MapStatus(state: .failed, processGone: gone) }
+        if delivery == "refused" || delivery == "failed", !meta.hasRun { return MapStatus(state: .failed, processGone: gone) }
         // A reaped (dormant) or killed (SIGTERM/SIGKILL/SIGHUP) session ended on purpose; only a real crash is a failure.
         if !running, !meta.dormant, let code = meta.exitCode, code != 0, !ChainStatus.isKilled(code) {
             return MapStatus(state: .failed, processGone: true)
@@ -273,8 +273,8 @@ public struct AgentMap: Equatable, Sendable {
         }
 
         let stalledOwners = Set(handoffs.filter { h in
-            guard h.isOpen, let t = h.target.sessionId else { return false }
-            return h.standing(owner: meta[t], activity: activities[t]) == .stalled
+            guard let t = h.target.sessionId else { return false }
+            return h.isStalled(owner: meta[t], activity: activities[t])
         }.compactMap(\.target.sessionId))
 
         let chains = book.active

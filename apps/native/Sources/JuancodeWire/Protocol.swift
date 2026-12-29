@@ -165,6 +165,9 @@ public struct SessionMeta: Codable, Sendable, Equatable {
     /// here so it lands in the same checkout the agent edits.
     public var effectiveCwd: String { worktreePath ?? cwd }
 
+    /// A turn has been billed: proof the agent started, whatever `promptDelivery` concluded.
+    public var hasRun: Bool { (usage?.totalTokens ?? 0) > 0 }
+
     public init(
         id: String,
         provider: ProviderId,

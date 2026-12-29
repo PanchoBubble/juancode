@@ -460,7 +460,7 @@ struct AgentMapDenseList: View {
         let lead = card.sessions.first
         return HStack(spacing: 9) {
             if let lead {
-                AgentMapListSessionIcon(session: lead, size: 24, ringState: card.leadState, open: { openSession(lead.id) })
+                AgentMapListSessionIcon(session: lead, size: 24, open: { openSession(lead.id) })
                     .contextMenu { sessionMenu(lead.id) }
             }
             Button { openCard(card) } label: {
@@ -550,7 +550,7 @@ struct AgentMapDenseList: View {
         return VStack(alignment: .leading, spacing: 9) {
             cardHeader(card, lanes: lanes, activity: card.sessions.count > 1 ? nil : now, facts: facts(card))
             if card.sessions.count > 1 {
-                if let now { Text("Now: " + now).lineLimit(1) }
+                if let line = now.map({ "Now: " + $0 }) ?? card.waitingOn { Text(line).lineLimit(1) }
                 childrenBox(card, limit: limit)
             }
         }
@@ -804,8 +804,6 @@ struct AgentMapListSessionIcon: View {
     let session: MapSession
     var size: Double = 14
     var interactive = true
-    /// The ring's state when it stands for more than this session (a swarm lead shows its card's state).
-    var ringState: MapState?
     var open: () -> Void
     @State private var hovering = false
     @Environment(AppModel.self) private var model
@@ -822,7 +820,7 @@ struct AgentMapListSessionIcon: View {
                 .frame(width: size, height: size)
                 .background(AgentMapStyle.core, in: Circle())
                 .overlay(Circle().fill(.white.opacity(hovering ? 0.25 : 0)).allowsHitTesting(false))
-                .overlay(Circle().stroke(AgentMapStyle.color(ringState ?? session.status.state), lineWidth: size > 14 ? 2 : 1.5))
+                .overlay(Circle().stroke(AgentMapStyle.color(session.status.state), lineWidth: size > 14 ? 2 : 1.5))
                 .contentShape(Circle())
                 .onHover { hovering = $0 }
                 .onDisappear { hovering = false }

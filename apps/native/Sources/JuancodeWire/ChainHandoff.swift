@@ -276,4 +276,12 @@ public extension ChainHandoff {
         case nil: return .unknown
         }
     }
+
+    /// The owner stopped without ever taking this on. One it acknowledged, or that started the
+    /// successor session which then ran, was picked up; successors rarely acknowledge theirs.
+    func isStalled(owner: SessionMeta?, activity: SessionActivity?) -> Bool {
+        guard isOpen, standing(owner: owner, activity: activity) == .stalled else { return false }
+        let ranAsSuccessor = owner.map { $0.hasRun && $0.successorOf != nil && $0.successorOf == source.sessionId } ?? false
+        return state != .acknowledged && !ranAsSuccessor
+    }
 }

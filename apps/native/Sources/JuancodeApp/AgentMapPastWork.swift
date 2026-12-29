@@ -181,7 +181,7 @@ struct AgentMapPastWork: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 if let lead = entry.lead {
-                    AgentMapListSessionIcon(session: lead, size: 24, interactive: false, ringState: entry.card.leadState, open: {})
+                    AgentMapListSessionIcon(session: lead, size: 24, interactive: false, open: {})
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -328,7 +328,7 @@ private struct PastWorkDetail: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 if let lead = entry.lead {
-                    AgentMapListSessionIcon(session: lead, size: 28, ringState: entry.card.leadState, open: { openSession(lead.id) })
+                    AgentMapListSessionIcon(session: lead, size: 28, open: { openSession(lead.id) })
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(entry.card.title).font(.system(size: 16, weight: .semibold)).lineLimit(2).textSelection(.enabled)

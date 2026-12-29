@@ -68,6 +68,11 @@ import Testing
         }
         #expect(MapStatus.of(meta("a", delivery: "refused"), activity: .idle, openQuestion: false).state == .failed)
         #expect(MapStatus.of(meta("a", delivery: "failed"), activity: .busy, openQuestion: false).state == .failed)
+        // Billed turns prove it started, so an unconfirmed paste is not a failure (juancode-8x61).
+        var ran = meta("a", delivery: "failed")
+        ran.usage = SessionUsage(inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 2, costUsd: nil)
+        #expect(MapStatus.of(ran, activity: .busy, openQuestion: false).state == .working)
+        #expect(MapStatus.of(ran, activity: .idle, openQuestion: false).state == .idle)
         // Put to sleep by the reaper: the process is gone, nothing failed.
         let reaped = MapStatus.of(meta("a", .exited, exit: 143, dormant: true), activity: nil, openQuestion: false)
         #expect(reaped == MapStatus(state: .exited, processGone: true))

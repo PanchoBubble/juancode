@@ -27,9 +27,11 @@ public enum DenseMapList {
         public var active: [MapSession] { sessions.filter { !DenseMapList.isFinished($0) } }
         /// The footer's children after the lead, running first then most recently active.
         public var children: [MapSession] { Array(sessions.dropFirst()) }
-        /// The lead's ring: working while any session works, else the lead's own state.
-        public var leadState: MapState? {
-            sessions.contains(where: DenseMapList.isWorking) ? .working : sessions.first?.status.state
+        /// "Lead finished its turn · waiting on 2 agents": nil unless the lead rests while others work.
+        public var waitingOn: String? {
+            guard let lead = sessions.first, [.idle, .done, .exited].contains(lead.status.state) else { return nil }
+            let working = children.filter(DenseMapList.isWorking).count
+            return working == 0 ? nil : "Lead finished its turn · waiting on \(working) agent\(working == 1 ? "" : "s")"
         }
 
         public func contains(sessionId: String?) -> Bool {

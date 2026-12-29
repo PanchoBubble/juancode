@@ -533,8 +533,7 @@ private struct ChainGraphCardFace {
                 footer = oracle ? "Assistant" : (row?.project ?? "")
                 // A session sitting on an open handoff it is not moving (juancode-8oa5.14).
                 let stalled = model.chainHandoffs.handoffs.contains {
-                    $0.isOpen && $0.target.sessionId == ref.ref
-                        && $0.standing(owner: meta, activity: model.activity(ref.ref)) == .stalled
+                    $0.target.sessionId == ref.ref && $0.isStalled(owner: meta, activity: model.activity(ref.ref))
                 }
                 if stalled {
                     status = ChainHandoffStanding.stalled.title
